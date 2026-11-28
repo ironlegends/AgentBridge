@@ -62,8 +62,8 @@ fn bounded_schema(full: Value) -> Value {
     })
 }
 
-/// Preserve the exact legacy text and request ID. Only the advertised
-/// large-result projection can switch to a reference, after one dispatch.
+/// Preserve the request ID and exact legacy text whenever possible. Only the
+/// advertised large-result projection can change, after one dispatch.
 pub(super) fn bound_reply(router: &Router, request: &str, reply: String) -> String {
     if reply.len() <= MAX_FRAME_BYTES {
         return reply;
@@ -84,9 +84,19 @@ pub(super) fn bound_reply(router: &Router, request: &str, reply: String) -> Stri
         if result["isError"] == true || !result["content"][0]["text"].is_string() {
             return None;
         }
-        let structured = result.get_mut("structuredContent")?;
-        *structured = json!({(LEGACY_JSON):{"content_index":0}});
-        Some(reply.to_string())
+        let original = std::mem::replace(
+            result.get_mut("structuredContent")?,
+            json!({(LEGACY_JSON):{"content_index":0}}),
+        );
+        let referenced = reply.to_string();
+        if referenced.len() <= MAX_FRAME_BYTES {
+            return Some(referenced);
+        }
+        let result = reply.get_mut("result")?;
+        result["structuredContent"] = original;
+        result["content"] = json!([]);
+        let structured_only = reply.to_string();
+        (structured_only.len() <= MAX_FRAME_BYTES).then_some(structured_only)
     };
     replacement().unwrap_or(reply)
 }
@@ -253,4 +263,73 @@ fn workspace_schema(name: &str) -> Option<Value> {
         "desktop_artifact_manage" => artifact_schema(),
         _ => return None,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use agent_bridge_gateway::{GatewayConfig, McpGateway, ToolCallResult};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    #[test]
+    fn structured_only_when_legacy_reference_exceeds_frame() {
+        let mut data = json!({
+            "path": "fixture.txt",
+            "offset": 0,
+            "length": 1,
+            "total_lines": 1,
+            "truncated": false,
+            "content": "",
+            "sha256": "0".repeat(64),
+            "observation_id": "fixture",
+            "observation_ttl_seconds": 300
+        });
+        // Calibrate an actual legacy success at the exact frame boundary.
+        // Each additional unescaped ASCII byte adds one byte on the wire.
+        let empty_legacy = json!({
+            "jsonrpc":"2.0", "id":"boundary-44",
+            "result": ToolCallResult::text(data.to_string())
+        }).to_string();
+        assert_eq!(MAX_FRAME_BYTES, 1_048_576);
+        data["content"] = json!("x".repeat(MAX_FRAME_BYTES.checked_sub(empty_legacy.len()).unwrap()));
+
+        let calls = Arc::new(AtomicUsize::new(0));
+        let observed_calls = Arc::clone(&calls);
+        let body = data.to_string();
+        let mut handlers = ToolMapHandler::new();
+        handlers.register("desktop_read_file", move |_| {
+            observed_calls.fetch_add(1, Ordering::SeqCst);
+            Ok(ToolCallResult::text(body.clone()))
+        });
+        let mut tools = vec![ToolDefinition::new(
+            "desktop_read_file", None, json!({"type":"object"}),
+        )];
+        attach(&mut tools, &mut handlers);
+        let router = McpGateway::new(GatewayConfig::new("fixture", "1"), tools, handlers);
+        let request = json!({"jsonrpc":"2.0","id":"boundary-44","method":"tools/call",
+            "params":{"name":"desktop_read_file","arguments":{}}}).to_string();
+        let reply = router.handle_str(&request).unwrap();
+        assert!(reply.len() > MAX_FRAME_BYTES);
+        let full: Value = serde_json::from_str(&reply).unwrap();
+        assert_eq!(full["result"]["structuredContent"], data);
+
+        let mut legacy = full.clone();
+        legacy["result"].as_object_mut().unwrap().remove("structuredContent");
+        assert_eq!(legacy.to_string().len(), 1_048_576);
+        assert_eq!(legacy["result"]["content"][0]["text"].as_str().unwrap(), data.to_string());
+
+        let mut referenced = full.clone();
+        referenced["result"]["structuredContent"] = json!({(LEGACY_JSON):{"content_index":0}});
+        assert_eq!(referenced.to_string().len(), 1_048_632);
+
+        let mut expected = full;
+        expected["result"]["content"] = json!([]);
+        assert!(expected.to_string().len() <= MAX_FRAME_BYTES);
+        let bounded = bound_reply(&router, &request, reply);
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        assert!(bounded.len() <= MAX_FRAME_BYTES, "structured-only fallback must fit");
+        let actual: Value = serde_json::from_str(&bounded).unwrap();
+        assert_eq!(actual["id"], "boundary-44");
+        assert_eq!(actual, expected);
+    }
 }

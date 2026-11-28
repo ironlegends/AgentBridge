@@ -7,9 +7,13 @@ Select the desired digest in the operator-owned manifest and authorize the resul
 Existing manifests continue to serve their original definitions. Both editions enforce the same access checks.
 
 The foreground workspace `stdio` catalogue declares object output schemas for all 22 tools.
-Responses retain their original text content. When including a large result twice would
-exceed the `stdio` frame limit, `structuredContent.legacy_json.content_index` points to
-the original JSON in the response's text content.
+Responses retain their original text and complete structured content when both fit
+within the 1 MiB `stdio` frame limit. For advertised large-result projections,
+`structuredContent.legacy_json.content_index` points to the original JSON in the
+text content when the combined response would exceed that limit. If the reference
+and text still exceed the limit, the complete `structuredContent` is returned with
+`content: []` when it fits. If neither encoding fits, stdio rejects the frame.
+The tool call executes once.
 
 The unified catalogue contains 46 tools with the default options. Setting `mission_handoff` to `true` adds the member handoff tool and changes the seal. The selection, tool definitions, manifest and OAuth grant must match exactly. The five smaller catalogues overlap: core (19), code (19), desktop (10), automation (18) and extensions (6).
 
