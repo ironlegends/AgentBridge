@@ -4,6 +4,14 @@ User-visible changes are grouped by version and dated using the UTC publication 
 
 ## [Unreleased]
 
+## [2.4.1] - 2026-11-28
+
+### Fixed
+
+- Give the Glama MCP image a fresh version so the directory release can use a build verified against the matching source revision.
+
+[Release notes](docs/RELEASE-v2.4.1.md)
+
 ## [2.4.0] - 2026-11-28
 
 ### Added
