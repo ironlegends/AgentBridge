@@ -250,6 +250,8 @@ pub struct ToolDefinition {
     pub description: Option<String>,
     pub input_schema: Value,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub output_schema: Option<Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub annotations: Option<Value>,
 }
 
@@ -265,6 +267,7 @@ impl ToolDefinition {
             annotations: None,
             description,
             input_schema,
+            output_schema: None,
         }
     }
 

@@ -14,6 +14,7 @@ MIGRATIONS = {
     "contracts/sqlite/003_collaboration.sql", "contracts/sqlite/004_scheduler.sql",
     "contracts/sqlite/005_legacy_import.sql", "contracts/sqlite/006_legacy_events.sql",
     "contracts/sqlite/007_legacy_mission_owners.sql",
+    "contracts/sqlite/008_mission_cancellation.sql",
 }
 DESKTOP_BUILD_INPUTS = {
     "app/src-tauri/Cargo.toml", "app/src-tauri/Cargo.lock", "app/src-tauri/build.rs",

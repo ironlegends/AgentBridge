@@ -336,6 +336,11 @@ async fn handle_request(app: Gateway, request: Request, is_mcp: bool, audit: &Re
                 }else{None};
                 // Authorization applies to this admitted request. No slow
                 // filesystem, browser or UI handler holds the global OAuth lock.
+                #[cfg(windows)]
+                let actor_audience = if crate::request_audit::requested_tool(frame).as_deref().is_some_and(crate::actor_proof::uses_actor)
+                    && unified.as_ref().is_some_and(|route| crate::actor_proof::is_advertised(&route.router)) {
+                    oauth.mission_actor_subject(auth, &first).ok().map(crate::actor_proof::Audience::OAuthGrant)
+                } else { None };
                 drop(oauth);
                 let (router, extension_guard, response_limit, response_permit) =
                     if let Some(selected) = unified.as_ref() {
@@ -378,6 +383,8 @@ async fn handle_request(app: Gateway, request: Request, is_mcp: bool, audit: &Re
                     }
                 };
                 let (routed, session_id, activity) = app.request_audit.sessions.dispatch_observed(client, router, frame, response_limit, || {
+                    #[cfg(windows)]
+                    let _actor_admission = crate::actor_proof::enter(actor_audience);
                     let routed = crate::extensions::with_authenticated_cache(cache_request, || router.handle_str(frame));
                     if app.audience == Audience::Workstation && first.provider == ConnectorClient::ChatGpt {
                         routed.map(|result| adapt_chatgpt_file_read_result(frame, &result).unwrap_or(result))
@@ -391,6 +398,7 @@ async fn handle_request(app: Gateway, request: Request, is_mcp: bool, audit: &Re
                 audit.observe_activity(activity);
                 match routed {
                     Some(result) if result.len() <= response_limit => {
+                        audit.observe_wire_reply(&result);
                         let metadata = ResponseMetadata::read(&result);
                         let status = if modern { response_status(&result) } else { StatusCode::OK };
                         let response = Response::builder().status(status)

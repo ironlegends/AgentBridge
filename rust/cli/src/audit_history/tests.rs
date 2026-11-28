@@ -77,13 +77,17 @@ fn audit_history_persists_and_survives_restart() {
     {
         let sink = AuditHistorySink::open(&dir, config.clone()).unwrap();
         sink.enqueue(sample_mcp_record(1_700_000_000_001, 1, 1, 0x11, None));
-        sink.enqueue(sample_mcp_record(
+        let mut measured = sample_mcp_record(
             1_700_000_000_002,
             2,
             1,
             0x11,
             Some("agent_bridge_status"),
-        ));
+        );
+        measured.wire_usage = Some(WireUsage {
+            request_bytes: 54, response_bytes: 345, replayed: None,
+        });
+        sink.enqueue(measured);
         assert!(sink.flush(Duration::from_secs(2)));
         assert!(sink.available());
         assert_eq!(sink.lost(), 0);
@@ -101,7 +105,9 @@ fn audit_history_persists_and_survives_restart() {
     assert_eq!(diag.records[0].boot_id, boot_hex(2));
     assert_eq!(diag.records[0].session_id, Some(session_hex(0x22)));
     assert_eq!(diag.records[1].tool_name.as_deref(), Some("agent_bridge_status"));
+    assert_eq!(diag.records[1].wire_usage.as_ref().map(|wire| wire.response_bytes), Some(345));
     assert_eq!(diag.records[2].method, "ping");
+    assert_eq!(diag.records[2].wire_usage, None);
 }
 
 #[test]

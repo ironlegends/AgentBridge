@@ -43,6 +43,8 @@ pub(crate) struct UnifiedSelection {
     pub catalogue_sha256: String,
     #[serde(default, skip_serializing_if = "CatalogueSelection::is_unified")]
     pub catalogue: CatalogueSelection,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub focused_mission_id: Option<String>,
     pub private_root: PathBuf,
     pub file_scope: FileScopeSelection,
     pub allow_import: bool,
@@ -82,6 +84,15 @@ pub(crate) fn decode_selection(bytes: &[u8]) -> Result<UnifiedSelection, Runtime
         || !strict_hash(&selected.windows.manifest_sha256)
         || !strict_hash(&selected.agent_desktop.manifest_sha256)
     { return Err("Unsupported unified version or malformed resource/catalogue digest".into()); }
+    match (selected.catalogue, selected.focused_mission_id.as_deref()) {
+        (CatalogueSelection::MissionFocus, Some(id))
+            if cfg!(windows) && agent_bridge_missions::valid_id("mis", id)
+                && matches!(selected.file_scope, FileScopeSelection::Workspace {}) => {}
+        (CatalogueSelection::MissionFocus, _) | (_, Some(_)) => {
+            return Err("Mission focus requires Windows, one explicit mission and workspace-only files.".into());
+        }
+        _ => {}
+    }
     if let Some(attempt) = &selected.attempt_maintenance {
         if !selected.mission_handoff || !agent_bridge_missions::valid_id("mis",&attempt.mission_id)
             || !agent_bridge_missions::valid_id("sub",&attempt.subtask_id)
@@ -244,6 +255,8 @@ impl QualifiedManifest {
         let selected=self.selection.catalogue;
         selected_tool_names(self.selection.mission_handoff)
             .chain(self.selection.attempt_maintenance.is_some().then_some(crate::attempt_maintenance::TOOL_NAME))
+            .chain((selected == CatalogueSelection::MissionFocus).then_some(crate::mission_focus::SEARCH))
+            .chain((selected == CatalogueSelection::MissionFocus).then_some(crate::mission_focus::CALL))
             .filter(move |name| selected.allows(name))
     }
     pub(crate) fn summary(&self)->Result<Value,RuntimeError> {
@@ -286,7 +299,7 @@ impl QualifiedManifest {
                 ("browser", "desktop_browser_session"),
                 ("windows_ui", "desktop_ui_windows"),
                 ("agent_desktop", "desktop_agent_desktop"),
-                ("missions", "agent_bridge_mission_get"),
+                ("missions", "agent_bridge_mission_observe"),
                 ("terminal", "desktop_start_process"),
                 ("extensions", "desktop_mcp_tool_call"),
                 ("skills", "desktop_skill_manage"),
@@ -362,7 +375,11 @@ pub(crate) const COMPLETE_TOOL_NAMES: &[&str] = &[
 
 /// The audit may identify an opt-in tool without adding it to any connector's catalogue.
 pub(crate) fn audit_tool_name(name: Option<&str>) -> &'static str {
-    COMPLETE_TOOL_NAMES.iter().copied().chain(std::iter::once(crate::attempt_maintenance::TOOL_NAME))
+    COMPLETE_TOOL_NAMES.iter().copied().chain([
+        crate::attempt_maintenance::TOOL_NAME,
+        crate::mission_focus::SEARCH,
+        crate::mission_focus::CALL,
+    ])
         .find(|known| Some(*known) == name).unwrap_or("other")
 }
 

@@ -4,7 +4,7 @@ version = 4
 
 [[package]]
 name = "agent-bridge"
-version = "2.3.3"
+version = "2.4.0"
 dependencies = [
  "agent-bridge-commands",
  "agent-bridge-core",
@@ -22,6 +22,7 @@ dependencies = [
  "hex",
  "libc",
  "regex",
+ "ring",
  "serde",
  "serde_json",
  "sha2",

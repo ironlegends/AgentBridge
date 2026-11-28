@@ -147,14 +147,19 @@ pub fn inspect_revision(project: &Path, database: &Path, settings: &Path) -> Res
 }
 
 pub fn missions(database_path: &Path) -> Result<Router, RuntimeError> {
-    mission_transport(database_path).map(|(router, _)| router)
+    mission_transport(database_path, false).map(|(router, _)| router)
 }
 
-fn mission_transport(database_path: &Path) -> Result<(Router, SharedCoreDatabase), RuntimeError> {
+#[cfg(all(test, windows))]
+pub(crate) fn recovery_fixture_router(database_path: &Path) -> Result<Router, RuntimeError> {
+    mission_transport(database_path, true).map(|(router, _)| router)
+}
+
+fn mission_transport(database_path: &Path, recoverable_actors: bool) -> Result<(Router, SharedCoreDatabase), RuntimeError> {
     // Mission-only HTTP has no workstation sessions or watchdog to keep.
     let mut supervisors = Vec::new();
     open_qualified(database_path, None, None, None, None, None,
-        #[cfg(any(windows, unix))] None, CatalogueSelection::Unified,&mut supervisors)
+        #[cfg(any(windows, unix))] None, CatalogueSelection::Unified,recoverable_actors,&mut supervisors)
 }
 
 /// Standalone Web MCP file-READ router. Unlike the mission/stdio gateway this
@@ -805,6 +810,7 @@ fn open_qualified(
     learn_approval: Option<crate::browser_docs::learn::LocalLearnApproval>,
     #[cfg(any(windows, unix))] native_chrome_approval: Option<crate::browser_docs::interactive::LocalInteractiveApproval>,
     selected: CatalogueSelection,
+    _recoverable_actors: bool,
     // Owned by serve_stdio. Drop is a safe fallback on early failures.
     supervisors: &mut Vec<crate::terminal::SessionSupervisor>,
 ) -> Result<(Router, SharedCoreDatabase), RuntimeError> {
@@ -830,20 +836,43 @@ fn open_qualified(
         serde_json::from_str(include_str!("../../../contracts/mission-tools-v1.json"))?;
     // The existing mission-only and legacy Web views keep their published contract.
     catalog.retain(|tool| tool.name != "agent_bridge_mission_handoff");
+    #[cfg(windows)]
+    if _recoverable_actors {
+        crate::actor_proof::advertise(&mut catalog);
+        tool_docs::advertise_cancellation(&mut catalog);
+    }
     let mut handlers = ToolMapHandler::new();
-    for tool in &catalog {
+    for tool in &mut catalog {
         if tool.name == "agent_bridge_status" {
             continue;
         }
+        if workspace.is_some() && selected.is_unified() {
+            tool.output_schema = tool_docs::stdio_mission_output_schema(&tool.name);
+        }
         let connection = Arc::clone(&database);
         let name = tool.name.clone();
+        let structured = tool.output_schema.is_some();
+        let cancellation = cfg!(windows) && _recoverable_actors;
         handlers.register(name.clone(), move |args| {
+            if !cancellation && tool_docs::uses_cancellation_option(&name, &args) {
+                return Err(ToolDispatchError::invalid_params("Cancellation requires a catalogue that advertises it."));
+            }
             let mut db = connection.lock().map_err(|_| ToolDispatchError::internal("Core unavailable"))?;
+            #[cfg(windows)]
+            let result = crate::actor_proof::run(&mut db, &name, args);
+            #[cfg(not(windows))]
             let result = agent_bridge_missions::dispatch_tool_activity_observed(
                 db.connection_mut(), &name, &Value::Object(args), crate::client_sessions::link_activity,
             );
             match result {
-                Ok(value) => Ok(ToolCallResult::text(value.to_string())),
+                Ok(value) => {
+                    let text = value.to_string();
+                    if structured {
+                        Ok(ToolCallResult::structured(text, value))
+                    } else {
+                        Ok(ToolCallResult::text(text))
+                    }
+                },
                 Err(error) => Ok(ToolCallResult::tool_error(format!("CORE_{}: {}", error.code, error.message))),
             }
         });
@@ -1045,7 +1074,7 @@ pub fn serve_stdio(
         database_path, qualified, settings, window_approval, docs_approval,
         learn_approval,
         #[cfg(any(windows, unix))] native_chrome_approval,
-        selected,&mut supervisors,
+        selected,true,&mut supervisors,
     )?;
     let history_dir = settings.map(crate::audit_history::default_history_dir);
     let audit = Arc::new(crate::request_audit::RequestAudit::open_with_optional_history_dir(
@@ -1060,7 +1089,11 @@ pub fn serve_stdio(
     } else {
         None
     };
-    let served = serve_stdio_mcp(io::stdin().lock(), io::stdout().lock(), &gateway, &audit);
+    let served = {
+        #[cfg(windows)]
+        let _actor_admission = crate::actor_proof::enter(Some(crate::actor_proof::Audience::LocalStdio));
+        serve_stdio_mcp(io::stdin().lock(), io::stdout().lock(), &gateway, &audit)
+    };
     // stdio EOF or an I/O error must not allow any owned child or watchdog to
     // survive the stream. Join even when the client was idle at disconnect.
     drop(gateway);
@@ -1101,6 +1134,7 @@ fn serve_stdio_mcp(
         let (response, admission) = sessions.prepare_dispatch(
             client, router, frame, stdio::MAX_FRAME_BYTES, || era.dispatch(router, frame));
         if let Some(response) = response.as_deref().filter(|response| response.len() <= stdio::MAX_FRAME_BYTES) {
+            observation.details().observe_wire_reply(response);
             observation.details().routed(agent_bridge_http::modern::ResponseMetadata::read(response));
         }
         (response, (observation, admission))
@@ -1136,7 +1170,7 @@ pub fn check_port(port: u16) -> Result<(), RuntimeError> {
 pub fn serve_http(database: &Path, port: u16, ui: Option<(u16, &Path)>) -> Result<(), RuntimeError> {
     check_port(port)?;
     if let Some((port, _)) = ui { check_port(port)?; }
-    let (router, database) = mission_transport(database)?;
+    let (router, database) = mission_transport(database, false)?;
     let audit = Arc::new(crate::request_audit::RequestAudit::new()?);
     let runtime = tokio::runtime::Builder::new_multi_thread().enable_all().build()?;
     runtime.block_on(async move {
@@ -1197,7 +1231,7 @@ mod session_transport_tests {
         drop(CoreDatabase::initialize_new(&db).unwrap());
         let mut supervisors=Vec::new();
         let (router,owner)=open_qualified(&db,None,None,None,None,None,
-            #[cfg(any(windows,unix))] None,CatalogueSelection::Core,&mut supervisors).unwrap();
+            #[cfg(any(windows,unix))] None,CatalogueSelection::Core,true,&mut supervisors).unwrap();
         let mut out=Vec::new();
         let frames=[
             json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26"}}),
@@ -1222,7 +1256,7 @@ mod session_transport_tests {
         drop(router);drop(owner);
         assert!(supervisors.is_empty());
         let refused=open_qualified(&db,None,None,None,None,None,
-            #[cfg(any(windows,unix))] None,CatalogueSelection::Extensions,&mut supervisors);
+            #[cfg(any(windows,unix))] None,CatalogueSelection::Extensions,true,&mut supervisors);
         assert!(refused.err().unwrap().to_string().contains("CATALOGUE_SELECTION_UNAVAILABLE"));
     }
 
@@ -1287,6 +1321,7 @@ mod session_transport_tests {
             None, None, None, None,
             #[cfg(any(windows, unix))] None,
             CatalogueSelection::Unified,
+            true,
             &mut supervisors,
         ).unwrap();
         let legacy = run_stdio(&ro_router, &legacy_frames);
@@ -1303,14 +1338,50 @@ mod session_transport_tests {
         ).unwrap().into_keys().collect();
         assert_eq!(documented_names.len(), 22);
         for listing in [&legacy[1], &modern[1]] {
-            let names: BTreeSet<String> = listing["result"]["tools"]
-                .as_array()
-                .unwrap()
+            let tools = listing["result"]["tools"].as_array().unwrap();
+            let names: BTreeSet<String> = tools
                 .iter()
                 .map(|t| t["name"].as_str().unwrap().to_owned())
                 .collect();
             assert_eq!(names, documented_names);
+            let documented: BTreeSet<&str> = tools
+                .iter()
+                .filter(|tool| tool.get("outputSchema").is_some())
+                .map(|tool| {
+                    assert_eq!(tool["outputSchema"]["type"], "object");
+                    tool["name"].as_str().unwrap()
+                })
+                .collect();
+            assert_eq!(documented, BTreeSet::from([
+                "agent_bridge_mission_attach", "agent_bridge_mission_checkpoint",
+                "agent_bridge_mission_complete", "agent_bridge_mission_create",
+                "agent_bridge_mission_get", "agent_bridge_mission_grant",
+                "agent_bridge_mission_observe", "agent_bridge_mission_transfer",
+            ]));
         }
+        let actor = agent_bridge_missions::create_context(ro_db.lock().unwrap().connection_mut())
+            .unwrap();
+        let create = json!({"jsonrpc":"2.0","id":3,"method":"tools/call","params":{
+            "name":"agent_bridge_mission_create","arguments":{
+                "actor_context_handle":actor.context_handle,"goal":"Verify stdio output",
+                "idempotency_key":"stdio-output-contract"
+            }
+        }});
+        let created = run_stdio(&ro_router, &[legacy_frames[0].clone(), legacy_frames[1].clone(), create]);
+        let receipt = &created[1]["result"];
+        let text: Value = serde_json::from_str(receipt["content"][0]["text"].as_str().unwrap()).unwrap();
+        assert_eq!(receipt["structuredContent"], text);
+        assert_eq!(text["goal"], "Verify stdio output");
+        let observe = json!({"jsonrpc":"2.0","id":3,"method":"tools/call","params":{
+            "name":"agent_bridge_mission_observe","arguments":{
+                "actor_context_handle":actor.context_handle,"mission_id":text["mission_id"]
+            }
+        }});
+        let observed = run_stdio(&ro_router, &[legacy_frames[0].clone(), legacy_frames[1].clone(), observe]);
+        let receipt = &observed[1]["result"];
+        let text: Value = serde_json::from_str(receipt["content"][0]["text"].as_str().unwrap()).unwrap();
+        assert_eq!(receipt["structuredContent"], text);
+        assert_eq!(text["caller_role"], "owner");
         drop(ro_router);
         drop(ro_db);
 
@@ -1321,6 +1392,7 @@ mod session_transport_tests {
             None, None, None, None,
             #[cfg(any(windows, unix))] None,
             CatalogueSelection::Unified,
+            true,
             &mut supervisors,
         ).unwrap();
         let rw_legacy = run_stdio(&rw_router, &legacy_frames);
@@ -1335,10 +1407,14 @@ mod session_transport_tests {
 
         // 3. Non-workspace missions route and specialized catalogue views omit workspace instructions.
         let missions_router = missions(&db).unwrap();
+        #[cfg(windows)]
+        assert!(!crate::actor_proof::is_advertised(&missions_router));
         let missions_legacy = run_stdio(&missions_router, &legacy_frames);
         let missions_modern = run_stdio(&missions_router, &modern_frames);
         assert!(missions_legacy[0]["result"].get("instructions").is_none());
         assert!(missions_modern[0]["result"].get("instructions").is_none());
+        assert!(missions_legacy[1]["result"]["tools"].as_array().unwrap()
+            .iter().all(|tool| tool.get("outputSchema").is_none()));
         drop(missions_router);
 
         let (narrow_router, narrow_db) = open_qualified(
@@ -1347,6 +1423,7 @@ mod session_transport_tests {
             None, None, None, None,
             #[cfg(any(windows, unix))] None,
             CatalogueSelection::Core,
+            true,
             &mut supervisors,
         ).unwrap();
         let narrow_legacy = run_stdio(&narrow_router, &legacy_frames);

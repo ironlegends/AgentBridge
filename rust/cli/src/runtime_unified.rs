@@ -107,6 +107,11 @@ pub(crate) fn unified_router(
     // Narrow the exact same qualified definitions and handlers. No change
     // to any provider's argument contract or live profile check.
     let selected=manifest.selection.catalogue;
+    #[cfg(windows)]
+    if let Some(mission) = &manifest.selection.focused_mission_id {
+        crate::mission_focus::attach(mission, Arc::clone(&database), profile.clone(),
+            &mut catalogue, &mut handlers)?;
+    }
     selected.restrict(&mut catalogue,&mut handlers);
     selected.require_available(&catalogue,&handlers)?;
     let total=catalogue.len()+1;
@@ -160,6 +165,32 @@ pub(crate) fn unified_router(
         Some("Report the exact selected tool capability, family counts, live profile and component qualification.".into()),
         json!({"type":"object","properties":{},"additionalProperties":false})));
     tool_docs::select_workstation_docs(&mut catalogue, &manifest.selection.catalogue_sha256)?;
+    #[cfg(windows)]
+    if selected == CatalogueSelection::MissionFocus
+        && !catalogue.iter().any(|tool| tool.name == "agent_bridge_context_create"
+            && tool.input_schema.pointer("/properties/recovery_key").is_some())
+    {
+        return Err("Mission focus requires the sealed signed-actor catalogue.".into());
+    }
+    let original = handlers.clone();
+    for tool in &catalogue {
+        let cancellation_advertised = match tool.name.as_str() {
+            "agent_bridge_mission_complete" => tool.input_schema.pointer("/properties/outcome").is_some(),
+            "agent_bridge_mission_subtask_update" => tool.input_schema["properties"]["status"]["enum"]
+                .as_array().is_some_and(|states| states.iter().any(|state| state == "cancelled")),
+            _ => continue,
+        };
+        if !cancellation_advertised {
+            let name = tool.name.clone();
+            let guard = original.clone();
+            handlers.register(name.clone(), move |arguments| {
+                if tool_docs::uses_cancellation_option(&name, &arguments) {
+                    return Err(ToolDispatchError::invalid_params("Cancellation requires a catalogue that advertises it."));
+                }
+                guard.call(&name, arguments)
+            });
+        }
+    }
     Ok(WorkstationRuntime {
         router:McpGateway::new(selected.configure(
             GatewayConfig::new("agent-bridge-workstation",env!("CARGO_PKG_VERSION"))

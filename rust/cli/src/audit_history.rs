@@ -68,6 +68,15 @@ pub(crate) enum PersistedErrorCode {
     Rpc(i64),
 }
 
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct WireUsage {
+    pub(crate) request_bytes: u64,
+    pub(crate) response_bytes: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) replayed: Option<bool>,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct PersistedAuditRecord {
@@ -86,6 +95,8 @@ pub(crate) struct PersistedAuditRecord {
     pub(crate) http_status: Option<u16>,
     pub(crate) error_code: Option<PersistedErrorCode>,
     pub(crate) duration_ms: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) wire_usage: Option<WireUsage>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) context_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -362,7 +373,8 @@ pub(crate) fn is_activity_tool(tool: &str) -> bool {
         "agent_bridge_mission_checkpoints" | "agent_bridge_mission_complete" |
         "agent_bridge_mission_subtask_create" | "agent_bridge_mission_subtask_assign" |
         "agent_bridge_mission_subtask_update" | "agent_bridge_mission_subtask_list" |
-        "agent_bridge_mission_handoff" | crate::attempt_maintenance::TOOL_NAME)
+        "agent_bridge_mission_handoff" | crate::attempt_maintenance::TOOL_NAME |
+        crate::mission_focus::SEARCH | crate::mission_focus::CALL)
 }
 
 fn is_mission_activity_tool(tool: &str) -> bool {
@@ -417,6 +429,7 @@ impl PersistedAuditRecord {
             http_status,
             error_code: sanitize_error_code(error_code),
             duration_ms,
+            wire_usage: None,
             context_id: None,
             mission_id: None,
         }
@@ -451,6 +464,13 @@ impl PersistedAuditRecord {
 
     pub(crate) fn validate_persisted_record(&self) -> bool {
         if !self.valid_activity() { return false; }
+        if let Some(usage) = &self.wire_usage {
+            if self.provider.is_none() || self.event_kind != AuditEventKind::McpRequest
+                || !matches!(self.method.as_str(), "tools/list" | "tools/call")
+                || usage.request_bytes > 48 * 1024 * 1024 || usage.response_bytes > 48 * 1024 * 1024
+                || (usage.replayed.is_some() && (self.method != "tools/call" || self.outcome != "success"))
+            { return false; }
+        }
         if self.schema_version != SCHEMA_VERSION || !is_opaque_hex_id(&self.boot_id, 32) {
             return false;
         }

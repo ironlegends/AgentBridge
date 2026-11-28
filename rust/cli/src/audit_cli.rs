@@ -1,9 +1,10 @@
-use crate::audit_history::{default_history_dir, is_opaque_hex_id, read_history, AuditHistoryConfig, AuditHistoryFilter};
+use crate::audit_history::{default_history_dir, is_opaque_hex_id, read_history, AuditHistoryConfig,
+    AuditHistoryFilter, PersistedAuditRecord};
 use crate::runtime::RuntimeError;
 use std::ffi::OsString;
 use std::path::Path;
 
-pub(crate) const USAGE: &str = "agent-bridge audit recent <private-settings-directory> [--provider <name>] [--client-hash <sha256>] [--boot-id <id>] [--session-id <id>] [--context-id <ctx_id>] [--mission-id <mis_id>] [--method <name>] [--outcome <name>] [--since-ms <unix-ms>] [--until-ms <unix-ms>] [--limit <1-1000>]";
+pub(crate) const USAGE: &str = "agent-bridge audit <recent|usage> <private-settings-directory> [--provider <name>] [--client-hash <sha256>] [--boot-id <id>] [--session-id <id>] [--context-id <ctx_id>] [--mission-id <mis_id>] [--method <name>] [--outcome <name>] [--since-ms <unix-ms>] [--until-ms <unix-ms>] [--limit <1-1000>]";
 const INVALID_FILTER: &str = "Invalid audit filter. See agent-bridge audit --help.";
 
 fn parse_filters(options: &[OsString]) -> Result<AuditHistoryFilter, RuntimeError> {
@@ -54,13 +55,57 @@ pub(crate) fn run(options: &[OsString]) -> Result<(), RuntimeError> {
         return Ok(());
     }
     let [action, directory, filters @ ..] = options else { return Err(USAGE.into()) };
-    if action != "recent" { return Err(USAGE.into()); }
+    if action != "recent" && action != "usage" { return Err(USAGE.into()); }
     let filter = parse_filters(filters)?;
     let dir = default_history_dir(Path::new(directory));
     let history = read_history(&dir, &filter, &AuditHistoryConfig::default())?;
-    println!("{}", serde_json::json!({
+    let mut output = serde_json::json!({
         "available": history.available, "lost": history.lost, "corrupt_records": history.corrupt_lines,
-        "truncated": history.truncated, "records": history.records,
-    }));
+        "truncated": history.truncated,
+    });
+    if action == "usage" {
+        output["selected_records"] = serde_json::json!(history.records.len());
+        output["usage"] = summarize_usage(&history.records);
+    } else {
+        output["records"] = serde_json::json!(history.records);
+    }
+    println!("{output}");
     Ok(())
+}
+
+#[derive(Default, serde::Serialize)]
+struct UsageTotals {
+    requests: u64,
+    successful_responses: u64,
+    measured_wire_responses: u64,
+    request_bytes: u64,
+    response_bytes: u64,
+    duration_ms: u64,
+    known_replay_outcomes: u64,
+    replayed_mutations: u64,
+}
+
+fn summarize_usage(records: &[PersistedAuditRecord]) -> serde_json::Value {
+    let mut groups = std::collections::BTreeMap::<_, UsageTotals>::new();
+    for record in records {
+        let Some(provider) = record.provider.as_deref() else { continue };
+        if !matches!(record.method.as_str(), "tools/list" | "tools/call") { continue; }
+        let totals = groups.entry((provider, record.catalogue_sha256.as_deref(), record.method.as_str()))
+            .or_default();
+        totals.requests += 1;
+        totals.successful_responses += u64::from(record.outcome == "success");
+        totals.duration_ms = totals.duration_ms.saturating_add(record.duration_ms);
+        if let Some(wire) = &record.wire_usage {
+            totals.measured_wire_responses += 1;
+            totals.request_bytes += wire.request_bytes;
+            totals.response_bytes += wire.response_bytes;
+            if let Some(replayed) = wire.replayed {
+                totals.known_replay_outcomes += 1;
+                totals.replayed_mutations += u64::from(replayed);
+            }
+        }
+    }
+    serde_json::json!(groups.into_iter().map(|((provider, catalogue_sha256, method), totals)|
+        serde_json::json!({"provider":provider, "catalogue_sha256":catalogue_sha256, "method":method, "totals":totals})
+    ).collect::<Vec<_>>())
 }

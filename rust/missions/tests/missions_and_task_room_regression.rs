@@ -37,6 +37,103 @@ impl Drop for TempDb {
 }
 
 #[test]
+fn owner_can_cancel_subtasks_then_mission_and_replay_after_restart() {
+    let fixture = TempDb::new("mission-cancel");
+    let path = fixture.dir.join("reopen.sqlite");
+    let mut database = CoreDatabase::initialize_new(&path).unwrap();
+    let conn = database.connection_mut();
+    let owner = agent_bridge_missions::create_context(conn).unwrap();
+    let worker = agent_bridge_missions::create_context(conn).unwrap();
+    let mission = dispatch_tool(conn, "agent_bridge_mission_create", &json!({
+        "actor_context_handle":owner.context_handle, "goal":"Abandoned", "idempotency_key":"create"
+    })).unwrap();
+    let id = &mission["mission_id"];
+    let grant = dispatch_tool(conn, "agent_bridge_mission_grant", &json!({
+        "actor_context_handle":owner.context_handle, "mission_id":id,
+        "target_context_id":worker.context_id, "if_revision":mission["revision"]
+    })).unwrap();
+    dispatch_tool(conn, "agent_bridge_mission_attach", &json!({
+        "actor_context_handle":worker.context_handle, "mission_id":id, "if_revision":grant["revision"]
+    })).unwrap();
+    let task = dispatch_tool(conn, "agent_bridge_mission_subtask_create", &json!({
+        "actor_context_handle":owner.context_handle, "mission_id":id, "goal":"Pending",
+        "idempotency_key":"new-task", "assignee_context_id":worker.context_id
+    })).unwrap();
+    let task = &task["subtask"];
+    let mut cancel = json!({
+        "actor_context_handle":owner.context_handle, "mission_id":id,
+        "if_revision":task["mission_revision"], "idempotency_key":"cancel-mission", "outcome":"cancelled"
+    });
+    assert_eq!(dispatch_tool(conn, "agent_bridge_mission_complete", &cancel).unwrap_err().code,
+        "INVALID_TRANSITION");
+    let mut stop_task = json!({
+        "actor_context_handle":worker.context_handle, "mission_id":id, "subtask_id":task["subtask_id"],
+        "if_revision":task["revision"], "idempotency_key":"cancel-task", "status":"cancelled",
+        "summary":"Work abandoned by owner"
+    });
+    assert_eq!(dispatch_tool(conn, "agent_bridge_mission_subtask_update", &stop_task).unwrap_err().code,
+        "SECURITY_DENIED");
+    stop_task["actor_context_handle"] = json!(owner.context_handle);
+    let stopped = dispatch_tool(conn, "agent_bridge_mission_subtask_update", &stop_task).unwrap();
+    assert_eq!(stopped["subtask"]["status"], "cancelled");
+    assert_eq!(stopped["subtask"]["assignee_context_id"], worker.context_id);
+    assert_eq!(stopped["subtask"]["release_reason"], stop_task["summary"]);
+    assert_eq!(dispatch_tool(conn, "agent_bridge_mission_complete", &cancel).unwrap_err().code,
+        "CONFLICT_REVISION");
+    cancel["if_revision"] = stopped["subtask"]["mission_revision"].clone();
+    let cancelled = dispatch_tool(conn, "agent_bridge_mission_complete", &cancel).unwrap();
+    assert_eq!(cancelled["status"], "cancelled");
+    // Close every SQLite handle before exercising the normal startup path.
+    drop(database);
+    let mut reopened = CoreDatabase::open_existing(&path).unwrap();
+    let conn = reopened.connection_mut();
+    assert_eq!(dispatch_tool(conn, "agent_bridge_mission_complete", &cancel).unwrap(), cancelled);
+    assert_eq!(dispatch_tool(conn, "agent_bridge_mission_subtask_update", &stop_task).unwrap()["replayed"], true);
+    let checkpoint = json!({
+        "actor_context_handle":owner.context_handle, "mission_id":id,
+        "if_revision":cancelled["revision"], "summary":"Cannot add after cancellation"
+    });
+    assert_eq!(dispatch_tool(conn, "agent_bridge_mission_checkpoint", &checkpoint).unwrap_err().code,
+        "INVALID_TRANSITION");
+}
+
+#[test]
+fn competing_mission_completion_and_cancellation_commit_one_receipt() {
+    use std::sync::{Arc, Barrier};
+
+    let mut fixture = TempDb::new("terminal-race");
+    let conn = fixture.db.connection_mut();
+    let owner = agent_bridge_missions::create_context(conn).unwrap();
+    let mission = dispatch_tool(conn, "agent_bridge_mission_create", &json!({
+        "actor_context_handle":owner.context_handle, "goal":"Race", "idempotency_key":"create"
+    })).unwrap();
+    let path = fixture.dir.join("missions.sqlite");
+    let ready = Arc::new(Barrier::new(2));
+    let workers = ["completed", "cancelled"].map(|outcome| {
+        let (ready, path, mission, handle) =
+            (ready.clone(), path.clone(), mission.clone(), owner.context_handle.clone());
+        std::thread::spawn(move || {
+            let mut conn = rusqlite::Connection::open(path).unwrap();
+            conn.busy_timeout(std::time::Duration::from_secs(5)).unwrap();
+            ready.wait();
+            dispatch_tool(&mut conn, "agent_bridge_mission_complete", &json!({
+                "actor_context_handle":handle, "mission_id":mission["mission_id"],
+                "if_revision":mission["revision"], "idempotency_key":outcome, "outcome":outcome
+            }))
+        })
+    });
+    let results = workers.map(|worker| worker.join().unwrap());
+    assert_eq!(results.iter().filter(|result| result.is_ok()).count(), 1);
+    let failure = results.into_iter().find_map(Result::err).unwrap();
+    assert_eq!(failure.code, "CONFLICT_REVISION");
+    let events: i64 = conn.query_row(
+        "SELECT count(*) FROM events WHERE mission_id=?1 AND event_type='mission.transition'",
+        [mission["mission_id"].as_str().unwrap()], |row| row.get(0),
+    ).unwrap();
+    assert_eq!(events, 1);
+}
+
+#[test]
 fn observed_mission_context_use_touches_stale_last_seen_and_throttles_writes() {
     let mut fixture = TempDb::new("context-last-seen");
     let conn = fixture.db.connection_mut();

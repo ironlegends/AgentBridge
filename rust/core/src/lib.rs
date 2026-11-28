@@ -10,7 +10,7 @@
 //! WAL database or recover uncheckpointed transactions.
 //!
 //! New initialization and upgrades are separate, explicit operations. Both
-//! apply the original embedded C# SQL and record the same SHA-256 checksums.
+//! verify the original embedded SQL and the native migrations that follow it.
 
 mod legacy_owners;
 
@@ -22,10 +22,10 @@ use chrono::{SecondsFormat, Utc};
 use rusqlite::{params, Connection, OpenFlags, Transaction, TransactionBehavior};
 use sha2::{Digest, Sha256};
 
-pub const CURRENT_SCHEMA_VERSION: u32 = 7;
+pub const CURRENT_SCHEMA_VERSION: u32 = 8;
 pub const MAX_INSPECTION_BYTES: u64 = 256 * 1024 * 1024;
 
-const MIGRATIONS: [&str; 7] = [
+const MIGRATIONS: [&str; CURRENT_SCHEMA_VERSION as usize] = [
     include_str!("../../../contracts/sqlite/001_initial.sql"),
     include_str!("../../../contracts/sqlite/002_execution.sql"),
     include_str!("../../../contracts/sqlite/003_collaboration.sql"),
@@ -33,6 +33,7 @@ const MIGRATIONS: [&str; 7] = [
     include_str!("../../../contracts/sqlite/005_legacy_import.sql"),
     include_str!("../../../contracts/sqlite/006_legacy_events.sql"),
     include_str!("../../../contracts/sqlite/007_legacy_mission_owners.sql"),
+    include_str!("../../../contracts/sqlite/008_mission_cancellation.sql"),
 ];
 
 const MIGRATION_LEDGER: &str = "CREATE TABLE IF NOT EXISTS schema_migrations(\
@@ -61,7 +62,7 @@ pub type Result<T> = std::result::Result<T, CoreError>;
 pub struct SchemaStatus {
     /// Highest verified, contiguous schema migration in the existing database.
     pub version: u32,
-    /// Number of first-party migrations still required to reach version 7.
+    /// Number of first-party migrations still required to reach current schema.
     pub pending_migrations: u32,
 }
 
@@ -103,7 +104,7 @@ impl CoreDatabase {
 
     /// Create a database only if the target path does NOT exist. The parent
     /// directory must already exist and must not traverse links/reparse points.
-    /// WAL is enabled as in the C# Core, followed by all seven migrations in
+    /// WAL is enabled as in the C# Core, followed by all migrations in
     /// one transaction (including the guarded v7 legacy-owner backfill).
     pub fn initialize_new(path: impl AsRef<Path>) -> Result<Self> {
         let path = qualified_path(path.as_ref())?;
@@ -121,16 +122,12 @@ impl CoreDatabase {
 
         let mut connection = open_read_write(&path)?;
         enable_wal(&connection)?;
-        let tx = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        tx.execute_batch(MIGRATION_LEDGER)?;
-        apply_migrations(&tx, 0)?;
-        assert_current(&tx)?;
-        tx.commit()?;
+        migrate_offline(&mut connection, 0)?;
         Ok(Self { path, connection, _authority_file: None })
     }
 
     /// Upgrade a *quiescent, offline* legacy Core database (verified schema
-    /// 1 through 6) to 7. The initial check is strictly read-only; the ledger
+    /// before the current version). The initial check is strictly read-only; the ledger
     /// is checked again under the migration's SQLite write transaction.
     /// Already-current databases can be opened without migration.
     pub fn migrate_existing(path: impl AsRef<Path>) -> Result<Self> {
@@ -142,13 +139,7 @@ impl CoreDatabase {
         preflight_existing(&path)?;
         let mut connection = open_read_write(&path)?;
         enable_wal(&connection)?;
-        let tx = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        if validate_schema(&tx)?.version != before.version {
-            return Err(CoreError::IncompatibleSchema("schema changed during qualification"));
-        }
-        apply_migrations(&tx, before.version)?;
-        assert_current(&tx)?;
-        tx.commit()?;
+        migrate_offline(&mut connection, before.version)?;
         Ok(Self { path, connection, _authority_file: None })
     }
 
@@ -280,6 +271,26 @@ fn enable_wal(connection: &Connection) -> Result<()> {
     Ok(())
 }
 
+fn migrate_offline(connection: &mut Connection, version: u32) -> Result<()> {
+    // SQLite requires this outside the transaction while rebuilding the
+    // referenced missions table. Validation restores the invariant before commit.
+    connection.pragma_update(None, "foreign_keys", false)?;
+    let result = (|| {
+        let tx = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        if version == 0 {
+            tx.execute_batch(MIGRATION_LEDGER)?;
+        } else if validate_schema(&tx)?.version != version {
+            return Err(CoreError::IncompatibleSchema("schema changed during qualification"));
+        }
+        apply_migrations(&tx, version)?;
+        assert_current(&tx)?;
+        tx.commit()?;
+        Ok(())
+    })();
+    connection.pragma_update(None, "foreign_keys", true)?;
+    result
+}
+
 fn apply_migrations(tx: &Transaction<'_>, already_applied: u32) -> Result<()> {
     for (index, source) in MIGRATIONS.iter().enumerate().skip(already_applied as usize) {
         let version = (index + 1) as u32;
@@ -292,11 +303,12 @@ fn apply_migrations(tx: &Transaction<'_>, already_applied: u32) -> Result<()> {
         }
         tx.execute(
             "INSERT INTO schema_migrations(version,checksum,applied_at,compatibility_min) \
-             VALUES(?1,?2,?3,1)",
+             VALUES(?1,?2,?3,?4)",
             params![
                 version,
                 checksum(sql),
-                Utc::now().to_rfc3339_opts(SecondsFormat::Nanos, false)
+                Utc::now().to_rfc3339_opts(SecondsFormat::Nanos, false),
+                migration_compatibility_min(i64::from(version)),
             ],
         )?;
     }
@@ -339,6 +351,10 @@ pub fn migration_checksum_matches(version: i64, recorded: &str) -> bool {
     recorded == checksum(&lf) || recorded == checksum(&crlf)
 }
 
+pub const fn migration_compatibility_min(version: i64) -> i64 {
+    if version == 8 { 8 } else { 1 }
+}
+
 fn validate_schema(connection: &Connection) -> Result<SchemaStatus> {
     let integrity: String =
         connection.query_row("PRAGMA quick_check(1)", [], |row| row.get(0))?;
@@ -360,7 +376,7 @@ fn validate_schema(connection: &Connection) -> Result<SchemaStatus> {
         let min_supported: i64 = row.get(2)?;
         if count >= MIGRATIONS.len()
             || version != (count + 1) as i64
-            || min_supported != 1
+            || min_supported != migration_compatibility_min(version)
             || !migration_checksum_matches(version, &recorded)
         {
             return Err(CoreError::IncompatibleSchema(

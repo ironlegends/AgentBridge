@@ -27,13 +27,21 @@ pub(crate) fn attach(
         let live=profile.clone();
         handlers.register(name.clone(),move |arguments| {
             let active=live.read().map_err(|_|ToolDispatchError::internal("PROFILE_STATE_UNAVAILABLE"))?;
-            if *active==DesktopProfile::ReadOnly && !MISSION_READS.contains(&name.as_str()) {
+            #[cfg(windows)]
+            let sequence_read = crate::actor_proof::is_challenge(&name, &arguments);
+            #[cfg(not(windows))]
+            let sequence_read = false;
+            if *active==DesktopProfile::ReadOnly && !MISSION_READS.contains(&name.as_str()) && !sequence_read {
                 return Ok(ToolCallResult::tool_error("WRITE_ACCESS_REQUIRED: mission mutation refused"));
             }
-            let mut db=connection.lock().map_err(|_|ToolDispatchError::internal("CORE_UNAVAILABLE"))?;
-            Ok(match agent_bridge_missions::dispatch_tool_activity_observed(
+            let mut db = connection.lock().map_err(|_|ToolDispatchError::internal("CORE_UNAVAILABLE"))?;
+            #[cfg(windows)]
+            let result = crate::actor_proof::run(&mut db, &name, arguments);
+            #[cfg(not(windows))]
+            let result = agent_bridge_missions::dispatch_tool_activity_observed(
                 db.connection_mut(), &name, &Value::Object(arguments), crate::client_sessions::link_activity,
-            ) {
+            );
+            Ok(match result {
                 Ok(value)=>ToolCallResult::text(value.to_string()),
                 Err(error)=>ToolCallResult::tool_error(format!("CORE_{}: {}",error.code,error.message)),
             })

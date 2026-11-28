@@ -117,6 +117,10 @@ agent-bridge db inspect /path/to/private/database/missions.sqlite
 agent-bridge settings init /path/to/private/settings
 ```
 
+For the 2.4.0 upgrade, stop the owning gateway and confirm `db inspect` accepts the offline database. Copy the database to a private backup and compare SHA-256 digests. Run `agent-bridge db migrate` with the same database path, then check schema 8 with `db inspect`. Keep the configured path, physical database identity, settings and OAuth store. This preserves the existing catalogue and grants.
+
+Schema 8 requires a 2.4.0-compatible binary. To roll back, stop the gateway and preserve a separate verified copy of the schema-8 file, including any new work. Restore the verified schema-7 bytes to the original file in place to retain its filesystem identity. Check its SHA-256 before restarting the previous binary and confirming its catalogue and a read-only tool call.
+
 ---
 
 ## 4. Local Coding Harness (`stdio`)
