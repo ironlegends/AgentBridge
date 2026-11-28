@@ -1325,11 +1325,11 @@ mod tests {
         let elevated = set_permission_profile(&runtime, "full-control", true).expect("confirm full");
         assert_eq!(elevated["settings"]["profile"], "full-control");
 
-        // Initialize SQLite v7 + private settings directory cleanly
+        // Initialize the current SQLite schema and private settings directory.
         let init = initialize_local_state(&runtime).expect("initialize local state");
         assert_eq!(init["ok"], true);
         assert_eq!(init["state"]["database"]["exists"], true);
-        assert_eq!(init["state"]["database"]["schemaVersion"], 7);
+        assert_eq!(init["state"]["database"]["schemaVersion"], agent_bridge_core::CURRENT_SCHEMA_VERSION);
 
         // Missions snapshot must succeed and never expose handles
         let mut db = CoreDatabase::open_existing(root.join("db").join("missions.sqlite")).unwrap();
