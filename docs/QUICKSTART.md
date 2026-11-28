@@ -56,7 +56,9 @@ Run `app/src-tauri/target/debug/agent-bridge-desktop-app` from the repository or
 3. Extract the archive into a new, user-writable versioned directory, for example `%LOCALAPPDATA%\Programs\AgentBridge\<version>`. Do not extract over a previous version. `release-manifest.json` lists every member with its SHA-256.
 4. Point the native configuration (below) at the bundled resources under `resources/automation/` and start `agent-bridge-desktop-app.exe --config <absolute-path>`.
 
-**Update:** extract the new version side by side, stop the running application (Quit, or Stop then exit), repoint the login task and shortcut to the new executable, and start it. **Rollback:** stop the new version and repoint the task and shortcut to the previous directory. The private state directories are not inside the installation directory, so neither operation copies or rewrites them. A change of the unified capability identity (for example a new resource bundle) requires a new OAuth authorization; see [UNIFIED-DESKTOP.md](UNIFIED-DESKTOP.md).
+**Update:** extract the new version side by side and stop the running application (Quit, or Stop then exit). If the upgrade changes the database schema, complete the [offline database migration](#3-directory-layout-three-disjoint-roots) before starting the new executable. Repoint the login task and shortcut to the new executable, then start it.
+
+**Rollback:** stop the new version. After a schema change, follow the [offline database restore instructions](#3-directory-layout-three-disjoint-roots) before restarting the previous executable. Then repoint the login task and shortcut to the previous directory. The private state directories are outside the installation directory. A change of the unified capability identity, such as a new resource bundle, requires a new OAuth authorization. See [UNIFIED-DESKTOP.md](UNIFIED-DESKTOP.md).
 
 ### Run a unified native Workstation
 
