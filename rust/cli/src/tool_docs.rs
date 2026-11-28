@@ -126,12 +126,8 @@ pub(super) fn document_stdio_workspace(tools: &mut [ToolDefinition]) -> Result<(
     apply(tools, &docs)
 }
 
-pub(super) fn stdio_mission_output_schema(name: &str) -> Option<Value> {
-    match name {
-        "agent_bridge_mission_create" | "agent_bridge_mission_get"
-        | "agent_bridge_mission_grant" | "agent_bridge_mission_attach"
-        | "agent_bridge_mission_transfer" | "agent_bridge_mission_checkpoint"
-        | "agent_bridge_mission_complete" => Some(json!({
+fn mission_schema() -> Value {
+    json!({
             "type": "object",
             "properties": {
                 "mission_id": {"type":"string","description":"Public ID of this mission."},
@@ -144,8 +140,40 @@ pub(super) fn stdio_mission_output_schema(name: &str) -> Option<Value> {
                 "updated_at": {"type":"string","description":"Timestamp of the latest mission update."}
             },
             "required": ["mission_id","goal","status","revision","actor_context_handle","created_at","updated_at"]
-        })),
-        "agent_bridge_mission_observe" => Some(json!({
+        })
+}
+
+fn subtask_schema() -> Value {
+    json!({
+        "type": "object",
+        "properties": {
+            "subtask_id": {"type":"string","description":"Public ID of this assignment."},
+            "mission_id": {"type":"string","description":"Public ID of the parent mission."},
+            "goal": {"type":"string","description":"Work requested for this assignment."},
+            "assignee_context_id": {"type":"string","description":"Public context ID of the assignee, when assigned."},
+            "status": {"type":"string","description":"Current subtask lifecycle status."},
+            "summary": {"type":"string","description":"Saved report from a subtask status update, when present."},
+            "release_reason": {"type":"string","description":"Recorded reason for releasing the assignment, when present."},
+            "revision": {"type":"integer","description":"Revision to use for the next change to this subtask."},
+            "created_revision": {"type":"integer","description":"Stable creation position used to paginate subtasks."},
+            "mission_revision": {"type":"integer","description":"Mission revision associated with the last subtask change."},
+            "created_at": {"type":"string","description":"Subtask creation timestamp."},
+            "updated_at": {"type":"string","description":"Timestamp of the latest subtask change."}
+        },
+        "required": [
+            "subtask_id","mission_id","goal","status","revision","created_revision",
+            "mission_revision","created_at","updated_at"
+        ]
+    })
+}
+
+pub(super) fn stdio_mission_output_schema(name: &str) -> Option<Value> {
+    Some(match name {
+        "agent_bridge_mission_create" | "agent_bridge_mission_get"
+        | "agent_bridge_mission_grant" | "agent_bridge_mission_attach"
+        | "agent_bridge_mission_transfer" | "agent_bridge_mission_checkpoint"
+        | "agent_bridge_mission_complete" => mission_schema(),
+        "agent_bridge_mission_observe" => json!({
             "type": "object",
             "properties": {
                 "mission_id": {"type":"string","description":"Public ID of the observed mission."},
@@ -155,9 +183,35 @@ pub(super) fn stdio_mission_output_schema(name: &str) -> Option<Value> {
                 "caller_state": {"type":"string","description":"The caller's invitation or attachment state."}
             },
             "required": ["mission_id","revision","owner_context_id","caller_role","caller_state"]
+        }),
+        "agent_bridge_mission_subtask_create" | "agent_bridge_mission_subtask_assign"
+        | "agent_bridge_mission_subtask_update" => json!({
+            "type": "object",
+            "properties": {
+                "subtask": subtask_schema(),
+                "replayed": {"type":"boolean","description":"True when returning an earlier acknowledgement without a new change."}
+            },
+            "required": ["subtask","replayed"]
+        }),
+        "agent_bridge_mission_list" => super::stdio_output::list_schema("missions", mission_schema()),
+        "agent_bridge_mission_checkpoints" => super::stdio_output::list_schema("checkpoints", json!({
+            "type":"object",
+            "properties": {
+                "checkpoint_id":{"type":"string"}, "mission_id":{"type":"string"},
+                "summary":{"type":"string"}, "revision":{"type":"integer"}
+            },
+            "required":["checkpoint_id","mission_id","summary","revision"]
         })),
-        _ => None,
-    }
+        "agent_bridge_mission_subtask_list" => json!({
+            "type":"object",
+            "properties": {
+                "subtasks":{"type":"array","items":subtask_schema()},
+                "next_after_created_revision":{"type":"integer"}
+            },
+            "required":["subtasks"]
+        }),
+        _ => return None,
+    })
 }
 
 pub(super) fn stdio_workspace_instructions(writable: bool) -> String {

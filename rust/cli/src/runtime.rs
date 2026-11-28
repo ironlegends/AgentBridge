@@ -3,6 +3,8 @@ mod workspace_qualification;
 #[path = "tool_docs.rs"]
 mod tool_docs;
 use tool_docs::document_stdio_workspace;
+#[path = "stdio_output.rs"]
+mod stdio_output;
 #[path = "runtime_unified.rs"]
 mod unified;
 pub(crate) use unified::unified_router;
@@ -842,16 +844,12 @@ fn open_qualified(
         tool_docs::advertise_cancellation(&mut catalog);
     }
     let mut handlers = ToolMapHandler::new();
-    for tool in &mut catalog {
+    for tool in &catalog {
         if tool.name == "agent_bridge_status" {
             continue;
         }
-        if workspace.is_some() && selected.is_unified() {
-            tool.output_schema = tool_docs::stdio_mission_output_schema(&tool.name);
-        }
         let connection = Arc::clone(&database);
         let name = tool.name.clone();
-        let structured = tool.output_schema.is_some();
         let cancellation = cfg!(windows) && _recoverable_actors;
         handlers.register(name.clone(), move |args| {
             if !cancellation && tool_docs::uses_cancellation_option(&name, &args) {
@@ -866,12 +864,7 @@ fn open_qualified(
             );
             match result {
                 Ok(value) => {
-                    let text = value.to_string();
-                    if structured {
-                        Ok(ToolCallResult::structured(text, value))
-                    } else {
-                        Ok(ToolCallResult::text(text))
-                    }
+                    Ok(ToolCallResult::text(value.to_string()))
                 },
                 Err(error) => Ok(ToolCallResult::tool_error(format!("CORE_{}: {}", error.code, error.message))),
             }
@@ -956,6 +949,7 @@ fn open_qualified(
     let mut config=GatewayConfig::new("agent-bridge", version).with_catalog_ttl_ms(CATALOG_TTL_MS);
     if selected.is_unified() {
         if let Some(work) = &workspace {
+            stdio_output::attach(&mut catalog, &mut handlers);
             config = config.with_instructions(tool_docs::stdio_workspace_instructions(work.write_files));
         }
     }
@@ -1132,7 +1126,10 @@ fn serve_stdio_mcp(
         let client = observation.details().observe_stdio();
         observation.details().observe_frame(frame.as_bytes());
         let (response, admission) = sessions.prepare_dispatch(
-            client, router, frame, stdio::MAX_FRAME_BYTES, || era.dispatch(router, frame));
+            client, router, frame, stdio::MAX_FRAME_BYTES, || {
+                era.dispatch(router, frame)
+                    .map(|reply| stdio_output::bound_reply(router, frame, reply))
+            });
         if let Some(response) = response.as_deref().filter(|response| response.len() <= stdio::MAX_FRAME_BYTES) {
             observation.details().observe_wire_reply(response);
             observation.details().routed(agent_bridge_http::modern::ResponseMetadata::read(response));
@@ -1344,21 +1341,41 @@ mod session_transport_tests {
                 .map(|t| t["name"].as_str().unwrap().to_owned())
                 .collect();
             assert_eq!(names, documented_names);
-            let documented: BTreeSet<&str> = tools
-                .iter()
-                .filter(|tool| tool.get("outputSchema").is_some())
-                .map(|tool| {
-                    assert_eq!(tool["outputSchema"]["type"], "object");
-                    tool["name"].as_str().unwrap()
-                })
-                .collect();
-            assert_eq!(documented, BTreeSet::from([
-                "agent_bridge_mission_attach", "agent_bridge_mission_checkpoint",
-                "agent_bridge_mission_complete", "agent_bridge_mission_create",
-                "agent_bridge_mission_get", "agent_bridge_mission_grant",
-                "agent_bridge_mission_observe", "agent_bridge_mission_transfer",
-            ]));
+            for tool in tools {
+                assert_eq!(tool["outputSchema"]["type"], "object", "{}", tool["name"]);
+            }
         }
+        std::fs::write(ws.join("README.md"), "# Workspace\nFixture text\n").unwrap();
+        let call = |name: &str, arguments: Value| {
+            let request = json!({"jsonrpc":"2.0","id":3,"method":"tools/call","params":{
+                "name": name, "arguments": arguments
+            }});
+            run_stdio(&ro_router, &[legacy_frames[0].clone(), legacy_frames[1].clone(), request])
+                .pop().unwrap()
+        };
+        let structured = |name: &str, args: Value, wrap: Option<&str>| {
+            let reply = call(name, args);
+            let result = &reply["result"];
+            assert_ne!(result["isError"], true, "{name}: {reply}");
+            let legacy: Value = serde_json::from_str(result["content"][0]["text"].as_str().unwrap()).unwrap();
+            match wrap {
+                Some(key) => assert_eq!(result["structuredContent"][key], legacy, "{name}"),
+                None => assert_eq!(result["structuredContent"], legacy, "{name}"),
+            }
+            legacy
+        };
+        assert_eq!(structured("agent_bridge_status", json!({}), None)["active_backend"], "rust");
+        let context = structured("agent_bridge_context_create", json!({}), None);
+        assert!(context["context_id"].is_string() && context["context_handle"].is_string());
+        assert_eq!(structured("desktop_get_file_info", json!({"path":"README.md"}), None)["kind"], "file");
+        assert_eq!(structured("desktop_list_directory", json!({"path":"."}), None)["entries"].as_array().unwrap().len(), 1);
+        assert!(structured("desktop_policy_status", json!({}), None)["limits"].is_object());
+        assert_eq!(structured("desktop_read_file", json!({"path":"README.md"}), None)["content"], "# Workspace\nFixture text");
+        assert_eq!(structured("desktop_search", json!({"path":".","pattern":"README","search_type":"files"}), None)["matches"].as_array().unwrap().len(), 1);
+        assert_eq!(structured("desktop_artifact_manage", json!({"action":"list"}), None)["action"], "list");
+        let missing = call("desktop_read_file", json!({"path":"missing.md"}));
+        assert_eq!(missing["result"]["isError"], true);
+        assert!(missing["result"].get("structuredContent").is_none());
         let actor = agent_bridge_missions::create_context(ro_db.lock().unwrap().connection_mut())
             .unwrap();
         let create = json!({"jsonrpc":"2.0","id":3,"method":"tools/call","params":{
@@ -1382,6 +1399,115 @@ mod session_transport_tests {
         let text: Value = serde_json::from_str(receipt["content"][0]["text"].as_str().unwrap()).unwrap();
         assert_eq!(receipt["structuredContent"], text);
         assert_eq!(text["caller_role"], "owner");
+        let call_subtask = |name: &str, arguments: Value| {
+            let frames = [
+                legacy_frames[0].clone(),
+                legacy_frames[1].clone(),
+                json!({"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":name,"arguments":arguments}}),
+            ];
+            let reply = run_stdio(&ro_router, &frames);
+            let result = &reply[1]["result"];
+            let plain: Value =
+                serde_json::from_str(result["content"][0]["text"].as_str().unwrap()).unwrap();
+            assert_eq!(result["structuredContent"], plain);
+            plain
+        };
+        let subtask_args = json!({
+            "actor_context_handle":actor.context_handle,"mission_id":text["mission_id"],
+            "goal":"Check subtask receipts","idempotency_key":"stdio-subtask-create"
+        });
+        let subtask = call_subtask("agent_bridge_mission_subtask_create", subtask_args.clone());
+        assert_eq!(subtask["replayed"], false);
+        assert!(subtask["subtask"].get("assignee_context_id").is_none());
+        let replayed = call_subtask("agent_bridge_mission_subtask_create", subtask_args);
+        assert_eq!(replayed["replayed"], true);
+        assert_eq!(replayed["subtask"], subtask["subtask"]);
+        let assigned = call_subtask("agent_bridge_mission_subtask_assign", json!({
+            "actor_context_handle":actor.context_handle,"mission_id":text["mission_id"],
+            "subtask_id":subtask["subtask"]["subtask_id"],"assignee_context_id":actor.context_id,
+            "if_revision":subtask["subtask"]["revision"],"idempotency_key":"stdio-subtask-assign"
+        }));
+        assert_eq!(assigned["subtask"]["assignee_context_id"], actor.context_id);
+        let updated = call_subtask("agent_bridge_mission_subtask_update", json!({
+            "actor_context_handle":actor.context_handle,"mission_id":text["mission_id"],
+            "subtask_id":subtask["subtask"]["subtask_id"],"status":"in_progress",
+            "if_revision":assigned["subtask"]["revision"],"idempotency_key":"stdio-subtask-update"
+        }));
+        assert_eq!(updated["subtask"]["status"], "in_progress");
+        let membership = json!({"actor_context_handle":actor.context_handle});
+        let mission = json!({"actor_context_handle":actor.context_handle,"mission_id":text["mission_id"]});
+        assert_eq!(structured("agent_bridge_mission_list", membership, Some("missions")).as_array().unwrap().len(), 1);
+        assert!(structured("agent_bridge_mission_checkpoints", mission.clone(), Some("checkpoints")).as_array().unwrap().is_empty());
+        assert_eq!(structured("agent_bridge_mission_subtask_list", mission, None)["subtasks"].as_array().unwrap().len(), 1);
+        // A full page of valid UTF-8 summaries is larger than half a stdio
+        // frame. Retain the legacy page size and every returned field.
+        let (fixture_owner, large_mission) = {
+            use agent_bridge_missions::{create_context, dispatch_tool};
+            let mut guard = ro_db.lock().unwrap();
+            let conn = guard.connection_mut();
+            let owner = create_context(conn).unwrap();
+            let worker = create_context(conn).unwrap();
+            let mut dispatch = |name: &str, args: Value| dispatch_tool(conn, name, &args).unwrap();
+            let mission = dispatch("agent_bridge_mission_create", json!({
+                "actor_context_handle":owner.context_handle,"goal":"Large legacy page",
+                "idempotency_key":"stdio-large-mission"
+            }));
+            let invitation = dispatch("agent_bridge_mission_grant", json!({
+                "actor_context_handle":owner.context_handle,"mission_id":mission["mission_id"],
+                "target_context_id":worker.context_id,"if_revision":mission["revision"]
+            }));
+            dispatch("agent_bridge_mission_attach", json!({
+                "actor_context_handle":worker.context_handle,"mission_id":mission["mission_id"],
+                "if_revision":invitation["revision"]
+            }));
+            for index in 0..20 {
+                let task = dispatch("agent_bridge_mission_subtask_create", json!({
+                    "actor_context_handle":owner.context_handle,"mission_id":mission["mission_id"],
+                    "goal":"任".repeat(2048),"assignee_context_id":worker.context_id,
+                    "idempotency_key":format!("stdio-large-create-{index}")
+                }));
+                let began = dispatch("agent_bridge_mission_subtask_update", json!({
+                    "actor_context_handle":worker.context_handle,"mission_id":mission["mission_id"],
+                    "subtask_id":task["subtask"]["subtask_id"],"if_revision":task["subtask"]["revision"],
+                    "status":"in_progress","summary":"記".repeat(4096),
+                    "idempotency_key":format!("stdio-large-start-{index}")
+                }));
+                dispatch("agent_bridge_mission_subtask_update", json!({
+                    "actor_context_handle":owner.context_handle,"mission_id":mission["mission_id"],
+                    "subtask_id":task["subtask"]["subtask_id"],"if_revision":began["subtask"]["revision"],
+                    "status":"blocked","summary":"再".repeat(4096),
+                    "idempotency_key":format!("stdio-large-release-{index}")
+                }));
+            }
+            (owner, mission)
+        };
+        let page_call = json!({"jsonrpc":"2.0","id":3,"method":"tools/call","params":{
+            "name":"agent_bridge_mission_subtask_list","arguments":{
+                "actor_context_handle":fixture_owner.context_handle,"mission_id":large_mission["mission_id"]
+            }
+        }});
+        let mut modern_page_call = page_call.clone();
+        modern_page_call["params"]["_meta"] = modern_frames[1]["params"]["_meta"].clone();
+        modern_page_call["id"] = json!("unicode-page");
+        for frames in [
+            vec![legacy_frames[0].clone(), legacy_frames[1].clone(), page_call],
+            vec![modern_frames[0].clone(), modern_page_call],
+        ] {
+            let large = run_stdio(&ro_router, &frames);
+            assert_eq!(large[1]["id"], frames.last().unwrap()["id"]);
+            let result = &large[1]["result"];
+            assert_eq!(result["structuredContent"], json!({"legacy_json":{"content_index":0}}));
+            let body = result["content"][0]["text"].as_str().unwrap();
+            assert!(body.len() > agent_bridge_gateway::stdio::MAX_FRAME_BYTES / 2);
+            let json_body: Value = serde_json::from_str(body).unwrap();
+            let entries = json_body["subtasks"].as_array().unwrap();
+            assert_eq!(entries.len(), 20);
+            for entry in entries {
+                assert_eq!(entry["status"], "blocked");
+                assert_eq!(entry["summary"].as_str().unwrap().len(), 4096 * '記'.len_utf8());
+                assert_eq!(entry["release_reason"].as_str().unwrap().len(), 4096 * '再'.len_utf8());
+            }
+        }
         drop(ro_router);
         drop(ro_db);
 

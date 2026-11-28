@@ -180,7 +180,7 @@
     }
   },
   "agent_bridge_mission_subtask_list": {
-    "stdio_description": "Read one assignment by ID or page through a mission's assignments in creation order. Omit the cursor when reading by ID. Returns subtask revisions. For mission-level progress, use agent_bridge_mission_checkpoints.",
+    "stdio_description": "Read one assignment by ID or page through a mission's assignments in creation order. Omit the cursor when reading by ID. Returns subtasks with their individual revisions and a next cursor when more results are available. For mission-level progress, use agent_bridge_mission_checkpoints.",
     "description": "Read a mission's assignments, progress and result summaries as an attached member. Use a subtask ID for one assignment, or page through creation order with the returned cursor.",
     "annotations": {
       "readOnlyHint": true,
