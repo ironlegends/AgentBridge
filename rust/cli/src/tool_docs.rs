@@ -1,12 +1,14 @@
 //! Documentary metadata for the foreground server and explicitly selected workstation catalogues.
 use super::{RuntimeError, ToolDefinition};
-use serde_json::Value;
+use serde_json::{Map, Value, json};
 use std::collections::BTreeMap;
 
 #[derive(serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 struct ToolDocs {
     description: Option<String>,
+    #[serde(default)]
+    stdio_description: Option<String>,
     annotations: Value,
     #[serde(default)]
     parameters: BTreeMap<String, String>,
@@ -31,12 +33,131 @@ fn apply(tools: &mut [ToolDefinition], docs: &CatalogueDocs) -> Result<(), Runti
     Ok(())
 }
 
+#[cfg(all(test, windows))]
+mod tests {
+    use super::*;
+    use crate::capability_manifest::catalogue_digest;
+    use serde_json::json;
+
+    #[test]
+    fn stdio_explains_identity_without_changing_workstation_docs() {
+        let base = vec![ToolDefinition::new(
+            "agent_bridge_context_create",
+            None,
+            json!({"type":"object","properties":{},"additionalProperties":false}),
+        )];
+        let mut workstation = base.clone();
+        apply(&mut workstation, &stdio_docs().unwrap()).unwrap();
+        let mut foreground = base;
+        document_stdio_workspace(&mut foreground).unwrap();
+
+        let boundary = "does not create or join a mission";
+        assert!(foreground[0].description.as_deref().unwrap().contains(boundary));
+        assert!(!workstation[0].description.as_deref().unwrap().contains(boundary));
+        assert_eq!(foreground[0].input_schema, workstation[0].input_schema);
+        assert_eq!(foreground[0].annotations, workstation[0].annotations);
+    }
+
+    #[test]
+    fn workstation_selects_recovery_without_changing_older_catalogues() {
+        let base = vec![ToolDefinition::new(
+            "agent_bridge_context_create",
+            None,
+            json!({"type":"object","properties":{},"additionalProperties":false}),
+        )];
+        let mut documented = base.clone();
+        apply(&mut documented, &stdio_docs().unwrap()).unwrap();
+        let mut recovery = documented.clone();
+        crate::actor_proof::advertise(&mut recovery);
+        for expected in [&base, &documented, &recovery] {
+            let digest = catalogue_digest(expected).unwrap();
+            let mut selected = base.clone();
+            select_workstation_docs(&mut selected, &digest).unwrap();
+            assert_eq!(selected.len(), base.len());
+            assert_eq!(catalogue_digest(&selected).unwrap(), digest);
+        }
+    }
+}
+
 fn stdio_docs() -> Result<CatalogueDocs, RuntimeError> {
     Ok(serde_json::from_str(include_str!("../../../contracts/stdio-workspace-tool-docs.json"))?)
 }
 
+pub(super) fn advertise_cancellation(tools: &mut [ToolDefinition]) {
+    for tool in tools {
+        match tool.name.as_str() {
+            "agent_bridge_mission_complete" => {
+                tool.description = Some("As mission owner, complete or cancel the mission at the observed revision after resolving its open subtasks. Use the same arguments and idempotency key to retry.".into());
+                tool.input_schema["properties"]["outcome"] = json!({
+                    "type":"string", "enum":["completed","cancelled"], "default":"completed",
+                    "description":"Choose cancelled for abandonment. Resolve all open subtasks first. Only the mission owner may perform this transition."
+                });
+            }
+            "agent_bridge_mission_subtask_update" => {
+                tool.description = Some("Update assigned work at the current revision. The owner can cancel abandoned work with a reason after reconciling active attempts. A replayed acknowledgement records no new mutation.".into());
+                if let Some(states) = tool.input_schema["properties"]["status"]["enum"].as_array_mut() {
+                    states.push(json!("cancelled"));
+                }
+                tool.input_schema["properties"]["status"]["description"] = json!(
+                    "Only the mission owner may set cancelled. Supply the cancellation reason as summary. Reconcile active attempts first."
+                );
+            }
+            _ => {}
+        }
+    }
+}
+
+pub(super) fn uses_cancellation_option(name: &str, arguments: &Map<String, Value>) -> bool {
+    match name {
+        "agent_bridge_mission_complete" => arguments.contains_key("outcome"),
+        "agent_bridge_mission_subtask_update" => arguments.get("status").and_then(Value::as_str) == Some("cancelled"),
+        _ => false,
+    }
+}
+
 pub(super) fn document_stdio_workspace(tools: &mut [ToolDefinition]) -> Result<(), RuntimeError> {
-    apply(tools, &stdio_docs()?)
+    let mut docs = stdio_docs()?;
+    // Existing Workstation OAuth grants bind the original catalogue text.
+    for entry in docs.values_mut() {
+        if let Some(description) = entry.stdio_description.take() {
+            entry.description = Some(description);
+        }
+    }
+    apply(tools, &docs)
+}
+
+pub(super) fn stdio_mission_output_schema(name: &str) -> Option<Value> {
+    match name {
+        "agent_bridge_mission_create" | "agent_bridge_mission_get"
+        | "agent_bridge_mission_grant" | "agent_bridge_mission_attach"
+        | "agent_bridge_mission_transfer" | "agent_bridge_mission_checkpoint"
+        | "agent_bridge_mission_complete" => Some(json!({
+            "type": "object",
+            "properties": {
+                "mission_id": {"type":"string","description":"Public ID of this mission."},
+                "goal": {"type":"string","description":"Work requested for the mission."},
+                "status": {"type":"string","description":"Current mission lifecycle status."},
+                "revision": {"type":"integer","description":"Revision to use for the next mission-level change."},
+                "project_id": {"type":"string","description":"Associated project ID, when present."},
+                "actor_context_handle": {"type":"string","description":"Stored SHA-256 actor reference. Use your own private context handle to authenticate."},
+                "created_at": {"type":"string","description":"Mission creation timestamp."},
+                "updated_at": {"type":"string","description":"Timestamp of the latest mission update."}
+            },
+            "required": ["mission_id","goal","status","revision","actor_context_handle","created_at","updated_at"]
+        })),
+        "agent_bridge_mission_observe" => Some(json!({
+            "type": "object",
+            "properties": {
+                "mission_id": {"type":"string","description":"Public ID of the observed mission."},
+                "revision": {"type":"integer","description":"Current mission revision, suitable for accepting an invitation."},
+                "owner_context_id": {"type":"string","description":"Public context ID of the current mission owner."},
+                "caller_role": {"type":"string","description":"The caller's role in the mission."},
+                "caller_state": {"type":"string","description":"The caller's invitation or attachment state."}
+            },
+            "required": ["mission_id","revision","owner_context_id","caller_role","caller_state"]
+        })),
+        _ => None,
+    }
 }
 
 pub(super) fn stdio_workspace_instructions(writable: bool) -> String {
@@ -72,6 +193,22 @@ pub(super) fn select_workstation_docs(
     apply(&mut documented, &docs)?;
     if catalogue_digest(&documented)? == selected_digest {
         *tools = documented;
+        return Ok(());
+    }
+    #[cfg(windows)]
+    {
+        crate::actor_proof::advertise(&mut documented);
+        if documented.iter().any(|tool| tool.name == crate::mission_focus::SEARCH) {
+            crate::mission_focus::document(&mut documented);
+        }
+        if catalogue_digest(&documented)? == selected_digest {
+            *tools = documented;
+            return Ok(());
+        }
+        advertise_cancellation(&mut documented);
+        if catalogue_digest(&documented)? == selected_digest {
+            *tools = documented;
+        }
     }
     Ok(())
 }

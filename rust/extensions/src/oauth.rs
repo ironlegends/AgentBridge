@@ -489,6 +489,18 @@ mod os_protect {
 
 pub struct OAuthTokenStore;
 
+/// Protect a native mission handle under the current Windows user. The binding
+/// includes the public actor ID and its admitted transport or OAuth grant.
+#[cfg(windows)]
+pub fn protect_mission_handle(binding: &str, handle: &[u8]) -> Result<Vec<u8>> {
+    os_protect::protect(&format!("mission-actor-v1:{binding}"), handle)
+}
+
+#[cfg(windows)]
+pub fn unprotect_mission_handle(binding: &str, ciphertext: &[u8]) -> Result<Vec<u8>> {
+    os_protect::unprotect(&format!("mission-actor-v1:{binding}"), ciphertext)
+}
+
 impl OAuthTokenStore {
     fn open_envelope(settings: &Path) -> Result<StoreEnvelope> {
         let path = settings.join(TOKEN_STORE_FILE);

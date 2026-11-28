@@ -2,7 +2,7 @@
 
 use crate::audit_history::{
     is_valid_session_id, AuditHistoryConfig, AuditHistoryDiagnostics, AuditHistoryFilter,
-    AuditHistorySink, PersistedAuditRecord, PersistedErrorCode,
+    AuditHistorySink, PersistedAuditRecord, PersistedErrorCode, WireUsage,
 };
 use crate::capability_manifest::audit_tool_name;
 use crate::client_sessions::{Client, ClientSessions};
@@ -175,6 +175,10 @@ struct Record {
     http_status: Option<u16>,
     error_code: Option<ErrorCode>,
     duration_ms: u64,
+    #[serde(skip)]
+    request_bytes: Option<u64>,
+    #[serde(skip)]
+    response: Option<(u64, Option<bool>)>,
     #[serde(flatten)]
     activity: Option<ActivityAttribution>,
 }
@@ -303,6 +307,8 @@ impl RequestAudit {
             http_status: None,
             error_code,
             duration_ms: 0,
+            request_bytes: None,
+            response: None,
         }, started);
     }
 
@@ -401,7 +407,7 @@ fn to_persisted_record(record: &Record) -> PersistedAuditRecord {
         ErrorCode::Named(name) => PersistedErrorCode::Named(name.to_owned()),
         ErrorCode::Rpc(rpc) => PersistedErrorCode::Rpc(rpc),
     });
-    PersistedAuditRecord::from_fields(
+    let mut persisted = PersistedAuditRecord::from_fields(
         record.timestamp_unix_ms,
         record.sequence,
         &record.boot_id,
@@ -415,7 +421,16 @@ fn to_persisted_record(record: &Record) -> PersistedAuditRecord {
         record.http_status,
         error_code,
         record.duration_ms,
-    ).with_activity(record.activity.as_ref())
+    ).with_activity(record.activity.as_ref());
+    if record.provider.is_some() && matches!(record.method, "tools/list" | "tools/call")
+        && record.outcome != Outcome::TransportError
+    {
+        persisted.wire_usage = record.request_bytes.zip(record.response)
+            .map(|(request_bytes, (response_bytes, replayed))| WireUsage {
+                request_bytes, response_bytes, replayed: replayed.filter(|_| record.outcome == Outcome::Success),
+            });
+    }
+    persisted
 }
 
 // Deserialize only maps while still letting the field structs skip unused values.
@@ -508,6 +523,8 @@ impl RequestObservation {
                 http_status: None,
                 error_code: Some(ErrorCode::Named("request_interrupted")),
                 duration_ms: 0,
+                request_bytes: None,
+                response: None,
                 activity: None,
             })))
         }));
@@ -563,6 +580,7 @@ impl RequestDetails {
             self.update(|record| {
                 record.method = method;
                 record.tool_name = tool_name;
+                record.request_bytes = Some(bytes.len() as u64);
             });
         }
     }
@@ -640,6 +658,22 @@ impl RequestDetails {
         self.update(|record| {
             record.outcome = outcome;
             record.error_code = error_code;
+        });
+    }
+
+    pub(crate) fn observe_wire_reply(&self, body: &str) {
+        self.update(|record| {
+            let replayed = if body.len() <= 16_384 && matches!(record.tool_name,
+                Some("agent_bridge_mission_subtask_create" | "agent_bridge_mission_subtask_assign"
+                    | "agent_bridge_mission_subtask_update"))
+            {
+                let response: Option<serde_json::Value> = serde_json::from_str(body).ok();
+                let text = response.as_ref().and_then(|value| value.pointer("/result/content/0/text"))
+                    .and_then(serde_json::Value::as_str);
+                text.and_then(|text| serde_json::from_str::<serde_json::Value>(text).ok())
+                    .and_then(|receipt| receipt["replayed"].as_bool())
+            } else { None };
+            record.response = Some((body.len() as u64, replayed));
         });
     }
 }

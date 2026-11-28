@@ -408,7 +408,9 @@ pub fn transition_mission(
     require_id("mis", &request.mission_id)?;
     require_id("op", &request.operation_id)?;
     require_key(&request.idempotency_key)?;
-    if request.if_revision < 1 || !matches!(request.to_status.as_str(), "active" | "blocked" | "completed") {
+    if request.if_revision < 1
+        || !matches!(request.to_status.as_str(), "active" | "blocked" | "completed" | "cancelled")
+    {
         return Err(invalid("Invalid mission revision or target status."));
     }
     let digest = digest_json(&TransitionDigest {
@@ -425,11 +427,13 @@ pub fn transition_mission(
         if previous.revision != request.if_revision {
             return Err(BridgeError::new("CONFLICT_REVISION", "Mission was updated by another agent."));
         }
-        if previous.status == "completed" || previous.status == request.to_status {
+        if matches!(previous.status.as_str(), "completed" | "cancelled") || previous.status == request.to_status {
             return Err(BridgeError::new("INVALID_TRANSITION", "Illegal mission state transition."));
         }
-        if request.to_status == "completed" && open_subtasks_exist(tx, &request.mission_id)? {
-            return Err(BridgeError::new("INVALID_TRANSITION", "Complete the mission's open subtasks first."));
+        if matches!(request.to_status.as_str(), "completed" | "cancelled")
+            && open_subtasks_exist(tx, &request.mission_id)?
+        {
+            return Err(BridgeError::new("INVALID_TRANSITION", "Resolve the mission's open subtasks first."));
         }
         let timestamp = now();
         let changed = tx.execute(

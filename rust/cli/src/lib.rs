@@ -1,3 +1,5 @@
+#[cfg(windows)]
+mod actor_proof;
 #[cfg(test)]
 mod elevation_entry_tests;
 #[cfg(test)]
@@ -42,6 +44,7 @@ mod elevation;
 pub mod backend;
 pub(crate) mod capability_manifest;
 mod catalogue_selection;
+mod mission_focus;
 mod attempt_maintenance;
 pub(crate) mod unified_core;
 pub(crate) mod operation_admission;

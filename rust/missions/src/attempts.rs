@@ -334,7 +334,7 @@ impl<C: Clock+Clone> Coordinator<C> {
             if mission.revision!=if_mission_revision { return Err(conflict()); }
             let task=read_subtask(tx,&plan.mission_id,&plan.subtask_id)?
                 .ok_or_else(||denied("Approved subtask is missing."))?;
-            if task.status=="completed" { return Err(transition()); }
+            if matches!(task.status.as_str(), "completed" | "cancelled") { return Err(transition()); }
             check_room_binding(tx,plan)?;
             // One immutable attempt per existing subtask; new keys cannot
             // bypass the original effect intent or its review.
@@ -598,6 +598,25 @@ pub(crate) fn require_review_before_completion(conn:&Connection,mission:&str,sub
     Ok(())
 }
 
+pub(crate) fn require_cancellable(conn: &Connection, mission: &str, subtask: &str) -> Result<()> {
+    if let Some(id) = find_attempt(conn, mission, subtask)? {
+        let stored = load(conn, mission, &id)?;
+        let state = stored.attempt.state;
+        // Abandoning a quarantined subtask preserves Unknown and its worktree
+        // fence. No new claim can convert the uncertain effect into a retry.
+        if matches!(state, State::Running | State::AwaitingReview)
+            || (state == State::Claimed && Coordinator::with_clock(agent_bridge_leases::SystemClock)
+                .current(conn, &stored)?)
+        {
+            return Err(BridgeError::new(
+                "ATTEMPT_RECONCILIATION_REQUIRED",
+                "Resolve the claimed attempt and any pending review before cancelling its subtask.",
+            ));
+        }
+    }
+    Ok(())
+}
+
 
 #[cfg(test)]
 mod tests {
@@ -802,6 +821,14 @@ mod tests {
             "ATTEMPT_RECONCILIATION_REQUIRED");
         let unknown=c.recover_unknown(f.conn(),&owner,&first,id,stale.attempt.revision,"recover").unwrap();
         assert_eq!(unknown.attempt.state,State::Unknown);
+        let task = read_subtask(f.conn(), &first.mission_id, &first.subtask_id).unwrap().unwrap();
+        let cancelled = subtask::update_subtask(f.conn(), &owner, subtask::UpdateSubtaskRequest {
+            mission_id: first.mission_id.clone(), subtask_id: first.subtask_id.clone(),
+            if_revision: task.revision, status: "cancelled".into(),
+            idempotency_key: "abandon-quarantined".into(), summary: Some("Effect remains uncertain.".into()),
+        }).unwrap();
+        assert_eq!(cancelled.subtask.status, "cancelled");
+        assert_eq!(c.get(f.conn(), &owner, &first).unwrap().unwrap().attempt.state, State::Unknown);
         assert_eq!(c.claim(f.conn(),&worker,&first,id,unknown.attempt.revision,"never-reclaim").unwrap_err().code,
             "ATTEMPT_RECONCILIATION_REQUIRED");
         assert_eq!(c.claim(f.conn(),&owner,&second,other,b_block.attempt.revision,"still-quarantined").unwrap_err().code,

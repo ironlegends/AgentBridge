@@ -13,6 +13,7 @@
 //! after uncertain delivery; callers must inspect/reconcile first.
 
 pub mod mission;
+pub mod signed_actors;
 pub mod attempts;
 pub mod handoff;
 pub mod operator;
@@ -327,7 +328,7 @@ fn tool_contract(name: &str) -> Result<(&'static str, &'static [&'static str])> 
         "agent_bridge_mission_subtask_list" => ("Mission.Subtask.List",
             &["actor_context_handle","mission_id","subtask_id","limit","after_created_revision"]),
         "agent_bridge_mission_complete" => ("Mission.Transition",
-            &["actor_context_handle","mission_id","if_revision","idempotency_key"]),
+            &["actor_context_handle","mission_id","if_revision","idempotency_key","outcome"]),
         _ => return Err(BridgeError::new("METHOD_NOT_FOUND", "Unknown Agent Bridge tool name.")),
     };
     Ok(contract)
@@ -385,8 +386,16 @@ pub fn dispatch_tool_activity_observed(
             data.insert("operation_id".into(), json!(new_id("op")));
         }
         "agent_bridge_mission_complete" => {
+            let outcome = match args.get("outcome") {
+                None => "completed",
+                Some(value) => match value.as_str() {
+                    Some("completed") => "completed",
+                    Some("cancelled") => "cancelled",
+                    _ => return Err(invalid("Mission outcome must be completed or cancelled.")),
+                },
+            };
             data.insert("operation_id".into(), json!(new_id("op")));
-            data.insert("to_status".into(), json!("completed"));
+            data.insert("to_status".into(), json!(outcome));
         }
         "agent_bridge_mission_list" | "agent_bridge_mission_checkpoints" => {
             let limit = maybe_int(args, "limit", 20)?;

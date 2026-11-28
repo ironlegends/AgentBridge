@@ -168,14 +168,14 @@ pub fn verify_schema(conn: &Connection) -> Result<()> {
         let compatibility_min: i64 = row.get(2)?;
         if version != expected || expected > SCHEMA_VERSION
             || !agent_bridge_core::migration_checksum_matches(version, &checksum)
-            || compatibility_min != 1
+            || compatibility_min != agent_bridge_core::migration_compatibility_min(version)
         {
             return Err(BridgeError::new("UPGRADE_INCOMPATIBLE", "Unrecognized Agent Bridge schema history."));
         }
         expected += 1;
     }
     if expected != SCHEMA_VERSION + 1 {
-        return Err(BridgeError::new("UPGRADE_INCOMPATIBLE", "Agent Bridge database has not reached schema 7."));
+        return Err(BridgeError::new("UPGRADE_INCOMPATIBLE", "Agent Bridge database requires an offline migration."));
     }
     Ok(())
 }
@@ -329,6 +329,9 @@ pub fn fetch_mission(conn: &Connection, id: &str) -> Result<MissionDto> {
         .ok_or_else(|| BridgeError::new("NOT_FOUND", "Mission not found."))
 }
 pub fn touch(tx: &Transaction<'_>, mission: &MissionDto, revision: i64) -> Result<MissionDto> {
+    if mission.status == "cancelled" {
+        return Err(BridgeError::new("INVALID_TRANSITION", "Cancelled missions cannot change."));
+    }
     if mission.revision != revision {
         return Err(BridgeError::new("CONFLICT_REVISION", "Mission changed since observation."));
     }
@@ -383,16 +386,18 @@ pub struct ContextCreated {
     pub context_handle: String, // A secret, returned *only* on creation.
 }
 pub fn create_context(conn: &mut Connection) -> Result<ContextCreated> {
-    write(conn, |tx| {
-        let value = ContextCreated { context_id: new_id("ctx"), context_handle: new_id("ctx") };
-        let timestamp = now();
-        tx.execute(
-            "INSERT INTO agent_contexts(context_id,handle_hash,actor_kind,attached_at,last_seen) \
-             VALUES(?1,?2,'chatgpt',?3,?3)",
-            params![value.context_id, sha256_hex(value.context_handle.as_bytes()), timestamp]
-        )?;
-        Ok(value)
-    })
+    write(conn, |tx| insert_context(tx))
+}
+
+pub(crate) fn insert_context(conn: &Connection) -> Result<ContextCreated> {
+    let value = ContextCreated { context_id: new_id("ctx"), context_handle: new_id("ctx") };
+    let timestamp = now();
+    conn.execute(
+        "INSERT INTO agent_contexts(context_id,handle_hash,actor_kind,attached_at,last_seen) \
+         VALUES(?1,?2,'chatgpt',?3,?3)",
+        params![value.context_id, sha256_hex(value.context_handle.as_bytes()), timestamp]
+    )?;
+    Ok(value)
 }
 
 pub fn open_subtasks_exist(tx: &Connection, mission: &str) -> Result<bool> {
@@ -401,7 +406,8 @@ pub fn open_subtasks_exist(tx: &Connection, mission: &str) -> Result<bool> {
           WHERE mission_id=?1 AND event_type='mission.subtask' GROUP BY payload_redacted) \
          SELECT 1 FROM latest JOIN events e ON e.event_seq=latest.event_seq \
          LEFT JOIN operations o ON o.operation_id=e.operation_id AND o.mission_id=e.mission_id \
-         WHERE json_extract(o.result_json,'$.status') IS NOT 'completed' LIMIT 1",
+         WHERE json_extract(o.result_json,'$.status') IS NOT 'completed' \
+           AND json_extract(o.result_json,'$.status') IS NOT 'cancelled' LIMIT 1",
         [mission], |r| r.get(0),
     ).optional()?;
     Ok(count.is_some())

@@ -51,6 +51,11 @@ fn issue_access(server:&mut OAuthServer,root:&Path,label:&str) -> (String, Strin
 }
 
 fn issue_provider_access(server:&mut OAuthServer,root:&Path,label:&str,callback:&str) -> (String, String) {
+    let (access, client, _) = issue_provider_credentials(server, root, label, callback);
+    (access, client)
+}
+
+fn issue_provider_credentials(server:&mut OAuthServer,root:&Path,label:&str,callback:&str) -> (String, String, String) {
     let owner=LocalOwner::open(OAuthConfig {state_dir:root.into(), public_origin:ORIGIN.into(),
         audience:Audience::Workstation}).unwrap();
     owner.enable_enrollment(||true).unwrap();
@@ -77,7 +82,7 @@ fn issue_provider_access(server:&mut OAuthServer,root:&Path,label:&str,callback:
         Some("application/x-www-form-urlencoded"));
     assert_eq!(reply.status,200);
     let tokens:Value=serde_json::from_slice(&reply.body).unwrap();
-    (tokens["access_token"].as_str().unwrap().to_owned(), id.to_owned())
+    (tokens["access_token"].as_str().unwrap().to_owned(), id.to_owned(), secret.to_owned())
 }
 fn fixture_router(unified:bool) -> MissionRouter {
     let argument=if unified {"unified_arg"}else{"legacy_arg"};
@@ -108,7 +113,9 @@ fn fixture_router(unified:bool) -> MissionRouter {
     McpGateway::new(GatewayConfig::new("synthetic-boundary","1"),catalog,handlers)
 }
 impl Fixture {
-    fn new() -> Self {
+    fn new() -> Self { Self::with_router(|_| fixture_router(true)) }
+
+    fn with_router(make: impl FnOnce(&Path) -> MissionRouter) -> Self {
         let base=crate::test_state_base();
         let root=TestRoot(base.join(format!("capability-route-{}-{}",std::process::id(),
             NEXT.fetch_add(1,Ordering::Relaxed))));
@@ -121,14 +128,20 @@ impl Fixture {
         let mut legacy=OAuthServer::open(config.clone()).unwrap();
         let (legacy_access, _)=issue_access(&mut legacy,&root.0,"legacy");
         drop(legacy);
-        let mut oauth=OAuthServer::open_with_capability(config,identity()).unwrap();
+        let unified_router = make(&root.0);
+        let capability = CapabilityIdentity::UnifiedV1 {
+            manifest_sha256: "ab".repeat(32),
+            catalogue_sha256: router_catalogue_digest(&unified_router).unwrap().to_string(),
+            policy_version:1,
+        };
+        let mut oauth=OAuthServer::open_with_capability(config,capability.clone()).unwrap();
         let (unified_access, unified_client_id)=issue_access(&mut oauth,&root.0,"unified");
         let legacy_router = fixture_router(false);
         let app=Gateway { oauth:Arc::new(Mutex::new(oauth)),
             legacy_catalogue_sha256: router_catalogue_digest(&legacy_router).unwrap(),
             router:Arc::new(legacy_router),
             request_audit: Arc::new(RequestAudit::new().unwrap()),
-            unified:Some(Arc::new(UnifiedRoute {catalogue:crate::catalogue_selection::CatalogueSelection::Unified,identity:identity(),router:Arc::new(fixture_router(true)),
+            unified:Some(Arc::new(UnifiedRoute {catalogue:crate::catalogue_selection::CatalogueSelection::Unified,identity:capability,router:Arc::new(unified_router),
                 extension_guard:None,manifest_guard:Arc::new(||Ok(())),
                 response_permits:Arc::new(Semaphore::new(2))})),
             audience:Audience::Workstation,expected_resource:Some(format!("{ORIGIN}/mcp")),
@@ -1107,4 +1120,93 @@ async fn result_cache_scope_requires_authenticated_http_and_ignores_caller_metad
     let local:Value=serde_json::from_str(&local).unwrap();
     assert_eq!(local["result"]["content"][0]["text"],"unscoped");
     assert_eq!(calls.load(Ordering::Relaxed),2);
+}
+
+#[cfg(windows)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn web_actor_proof_is_bound_to_admitted_http_grant() {
+    use ring::signature::{Ed25519KeyPair, KeyPair};
+    use std::collections::BTreeMap;
+    use std::time::{Duration, SystemTime, UNIX_EPOCH};
+    let mut fixture = Fixture::with_router(|root| {
+        let path = root.join("actor-proof.sqlite");
+        drop(agent_bridge_core::CoreDatabase::initialize_new(&path).unwrap());
+        runtime::recovery_fixture_router(&path).unwrap()
+    });
+    tokio::time::sleep(Duration::from_millis(1001)).await;
+    let (owner, client, secret) = issue_provider_credentials(
+        &mut fixture.app.oauth.lock().unwrap(), &fixture._root.0, "actor-owner", CALLBACK,
+    );
+    let pair = Ed25519KeyPair::from_seed_unchecked(&[26; 32]).unwrap();
+    let recovery = Ed25519KeyPair::from_seed_unchecked(&[27; 32]).unwrap();
+    let replacement = Ed25519KeyPair::from_seed_unchecked(&[28; 32]).unwrap();
+    let register = call("agent_bridge_context_create", json!({
+        "verification_key":hex::encode(pair.public_key()),
+        "recovery_key":hex::encode(recovery.public_key())
+    }));
+    let (status, enrolled) = mcp(fixture.app.clone(), &owner, register).await;
+    assert_eq!(status, 200);
+    let receipt: Value = serde_json::from_str(enrolled["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert!(receipt.get("context_handle").is_none());
+    let id = receipt["context_id"].as_str().unwrap();
+    let challenge = call("agent_bridge_context_create", json!({"challenge_context_id":id}));
+    let denied = mcp(fixture.app.clone(), &fixture.unified_access, challenge.clone()).await.1;
+    assert_eq!(denied["result"]["isError"], true);
+    let expires = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_secs() + 180;
+    let signed = |key: &Ed25519KeyPair, seq: i64, method: &str, mut args: Value| {
+        let canonical = args.as_object().unwrap().iter().collect::<BTreeMap<_, _>>();
+        let frame = serde_json::to_vec(&("AgentBridge/mission-proof/v1", id, seq, expires, method, canonical)).unwrap();
+        args["actor_context_handle"] = json!(format!("abp1:{id}:{seq}:{expires}:{}", hex::encode(key.sign(&frame))));
+        call(method, args)
+    };
+    #[track_caller]
+    fn text_value(reply: &Value) -> Value {
+        assert!(reply.get("error").is_none(), "{reply}");
+        assert_ne!(reply["result"]["isError"], true, "{reply}");
+        serde_json::from_str(reply["result"]["content"][0]["text"].as_str().unwrap()).unwrap()
+    }
+    let request = signed(&pair, 0, "agent_bridge_mission_create",
+        json!({"goal":"separate grants","idempotency_key":"proof-http"}));
+    let foreign = mcp(fixture.app.clone(), &fixture.unified_access, request.clone()).await.1;
+    assert_eq!(foreign["result"]["isError"], true);
+    let authorized = mcp(fixture.app.clone(), &owner, request).await.1;
+    let mission = text_value(&authorized);
+    assert_eq!(mission["revision"],1);
+
+    let mut route = Arc::into_inner(fixture.app.unified.take().unwrap()).unwrap();
+    drop(route.router);
+    route.router = Arc::new(runtime::recovery_fixture_router(&fixture._root.0.join("actor-proof.sqlite")).unwrap());
+    drop(fixture.app.oauth);
+    fixture.app.oauth = Arc::new(Mutex::new(OAuthServer::open_with_capability(
+        OAuthConfig{state_dir:fixture._root.0.clone(),public_origin:ORIGIN.into(),audience:Audience::Workstation},
+        route.identity.clone(),
+    ).unwrap()));
+    fixture.app.unified = Some(Arc::new(route));
+    let observed = mcp(fixture.app.clone(), &owner, challenge.clone()).await.1;
+    assert_eq!(text_value(&observed)["next_sequence"], 1);
+    let read = signed(&pair, 1, "agent_bridge_mission_get", json!({"mission_id":mission["mission_id"]}));
+    let reopened = mcp(fixture.app.clone(), &owner, read).await.1;
+    assert_eq!(text_value(&reopened)["mission_id"], mission["mission_id"]);
+
+    let rotate = signed(&recovery, 2, "agent_bridge_context_create",
+        json!({"verification_key":hex::encode(replacement.public_key())}));
+    let response = mcp(fixture.app.clone(), &owner, rotate.clone()).await.1;
+    assert_eq!(text_value(&response)["context_id"], id);
+    assert_eq!(mcp(fixture.app.clone(), &owner, rotate).await.1["result"]["isError"], true);
+    let write = |key| signed(key, 3, "agent_bridge_mission_checkpoint",
+        json!({"mission_id":mission["mission_id"],"if_revision":1,"summary":"same actor"}));
+    assert_eq!(mcp(fixture.app.clone(), &owner, write(&pair)).await.1["result"]["isError"], true);
+    let after_write = text_value(&mcp(fixture.app.clone(), &owner, write(&replacement)).await.1);
+    assert_eq!(after_write["revision"], 2);
+    let read = signed(&replacement, 4, "agent_bridge_mission_checkpoints",
+        json!({"mission_id":mission["mission_id"],"limit":1}));
+    let listed = text_value(&mcp(fixture.app.clone(), &owner, read).await.1);
+    assert_eq!(listed[0]["mission_id"], mission["mission_id"]);
+    assert_eq!(listed[0]["revision"], 2);
+    assert_eq!(listed[0]["summary"], "same actor");
+    let form = format!("client_id={client}&client_secret={secret}&token={owner}");
+    let revoked = oauth_reply(&mut fixture.app.oauth.lock().unwrap(), "POST", "/oauth/revoke",
+                              form.as_bytes(), Some("application/x-www-form-urlencoded"));
+    assert_eq!(revoked.status,200);
+    assert_eq!(mcp(fixture.app.clone(), &owner, challenge).await.0,401);
 }

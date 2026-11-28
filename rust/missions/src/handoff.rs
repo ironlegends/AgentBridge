@@ -109,6 +109,7 @@ fn status(raw: &str) -> Result<&'static str> {
         "in_progress" => Ok("in_progress"),
         "blocked" => Ok("blocked"),
         "completed" => Ok("completed"),
+        "cancelled" => Ok("cancelled"),
         _ => Err(invalid("Unknown handoff state.")),
     }
 }
@@ -214,7 +215,9 @@ fn build_handoff(conn: &Connection, actor_hash: &str, mission_id: &str) -> Resul
         .map(|note| safe_note(note, &mission.goal)).find(|brief| brief != OMITTED)
         .or_else(|| goal_references(&mission.goal))
         .unwrap_or_else(|| "Read the member-only goal with agent_bridge_mission_get.".to_owned());
-    let mut next = if mission.status == "completed" {
+    let mut next = if mission.status == "cancelled" {
+        "Review the cancellation and preserved history.".to_owned()
+    } else if mission.status == "completed" {
         "Review the existing completion receipt; no new execution.".to_owned()
     } else if let Some(task) = page.subtasks.iter().find(|t| t.status=="in_progress")
         .or_else(|| page.subtasks.iter().find(|t| t.status=="blocked"))
@@ -224,7 +227,7 @@ fn build_handoff(conn: &Connection, actor_hash: &str, mission_id: &str) -> Resul
     } else {
         "Read the authorized mission goal and subtasks; coordinate the next assignment with the owner.".to_owned()
     };
-    if mission.status != "completed" {
+    if !matches!(mission.status.as_str(), "completed" | "cancelled") {
         if let Some(action) = checkpoints.iter().take(NOTE_LIMIT as usize)
             .filter(|cp| cp.summary != COPY_MARKER && cp.summary != "handoff: revoke-copy")
             .map(|cp| safe_note(&cp.summary, &mission.goal)).find(|note| note != OMITTED) {

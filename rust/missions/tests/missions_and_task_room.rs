@@ -33,7 +33,7 @@ impl Drop for TempDb {
 fn missions_full_16_tool_lifecycle_idempotency_and_revision_conflict() {
     let mut env = TempDb::new("missions16");
     assert!(inspect_existing(env.db.path()).is_err(), "live WAL sidecar must be rejected by inspect_existing");
-    assert_eq!(env.db.schema_version(), 7);
+    assert_eq!(env.db.schema_version(), agent_bridge_core::CURRENT_SCHEMA_VERSION);
 
     let conn = env.db.connection_mut();
 

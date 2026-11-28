@@ -164,6 +164,10 @@ fn validate(input: &LegacyTaskSnapshot) -> Result<()> {
 /// migrate it, accept a database path, or open any file. Core must have
 /// already verified the migration checksums as an independent trust gate.
 pub fn verify_existing_v7(conn: &Connection) -> Result<()> {
+    verify_existing_schema(conn, false)
+}
+
+fn verify_existing_schema(conn: &Connection, allow_v8: bool) -> Result<()> {
     if !conn.is_autocommit() {
         return Err(ImportError::new(
             "INVALID_PAYLOAD", "An idle SQLite connection is required."
@@ -191,10 +195,17 @@ pub fn verify_existing_v7(conn: &Connection) -> Result<()> {
             ));
         }
     }
-    if rows.next()?.is_some() {
-        return Err(ImportError::new(
-            "UPGRADE_INCOMPATIBLE", "Newer SQLite schema is not supported."
-        ));
+    if let Some(row) = rows.next()? {
+        let (version, checksum, minimum): (i64, String, i64) =
+            (row.get(0)?, row.get(1)?, row.get(2)?);
+        if !allow_v8 || version != 8 || minimum != 8 || checksum.len() != 64
+            || !checksum.bytes().all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+            || rows.next()?.is_some()
+        {
+            return Err(ImportError::new(
+                "UPGRADE_INCOMPATIBLE", "Newer SQLite schema is not supported."
+            ));
+        }
     }
     drop(rows);
     drop(query);
@@ -380,7 +391,7 @@ fn has_partial_history(snapshot: &LegacyTaskSnapshot) -> bool {
 
 /// Atomic v7-only write transaction. Foreign keys are checked, not assumed.
 fn begin_import(conn: &mut Connection) -> Result<rusqlite::Transaction<'_>> {
-    verify_existing_v7(conn)?;
+    verify_existing_schema(conn, true)?;
     conn.pragma_update(None, "foreign_keys", "ON")?;
     let enabled: i64 = conn.pragma_query_value(None, "foreign_keys", |row| row.get(0))?;
     if enabled != 1 {
@@ -687,7 +698,7 @@ pub fn read_imported_steps(
     conn: &Connection,
     mission_id: &str,
 ) -> Result<Vec<ImportedLegacyStep>> {
-    verify_existing_v7(conn)?;
+    verify_existing_schema(conn, true)?;
     if !valid_mission_id(mission_id) { return Err(invalid()); }
     let mut query = conn.prepare(
         "SELECT source_step_id,title,source_state,approved FROM legacy_import_steps \
@@ -711,7 +722,7 @@ pub fn read_imported_events(
     conn: &Connection,
     mission_id: &str,
 ) -> Result<Vec<LegacyEventSnapshot>> {
-    verify_existing_v7(conn)?;
+    verify_existing_schema(conn, true)?;
     if !valid_mission_id(mission_id) { return Err(invalid()); }
     let mut query = conn.prepare(
         "SELECT source_seq,source_type,summary FROM legacy_import_events \

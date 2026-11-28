@@ -56,7 +56,9 @@ Run `app/src-tauri/target/debug/agent-bridge-desktop-app` from the repository or
 3. Extract the archive into a new, user-writable versioned directory, for example `%LOCALAPPDATA%\Programs\AgentBridge\<version>`. Do not extract over a previous version. `release-manifest.json` lists every member with its SHA-256.
 4. Point the native configuration (below) at the bundled resources under `resources/automation/` and start `agent-bridge-desktop-app.exe --config <absolute-path>`.
 
-**Update:** extract the new version side by side, stop the running application (Quit, or Stop then exit), repoint the login task and shortcut to the new executable, and start it. **Rollback:** stop the new version and repoint the task and shortcut to the previous directory. The private state directories are not inside the installation directory, so neither operation copies or rewrites them. A change of the unified capability identity (for example a new resource bundle) requires a new OAuth authorization; see [UNIFIED-DESKTOP.md](UNIFIED-DESKTOP.md).
+**Update:** extract the new version side by side and stop the running application (Quit, or Stop then exit). If the upgrade changes the database schema, complete the [offline database migration](#3-directory-layout-three-disjoint-roots) before starting the new executable. Repoint the login task and shortcut to the new executable, then start it.
+
+**Rollback:** stop the new version. After a schema change, follow the [offline database restore instructions](#3-directory-layout-three-disjoint-roots) before restarting the previous executable. Then repoint the login task and shortcut to the previous directory. The private state directories are outside the installation directory. A change of the unified capability identity, such as a new resource bundle, requires a new OAuth authorization. See [UNIFIED-DESKTOP.md](UNIFIED-DESKTOP.md).
 
 ### Run a unified native Workstation
 
@@ -116,6 +118,10 @@ agent-bridge db init /path/to/private/database/missions.sqlite
 agent-bridge db inspect /path/to/private/database/missions.sqlite
 agent-bridge settings init /path/to/private/settings
 ```
+
+For the 2.4.0 upgrade, stop the owning gateway and confirm `db inspect` accepts the offline database. Copy the database to a private backup and compare SHA-256 digests. Run `agent-bridge db migrate` with the same database path, then check schema 8 with `db inspect`. Keep the configured path, physical database identity, settings and OAuth store. This preserves the existing catalogue and grants.
+
+Schema 8 requires a 2.4.0-compatible binary. To roll back, stop the gateway and preserve a separate verified copy of the schema-8 file, including any new work. Restore the verified schema-7 bytes to the original file in place to retain its filesystem identity. Check its SHA-256 before restarting the previous binary and confirming its catalogue and a read-only tool call.
 
 ---
 

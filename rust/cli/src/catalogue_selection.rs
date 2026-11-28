@@ -15,6 +15,7 @@ pub(crate) enum CatalogueSelection {
     Desktop,
     Automation,
     Extensions,
+    MissionFocus,
 }
 
 // Exact membership, not a prefix policy. New tools remain exclusive to the
@@ -89,6 +90,7 @@ impl CatalogueSelection {
             Self::Desktop => "desktop",
             Self::Automation => "automation",
             Self::Extensions => "extensions",
+            Self::MissionFocus => "mission-focus",
         }
     }
 
@@ -103,6 +105,7 @@ impl CatalogueSelection {
             Self::Automation => DESKTOP.contains(&name) || PROCESSES.contains(&name) ||
                 COMMANDS.contains(&name) || matches!(name,"desktop_task_manage"|"desktop_skill_manage"|"desktop_artifact_manage"),
             Self::Extensions => EXTENSIONS.contains(&name),
+            Self::MissionFocus => crate::mission_focus::BOOTSTRAP.contains(&name),
         }
     }
 

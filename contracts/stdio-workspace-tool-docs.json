@@ -7,6 +7,7 @@
     }
   },
   "agent_bridge_context_create": {
+    "stdio_description": "Register a distinct actor only when you lack a context handle. This returns a public invitation ID and a secret handle. It does not create or join a mission. Reuse your handle across turns.",
     "description": "Register a new actor before creating or joining a mission. Returns a public context_id for invitations and a private context_handle for subsequent calls. Keep the handle secret and reuse it; another call creates a different identity.",
     "annotations": {
       "readOnlyHint": false,
@@ -30,6 +31,7 @@
     }
   },
   "agent_bridge_mission_get": {
+    "stdio_description": "Read the goal, lifecycle status and timestamps of one mission as an attached member. For your invitation or role, use agent_bridge_mission_observe, which also works before attachment.",
     "description": "Read the goal, work status, revision and timestamps as an attached member. To check a pending invitation, use agent_bridge_mission_observe.",
     "annotations": {
       "readOnlyHint": true,
@@ -42,6 +44,7 @@
     }
   },
   "agent_bridge_mission_observe": {
+    "stdio_description": "Check your invitation, membership or owner role for one mission. Use its returned revision to accept an invitation or request a mission-level change. For the mission goal and status, use agent_bridge_mission_get.",
     "description": "Check an invitation before attaching, or confirm membership before a handoff. Returns the caller's role, attachment state, owner ID and revision. Attached members can read the goal with agent_bridge_mission_get.",
     "annotations": {
       "readOnlyHint": true,
@@ -54,6 +57,7 @@
     }
   },
   "agent_bridge_mission_grant": {
+    "stdio_description": "As owner, send an invitation to a distinct actor by public context ID. The invitee must accept it with agent_bridge_mission_attach. The mission owner keeps ownership. Use agent_bridge_mission_transfer to hand it over.",
     "description": "Invite another context to an existing mission as its current owner. This records an invitation; the target must call mission_attach to join. Use the mission revision from mission_observe and reconcile an uncertain reply before retrying.",
     "annotations": {
       "readOnlyHint": false,
@@ -83,6 +87,7 @@
     }
   },
   "agent_bridge_mission_transfer": {
+    "stdio_description": "Hand over mission ownership to a different attached member. This changes the owner, so check the owner with agent_bridge_mission_observe after an uncertain reply. Use agent_bridge_mission_grant to invite someone first.",
     "description": "Transfer ownership to a different, already attached member. This changes who can assign work or complete the mission. Check the owner and revision with mission_observe after an uncertain reply.",
     "annotations": {
       "readOnlyHint": false,
@@ -109,6 +114,7 @@
     }
   },
   "agent_bridge_mission_checkpoints": {
+    "stdio_description": "Read a mission's persisted progress summaries, newest revision first. Returns checkpoint IDs, revisions and summaries. Read here when an append reply was lost. To add a summary, use agent_bridge_mission_checkpoint.",
     "description": "Read the saved progress summaries for a joined mission, newest revision first. Returns checkpoint IDs, summaries and revisions, or an empty list. Use agent_bridge_mission_checkpoint to add an entry.",
     "annotations": {
       "readOnlyHint": true,
@@ -122,6 +128,7 @@
     }
   },
   "agent_bridge_mission_checkpoint": {
+    "stdio_description": "Append one durable progress summary as an attached member. This advances the mission revision and returns the updated record. If the reply was lost, read agent_bridge_mission_checkpoints before retrying to avoid a duplicate.",
     "description": "Save one progress summary as an attached member at the current mission revision. Returns the updated mission. If the reply is lost, read agent_bridge_mission_checkpoints before retrying.",
     "annotations": {
       "readOnlyHint": false,
@@ -138,6 +145,7 @@
     }
   },
   "agent_bridge_mission_subtask_create": {
+    "stdio_description": "Create one assignment in a mission you own, optionally naming an attached member. Returns the new subtask and replay indicator. To change the assignee of existing work, use agent_bridge_mission_subtask_assign.",
     "description": "Create one unit of work inside a mission you own. Leave it unassigned or name an attached member. Returns the subtask and a replay indicator. Reuse the same key and arguments for a retry.",
     "annotations": {
       "readOnlyHint": false,
@@ -154,6 +162,7 @@
     }
   },
   "agent_bridge_mission_subtask_assign": {
+    "stdio_description": "Assign an existing pending or blocked subtask to an attached member as mission owner. Pass the subtask revision from agent_bridge_mission_subtask_list. Use agent_bridge_mission_subtask_update to report work status.",
     "description": "Assign pending or blocked work to an attached member as the mission owner. Supply the subtask revision from mission_subtask_list. Returns the updated subtask and a replay indicator.",
     "annotations": {
       "readOnlyHint": false,
@@ -171,6 +180,7 @@
     }
   },
   "agent_bridge_mission_subtask_list": {
+    "stdio_description": "Read one assignment by ID or page through a mission's assignments in creation order. Omit the cursor when reading by ID. Returns subtask revisions. For mission-level progress, use agent_bridge_mission_checkpoints.",
     "description": "Read a mission's assignments, progress and result summaries as an attached member. Use a subtask ID for one assignment, or page through creation order with the returned cursor.",
     "annotations": {
       "readOnlyHint": true,
@@ -185,6 +195,7 @@
     }
   },
   "agent_bridge_mission_subtask_update": {
+    "stdio_description": "Report progress on an assigned subtask using its own revision. Set in_progress before blocked or completed and summarize the blocker or result. The mission owner can also release another member's in-progress assignment as blocked or use agent_bridge_mission_subtask_assign to reassign pending or blocked work.",
     "description": "Update your assigned work using its current subtask revision. Start with in_progress, then record blocked or completed with a summary. The mission owner can also release another assignee's in-progress work as blocked. Returns the subtask and a replay indicator.",
     "annotations": {
       "readOnlyHint": false,
@@ -203,6 +214,7 @@
     }
   },
   "agent_bridge_mission_complete": {
+    "stdio_description": "Mark the entire mission completed as its owner. Returns the updated mission. To close only one assignment, use agent_bridge_mission_subtask_update. Retry with the original arguments and idempotency key.",
     "description": "Close a mission you own at its current revision. This changes the mission status to completed and returns the mission record. Use mission_subtask_update to finish only one assignment; reuse the original key and arguments for a retry.",
     "annotations": {
       "readOnlyHint": false,
@@ -271,7 +283,7 @@
     }
   },
   "desktop_artifact_manage": {
-    "description": "List temporary file copies, get their metadata or read chunks by artifact ID. In a writable profile, publish a copy from a workspace file or delete the stored copy. The original file stays in place.",
+    "description": "Manage expiring workspace file copies by artifact ID. List, get metadata or read byte chunks. In writable mode, publish a copy or delete it without changing the source file. Use desktop_read_file to read source text by line.",
     "annotations": {
       "readOnlyHint": false,
       "destructiveHint": true,
@@ -282,6 +294,7 @@
     "parameters": {
       "action": "Operation to perform. Supply path for publish and artifact_id for get, read or delete; list accepts an optional limit.",
       "artifact_id": "Instance-local ID from publish or list. Required for get, read and delete.",
+      "path": "Workspace-relative path of the source file to copy. Used only with publish.",
       "encoding": "Representation of a read chunk: utf8 for text or base64 for arbitrary bytes.",
       "length": "Maximum bytes to read in this chunk. Used only with read.",
       "limit": "Maximum number of artifacts to return for list.",

@@ -99,8 +99,8 @@ fn update_parameters(mission: &str, key: &str, subtask: &str, revision: i64) -> 
 }
 fn open_mission(tx: &Connection, mission: &str) -> Result<crate::store::MissionDto> {
     let value = fetch_mission(tx, mission)?;
-    if value.status == "completed" {
-        return Err(BridgeError::new("INVALID_TRANSITION", "Completed missions cannot modify subtasks."));
+    if matches!(value.status.as_str(), "completed" | "cancelled") {
+        return Err(BridgeError::new("INVALID_TRANSITION", "Terminal missions cannot modify subtasks."));
     }
     Ok(value)
 }
@@ -213,10 +213,10 @@ pub fn update_subtask(
     update_parameters(
         &request.mission_id, &request.idempotency_key, &request.subtask_id, request.if_revision
     )?;
-    if !matches!(request.status.as_str(), "in_progress" | "blocked" | "completed")
+    if !matches!(request.status.as_str(), "in_progress" | "blocked" | "completed" | "cancelled")
         || (request.status != "in_progress" && request.summary.is_none())
     {
-        return Err(invalid("Provide a valid status and a summary for blocked or completed work."));
+        return Err(invalid("Provide a valid status and a summary for blocked, completed or cancelled work."));
     }
     if let Some(ref summary) = request.summary {
         require_text(summary, 4096, "Subtask summary must be 1-4096 characters.")?;
@@ -233,8 +233,11 @@ pub fn update_subtask(
         ).optional()?;
         // On the existing blocked transition, an owner can release another
         // context's assignment. An assignee's own update retains its assignment.
-        let owner_release = is_assignee.is_none();
-        if owner_release {
+        let cancelling = request.status == "cancelled";
+        let owner_release = !cancelling && is_assignee.is_none();
+        if cancelling {
+            membership(tx, &request.mission_id, &actor, true)?;
+        } else if owner_release {
             if request.status != "blocked" {
                 return Err(denied("Only the assigned context can update this subtask."));
             }
@@ -243,7 +246,7 @@ pub fn update_subtask(
         let digest = digest_json(&OperationDigest { method, actor: &actor, request: &request })?;
         if let Some(prior) = replay::<MissionSubtask>(tx, &request.idempotency_key, &digest)? {
             // A release clears the assignment in its receipt; a regular update retains it.
-            if prior.assignee_context_id.is_none() {
+            if cancelling || prior.assignee_context_id.is_none() {
                 membership(tx, &request.mission_id, &actor, true)?;
             } else if owner_release {
                 return Err(denied("Only the assigned context can update this subtask."));
@@ -256,7 +259,8 @@ pub fn update_subtask(
         let allowed = matches!(
             (current.status.as_str(), request.status.as_str()),
             ("pending" | "blocked", "in_progress") |
-            ("in_progress", "blocked" | "completed")
+            ("in_progress", "blocked" | "completed") |
+            ("pending" | "blocked" | "in_progress", "cancelled")
         );
         if !allowed {
             return Err(BridgeError::new("INVALID_TRANSITION", "Subtask status transition is not allowed."));
@@ -264,9 +268,12 @@ pub fn update_subtask(
         if request.status == "completed" {
             crate::attempts::require_review_before_completion(tx, &request.mission_id, &request.subtask_id)?;
         }
+        if cancelling {
+            crate::attempts::require_cancellable(tx, &request.mission_id, &request.subtask_id)?;
+        }
         let mission = open_mission(tx, &request.mission_id)?;
         let next = touch(tx, &mission, mission.revision)?;
-        let (summary, release_reason) = if owner_release {
+        let (summary, release_reason) = if owner_release || cancelling {
             (current.summary, request.summary)
         } else {
             (request.summary.or(current.summary), current.release_reason)

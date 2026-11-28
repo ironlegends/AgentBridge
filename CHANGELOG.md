@@ -4,6 +4,21 @@ User-visible changes are grouped by version and dated using the UTC publication 
 
 ## [Unreleased]
 
+## [2.4.0] - 2026-11-28
+
+### Added
+
+- Mission Focus exposes ten initial tools for an explicitly selected mission. Members can search for authorized actions and call them with short-lived tickets.
+- Signed actor contexts support key recovery and persist across gateway restarts.
+- Mission owners can cancel missions and subtasks while preserving assignments, checkpoints, and history.
+- The audit CLI summarizes MCP requests, payload bytes, duration, and recorded mutation replays by provider and catalogue.
+
+### Changed
+
+- SQLite schema 8 adds cancellation and signed actor records. Back up the schema-7 database before migration.
+
+[Release notes](docs/RELEASE-v2.4.0.md)
+
 ## [2.3.3] - 2026-11-28
 
 ### Security

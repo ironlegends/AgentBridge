@@ -232,6 +232,148 @@ fn integration_documented_unified_catalogue_preserves_operator_seal() {
     shutdown(attached, &bench.db);
 }
 
+#[cfg(windows)]
+#[test]
+fn integration_recovery_edition_keeps_46_tools_and_requires_http_admission() {
+    let documented = "6e3900f3fc7d8bf58aa1cf207bbb9139978c3aa002a6aef2927d2835d54a4f81";
+    let mut bench = bench(false, false, |_, _| {});
+    bench.selected["catalogue_sha256"] = json!(documented);
+    let old = attach(&bench);
+    let baseline = old.runtime.router.published_tools().into_iter().cloned().collect::<Vec<_>>();
+    assert_eq!(baseline.len(), 46);
+    assert_eq!(catalogue_digest(&baseline).unwrap(), documented);
+    assert!(!crate::actor_proof::is_advertised(&old.runtime.router));
+    shutdown(old, &bench.db);
+    let mut expected = baseline.clone();
+    crate::actor_proof::advertise(&mut expected);
+    let digest = catalogue_digest(&expected).unwrap();
+    assert_ne!(digest, documented);
+    bench.selected["catalogue_sha256"] = json!(digest);
+    let selected = attach(&bench);
+    let actual = selected.runtime.router.published_tools().into_iter().cloned().collect::<Vec<_>>();
+    assert_eq!(actual, expected);
+    assert!(crate::actor_proof::is_advertised(&selected.runtime.router));
+    selected.manifest.verify_catalogue(&actual).unwrap();
+    let status = text_result(call(&selected.runtime, "agent_bridge_status", json!({})));
+    assert_eq!(status["total_tools"], 46);
+    let challenge = json!({"challenge_context_id":"ctx_00000000000000000000000000000000"});
+    selected.profile.set(DesktopProfile::ReadOnly).unwrap();
+    let denied = call(&selected.runtime, "agent_bridge_context_create", challenge);
+    assert!(denied.to_string().contains("CORE_SECURITY_DENIED"), "{denied}");
+    let empty = call(&selected.runtime, "agent_bridge_context_create", json!({}));
+    assert!(empty.to_string().contains("WRITE_ACCESS_REQUIRED"), "{empty}");
+    println!("RECOVERY_CATALOGUE_SHA256={digest}");
+    shutdown(selected, &bench.db);
+}
+
+#[test]
+fn integration_focused_catalogue_read_search_write_and_restart() {
+    use crate::actor_proof::{enter, tests::sign, Audience};
+    use crate::mission_focus::{CALL, SEARCH};
+    use ring::signature::{Ed25519KeyPair, KeyPair};
+
+    const REGISTER: &str = "agent_bridge_context_create";
+    const ATTACH: &str = "agent_bridge_mission_attach";
+    const HISTORY: &str = "agent_bridge_mission_checkpoints";
+    let mut bench = bench(false, false, |_, workspace| {
+        std::fs::write(workspace.join("README.md"), "Mission focus fixture").unwrap();
+    });
+    let mut db = CoreDatabase::open_existing(&bench.db).unwrap();
+    let conn = db.connection_mut();
+    let owner = agent_bridge_missions::create_context(conn).unwrap();
+    let mission = agent_bridge_missions::dispatch_tool(conn, "agent_bridge_mission_create", &json!({
+        "actor_context_handle":owner.context_handle, "goal":"Read README",
+        "idempotency_key":"focus-fixture",
+    })).unwrap();
+    drop(db);
+    let mission_id = mission["mission_id"].as_str().unwrap();
+    bench.selected["catalogue_sha256"] = json!("6e3900f3fc7d8bf58aa1cf207bbb9139978c3aa002a6aef2927d2835d54a4f81");
+    let baseline = attach(&bench);
+    let full_list = mcp(&baseline.runtime, "tools/list", json!({}));
+    let full_bytes = serde_json::to_vec(&full_list).unwrap().len();
+    assert_eq!(full_list["result"]["tools"].as_array().unwrap().len(), 46);
+    let closed = call(&baseline.runtime, "agent_bridge_mission_complete", json!({
+        "actor_context_handle":owner.context_handle, "mission_id":mission_id,
+        "if_revision":mission["revision"], "idempotency_key":"legacy-refused", "outcome":"cancelled"
+    }));
+    assert!(closed.to_string().contains("Cancellation requires a catalogue that advertises it"));
+    let selected = crate::catalogue_selection::CatalogueSelection::MissionFocus;
+    let mut expected = baseline.runtime.router.published_tools().into_iter().cloned()
+        .filter(|tool| selected.allows(&tool.name)).collect::<Vec<_>>();
+    expected.extend(crate::mission_focus::definitions());
+    crate::actor_proof::advertise(&mut expected);
+    crate::mission_focus::document(&mut expected);
+    let digest = catalogue_digest(&expected).unwrap();
+    shutdown(baseline, &bench.db);
+    bench.selected["catalogue"] = json!(selected.name());
+    bench.selected["focused_mission_id"] = json!(mission_id);
+    bench.selected["catalogue_sha256"] = json!(digest);
+
+    let scoped = attach(&bench);
+    scoped.manifest.verify_catalogue(&expected).unwrap();
+    let list = mcp(&scoped.runtime, "tools/list", json!({}));
+    let focused_bytes = serde_json::to_vec(&list).unwrap().len();
+    assert_eq!(list["result"]["tools"].as_array().unwrap().len(), 10);
+    let visible = list.to_string();
+    for excluded in ["agent_bridge_mission_checkpoint\"", "agent_bridge_mission_get",
+        "mission_create", "mission_list"] {
+        assert!(!visible.contains(excluded), "excluded tool in focus definitions: {excluded}");
+    }
+    assert!(focused_bytes * 2 < full_bytes);
+    assert!(text_result(call(&scoped.runtime, "desktop_read_file", json!({"path":"README.md"})))
+        ["content"].as_str().unwrap().contains("Mission focus fixture"));
+    assert!(call(&scoped.runtime, "agent_bridge_mission_checkpoint", json!({})).get("error").is_some());
+    let verification = Ed25519KeyPair::from_seed_unchecked(&[31;32]).unwrap();
+    let recovery = Ed25519KeyPair::from_seed_unchecked(&[32;32]).unwrap();
+    let audience = Audience::OAuthGrant("isolated-focus-test-grant".into());
+    let credentials = json!({"verification_key":hex::encode(verification.public_key().as_ref()),
+        "recovery_key":hex::encode(recovery.public_key().as_ref())});
+    assert!(call(&scoped.runtime, REGISTER, credentials.clone()).to_string().contains("CORE_SECURITY_DENIED"));
+    let admission = enter(Some(audience.clone()));
+    let enrolled = text_result(call(&scoped.runtime, REGISTER, credentials));
+    let id = enrolled["context_id"].as_str().unwrap();
+    let mut sequence = enrolled["next_sequence"].as_i64().unwrap();
+    let grant = {
+        let mut db = scoped.runtime.database.as_ref().unwrap().lock().unwrap();
+        agent_bridge_missions::dispatch_tool(db.connection_mut(), "agent_bridge_mission_grant", &json!({
+            "actor_context_handle":owner.context_handle, "mission_id":mission_id,
+            "target_context_id":id, "if_revision":mission["revision"]
+        })).unwrap()
+    };
+    let joined = text_result(call(&scoped.runtime, ATTACH, sign(&verification, id, sequence, ATTACH,
+        json!({"mission_id":mission_id,"if_revision":grant["revision"]}))));
+    sequence += 1;
+    let query = json!({"mission_id":mission_id,"query":"save checkpoint"});
+    let found = text_result(call(&scoped.runtime, SEARCH, sign(&verification, id, sequence, SEARCH, query)));
+    sequence += 1;
+    let tool = found["tools"][0]["name"].as_str().unwrap();
+    assert_eq!(tool, "agent_bridge_mission_checkpoint");
+    let checkpoint = json!({"mission_id":mission_id,"tool":tool,
+        "discovery_ticket":found["tools"][0]["discovery_ticket"],
+        "summary":"README confirmed","if_revision":joined["revision"]});
+    scoped.profile.set(DesktopProfile::ReadOnly).unwrap();
+    let refused = call(&scoped.runtime, CALL,
+        sign(&verification, id, sequence, CALL, checkpoint.clone()));
+    assert!(refused.to_string().contains("CORE_SECURITY_DENIED"), "{refused}");
+    sequence += 1;
+    scoped.profile.set(DesktopProfile::FullyUnlocked).unwrap();
+    let saved = call(&scoped.runtime, CALL, sign(&verification, id, sequence, CALL, checkpoint));
+    text_result(saved);
+    sequence += 1;
+    drop(admission);
+    shutdown(scoped, &bench.db);
+
+    let restarted = attach(&bench);
+    assert_eq!(mcp(&restarted.runtime, "tools/list", json!({})), list);
+    let admission = enter(Some(audience));
+    let history = text_result(call(&restarted.runtime, HISTORY,
+        sign(&verification, id, sequence, HISTORY, json!({"mission_id":mission_id}))));
+    assert!(history.to_string().contains("README confirmed"));
+    drop(admission);
+    shutdown(restarted, &bench.db);
+    println!("MISSION_FOCUS_LIST full_bytes={full_bytes} focused_bytes={focused_bytes} sha256={digest}");
+}
+
 #[test]
 fn integration_real_catalogue_46_providers_and_lifecycle() {
     qualify_catalogue(false);

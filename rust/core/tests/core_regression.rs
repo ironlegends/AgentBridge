@@ -34,10 +34,9 @@ fn core_initialize_inspect_open_and_sidecar_safety_regressions() {
         Err(CoreError::InvalidPath(_))
     ));
 
-    // Initialize fresh DB -> schema v7, no pending migrations
+    // Initialize fresh DB at the current schema, with no pending migrations.
     let db = CoreDatabase::initialize_new(&db_path).expect("initialize_new");
     assert_eq!(db.schema_version(), CURRENT_SCHEMA_VERSION);
-    assert_eq!(db.schema_version(), 7);
 
     // While open in WAL mode with sidecar files, inspect_existing MUST fail closed
     let live_inspect = inspect_existing(&db_path);
@@ -55,7 +54,7 @@ fn core_initialize_inspect_open_and_sidecar_safety_regressions() {
     let reopened = CoreDatabase::open_existing(&db_path).expect("open_existing");
     assert_eq!(reopened.schema_version(), CURRENT_SCHEMA_VERSION);
 
-    // Verify all 7 recorded checksums match embedded C# SQL migrations
+    // Verify each current ledger row matches its embedded SQL.
     let mut stmt = reopened
         .connection()
         .prepare("SELECT version, checksum FROM schema_migrations ORDER BY version")
@@ -65,7 +64,7 @@ fn core_initialize_inspect_open_and_sidecar_safety_regressions() {
         .unwrap()
         .map(|r| r.unwrap())
         .collect();
-    assert_eq!(rows.len(), 7);
+    assert_eq!(rows.len(), CURRENT_SCHEMA_VERSION as usize);
     for (version, checksum) in rows {
         assert!(
             migration_checksum_matches(version, &checksum),
@@ -74,4 +73,71 @@ fn core_initialize_inspect_open_and_sidecar_safety_regressions() {
     }
     assert!(!migration_checksum_matches(1, "0000000000000000000000000000000000000000000000000000000000000000"));
     assert!(!migration_checksum_matches(99, "abcd"));
+}
+
+#[test]
+fn schema_seven_cancellation_migration_preserves_history_and_backup() {
+    use rusqlite::{params, Connection};
+    use sha2::{Digest, Sha256};
+    let dir = TempDir::new("mission-cancellation");
+    let original = dir.0.join("history.sqlite");
+    let migrated = dir.0.join("candidate.sqlite");
+    {
+        let db = Connection::open(&original).unwrap();
+        db.execute_batch("CREATE TABLE schema_migrations(version INTEGER PRIMARY KEY,
+            checksum TEXT NOT NULL, applied_at TEXT NOT NULL, compatibility_min INTEGER NOT NULL);")
+            .unwrap();
+        for (index, source) in [
+            include_str!("../../../contracts/sqlite/001_initial.sql"),
+            include_str!("../../../contracts/sqlite/002_execution.sql"),
+            include_str!("../../../contracts/sqlite/003_collaboration.sql"),
+            include_str!("../../../contracts/sqlite/004_scheduler.sql"),
+            include_str!("../../../contracts/sqlite/005_legacy_import.sql"),
+            include_str!("../../../contracts/sqlite/006_legacy_events.sql"),
+            include_str!("../../../contracts/sqlite/007_legacy_mission_owners.sql"),
+        ].into_iter().enumerate() {
+            let sql = source.trim_start_matches('\u{feff}');
+            db.execute_batch(sql).unwrap();
+            let checksum: String = Sha256::digest(sql.as_bytes()).iter().map(|byte| format!("{byte:02x}")).collect();
+            db.execute("INSERT INTO schema_migrations VALUES (?1,?2,'test',1)",
+                params![(index+1) as i64, checksum]).unwrap();
+        }
+        db.execute_batch("INSERT INTO missions(mission_id,goal,status,current_revision,
+            actor_context_handle,create_idempotency_key,created_at,updated_at)
+            VALUES('witness','Preserve history','blocked',4,'actor','key','test','test');
+            INSERT INTO events(mission_id,event_type,payload_redacted,created_at)
+            VALUES('witness','migration.witness','{}','test');").unwrap();
+    }
+    let baseline = fs::read(&original).unwrap();
+    fs::copy(&original, &migrated).unwrap();
+    let file_id = |path: &std::path::Path| {
+        agent_bridge_core::physical_file_identity(&fs::File::open(path).unwrap()).unwrap()
+    };
+    let original_identity = file_id(&migrated);
+    assert_eq!(inspect_existing(&original).unwrap().version, 7);
+    assert!(matches!(CoreDatabase::open_existing(&migrated), Err(CoreError::IncompatibleSchema(_))));
+    {
+        let upgraded = CoreDatabase::migrate_existing(&migrated).unwrap();
+        assert_eq!(upgraded.schema_version(), 8);
+        let db = upgraded.connection();
+        assert_eq!(db.query_row("SELECT compatibility_min FROM schema_migrations WHERE version=8",
+            [], |row| row.get::<_, i64>(0)).unwrap(), 8);
+        let previous: (String, i64) = db.query_row(
+            "SELECT status,current_revision FROM missions WHERE mission_id='witness'", [],
+            |r| Ok((r.get(0)?, r.get(1)?))).unwrap();
+        assert_eq!(previous, ("blocked".into(), 4));
+        assert_eq!(db.query_row("SELECT COUNT(*) FROM events WHERE mission_id='witness'",
+            [], |r| r.get::<_, i64>(0)).unwrap(), 1);
+        db.execute("UPDATE missions SET status='cancelled' WHERE mission_id='witness'", []).unwrap();
+        assert!(db.execute_batch("DELETE FROM missions WHERE mission_id='witness'").is_err());
+    }
+    assert_eq!(inspect_existing(&migrated).unwrap().version, 8);
+    assert_eq!(file_id(&migrated), original_identity);
+    assert_eq!(fs::read(&original).unwrap(), baseline);
+    fs::write(&migrated, &baseline).unwrap();
+    assert_eq!(file_id(&migrated), original_identity);
+    assert_eq!(inspect_existing(&migrated).unwrap().version, 7);
+    assert_eq!(fs::read(&migrated).unwrap(), baseline);
+    let rolled_back = Connection::open(&migrated).unwrap();
+    assert!(rolled_back.execute_batch("UPDATE missions SET status='cancelled' WHERE mission_id='witness'").is_err());
 }
