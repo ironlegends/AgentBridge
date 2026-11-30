@@ -33,6 +33,7 @@ dependencies = [
  "serde_json",
  "sha2 0.11.1",
  "tokio",
+ "url",
  "windows-sys 0.61.2",
  "x11rb",
 ]

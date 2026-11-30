@@ -11,6 +11,8 @@ pub(crate) struct DatabaseBinding {
     scope:Value,
     identity:String,
     file:File,
+    /// Proven SQLite owner. Kept so a router with no database slot still owns it.
+    owner:Option<SharedCoreDatabase>,
     #[cfg(windows)]
     _parent:Mutex<agent_bridge_lifecycle::workspace_access::PinnedProjectDirectory>,
 }
@@ -27,7 +29,7 @@ impl DatabaseBinding {
         let file=open_pin(&path)?;
         let identity=physical_file_identity(&file)?;
         if crate::gemini::scope_file(&path)?!=*scope {return Err(refuse());}
-        let bound=Self {path,scope:scope.clone(),identity,file,
+        let bound=Self {path,scope:scope.clone(),identity,file,owner:None,
             #[cfg(windows)] _parent:Mutex::new(parent)};
         bound.verify()?;
         Ok(bound)
@@ -63,6 +65,23 @@ impl DatabaseBinding {
         }
         self.verify()?;
         Ok(owner)
+    }
+
+    /// Compare `pin` with the configured file and keep this binding's no-delete
+    /// share. The caller handle is not adopted. Path text is not compared.
+    /// `acquire` is the SQLite VFS proof and returns the owner to retain.
+    pub(crate) fn guard_configured_pin(path:&Path,pin:&File)->Result<Self,RuntimeError> {
+        let scope=crate::gemini::scope_file(path)?;
+        let binding=Self::open(&scope)?;
+        if physical_file_identity(pin)?!=binding.identity {return Err(refuse());}
+        Ok(binding)
+    }
+
+    pub(crate) fn proven_owner(&self)->Option<SharedCoreDatabase> {self.owner.clone()}
+
+    /// Keep the connection already proven with `acquire`.
+    pub(crate) fn retain(&mut self,owner:SharedCoreDatabase) {
+        self.owner=Some(owner);
     }
 }
 

@@ -6,7 +6,7 @@ use std::ffi::OsStr;
 use std::fs::{File, OpenOptions};
 use std::io::Read;
 use std::mem::{size_of, size_of_val};
-use std::os::windows::ffi::OsStrExt;
+use std::os::windows::ffi::{OsStrExt, OsStringExt};
 use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
 use std::os::windows::io::{AsRawHandle, FromRawHandle};
 use std::path::{Path, PathBuf};
@@ -19,6 +19,7 @@ use windows::Win32::Security::*;
 use windows::Win32::Security::Authorization::*;
 use windows::Win32::Security::Cryptography::*;
 use windows::Win32::Storage::FileSystem::*;
+use windows::Win32::System::Com::CoTaskMemFree;
 use windows::Win32::System::Console::*;
 use windows::Win32::System::JobObjects::*;
 use windows::Win32::System::Threading::*;
@@ -31,6 +32,32 @@ impl Drop for Handle { fn drop(&mut self) { unsafe { let _ = CloseHandle(self.0)
 
 struct LocalMemory(*mut std::ffi::c_void);
 impl Drop for LocalMemory { fn drop(&mut self) { unsafe { let _ = LocalFree(Some(HLOCAL(self.0))); } } }
+
+struct CoTaskPath(PWSTR);
+impl Drop for CoTaskPath {
+    fn drop(&mut self) {
+        let ptr = self.0.0;
+        if !ptr.is_null() {
+            unsafe { CoTaskMemFree(Some(ptr.cast::<std::ffi::c_void>() as *const std::ffi::c_void)); }
+        }
+    }
+}
+
+#[link(name = "shell32")]
+extern "system" {
+    fn SHGetKnownFolderPath(rfid: *const windows::core::GUID, flags: u32, token: HANDLE, path: *mut PWSTR) -> windows::core::HRESULT;
+}
+#[link(name = "ntdll")]
+extern "system" {
+    fn NtQueryInformationFile(
+        file: *mut std::ffi::c_void, io: *mut IoStatus, info: *mut std::ffi::c_void,
+        length: u32, class: i32,
+    ) -> i32;
+}
+#[repr(C)]
+struct IoStatus { status: isize, information: usize }
+#[repr(C)]
+struct Access { flags: u32 }
 
 fn wide(value: &OsStr) -> Result<Vec<u16>, String> {
     let mut value = value.encode_wide().collect::<Vec<_>>();
@@ -548,6 +575,343 @@ impl TunnelChild {
         Ok(Self { process, _inputs: pins, log_pumps })
     }
 }
+
+pub(crate) fn official_lock_identity() -> Result<File, String> {
+    let root = installer_root()?;
+    verify_release_executable(&root)?;
+    let file = open_metadata(&root.join("install.lock"))?;
+    unsafe {
+        regular_lock(&read_info(HANDLE(file.as_raw_handle()))?)?;
+    }
+    Ok(file)
+}
+
+pub(crate) fn adopt_inherited_lock(raw: i64, volume: u32, index_high: u32, index_low: u32, official: &File) -> Result<File, String> {
+    let handle = inherited_handle(raw)?;
+    unsafe {
+        require_inherited(handle)?;
+        if standard_io(handle) {
+            return Err("Managed startup refused: install.lock handle is foreign.".into());
+        }
+        if official.as_raw_handle() as isize as i64 == raw {
+            return Err("Managed startup refused: install.lock handle is duplicated.".into());
+        }
+        confirm_lock(handle, volume, index_high, index_low)?;
+        let official_info = read_info(HANDLE(official.as_raw_handle()))?;
+        regular_lock(&official_info)?;
+        if official_info.dwVolumeSerialNumber != volume
+            || official_info.nFileIndexHigh != index_high
+            || official_info.nFileIndexLow != index_low
+        {
+            return Err("Managed startup refused: inherited install.lock identity does not match the official install.lock.".into());
+        }
+        SetHandleInformation(handle, HANDLE_FLAG_INHERIT.0, HANDLE_FLAGS(0))
+            .map_err(|error| failure("Inherited install.lock privacy", error))?;
+        // SAFETY: `handle` is the inherited disk object just checked. This `File` becomes its only owner.
+        Ok(File::from_raw_handle(handle.0))
+    }
+}
+
+pub(crate) fn recheck_owned_lock(file: &File, volume: u32, index_high: u32, index_low: u32) -> Result<(), String> {
+    let handle = HANDLE(file.as_raw_handle());
+    unsafe {
+        confirm_lock(handle, volume, index_high, index_low)?;
+        let mut flags = 0u32;
+        GetHandleInformation(handle, &mut flags)
+            .map_err(|error| failure("Inherited install.lock privacy", error))?;
+        if flags & HANDLE_FLAG_INHERIT.0 != 0 {
+            return Err("Managed startup refused: install.lock handle is inheritable.".into());
+        }
+        Ok(())
+    }
+}
+
+fn inherited_handle(raw: i64) -> Result<HANDLE, String> {
+    if raw <= 0 || raw > isize::MAX as i64 {
+        return Err("Managed lease handle is malformed.".into());
+    }
+    Ok(HANDLE(raw as isize as *mut std::ffi::c_void))
+}
+
+unsafe fn confirm_lock(handle: HANDLE, volume: u32, index_high: u32, index_low: u32) -> Result<(), String> {
+    if GetFileType(handle) != FILE_TYPE_DISK {
+        return Err("Managed startup refused: inherited install.lock handle is not a disk object.".into());
+    }
+    let info = read_info(handle)?;
+    if info.dwVolumeSerialNumber != volume
+        || info.nFileIndexHigh != index_high
+        || info.nFileIndexLow != index_low
+    {
+        return Err("Managed startup refused: inherited install.lock identity does not match the pinned lock.".into());
+    }
+    regular_lock(&info)?;
+    exclusive_lease(handle)?;
+    Ok(())
+}
+
+fn regular_lock(info: &BY_HANDLE_FILE_INFORMATION) -> Result<(), String> {
+    if info.nFileIndexHigh == 0 && info.nFileIndexLow == 0 {
+        return Err("Managed startup refused: installation identity is unavailable.".into());
+    }
+    if info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY.0 != 0
+        || info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT.0 != 0
+        || info.nNumberOfLinks != 1
+    {
+        return Err("Managed startup refused: installation lock identity is not exclusive.".into());
+    }
+    Ok(())
+}
+
+unsafe fn read_info(handle: HANDLE) -> Result<BY_HANDLE_FILE_INFORMATION, String> {
+    let mut info = BY_HANDLE_FILE_INFORMATION::default();
+    GetFileInformationByHandle(handle, &mut info)
+        .map_err(|error| failure("Inherited install.lock identity", error))?;
+    Ok(info)
+}
+
+unsafe fn require_inherited(handle: HANDLE) -> Result<(), String> {
+    let mut flags = 0u32;
+    GetHandleInformation(handle, &mut flags)
+        .map_err(|error| failure("Inherited install.lock privacy", error))?;
+    if flags != HANDLE_FLAG_INHERIT.0 {
+        return Err("Managed startup refused: install.lock handle was not inherited.".into());
+    }
+    Ok(())
+}
+
+unsafe fn standard_io(handle: HANDLE) -> bool {
+    [STD_INPUT_HANDLE, STD_OUTPUT_HANDLE, STD_ERROR_HANDLE].into_iter().any(|id| {
+        GetStdHandle(id).ok().is_some_and(|stdio| {
+            !stdio.0.is_null() && stdio.0 != INVALID_HANDLE_VALUE.0 && stdio.0 == handle.0
+        })
+    })
+}
+
+// FileAccessInformation must include FILE_READ_DATA and FILE_WRITE_DATA. A metadata
+// handle can be opened beside a third party's share-0 data open, and ReOpenFile on
+// it then returns that owner's sharing violation. That is not this handle's lease.
+// Share checks are mutual: this handle could not receive data access while a foreign
+// data handle existed, and a later foreign data open cannot succeed if this open
+// shares neither read nor write. ReOpenFile repeats read, write, and delete on this
+// same object while offering every share. Each must return ERROR_SHARING_VIOLATION.
+// A data open that shared read, write, or delete would allow the matching probe.
+// The installer's parent DuplicateHandle is this same open, not a second share mode.
+// The probe is closed and never replaces the inherited lease. The path is not opened.
+unsafe fn exclusive_lease(handle: HANDLE) -> Result<(), String> {
+    let mut io = IoStatus { status: 0, information: 0 };
+    let mut access = Access { flags: 0 };
+    // FileAccessInformation = 8.
+    let status = NtQueryInformationFile(
+        handle.0, &mut io, (&mut access as *mut Access).cast(),
+        size_of::<Access>() as u32, 8,
+    );
+    if status != 0 {
+        return Err("Managed startup refused: install.lock lease access is unavailable.".into());
+    }
+    let data = FILE_READ_DATA.0 | FILE_WRITE_DATA.0;
+    if access.flags & data != data {
+        return Err("Managed startup refused: install.lock handle is not the data lease.".into());
+    }
+    let original = read_info(handle)?;
+    let share = FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE;
+    for desired in [FILE_READ_DATA.0, FILE_WRITE_DATA.0, 0x10000] {
+        match ReOpenFile(handle, desired, share, FILE_FLAGS_AND_ATTRIBUTES(0)) {
+            Ok(probe) if probe.0 == handle.0 || probe.0.is_null() => {
+                return Err("Managed startup refused: install.lock exclusivity is unproven.".into());
+            }
+            Ok(probe) => {
+                let probe = Handle(probe);
+                let info = read_info(probe.0)?;
+                if info.dwVolumeSerialNumber != original.dwVolumeSerialNumber
+                    || info.nFileIndexHigh != original.nFileIndexHigh
+                    || info.nFileIndexLow != original.nFileIndexLow
+                {
+                    return Err("Managed startup refused: install.lock exclusivity is unproven.".into());
+                }
+                return Err("Managed startup refused: install.lock lease is not exclusive.".into());
+            }
+            Err(error) if error.code() == windows::core::HRESULT::from_win32(ERROR_SHARING_VIOLATION.0) => {}
+            Err(error) => return Err(failure("Inherited install.lock exclusivity", error)),
+        }
+    }
+    Ok(())
+}
+
+fn installer_root() -> Result<PathBuf, String> {
+    let root = known_local_app_data()?.join("Programs").join("AgentBridge");
+    if !crate::operator_connection::local_absolute_path(&root) {
+        return Err("Managed startup refused: installer root is not a local path.".into());
+    }
+    Ok(root)
+}
+
+fn known_local_app_data() -> Result<PathBuf, String> {
+    // FOLDERID_LocalAppData. Flags 0 uses the current Known Folder, not LOCALAPPDATA.
+    const FOLDERID_LOCAL_APPDATA: windows::core::GUID =
+        windows::core::GUID::from_u128(0xF1B32785_6FBA_4FCF_9D55_7B8E7F157091);
+    let mut raw = PWSTR::null();
+    let hr = unsafe { SHGetKnownFolderPath(&FOLDERID_LOCAL_APPDATA, 0, HANDLE(std::ptr::null_mut()), &mut raw) };
+    let owned = CoTaskPath(raw);
+    if hr.is_err() || owned.0.0.is_null() {
+        return Err("Managed startup refused: installer root is unavailable.".into());
+    }
+    let text = unsafe { owned.0.to_string() }
+        .map_err(|_| "Managed startup refused: installer root is unavailable.".to_owned())?;
+    let path = plain_dos(Path::new(&text));
+    if !crate::operator_connection::local_absolute_path(&path) {
+        return Err("Managed startup refused: installer root is not a local path.".into());
+    }
+    Ok(path)
+}
+
+fn verify_release_executable(root: &Path) -> Result<(), String> {
+    let outside = "Managed startup refused: the executable is outside the managed release.";
+    let exe = plain_dos(&std::env::current_exe().map_err(|_| outside.to_owned())?);
+    let root = plain_dos(root);
+    let mut parts = exe.components();
+    for part in root.components() {
+        match parts.next() {
+            Some(next) if component_eq(next, part) => {}
+            _ => return Err(outside.into()),
+        }
+    }
+    let relative = parts.collect::<Vec<_>>();
+    if relative.len() != 4 {
+        return Err(outside.into());
+    }
+    let id = match &relative[1] {
+        std::path::Component::Normal(text) => text.to_str().unwrap_or(""),
+        _ => "",
+    };
+    if !normal_eq(&relative[0], "releases") || !release_id(id) || !normal_eq(&relative[2], "app")
+        || !normal_eq(&relative[3], "agent-bridge-desktop-app.exe")
+    {
+        return Err(outside.into());
+    }
+    let file = open_metadata(&exe)?;
+    let info = unsafe { read_info(HANDLE(file.as_raw_handle()))? };
+    if info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY.0 != 0
+        || info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT.0 != 0
+        || info.nNumberOfLinks != 1
+        || (info.nFileIndexHigh == 0 && info.nFileIndexLow == 0)
+    {
+        return Err(outside.into());
+    }
+    Ok(())
+}
+
+fn release_id(id: &str) -> bool {
+    let Some(rest) = id.strip_prefix("agent-bridge-") else { return false };
+    let Some((version, rest)) = rest.split_once("-windows-x64-") else { return false };
+    let Some((short, sha)) = rest.split_once('-') else { return false };
+    dotted_version(version) && lower_hex(short, 12) && lower_hex(sha, 64)
+}
+
+fn dotted_version(value: &str) -> bool {
+    let mut parts = value.split('.');
+    (0..3).all(|_| parts.next().is_some_and(version_part)) && parts.next().is_none()
+}
+
+fn version_part(value: &str) -> bool {
+    let bytes = value.as_bytes();
+    if bytes == b"0" { return true; }
+    matches!(bytes.first(), Some(b'1'..=b'9')) && bytes.len() <= 9 && bytes[1..].iter().all(|byte| byte.is_ascii_digit())
+}
+
+fn lower_hex(value: &str, len: usize) -> bool {
+    value.len() == len && value.bytes().all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+}
+
+fn normal_eq(part: &std::path::Component<'_>, expected: &str) -> bool {
+    match part {
+        std::path::Component::Normal(text) => text.eq_ignore_ascii_case(expected),
+        _ => false,
+    }
+}
+
+fn component_eq(left: std::path::Component<'_>, right: std::path::Component<'_>) -> bool {
+    use std::path::Component::*;
+    match (left, right) {
+        (Prefix(left), Prefix(right)) => left.as_os_str().eq_ignore_ascii_case(right.as_os_str()),
+        (RootDir, RootDir) => true,
+        (Normal(left), Normal(right)) => left.eq_ignore_ascii_case(right),
+        _ => false,
+    }
+}
+
+fn plain_dos(path: &Path) -> PathBuf {
+    let wide = path.as_os_str().encode_wide().collect::<Vec<_>>();
+    let prefix = [b'\\' as u16, b'\\' as u16, b'?' as u16, b'\\' as u16];
+    if !wide.starts_with(&prefix) { return path.to_path_buf(); }
+    let rest = &wide[prefix.len()..];
+    let unc = [b'U' as u16, b'N' as u16, b'C' as u16, b'\\' as u16];
+    if rest.starts_with(&unc) {
+        let mut text = vec![b'\\' as u16, b'\\' as u16];
+        text.extend_from_slice(&rest[unc.len()..]);
+        return PathBuf::from(std::ffi::OsString::from_wide(&text));
+    }
+    PathBuf::from(std::ffi::OsString::from_wide(rest))
+}
+
+fn open_metadata(path: &Path) -> Result<File, String> {
+    if !crate::operator_connection::local_absolute_path(path) {
+        return Err("Managed startup refused: installer root is not a local path.".into());
+    }
+    let _parents = pin_directories(path.parent().ok_or("Managed startup refused: the managed path is unavailable.")?)?;
+    // OPEN_EXISTING is Win32 FILE_OPEN. Attribute access does not take the data lease.
+    OpenOptions::new().access_mode(FILE_READ_ATTRIBUTES.0)
+        .share_mode(FILE_SHARE_READ.0 | FILE_SHARE_WRITE.0 | FILE_SHARE_DELETE.0)
+        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT.0)
+        .open(path)
+        .map_err(|_| "Managed startup refused: the managed path is unavailable.".to_owned())
+}
+
+pub(crate) struct ManagedReady(Handle);
+pub(crate) fn signal_ready(event: ManagedReady) -> Result<(), String> {
+    let result = unsafe { SetEvent(event.0.0) }.map_err(|error| failure("Managed ready signal", error));
+    drop(event);
+    result
+}
+pub(crate) fn adopt_inherited_startup(lease: i64, core: i64, ready: i64, take: bool) -> Result<Option<(File, ManagedReady)>, String> {
+    if lease == core || lease == ready || core == ready {
+        return Err("Managed startup refused: inherited handles are not distinct.".into());
+    }
+    let core_h = inherited_handle(core)?;
+    let ready_h = inherited_handle(ready)?;
+    unsafe {
+        require_inherited(core_h).and(require_inherited(ready_h))
+            .map_err(|_| "Managed startup refused: Core or ready handle was not inherited.".to_owned())?;
+        if standard_io(core_h) || standard_io(ready_h) {
+            return Err("Managed startup refused: Core or ready handle is foreign.".into());
+        }
+        if GetFileType(core_h) != FILE_TYPE_DISK {
+            return Err("Managed startup refused: inherited Core handle is not a disk object.".into());
+        }
+        let info = read_info(core_h).map_err(|_| "Managed startup refused: Core identity is unavailable.".to_owned())?;
+        let mut id = FILE_ID_INFO::default();
+        GetFileInformationByHandleEx(core_h, FileIdInfo, (&mut id as *mut FILE_ID_INFO).cast(), size_of::<FILE_ID_INFO>() as u32)
+            .map_err(|error| failure("Inherited Core metadata", error))?;
+        if (info.nFileIndexHigh | info.nFileIndexLow) == 0
+            || info.dwFileAttributes & (FILE_ATTRIBUTE_DIRECTORY.0 | FILE_ATTRIBUTE_REPARSE_POINT.0) != 0
+            || (id.VolumeSerialNumber == 0 && id.FileId.Identifier == [0; 16])
+        {
+            return Err("Managed startup refused: Core handle is not an ordinary file.".into());
+        }
+        if WaitForSingleObject(ready_h, 0) != WAIT_TIMEOUT {
+            return Err("Managed startup refused: ready event is signalled or is not waitable.".into());
+        }
+        ResetEvent(ready_h).map_err(|error| failure("Inherited ready event", error))?;
+        if WaitForSingleObject(ready_h, 0) != WAIT_TIMEOUT {
+            return Err("Managed startup refused: ready event is signalled.".into());
+        }
+        if !take { return Ok(None); }
+        SetHandleInformation(core_h, HANDLE_FLAG_INHERIT.0, HANDLE_FLAGS(0)).map_err(|error| failure("Inherited Core privacy", error))?;
+        SetHandleInformation(ready_h, HANDLE_FLAG_INHERIT.0, HANDLE_FLAGS(0)).map_err(|error| failure("Inherited ready event privacy", error))?;
+        // SAFETY: only owners. No path, name, read, or write. Core bytes stay unchanged for the VFS check.
+        Ok(Some((File::from_raw_handle(core_h.0), ManagedReady(Handle(ready_h)))))
+    }
+}
+
 #[cfg(test)]
 #[path = "native_windows_tests.rs"]
 mod tests;

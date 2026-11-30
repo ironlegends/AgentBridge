@@ -195,3 +195,20 @@ def verify_gui_image(data: bytes) -> None:
         raise ValueError("application is not a Windows x64 executable")
     if struct.unpack_from("<H", data, offset + 24 + 68)[0] != 2:
         raise ValueError("application must use the Windows GUI subsystem to avoid a startup console")
+
+
+def verify_core_inspector(data: bytes) -> dict:
+    """Check the exact CLI image staged for offline Core inspection."""
+    if len(data) < 64 or data[:2] != b"MZ":
+        raise ValueError("Core inspector is not a Windows console executable")
+    offset = struct.unpack_from("<I", data, 0x3c)[0]
+    if offset < 64 or offset + 24 + 70 > len(data) or data[offset:offset + 4] != b"PE\0\0":
+        raise ValueError("invalid Core inspector PE header")
+    machine = struct.unpack_from("<H", data, offset + 4)[0]
+    optional_size, flags, magic = struct.unpack_from("<HHH", data, offset + 20)
+    if (machine != 0x8664 or magic != 0x20b or optional_size < 70
+            or offset + 24 + optional_size > len(data) or not flags & 2 or flags & 0x2000):
+        raise ValueError("Core inspector is not a Windows x64 executable")
+    if struct.unpack_from("<H", data, offset + 24 + 68)[0] != 3:
+        raise ValueError("Core inspector must use the Windows console subsystem")
+    return {"architecture": "x64", "pe_machine": "0x8664"}
