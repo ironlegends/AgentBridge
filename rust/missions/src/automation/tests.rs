@@ -18,7 +18,10 @@
         fn new(label: &str) -> Self {
             static COUNTER: AtomicU64 = AtomicU64::new(0);
             let n = COUNTER.fetch_add(1, Ordering::Relaxed);
-            let dir = std::env::temp_dir().join(format!(
+            let temp = std::env::temp_dir();
+            #[cfg(unix)]
+            let temp = temp.canonicalize().expect("physical temporary directory");
+            let dir = temp.join(format!(
                 "ab-missions-auto-{label}-{}-{n}",
                 std::process::id()
             ));

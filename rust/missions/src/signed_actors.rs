@@ -104,7 +104,10 @@ mod tests {
 
     #[test]
     fn enrollment_is_atomic_and_one_credential_update_wins_across_connections() {
-        let root = std::env::temp_dir().join(format!(
+        let temp = std::env::temp_dir();
+        #[cfg(unix)]
+        let temp = temp.canonicalize().expect("physical temporary directory");
+        let root = temp.join(format!(
             "mission-actors-{}",
             crate::operator::random_token_hex(16)
         ));
