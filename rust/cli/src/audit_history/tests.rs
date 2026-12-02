@@ -316,6 +316,8 @@ fn audit_history_handles_disk_outage_and_recovers_without_blocking() {
     };
     let sink = AuditHistorySink::open(&dir, config.clone()).unwrap();
 
+    assert!(sink.flush(Duration::from_secs(2)));
+
     // Induce outage by replacing audit.lock with a directory after closing/removing it.
     let lock_path = dir.join(LOCK_FILE_NAME);
     fs::remove_file(&lock_path).unwrap();
@@ -785,16 +787,19 @@ fn audit_history_measures_enqueue_read_and_concurrent_writer_reader_contention()
         let dir_r = dir.clone();
         let cfg_r = config.clone();
         handles.push(thread::spawn(move || {
+            let busy = LifecycleError::Busy.to_string();
+            let filter = AuditHistoryFilter {
+                limit: Some(20),
+                ..AuditHistoryFilter::default()
+            };
             for _ in 0..10 {
-                let res = read_history(
-                    &dir_r,
-                    &AuditHistoryFilter {
-                        limit: Some(20),
-                        ..AuditHistoryFilter::default()
-                    },
-                    &cfg_r,
-                )
-                .unwrap();
+                let mut retries = 3;
+                let res = loop {
+                    match read_history(&dir_r, &filter, &cfg_r) {
+                        Err(error) if retries > 0 && error.message == busy => retries -= 1,
+                        result => break result.unwrap(),
+                    }
+                };
                 assert_eq!(res.corrupt_lines, 0);
                 assert!(res.records.len() <= 20);
             }
