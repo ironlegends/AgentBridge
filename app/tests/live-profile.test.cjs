@@ -1811,11 +1811,12 @@ test("Schedules panel renders escaped schedules, bounded loop events, and action
     recent_loops: [],
   };
 
+  initialSnap.schedules[0].label += " <ScRiPt> <SCRIPT>";
   await ui.el("missionsNavBtn").fire("click");
   await ui.settle(ui.pending("get_automation_snapshot"), initialSnap);
   const body = ui.el("automationBody");
-  assert.match(body.innerHTML, /Hygiene &lt;script&gt;/);
-  assert.doesNotMatch(body.innerHTML, /<script>/);
+  assert.ok(body.innerHTML.includes("Hygiene &lt;script&gt; &lt;ScRiPt&gt; &lt;SCRIPT&gt;"));
+  assert.doesNotMatch(body.innerHTML, /<script\b/i);
   assert.match(body.innerHTML, /approval_required/);
 
   const toggleBtn = body.querySelectorAll("[data-schedule-toggle]").find((b) => b.getAttribute("data-schedule-id") === "repo-hygiene");
