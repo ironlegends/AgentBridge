@@ -571,6 +571,7 @@ pub fn qualify_web_workstation_project(
 pub(crate) fn workstation_router(
     project: &Path,
     database_boundary: &Path,
+    verified_owner: Option<SharedCoreDatabase>,
     workstation_oauth_state: &Path,
     missions_oauth_state: &Path,
     settings_dir: &Path,
@@ -618,8 +619,14 @@ pub(crate) fn workstation_router(
         root, write_files: !is_read_only, profile: permitted.profile,
     };
     let database = if permitted.task_rooms {
-        Some(Arc::new(Mutex::new(CoreDatabase::open_existing(database_boundary)?)))
-    } else { None };
+        Some(match verified_owner {
+            Some(owner) => owner,
+            None => Arc::new(Mutex::new(CoreDatabase::open_existing(database_boundary)?)),
+        })
+    } else {
+        drop(verified_owner);
+        None
+    };
 
     let mut catalog = Vec::new();
     let mut handlers = ToolMapHandler::new();

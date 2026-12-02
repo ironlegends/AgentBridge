@@ -147,3 +147,18 @@ The source archive includes the reviewed license pins and all sealed native
 build inputs, including the additional WinApp patches, fixtures, build package
 pins and provenance. The application build must still verify the exact resource
 manifests, compiler identity, archive checksums, signatures and runtime behavior.
+
+### Current source candidate: desktop packaging
+
+When running `scripts/rust/package-desktop.py`, pass the exact reviewed desktop
+dependency keys individually with `--ack-review <value>`. Pass the separately
+resolved Core inspector dependency keys individually with
+`--ack-inspector-review <value>`. Both sets must be reviewed against their own
+current inventories; the historical keys and counts above do not establish
+qualification for a new build. Unknown, stale or unacknowledged items remain
+packaging failures.
+
+The candidate collects the inspector's notices separately under
+`notices/core-inspector/`, including its own `index.json` referenced by
+`core_inspector.rust_notices` in the release manifest. This describes the
+current packaging source, not a signed release or a deployed application.

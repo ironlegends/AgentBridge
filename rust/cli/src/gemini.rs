@@ -1057,6 +1057,7 @@ pub(crate) struct PreparedWorkstation {
     cleanup_complete: bool,
     #[cfg(windows)]
     pub(crate) _project_pin: Option<agent_bridge_lifecycle::workspace_access::PinnedProjectDirectory>,
+    _core_pin: Option<crate::database_binding::DatabaseBinding>,
 }
 impl PreparedWorkstation {
     pub(crate) fn drain_requests(&self)
@@ -1111,6 +1112,7 @@ struct RetainedPrepared {
     _oauth: Arc<Mutex<OAuthServer>>,
     #[cfg(windows)]
     _project_pin: Option<agent_bridge_lifecycle::workspace_access::PinnedProjectDirectory>,
+    _core_pin: Option<crate::database_binding::DatabaseBinding>,
 }
 impl Drop for PreparedWorkstation {
     fn drop(&mut self) {
@@ -1125,6 +1127,7 @@ impl Drop for PreparedWorkstation {
             _profile:self.profile.clone(),_oauth:Arc::clone(&self._oauth),
             #[cfg(windows)]
             _project_pin:self._project_pin.take(),
+            _core_pin:self._core_pin.take(),
         })));
         let audit = self.ui_config.request_audit.clone();
         let cleanup:crate::provider_owner::Cleanup=Arc::new(move || {
@@ -1147,7 +1150,10 @@ impl Drop for PreparedWorkstation {
     }
 }
 
-pub(crate) async fn prepare_workstation(mut request: WorkstationStart<'_>) -> Result<PreparedWorkstation, RuntimeError> {
+pub(crate) async fn prepare_workstation(
+    mut request: WorkstationStart<'_>,
+    core_pin: Option<&std::fs::File>,
+) -> Result<PreparedWorkstation, RuntimeError> {
     let started = Instant::now();
     static PREPARATION:tokio::sync::Mutex<()>=tokio::sync::Mutex::const_new(());
     let _preparation=PREPARATION.lock().await;
@@ -1203,6 +1209,22 @@ pub(crate) async fn prepare_workstation(mut request: WorkstationStart<'_>) -> Re
     )?;
     #[cfg(windows)]
     let project_pin=agent_bridge_lifecycle::workspace_access::PinnedProjectDirectory::open(&qualified)?;
+    // A managed pin keeps the no-delete handle, proves the live SQLite VFS,
+    // and retains that owner before OAuth and before scope or manifest writes.
+    // None preserves portable and CLI startup.
+    let mut retained_core_pin=match core_pin {
+        Some(pin)=>Some(crate::database_binding::DatabaseBinding::guard_configured_pin(
+            request.database_boundary,pin)?),
+        None=>None,
+    };
+    let verified_owner=match retained_core_pin.as_mut() {
+        Some(binding)=>{
+            let owner=binding.acquire(request.database_boundary,None)?;
+            binding.retain(Arc::clone(&owner));
+            Some(owner)
+        }
+        None=>None,
+    };
 
     // A selected native window + process incarnation is ephemeral. Even if the name,
     // executable, title and desktop are unchanged, an earlier OAuth token may
@@ -1380,7 +1402,8 @@ pub(crate) async fn prepare_workstation(mut request: WorkstationStart<'_>) -> Re
         database,
         extension_scope: mut ui_extension_status,
     } = runtime::workstation_router(
-        &qualified,request.database_boundary,request.workstation_state,
+        &qualified,request.database_boundary,verified_owner,
+        request.workstation_state,
         request.missions_state,request.settings_dir,request.lifecycle_dir,
         request.permitted,local_approval,docs_approval,learn_approval,
         #[cfg(any(windows, unix))] native_chrome_approval,
@@ -1397,8 +1420,10 @@ pub(crate) async fn prepare_workstation(mut request: WorkstationStart<'_>) -> Re
     });
     let unified=if let Some(manifest)=unified_manifest {
         let authority=unified_extension_scope.ok_or("Unified extension authority unavailable")?;
+        let shared_database=database.clone().or_else(|| retained_core_pin.as_ref()
+            .and_then(crate::database_binding::DatabaseBinding::proven_owner));
         let assembled=runtime::unified_router(&manifest,request.database_boundary,
-            database.clone(),request.settings_dir,&authority,active_profile.clone(),
+            shared_database,request.settings_dir,&authority,active_profile.clone(),
             &mut supervisors.items,&mut supervisors.providers)?;
         let definitions=assembled.router.published_tools().into_iter().cloned().collect::<Vec<_>>();
         manifest.verify_catalogue(&definitions)?;
@@ -1464,6 +1489,7 @@ pub(crate) async fn prepare_workstation(mut request: WorkstationStart<'_>) -> Re
         cleanup_complete:false,
         #[cfg(windows)]
         _project_pin: Some(project_pin),
+        _core_pin: retained_core_pin,
     })
 }
 
@@ -1474,7 +1500,7 @@ pub fn serve_workstation(request: WorkstationStart<'_>) -> Result<(), RuntimeErr
     let event_loop = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2).enable_all().build()?;
     event_loop.block_on(async {
-        let mut prepared = prepare_workstation(request).await?;
+        let mut prepared = prepare_workstation(request, None).await?;
         let (signal_sender, signal_receiver) = tokio::sync::watch::channel(false);
         let process_signal = signal_sender.clone();
         let signal_effects=prepared.effects.clone();

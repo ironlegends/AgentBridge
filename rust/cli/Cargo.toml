@@ -25,6 +25,7 @@ agent-bridge-missions = { path = "../missions" }
 agent-bridge-desktop = { path = "../desktop" }
 agent-bridge-http = { path = "../http" }
 tokio = { version = "1", features = ["rt-multi-thread", "signal", "net", "time", "sync", "macros"] }
+url = "2"
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
 

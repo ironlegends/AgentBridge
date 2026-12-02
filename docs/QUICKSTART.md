@@ -60,6 +60,29 @@ Run `app/src-tauri/target/debug/agent-bridge-desktop-app` from the repository or
 
 **Rollback:** stop the new version. After a schema change, follow the [offline database restore instructions](#3-directory-layout-three-disjoint-roots) before restarting the previous executable. Then repoint the login task and shortcut to the previous directory. The private state directories are outside the installation directory. A change of the unified capability identity, such as a new resource bundle, requires a new OAuth authorization. See [UNIFIED-DESKTOP.md](UNIFIED-DESKTOP.md).
 
+### Managed Windows x64 installation from a signed archive
+
+From authenticated source, use PowerShell 7.2 or later. Close the running
+workstation, then pass the archive, signed checksum list and detached signature
+as exact local paths. Replace the placeholders below with quoted paths.
+Install and Update each require local consent.
+
+```powershell
+pwsh -NoProfile -File scripts/windows/install-release.ps1 -Action Install -Archive <desktop.zip> -Checksums <SHA256SUMS> -Signature <SHA256SUMS.sig>
+pwsh -NoProfile -File scripts/windows/install-release.ps1 -Action Inspect
+pwsh -NoProfile -File scripts/windows/install-release.ps1 -Action Launch
+```
+
+Use `-Action Update` with the new signed files to stage a newer release. The
+managed release lives under `%LOCALAPPDATA%\Programs\AgentBridge`. Launch uses
+`%LOCALAPPDATA%\AgentBridge\workstation-app.json` and holds the installer lock
+until shutdown. It checks that SQLite opens the selected physical Core file.
+
+`-Action Rollback` verifies the retained releases and requires matching Core
+schema versions. It checks the chosen database using a private copy before
+asking for consent. Rollback preserves the original database and the highest
+accepted release version.
+
 ### Run a unified native Workstation
 
 Prepare the private state directories below, then create a versioned `workstation-app.json` with the existing workstation arguments. Launch the desktop executable with `--config <absolute-path>`. It owns the embedded Rust runtime and optional tunnel; the interface uses native IPC and requires no separate operator HTTP listener.

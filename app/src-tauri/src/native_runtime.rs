@@ -34,10 +34,25 @@ impl NativeView {
         reply_body(reply)
     }
 }
+/// Inherited `install.lock` owned until `NativeRuntime` drops.
+/// Cleanup leaves it open. Startup does not replace this handle.
+#[cfg(windows)]
+struct ManagedLease {
+    file: std::fs::File,
+    volume: u32,
+    index_high: u32,
+    index_low: u32,
+}
 #[derive(Default)]
 struct OwnedNative {
     backend: Option<RunningWorkstation>,
     tunnel: Option<ManagedTunnel>,
+    #[cfg(windows)]
+    lease: Option<ManagedLease>,
+    #[cfg(windows)]
+    core: Option<std::fs::File>,
+    #[cfg(windows)]
+    ready: Option<crate::native_windows::ManagedReady>,
 }
 #[derive(Default)]
 pub struct NativeRuntime {
@@ -56,6 +71,64 @@ impl NativeRuntime {
     }
     pub fn set_closing(&self, closing: bool) { self.closing.store(closing, Ordering::Release); }
     pub fn is_closing(&self) -> bool { self.closing.load(Ordering::Acquire) }
+
+    /// Adopt the installer's inherited lock before a native generation starts.
+    /// The official file is the LocalAppData Known Folder install.lock, not an argv path.
+    pub(crate) fn adopt_managed_lease(&self, token: crate::launch::ManagedLeaseToken) -> Result<(), String> {
+        #[cfg(not(windows))]
+        {
+            let _ = token;
+            return Err("Managed installation startup is available on Windows only.".into());
+        }
+        #[cfg(windows)]
+        {
+            let official = crate::native_windows::official_lock_identity()?;
+            self.take_inherited_lease(token, &official)
+        }
+    }
+
+    #[cfg(windows)]
+    fn take_inherited_lease(&self, token: crate::launch::ManagedLeaseToken, official: &std::fs::File) -> Result<(), String> {
+        let mut slot = self.owned.lock().map_err(|_| "Native ownership is unavailable.")?;
+        if slot.lease.is_some() {
+            return Err("The managed installation lease is already held.".into());
+        }
+        let file = crate::native_windows::adopt_inherited_lock(
+            token.handle, token.volume, token.index_high, token.index_low, official,
+        )?;
+        slot.lease = Some(ManagedLease {
+            file, volume: token.volume, index_high: token.index_high, index_low: token.index_low,
+        });
+        Ok(())
+    }
+
+    pub(crate) fn adopt_managed_startup(&self, token: crate::launch::ManagedLeaseToken, core: i64, ready: i64) -> Result<(), String> {
+        #[cfg(not(windows))]
+        { let _ = (token, core, ready); return Err("Managed installation startup is available on Windows only.".into()); }
+        #[cfg(windows)]
+        {
+            crate::native_windows::adopt_inherited_startup(token.handle, core, ready, false)?;
+            self.adopt_managed_lease(token)?;
+            let (core_file, ready_event) = crate::native_windows::adopt_inherited_startup(token.handle, core, ready, true)?
+                .ok_or("Managed startup refused: Core handle was not adopted.")?;
+            let mut slot = self.owned.lock().map_err(|_| "Native ownership is unavailable.")?;
+            slot.core = Some(core_file);
+            slot.ready = Some(ready_event);
+            Ok(())
+        }
+    }
+    pub(crate) fn signal_managed_ready(&self) -> Result<(), String> {
+        #[cfg(not(windows))]
+        { return Ok(()); }
+        #[cfg(windows)]
+        {
+            let mut slot = self.owned.lock().map_err(|_| "Native ownership is unavailable.")?;
+            match slot.ready.take() {
+                Some(event) => crate::native_windows::signal_ready(event),
+                None => Ok(()),
+            }
+        }
+    }
 
     pub fn revalidate_view(&self, captured: &NativeView) -> Result<NativeView, String> {
         let changed = "The native workstation changed while its state was being read. Refresh its current state.";
@@ -89,7 +162,17 @@ impl NativeRuntime {
         }
         let runtime_config = backend::WorkstationConfig::from_cli_args(&config.arguments)
             .map_err(|e| e.to_string())?;
-        match tauri::async_runtime::block_on(backend::start_backend(runtime_config)) {
+        #[cfg(windows)]
+        let started = if let Some(lease) = owned.lease.as_ref() {
+            let core = owned.core.as_ref().ok_or("Managed startup refused: Core handle was not adopted.")?;
+            crate::native_windows::recheck_owned_lock(&lease.file, lease.volume, lease.index_high, lease.index_low)?;
+            tauri::async_runtime::block_on(backend::start_backend_with_core_pin(runtime_config, core))
+        } else {
+            tauri::async_runtime::block_on(backend::start_backend(runtime_config))
+        };
+        #[cfg(not(windows))]
+        let started = tauri::async_runtime::block_on(backend::start_backend(runtime_config));
+        match started {
             Ok(running) => {
                 let descriptor = running.descriptor().clone();
                 let operator = running.operator();
@@ -258,4 +341,181 @@ impl NativeRuntime {
 fn reply_body(reply: backend::OperatorReply) -> Result<Value, String> {
     if (200..300).contains(&reply.status) { Ok(reply.body) }
     else { Err(crate::operator_connection::response_error(reply.status, reply.body["error"].as_str())) }
+}
+
+#[cfg(all(test, windows))]
+mod managed_lease_ownership {
+    use super::NativeRuntime;
+    use crate::launch::ManagedLeaseToken;
+    use std::fs::OpenOptions;
+    use std::os::windows::fs::OpenOptionsExt;
+    use std::os::windows::io::{AsRawHandle, IntoRawHandle};
+    use windows::Win32::Foundation::{SetHandleInformation, HANDLE, HANDLE_FLAG_INHERIT};
+    use windows::Win32::Storage::FileSystem::{
+        GetFileInformationByHandle, BY_HANDLE_FILE_INFORMATION, FILE_ATTRIBUTE_DIRECTORY,
+        FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_READ_ATTRIBUTES,
+        FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE,
+    };
+
+    fn described(handle: HANDLE) -> BY_HANDLE_FILE_INFORMATION {
+        let mut info = BY_HANDLE_FILE_INFORMATION::default();
+        unsafe { GetFileInformationByHandle(handle, &mut info).expect("disk identity") };
+        info
+    }
+
+    fn token(info: &BY_HANDLE_FILE_INFORMATION, handle: i64) -> ManagedLeaseToken {
+        ManagedLeaseToken {
+            volume: info.dwVolumeSerialNumber,
+            index_high: info.nFileIndexHigh,
+            index_low: info.nFileIndexLow,
+            handle,
+        }
+    }
+
+    fn inherit(file: &std::fs::File) {
+        unsafe {
+            SetHandleInformation(HANDLE(file.as_raw_handle()), HANDLE_FLAG_INHERIT.0, HANDLE_FLAG_INHERIT)
+                .expect("mark inherited");
+        }
+    }
+
+    fn metadata(path: &std::path::Path) -> std::fs::File {
+        OpenOptions::new()
+            .access_mode(FILE_READ_ATTRIBUTES.0)
+            .share_mode(FILE_SHARE_READ.0 | FILE_SHARE_WRITE.0 | FILE_SHARE_DELETE.0)
+            .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT.0)
+            .open(path)
+            .expect("metadata identity")
+    }
+
+    #[test]
+    fn owns_exact_inherited_lock_through_cleanup() {
+        let dir = std::env::temp_dir().join(format!("ab-managed-lease-{}", std::process::id()));
+        std::fs::create_dir(&dir).expect("new fixture directory");
+        let lock_path = dir.join("install.lock");
+        let foreign_path = dir.join("foreign.lock");
+
+        let shared = OpenOptions::new().read(true).write(true).create(true).truncate(true)
+            .share_mode(FILE_SHARE_READ.0 | FILE_SHARE_WRITE.0 | FILE_SHARE_DELETE.0)
+            .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT.0)
+            .open(&lock_path)
+            .expect("nonexclusive install.lock");
+        let shared_info = described(HANDLE(shared.as_raw_handle()));
+        let shared_meta = metadata(&lock_path);
+        inherit(&shared);
+        let shared_runtime = NativeRuntime::default();
+        let shared_refusal = shared_runtime.take_inherited_lease(
+            token(&shared_info, shared.as_raw_handle() as isize as i64), &shared_meta,
+        ).expect_err("nonexclusive lease");
+        assert!(shared_refusal.contains("lease is not exclusive"), "{shared_refusal}");
+        assert!(shared.metadata().is_ok(), "refused nonexclusive adopt must leave the caller handle open");
+        drop(shared);
+        drop(shared_meta);
+
+        let file = OpenOptions::new().read(true).write(true).create(true).truncate(true)
+            .share_mode(0)
+            .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT.0)
+            .open(&lock_path)
+            .expect("exclusive install.lock");
+        let info = described(HANDLE(file.as_raw_handle()));
+        assert_ne!((info.nFileIndexHigh, info.nFileIndexLow), (0, 0));
+        assert_eq!(info.nNumberOfLinks, 1);
+        assert_eq!(info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY.0, 0);
+        let official = metadata(&lock_path);
+        let official_info = described(HANDLE(official.as_raw_handle()));
+        assert_eq!(
+            (official_info.dwVolumeSerialNumber, official_info.nFileIndexHigh, official_info.nFileIndexLow),
+            (info.dwVolumeSerialNumber, info.nFileIndexHigh, info.nFileIndexLow),
+            "metadata open must identify the exclusive install.lock",
+        );
+
+        let attributes = metadata(&lock_path);
+        inherit(&attributes);
+        let attribute_runtime = NativeRuntime::default();
+        let attribute_refusal = attribute_runtime.take_inherited_lease(
+            token(&info, attributes.as_raw_handle() as isize as i64), &official,
+        ).expect_err("attribute-only lease");
+        assert!(attribute_refusal.contains("not the data lease"), "{attribute_refusal}");
+        assert!(attributes.metadata().is_ok(), "refused attribute adopt must leave the caller handle open");
+        assert!(file.metadata().is_ok(), "real owner stays open");
+        drop(attributes);
+
+        let bare = NativeRuntime::default();
+        let inherited = bare.take_inherited_lease(
+            token(&info, file.as_raw_handle() as isize as i64), &official,
+        ).expect_err("inherit flag");
+        assert!(inherited.contains("not inherited"), "{inherited}");
+        assert!(file.metadata().is_ok(), "refused adopt must leave the caller handle open");
+        inherit(&file);
+
+        let wrong = ManagedLeaseToken {
+            volume: info.dwVolumeSerialNumber.wrapping_add(1),
+            index_high: info.nFileIndexHigh,
+            index_low: info.nFileIndexLow,
+            handle: file.as_raw_handle() as isize as i64,
+        };
+        let mismatch = NativeRuntime::default();
+        let refused = mismatch.take_inherited_lease(wrong, &official).expect_err("mismatched pin");
+        assert!(refused.contains("does not match the pinned lock"), "{refused}");
+        assert!(file.metadata().is_ok(), "refused adopt must leave the caller handle open");
+        assert!(mismatch.owned.lock().expect("ownership").lease.is_none());
+
+        let duplicate = NativeRuntime::default();
+        let duplicated = duplicate.take_inherited_lease(
+            token(&info, file.as_raw_handle() as isize as i64), &file,
+        ).expect_err("duplicate handle");
+        assert!(duplicated.contains("duplicated"), "{duplicated}");
+        assert!(file.metadata().is_ok(), "refused duplicate adopt must leave the caller handle open");
+
+        let foreign = OpenOptions::new().read(true).write(true).create(true).truncate(true)
+            .share_mode(0)
+            .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT.0)
+            .open(&foreign_path)
+            .expect("foreign file");
+        let foreign_info = described(HANDLE(foreign.as_raw_handle()));
+        inherit(&foreign);
+        let foreign_runtime = NativeRuntime::default();
+        let foreign_refusal = foreign_runtime.take_inherited_lease(
+            token(&foreign_info, foreign.as_raw_handle() as isize as i64), &official,
+        ).expect_err("foreign filename");
+        assert!(foreign_refusal.contains("official install.lock"), "{foreign_refusal}");
+        assert!(foreign.metadata().is_ok(), "refused foreign adopt must leave the caller handle open");
+        drop(foreign);
+
+        let directory = OpenOptions::new()
+            .access_mode(FILE_READ_ATTRIBUTES.0)
+            .share_mode(FILE_SHARE_READ.0 | FILE_SHARE_WRITE.0)
+            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS.0)
+            .open(std::env::temp_dir())
+            .expect("temporary directory");
+        let directory_info = described(HANDLE(directory.as_raw_handle()));
+        inherit(&directory);
+        let directory_token = ManagedLeaseToken {
+            volume: directory_info.dwVolumeSerialNumber,
+            index_high: directory_info.nFileIndexHigh,
+            index_low: directory_info.nFileIndexLow,
+            handle: directory.as_raw_handle() as isize as i64,
+        };
+        let directories = NativeRuntime::default();
+        let role = directories.take_inherited_lease(directory_token, &official).expect_err("directory lock");
+        assert!(role.contains("not exclusive") || role.contains("unavailable"), "{role}");
+        assert!(directory.metadata().is_ok(), "refused directory adopt must leave the caller handle open");
+
+        let raw = file.into_raw_handle() as isize as i64;
+        let runtime = NativeRuntime::default();
+        runtime.take_inherited_lease(token(&info, raw), &official).expect("adopt same install.lock");
+        runtime.stop().expect("cleanup without a generation");
+        {
+            let owned = runtime.owned.lock().expect("ownership");
+            let lease = owned.lease.as_ref().expect("lease stays open through cleanup");
+            crate::native_windows::recheck_owned_lock(
+                &lease.file, lease.volume, lease.index_high, lease.index_low,
+            ).expect("private owned identity");
+        }
+        drop(runtime);
+        drop(official);
+        std::fs::remove_file(&lock_path).expect("remove fixture lock");
+        std::fs::remove_file(&foreign_path).expect("remove fixture decoy");
+        std::fs::remove_dir(&dir).expect("remove fixture directory");
+    }
 }

@@ -289,7 +289,7 @@ async fn capability_fix_cli_failed_cleanup_retains_collective_authority() {
     let _serial=BACKEND_TEST_OWNER.lock().unwrap_or_else(|p|p.into_inner());
     crate::provider_owner::ProviderOwner::reconcile_rollbacks().unwrap();
     let fixture=Fixture::new(); let mut config=fixture.config();
-    let mut prepared=gemini::prepare_workstation(config.take_start()).await.unwrap();
+    let mut prepared=gemini::prepare_workstation(config.take_start(), None).await.unwrap();
     prepared.listener.take();
     let oauth=Arc::downgrade(&prepared._oauth);
     let audit = prepared.ui_config.request_audit.as_ref().unwrap().clone();
@@ -540,4 +540,33 @@ async fn capability_fix_stop_refuses_post_body_completed_after_stop() {
     let effects:i64=database.lock().unwrap().connection().query_row("SELECT COUNT(*) FROM task_room_contexts",[],|row|row.get(0)).unwrap();
     assert_eq!(effects,0,"request admission before Stop is not permission to begin an effect after Stop");
     assert!(response.starts_with("HTTP/1.1 503"),"{response}");
+}
+
+#[cfg(windows)]
+#[tokio::test]
+async fn managed_core_pin_rejects_a_different_physical_database_before_scope_mutation() {
+    let _serial=BACKEND_TEST_OWNER.lock().unwrap_or_else(|error| error.into_inner());
+    let fixture=Fixture::new();
+    let other=fixture.root.join("db/other.sqlite");
+    drop(CoreDatabase::initialize_new(&other).unwrap());
+    let pin=fs::File::open(&other).unwrap();
+    let error=start_backend_with_core_pin(fixture.config(), &pin).await.err()
+        .expect("a different physical Core database must refuse startup");
+    let scope=fixture.root.join("oauth-workstation/.agent-bridge-workstation-scope-v2.json");
+    assert!(
+        error.to_string().contains("DATABASE_AUTHORITY_CHANGED") && !scope.exists(),
+        "{error}"
+    );
+    drop(pin);
+    let caller=fs::File::open(&other).unwrap();
+    let binding=crate::database_binding::DatabaseBinding::guard_configured_pin(&other,&caller).unwrap();
+    drop(caller);
+    let owner=binding.acquire(&other,None).unwrap();
+    drop(binding);
+    assert!(
+        fs::rename(&other,fixture.root.join("db/other-held.sqlite")).is_err(),
+        "the proven SQLite owner must retain the no-delete pin"
+    );
+    drop(owner);
+    assert!(!scope.exists(),"matching SQLite proof must not write workstation scope");
 }

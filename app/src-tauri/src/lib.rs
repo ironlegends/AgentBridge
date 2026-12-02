@@ -261,6 +261,10 @@ async fn quit_app(app: AppHandle, runtime: State<'_, Arc<AppRuntime>>) -> Result
     finish_exit(app, Arc::clone(runtime.inner()), 0).await
 }
 
+fn setup_error(error: impl Into<String>) -> Box<dyn std::error::Error> {
+    std::io::Error::new(std::io::ErrorKind::Other, error.into()).into()
+}
+
 fn report_runtime_error(app: &AppHandle, runtime: &AppRuntime, kind: &str, error: &str) {
     runtime.record_event(kind);
     eprintln!("native-error: {error}");
@@ -341,6 +345,12 @@ fn toggle_main_window(app: &AppHandle) {
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let args = std::env::args_os().skip(1).collect::<Vec<_>>();
+    if let Err(error) = launch::parse(&args) {
+        if launch::managed_argument_present(&args) {
+            eprintln!("native-error: {error}");
+            std::process::exit(1);
+        }
+    }
     tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|app, args, _cwd| {
             if launch::foreground_activation(&args) {
@@ -351,12 +361,35 @@ pub fn run() {
         .plugin(tauri_plugin_opener::init())
         .manage(QuitFlag(AtomicBool::new(false)))
         .manage(QuitInProgress(AtomicBool::new(false)))
-        .setup(move |app| {
+        .setup(move |app| -> Result<(), Box<dyn std::error::Error>> {
             let parsed = launch::parse(&args);
             let background = args.iter().any(|arg| arg == "--background");
-            let mut selected = AppRuntime::with_native_config(default_app_data_root(),
-                parsed.as_ref().ok().and_then(|options| options.config.as_deref()));
-            if let Err(error) = parsed { selected.native_config = native_config::NativeConfig::Invalid(error); }
+            let explicit = parsed.as_ref().ok().and_then(|options| options.config.clone());
+            let mut selected = AppRuntime::with_native_config(default_app_data_root(), explicit.as_deref());
+            let managed = if let Ok(options) = parsed.as_ref() {
+                if let (Some(lease), Some(core), Some(ready)) =
+                    (options.managed_lease, options.managed_core, options.managed_ready)
+                {
+                    if options.config.is_none() {
+                        return Err(setup_error("Managed startup requires an explicit configuration."));
+                    }
+                    selected.native_config.require().map_err(setup_error)?;
+                    selected.native_runtime.adopt_managed_startup(lease, core, ready).map_err(setup_error)?;
+                    true
+                } else if options.managed_lease.is_some()
+                    || options.managed_core.is_some()
+                    || options.managed_ready.is_some()
+                {
+                    return Err(setup_error("Managed startup requires the lease, core, and ready handles."));
+                } else {
+                    false
+                }
+            } else {
+                false
+            };
+            if let Err(error) = parsed {
+                selected.native_config = native_config::NativeConfig::Invalid(error);
+            }
             let runtime = Arc::new(selected);
             let manages_gateway = !runtime.is_live();
             app.manage(Arc::clone(&runtime));
@@ -425,19 +458,26 @@ pub fn run() {
                         backend::initialize_native_for_app(&owned)).await;
                     match result {
                         Ok(started) => {
-                            automatic.record_event("native-started");
-                            match started.panel {
-                                Ok(panel) => {
-                                    update_tray_controls(&handle, &panel);
-                                    let _ = handle.emit("workstation-state", panel);
+                            if let Err(error) = automatic.native_runtime.signal_managed_ready() {
+                                report_runtime_error(&handle, &automatic, "native-start-failed", &error);
+                                if background || managed {
+                                    let _ = finish_exit(handle.clone(), Arc::clone(&automatic), 1).await;
                                 }
-                                Err(error) => report_runtime_error(
-                                    &handle, &automatic, "native-state-deferred", &error),
+                            } else {
+                                automatic.record_event("native-started");
+                                match started.panel {
+                                    Ok(panel) => {
+                                        update_tray_controls(&handle, &panel);
+                                        let _ = handle.emit("workstation-state", panel);
+                                    }
+                                    Err(error) => report_runtime_error(
+                                        &handle, &automatic, "native-state-deferred", &error),
+                                }
                             }
                         }
                         Err(error) => {
                             report_runtime_error(&handle, &automatic, "native-start-failed", &error);
-                            if background {
+                            if background || managed {
                                 let _ = finish_exit(handle.clone(), Arc::clone(&automatic), 1).await;
                             }
                         },

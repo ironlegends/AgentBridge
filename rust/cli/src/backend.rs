@@ -2,16 +2,124 @@
 //! listener; native operator operations never enter that HTTP router.
 use crate::{browser_docs, gemini, runtime, ui, window_inspection, USAGE};
 use agent_bridge_desktop::DesktopProfile;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::ffi::OsString;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 use tokio::sync::{watch, RwLock};
 use tokio::task::JoinHandle;
 
 pub type BackendError = Box<dyn std::error::Error + Send + Sync>;
+
+pub const APP_CONFIG_FILE: &str = "workstation-app.json";
+pub const MAX_APP_CONFIG_BYTES: u64 = 64 * 1024;
+
+#[derive(Clone, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct AppConfig {
+    pub version: u32,
+    pub arguments: Vec<String>,
+    #[serde(default)]
+    pub tunnel: Option<TunnelConfig>,
+}
+
+#[derive(Clone, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct TunnelConfig {
+    pub program: PathBuf,
+    pub sha256: String,
+    pub profile: String,
+    pub profile_dir: PathBuf,
+    pub state_dir: PathBuf,
+    pub dpapi_key_path: PathBuf,
+    pub expected_mcp_url: String,
+    pub expected_origin: String,
+}
+
+fn local_absolute_path(path: &Path) -> bool {
+    if !path.is_absolute()
+        || path.components().any(|part| matches!(part, Component::ParentDir | Component::CurDir))
+    {
+        return false;
+    }
+    #[cfg(windows)]
+    {
+        let value = path.to_string_lossy();
+        if value.starts_with(r"\\") || value.starts_with("//") {
+            return false;
+        }
+    }
+    true
+}
+
+impl TunnelConfig {
+    pub fn validate(&self) -> Result<(), String> {
+        for path in [&self.program, &self.profile_dir, &self.state_dir, &self.dpapi_key_path] {
+            if !local_absolute_path(path) {
+                return Err("Tunnel paths must be absolute local paths without traversal.".into());
+            }
+        }
+        if self.program.extension().and_then(|v| v.to_str()).is_none_or(|v| !v.eq_ignore_ascii_case("exe"))
+            || self.sha256.len() != 64 || !self.sha256.bytes().all(|b| b.is_ascii_hexdigit())
+        {
+            return Err("The tunnel requires an explicit executable and its SHA-256.".into());
+        }
+        if self.profile.is_empty() || self.profile.len() > 80 || matches!(self.profile.as_str(), "." | "..")
+            || !self.profile.bytes().all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
+        {
+            return Err("The tunnel profile name is invalid.".into());
+        }
+        let origin = url::Url::parse(&self.expected_origin).map_err(|_| "The tunnel HTTPS origin is invalid.")?;
+        if origin.scheme() != "https" || origin.host_str().is_none()
+            || !origin.username().is_empty() || origin.password().is_some()
+            || origin.query().is_some() || origin.fragment().is_some()
+            || origin.path() != "/" || origin.origin().ascii_serialization() != self.expected_origin
+            || self.expected_mcp_url != format!("{}/mcp", self.expected_origin)
+        {
+            return Err("The tunnel target must preserve its exact HTTPS origin and MCP path.".into());
+        }
+        Ok(())
+    }
+}
+
+/// Parse and validate `workstation-app.json` bytes using the shared CLI
+/// argument parser and tunnel origin constraints.
+pub fn parse_app_config(bytes: &[u8]) -> Result<(AppConfig, WorkstationConfig), String> {
+    if bytes.len() as u64 > MAX_APP_CONFIG_BYTES {
+        return Err("The native workstation configuration exceeds its size limit.".into());
+    }
+    let config: AppConfig = serde_json::from_slice(bytes)
+        .map_err(|_| "The native workstation configuration is invalid.")?;
+    if config.version != 1 || config.arguments.is_empty() || config.arguments.len() > 256
+        || config.arguments.iter().any(|arg| arg.contains('\0'))
+    {
+        return Err("The native workstation configuration version or arguments are invalid.".into());
+    }
+    let workstation = WorkstationConfig::from_cli_args(&config.arguments)
+        .map_err(|_| "The native configuration requires valid Workstation arguments.")?;
+    if let Some(tunnel) = &config.tunnel {
+        tunnel.validate()?;
+        // Mirror the shared parser's textual DNS identity, without URL IP-alias normalization.
+        let supplied = config.arguments.get(4).ok_or("The native HTTPS origin is missing.")?;
+        let authority = supplied.strip_suffix('/').unwrap_or(supplied)
+            .strip_prefix("https://").ok_or("The native HTTPS origin is invalid.")?;
+        let (hostname, port) = match authority.rsplit_once(':') {
+            Some((host, port)) => (host, port.parse::<u16>().map_err(|_| "The native HTTPS port is invalid.")?),
+            None => (authority, 443),
+        };
+        let resource = if port == 443 {
+            format!("https://{}/mcp", hostname.to_ascii_lowercase())
+        } else {
+            format!("https://{}:{port}/mcp", hostname.to_ascii_lowercase())
+        };
+        if resource != tunnel.expected_mcp_url {
+            return Err("The native backend and tunnel must preserve the same HTTPS MCP resource.".into());
+        }
+    }
+    Ok((config, workstation))
+}
 
 /// A detached native panel can validate, but it owns no live registry.
 pub fn validate_extension_reload(settings: &Path) -> Result<Value, BackendError> {
@@ -43,6 +151,10 @@ pub struct WorkstationConfig {
 impl WorkstationConfig {
     pub fn from_cli_args(args: &[String]) -> Result<Self, BackendError> {
         parse_cli(&args.iter().map(OsString::from).collect::<Vec<_>>())
+    }
+
+    fn database_boundary(&self) -> &Path {
+        &self.database_boundary
     }
 
     fn validate_options(&self) -> Result<(), BackendError> {
@@ -334,7 +446,26 @@ impl Drop for RunningWorkstation {
 
 static GENERATION: AtomicU64 = AtomicU64::new(1);
 
-pub async fn start_backend(mut config: WorkstationConfig) -> Result<RunningWorkstation, BackendError> {
+pub async fn start_backend(config: WorkstationConfig) -> Result<RunningWorkstation, BackendError> {
+    start_owned_workstation(config, None).await
+}
+
+/// Managed Windows startup. `pin` is the already-open configured database
+/// from native startup. A different physical file fails before OAuth.
+/// A different SQLite VFS file fails before the workstation scope is written
+/// or the MCP endpoint is published. Portable startup stays `start_backend`.
+#[cfg(windows)]
+pub async fn start_backend_with_core_pin(
+    config: WorkstationConfig,
+    pin: &std::fs::File,
+) -> Result<RunningWorkstation, BackendError> {
+    start_owned_workstation(config, Some(pin)).await
+}
+
+async fn start_owned_workstation(
+    mut config: WorkstationConfig,
+    core_pin: Option<&std::fs::File>,
+) -> Result<RunningWorkstation, BackendError> {
     // Compatibility arguments remain parseable, but native control has no
     // HTTP console, bootstrap URL or browser-opening side effect.
     config.ui_port = None;
@@ -342,7 +473,7 @@ pub async fn start_backend(mut config: WorkstationConfig) -> Result<RunningWorks
     let port = config.port;
     let startup_profile = serde_json::to_value(config.permitted.profile)?.as_str()
         .ok_or("Invalid serialized startup profile")?.to_owned();
-    let mut owner = gemini::prepare_workstation(config.take_start()).await?;
+    let mut owner = gemini::prepare_workstation(config.take_start(), core_pin).await?;
     let listener = owner.listener.take().ok_or("Workstation listener unavailable")?;
     let public_mcp_url = format!("{}/mcp", owner.ui_config.oauth_origin.as_ref()
         .ok_or("Workstation origin unavailable")?);
@@ -376,6 +507,224 @@ pub async fn start_backend(mut config: WorkstationConfig) -> Result<RunningWorks
         server: Some(server), owner: Some(owner), server_error: None })
 }
 
+const MANAGED_ROLLBACK_INSPECT_REFUSED: &str = "MANAGED_ROLLBACK_INSPECT_REFUSED";
+
+/// Private Windows proof for one installer-pinned rollback copy.
+/// `__managed-rollback-inspect-v1` never falls through. The source path is
+/// not opened. Non-Windows targets refuse.
+#[cfg(windows)]
+mod managed_rollback {
+    use std::ffi::c_void;
+    use std::fs::File;
+    use std::io::Read;
+    use std::os::windows::fs::OpenOptionsExt;
+    use std::os::windows::io::{AsRawHandle, FromRawHandle};
+    use std::path::Path;
+    use windows_sys::Win32::Storage::FileSystem::{
+        GetFileInformationByHandle, BY_HANDLE_FILE_INFORMATION,
+    };
+
+    use super::{
+        parse_app_config, BackendError, MANAGED_ROLLBACK_INSPECT_REFUSED, MAX_APP_CONFIG_BYTES,
+    };
+
+    fn refuse() -> BackendError { MANAGED_ROLLBACK_INSPECT_REFUSED.into() }
+
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GetCurrentProcess() -> *mut c_void;
+        fn GetFileType(file: *mut c_void) -> u32;
+        fn DuplicateHandle(
+            source_process: *mut c_void, source: *mut c_void, target_process: *mut c_void,
+            target: *mut *mut c_void, access: u32, inherit: i32, options: u32,
+        ) -> i32;
+        fn SetFilePointerEx(file: *mut c_void, distance: i64, new_position: *mut i64, method: u32) -> i32;
+    }
+    #[link(name = "ntdll")]
+    extern "system" {
+        fn NtQueryInformationFile(
+            file: *mut c_void, io: *mut IoStatus, info: *mut c_void, length: u32, class: i32,
+        ) -> i32;
+    }
+    #[repr(C)]
+    struct IoStatus { status: isize, information: usize }
+    #[repr(C)]
+    struct Access { flags: u32 }
+
+    pub(super) fn inspect(args: &[std::ffi::OsString]) -> Result<(), BackendError> {
+        let [_, source, snapshot, schema, handle] = args else { return Err(refuse()); };
+        let source = exact_local_file(Path::new(source))?;
+        let snapshot = exact_local_file(Path::new(snapshot))?;
+        // Same text would open the source. Case-folded equality is enough;
+        // the source path is never resolved or opened.
+        if same_local_path(&source, &snapshot)? { return Err(refuse()); }
+        let schema = schema.to_str().ok_or_else(refuse)?;
+        if schema != agent_bridge_core::CURRENT_SCHEMA_VERSION.to_string() {
+            return Err(refuse());
+        }
+        let bytes = read_inherited_config(inherited_handle(handle.to_str().ok_or_else(refuse)?)?)?;
+        let (_config, workstation) = parse_app_config(&bytes).map_err(|_| refuse())?;
+        let boundary = exact_local_file(workstation.database_boundary())?;
+        if !same_local_path(&source, &boundary)? { return Err(refuse()); }
+        let mut opened = agent_bridge_core::CoreDatabase::open_existing_read_only(&snapshot)
+            .map_err(|_| refuse())?;
+        if opened.schema_version() != agent_bridge_core::CURRENT_SCHEMA_VERSION {
+            return Err(refuse());
+        }
+        let pin = open_regular_readonly_nofollow(Path::new(&snapshot))?;
+        opened.bind_authority_file(&pin).map_err(|_| refuse())?;
+        Ok(())
+    }
+
+    fn inherited_handle(text: &str) -> Result<isize, BackendError> {
+        let mut bytes = text.bytes();
+        match bytes.next() {
+            Some(byte) if (b'1'..=b'9').contains(&byte) => {
+                if !bytes.all(|byte| byte.is_ascii_digit()) { return Err(refuse()); }
+            }
+            _ => return Err(refuse()),
+        }
+        let value = text.parse::<i64>().map_err(|_| refuse())?;
+        if value <= 0 || value > isize::MAX as i64 { return Err(refuse()); }
+        Ok(value as isize)
+    }
+
+    fn read_inherited_config(raw: isize) -> Result<Vec<u8>, BackendError> {
+        let file = duplicate_readonly_disk(raw)?;
+        let mut bytes = Vec::new();
+        file.take(MAX_APP_CONFIG_BYTES + 1).read_to_end(&mut bytes).map_err(|_| refuse())?;
+        Ok(bytes)
+    }
+
+    fn duplicate_readonly_disk(raw: isize) -> Result<File, BackendError> {
+        let source = raw as *mut c_void;
+        if source.is_null() || source as isize == -1 { return Err(refuse()); }
+        // FILE_TYPE_DISK is 1. Remote files OR in FILE_TYPE_REMOTE (0x8000).
+        if unsafe { GetFileType(source) } != 1 { return Err(refuse()); }
+        if !readonly_disk(source)? { return Err(refuse()); }
+        let mut duplicated = std::ptr::null_mut();
+        // DUPLICATE_SAME_ACCESS = 2. Inherit is false. The inherited handle
+        // stays open; only this duplicate is owned and later closed.
+        let copied = unsafe {
+            DuplicateHandle(GetCurrentProcess(), source, GetCurrentProcess(),
+                &mut duplicated, 0, 0, 2)
+        };
+        if copied == 0 || duplicated.is_null() || duplicated as isize == -1 {
+            return Err(refuse());
+        }
+        // SAFETY: DuplicateHandle returned a new handle owned by this process.
+        let file = unsafe { File::from_raw_handle(duplicated) };
+        let mut position = 0i64;
+        if unsafe { SetFilePointerEx(file.as_raw_handle(), 0, &mut position, 0) } == 0
+            || position != 0
+        {
+            return Err(refuse());
+        }
+        Ok(file)
+    }
+
+    fn readonly_disk(handle: *mut c_void) -> Result<bool, BackendError> {
+        let mut info = std::mem::MaybeUninit::<BY_HANDLE_FILE_INFORMATION>::zeroed();
+        if unsafe { GetFileInformationByHandle(handle, info.as_mut_ptr()) } == 0 {
+            return Err(refuse());
+        }
+        // SAFETY: GetFileInformationByHandle wrote the struct.
+        let info = unsafe { info.assume_init() };
+        // Directory, device, or reparse. A link count of zero is not a file.
+        if info.nNumberOfLinks == 0 || info.dwFileAttributes & (0x10 | 0x40 | 0x400) != 0 {
+            return Ok(false);
+        }
+        let mut io = IoStatus { status: 0, information: 0 };
+        let mut access = Access { flags: 0 };
+        // FileAccessInformation = 8.
+        let status = unsafe {
+            NtQueryInformationFile(handle, &mut io, (&mut access as *mut Access).cast(),
+                std::mem::size_of::<Access>() as u32, 8)
+        };
+        if status != 0 { return Err(refuse()); }
+        const WRITE_MASK: u32 = 0x0002 | 0x0004 | 0x0010 | 0x0040 | 0x0100
+            | 0x0001_0000 | 0x0004_0000 | 0x0008_0000 | 0x1000_0000 | 0x4000_0000;
+        const READ_MASK: u32 = 0x0001 | 0x8000_0000;
+        Ok((access.flags & WRITE_MASK) == 0 && (access.flags & READ_MASK) != 0)
+    }
+
+    fn open_regular_readonly_nofollow(path: &Path) -> Result<File, BackendError> {
+        let mut options = std::fs::OpenOptions::new();
+        // FILE_SHARE_READ and FILE_FLAG_OPEN_REPARSE_POINT. Read only.
+        options.read(true).share_mode(1).custom_flags(0x0020_0000);
+        let file = options.open(path).map_err(|_| refuse())?;
+        let mut info = std::mem::MaybeUninit::<BY_HANDLE_FILE_INFORMATION>::zeroed();
+        if unsafe { GetFileInformationByHandle(file.as_raw_handle(), info.as_mut_ptr()) } == 0 {
+            return Err(refuse());
+        }
+        let info = unsafe { info.assume_init() };
+        if info.nNumberOfLinks != 1 || info.dwFileAttributes & (0x10 | 0x40 | 0x400) != 0 {
+            return Err(refuse());
+        }
+        Ok(file)
+    }
+
+    fn exact_local_file(path: &Path) -> Result<String, BackendError> {
+        let text = path.to_str().ok_or_else(refuse)?;
+        if text.len() < 4 || text.encode_utf16().count() > 32767 { return Err(refuse()); }
+        let bytes = text.as_bytes();
+        if !bytes[0].is_ascii_alphabetic() || bytes[1] != b':' || bytes[2] != b'\\'
+            || text.ends_with('\\') || text.contains('/') || text[2..].contains(':')
+            || text.chars().any(char::is_control)
+        {
+            return Err(refuse());
+        }
+        if !text[3..].split('\\').all(normal_component) { return Err(refuse()); }
+        Ok(text.to_owned())
+    }
+
+    fn normal_component(name: &str) -> bool {
+        if name.is_empty() || name.encode_utf16().count() > 255 || matches!(name, "." | "..")
+            || name.ends_with([' ', '.'])
+            || name.chars().any(|ch| ch.is_control() || matches!(ch, '/' | '\\' | ':' | '~' | '<' | '>' | '"' | '|' | '?' | '*'))
+        {
+            return false;
+        }
+        let upper = name.split('.').next().unwrap_or("").to_uppercase();
+        if matches!(upper.as_str(), "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$") {
+            return false;
+        }
+        !(upper.chars().count() == 4
+            && (upper.starts_with("COM") || upper.starts_with("LPT"))
+            && matches!(upper.chars().nth(3), Some('1'..='9' | '¹' | '²' | '³')))
+    }
+
+    fn same_local_path(left: &str, right: &str) -> Result<bool, BackendError> {
+        #[link(name = "kernel32")]
+        extern "system" {
+            fn CompareStringOrdinal(
+                left: *const u16, left_len: i32, right: *const u16, right_len: i32, ignore_case: i32,
+            ) -> i32;
+        }
+        let left: Vec<u16> = left.encode_utf16().collect();
+        let right: Vec<u16> = right.encode_utf16().collect();
+        if left.len() > i32::MAX as usize || right.len() > i32::MAX as usize {
+            return Err(refuse());
+        }
+        // CompareStringOrdinal ignore-case. 2 is equal. 0 is unavailable
+        // and refuses the proof; it is not treated as a match.
+        let result = unsafe {
+            CompareStringOrdinal(left.as_ptr(), left.len() as i32, right.as_ptr(), right.len() as i32, 1)
+        };
+        if result == 0 { return Err(refuse()); }
+        Ok(result == 2)
+    }
+}
+
+#[cfg(not(windows))]
+fn managed_rollback_inspect(_args: &[OsString]) -> Result<(), BackendError> {
+    Err(MANAGED_ROLLBACK_INSPECT_REFUSED.into())
+}
+#[cfg(windows)]
+fn managed_rollback_inspect(args: &[OsString]) -> Result<(), BackendError> {
+    managed_rollback::inspect(args)
+}
+
 /// Runs only the existing private helper protocols. A recognized but
 /// malformed helper never falls through into GUI or single-instance startup.
 pub fn dispatch_private_child(args: &[OsString]) -> Result<Option<i32>, BackendError> {
@@ -384,6 +733,10 @@ pub fn dispatch_private_child(args: &[OsString]) -> Result<Option<i32>, BackendE
     if args.first().is_some_and(|mode| mode == "__terminal-elevation-broker-v1"
         || mode == "__terminal-elevated-command-v1") {
         return Err("ELEVATION_PROVIDER_UNAVAILABLE".into());
+    }
+    if args.first().is_some_and(|mode| mode == "__managed-rollback-inspect-v1") {
+        managed_rollback_inspect(args)?;
+        return Ok(Some(0));
     }
     if args.first().is_some_and(|mode| mode == "__workspace-file-info-child-v1") {
         let [_, workspace, binding] = args else { return Err("Malformed metadata child invocation".into()); };
