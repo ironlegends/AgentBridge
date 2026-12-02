@@ -1,26 +1,39 @@
-//! Non-shipped Windows subprocess witnesses used by the actual test parents.
+//! Non-shipped subprocess witnesses used by the actual test parents.
 //! Build with cargo build -p agent-bridge --example agent_bridge_process_fixture.
 //! Not a libtest target or product private role. A watchdog bounds orphan life.
-#[cfg(not(windows))]
-fn main() { eprintln!("Windows-only subprocess fixture"); std::process::exit(2); }
+use serde_json::{json, Value};
+use std::{
+    io::{BufRead, Write},
+    path::Path,
+};
 
-#[cfg(windows)]
 fn main() {
-    use windows_fixture::*;
-    let role=std::env::args().nth(1).unwrap_or_default();
+    let role = std::env::args().nth(1).unwrap_or_default();
     // No default execution and no general command dispatcher.
-    let entry:fn()=match role.as_str(){
-        "terminal-child"=>child_fixture,
-        "terminal-heartbeat"=>heartbeat_fixture,
-        "terminal-argv"=>argv_fixture,
-        "terminal-no-console"=>no_console_child_fixture,
-        "terminal-console"=>console_handles_fixture,
-        "owned-protocol"=>protocol_fixture,
-        "owned-heartbeat"=>owned_heartbeat_fixture,
-        "owned-job-idle"=>owned_job_child_fixture,
-        "app-server"=>codex_review_fixture,
-        "mcp-stall-fixture"=>mcp_stall_fixture,
-        _=>{eprintln!("unknown subprocess fixture role");std::process::exit(2);}
+    let entry: fn() = match role.as_str() {
+        #[cfg(windows)]
+        "terminal-child" => windows_fixture::child_fixture,
+        #[cfg(windows)]
+        "terminal-heartbeat" => windows_fixture::heartbeat_fixture,
+        #[cfg(windows)]
+        "terminal-argv" => windows_fixture::argv_fixture,
+        #[cfg(windows)]
+        "terminal-no-console" => windows_fixture::no_console_child_fixture,
+        #[cfg(windows)]
+        "terminal-console" => windows_fixture::console_handles_fixture,
+        #[cfg(windows)]
+        "owned-protocol" => windows_fixture::protocol_fixture,
+        #[cfg(windows)]
+        "owned-heartbeat" => windows_fixture::owned_heartbeat_fixture,
+        #[cfg(windows)]
+        "owned-job-idle" => windows_fixture::owned_job_child_fixture,
+        #[cfg(windows)]
+        "app-server" => windows_fixture::codex_review_fixture,
+        "mcp-stall-fixture" => mcp_stall_fixture,
+        _ => {
+            eprintln!("unknown subprocess fixture role");
+            std::process::exit(2);
+        }
     };
     std::thread::spawn(|| {
         std::thread::sleep(std::time::Duration::from_secs(90));
@@ -266,8 +279,9 @@ pub(super) fn owned_heartbeat_fixture() {
 pub(super) fn owned_job_child_fixture() {
     loop {thread::sleep(Duration::from_secs(1));}
 }
+}
 
-pub(super) fn mcp_stall_fixture() {
+fn mcp_stall_fixture() {
     let state_dir = std::env::args().nth(2).unwrap_or_else(|| {
         eprintln!("missing state_dir");
         std::process::exit(2);
@@ -346,6 +360,4 @@ pub(super) fn mcp_stall_fixture() {
         let _ = writeln!(stdout, "{resp}");
         let _ = stdout.flush();
     }
-}
-
 }
