@@ -19,16 +19,14 @@ fn bin() -> PathBuf {
 }
 
 fn fixture_bin() -> PathBuf {
-    let test = std::env::current_exe().expect("test executable");
     let exe_name = if cfg!(windows) {
         "agent_bridge_process_fixture.exe"
     } else {
         "agent_bridge_process_fixture"
     };
-    let fixture = test
+    let fixture = bin()
         .parent()
-        .and_then(|p| p.parent())
-        .expect("Cargo target debug path")
+        .expect("agent-bridge binary parent directory")
         .join("examples")
         .join(exe_name);
     assert!(
@@ -755,6 +753,11 @@ fn cross_process_revocation_fails_closed_without_ack_and_refuses_widened_or_unkn
     let silent_json_path = peers_dir.join(format!("peer-{silent_peer_id}.json"));
     let mut lock_opts = OpenOptions::new();
     lock_opts.read(true).write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        lock_opts.mode(0o600);
+    }
     #[cfg(windows)]
     {
         use std::os::windows::fs::OpenOptionsExt;

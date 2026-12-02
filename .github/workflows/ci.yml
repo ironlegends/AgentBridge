@@ -53,7 +53,7 @@ jobs:
     runs-on: ${{ matrix.os }}
     timeout-minutes: 75
     strategy:
-      fail-fast: true
+      fail-fast: false
       matrix:
         os: [windows-latest, ubuntu-latest, macos-latest]
 
@@ -142,7 +142,9 @@ jobs:
         env:
           AGENT_BRIDGE_REQUIRE_NATIVE_CHROME: "1"
           AGENT_BRIDGE_TEST_CHROME_DIAGNOSTICS: "1"
-        run: cargo test --locked --workspace
+        run: |
+          cargo build --locked -p agent-bridge --example agent_bridge_process_fixture
+          cargo test --locked --workspace
 
       - name: Run workspace test suite (Windows, standard non-elevated user)
         if: runner.os == 'Windows'

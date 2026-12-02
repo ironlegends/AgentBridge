@@ -4,7 +4,7 @@ This document defines the minimum supported release boundary, not a claim that t
 
 ## Target
 
-The initial supported distribution is Windows x86-64, running as a standard interactive Windows user with the locally configured native Tauri application owning the MCP listener and optional secure tunnel. Linux and macOS components remain under development until their own release matrices are satisfied. They must not be advertised as fully equivalent Windows distributions.
+The initial supported distribution is Windows x86-64, running as a standard interactive Windows user with the locally configured native Tauri application owning the MCP listener and optional secure tunnel. The 2.5.0 candidate targets three graphical packages: Windows x64, macOS Apple Silicon (ARM64), and Linux x64 (Ubuntu 24.04 qualification target). Qualification is pending for each final package. Linux and macOS components remain under development until their own release matrices are satisfied; a successful graphical build does not establish feature parity with Windows.
 
 | Capability | Release boundary |
 | --- | --- |
@@ -15,7 +15,10 @@ The initial supported distribution is Windows x86-64, running as a standard inte
 | Browser | Qualify each supported action with isolated fixtures; persistent-profile reopen and resource cleanup are release-relevant. Any remaining experimental operation must be clearly marked and fail safely. |
 | Restricted process execution | A known unsupported Low-IL configuration must refuse explicitly, never fall back to current-user execution. This does not constitute functional Low-IL support. |
 | Native capture, Agent Desktop and visible input | Experimental until exact packaged resources, consent and observable effects are qualified. Unsupported operations must explicitly refuse. |
-| Linux/macOS and updater distribution | Independently qualify each advertised target; unsupported platforms/features are not release blockers for a Windows-only distribution. |
+| Scheduled missions and operator-approved code reviews | Qualify approval, durable emergency stop, restart recovery and unresolved review intent handling; the selected Codex review path requires a pinned, signed Windows executable and compatible read-only handshake. |
+| Desktop Git checkpoints | Qualify current physical repository binding, profile restrictions, redacted diffs, confirmed restore and publication confirmation. |
+| Optional Telegram integration | Qualify the configured Windows reduction-only channel, local session consent, restart-disabled state and selected target binding; no new authority. |
+| Linux/macOS and updater distribution | Independently qualify each advertised target, including native graphical startup and cleanup for the intended Unix packages; unsupported platforms/features are not release blockers for a Windows-only distribution. |
 
 ## Versioning
 
@@ -29,6 +32,7 @@ Agent Bridge follows Semantic Versioning 2.0.0. The public API is the documented
 | `2.3.x` | Prior stable feature release and compatible fixes. |
 | `2.4.0` | Mission Focus, signed actor recovery, cancellation, and request audit summaries. |
 | `2.4.N` | Backward-compatible fixes only. |
+| `2.5.0` | Scheduled missions, approved reviews, desktop Git checkpoints, optional Telegram controls and generic OAuth clients; three intended graphical targets, qualification pending. |
 | `3.0.0` | Removals or changes that break the 2.x public API. |
 
 A 2.x minor release adds or deprecates; it does not remove. A deprecated option keeps working and prints a notice on stderr until the next major release. The browser Learn reader options are deprecated in 2.1.0 and reserved for removal in 3.0.0.
@@ -47,7 +51,7 @@ The product version is set only in `rust/cli/Cargo.toml` and `app/src-tauri/Carg
 
 1. Freeze a clean source commit, record the real tool catalogue and exact schema seal, and qualify the supported operation matrix. Do not confuse registration with functional success. Track unexecuted cases separately.
 2. Review security and privacy, including Git history and all branches/tags, issue and pull request content, reviews, wiki, workflow logs and artifacts, and existing release assets. A clean current tree alone is insufficient. Keep private test receipts outside published sources. Preserve legal attribution and do not rewrite or disclose historical records without an approved migration.
-3. Build canonical source and binary packages from the reviewed revision. Verify resource manifests, notices, hashes, GUI subsystem, release signature, clean install and rollback. A development package is not a stable installer.
+3. Build canonical source and binary packages from the reviewed revision. Verify resource manifests, notices, hashes, GUI subsystem, release signature, clean install and rollback. A development package is not a stable installer. Record signing and, where applicable, notarization status for the exact package; do not infer either from a native build.
 4. Qualify the actual application owner and secure tunnel in an isolated installation first. Migrate the existing operator installation only with a verified independent recovery channel, the original binaries/configuration retained and explicit OAuth reauthorization where scope changes. Check automatic startup, hidden operation, restart, client continuity and post-reboot behavior.
 5. Change repository visibility or publish distribution assets only after the stable support scope and privacy review both pass. Publication of code does not imply every development feature is stable.
 

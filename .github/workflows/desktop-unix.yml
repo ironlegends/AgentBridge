@@ -1,0 +1,137 @@
+name: Desktop Unix qualification
+run-name: Desktop Unix qualification — ${{ github.ref_name }}
+
+on:
+  pull_request:
+    branches: [main]
+    types: [opened, synchronize, reopened, ready_for_review, converted_to_draft]
+    paths:
+      - '.github/workflows/desktop-unix.yml'
+      - 'scripts/rust/**'
+      - 'app/**'
+      - 'rust/**'
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+      - '.cargo/**'
+      - 'rust-toolchain*'
+      - '.gitattributes'
+      - 'README.md'
+      - 'LICENSE*'
+      - 'NOTICE*'
+      - 'licenses/**'
+      - 'docs/PUBLIC-RELEASE-SCOPE.md'
+  workflow_dispatch:
+    inputs:
+      release_channel:
+        description: Compiled channel (candidate only; no release publication)
+        type: choice
+        options: [development, stable]
+        default: development
+      expected_commit:
+        description: Optional exact 40-character SHA of the selected final tag or branch
+        type: string
+        default: ''
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  desktop-unix:
+    name: Desktop qualification (${{ matrix.platform }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 75
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-15
+            platform: macos-arm64
+            arch: arm64
+          - os: ubuntu-24.04
+            platform: linux-x64
+            arch: x86_64
+
+    steps:
+      # Default checkout intentionally tests the PR merge SHA, not the PR head.
+      # Dispatch on the final tag/ref to qualify that exact source instead.
+      - name: Checkout repository
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Verify checked-out source
+        shell: bash
+        env:
+          EXPECTED_COMMIT: ${{ inputs.expected_commit }}
+        run: |
+          actual="$(git rev-parse HEAD)"
+          test "$actual" = "$GITHUB_SHA"
+          if [[ -n "$EXPECTED_COMMIT" ]]; then
+            [[ "$EXPECTED_COMMIT" =~ ^[0-9a-f]{40}$ ]]
+            test "$actual" = "$EXPECTED_COMMIT"
+          fi
+          printf 'Event: %s\nRef: %s\nChecked-out commit: %s\n' "$GITHUB_EVENT_NAME" "$GITHUB_REF" "$actual"
+
+      - name: Install Rust stable toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Install Tauri v2 and X11 dependencies (Linux)
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends \
+            build-essential binutils dpkg-dev curl wget file pkg-config \
+            libgtk-3-dev libwebkit2gtk-4.1-dev libxdo-dev libssl-dev \
+            libayatana-appindicator3-dev librsvg2-dev \
+            libwebkit2gtk-4.1-0 libayatana-appindicator3-1 \
+            xvfb xauth x11-xkb-utils xfonts-base openbox x11-utils dbus-daemon dbus-x11
+
+      - name: Prepare locked Cargo inputs and Rust attribution
+        shell: bash
+        run: |
+          rustup component add rust-docs
+          test -s "$(rustc --print sysroot)/share/doc/rust/COPYRIGHT-library.html"
+          cargo fetch --locked --manifest-path Cargo.toml
+          cargo fetch --locked --manifest-path app/src-tauri/Cargo.toml
+
+      - name: Test packaging contracts
+        shell: bash
+        run: python3 scripts/rust/test_package_desktop_unix.py -v
+
+      - name: Package and qualify native desktop
+        id: package
+        shell: bash
+        env:
+          EXPECTED_ARCH: ${{ matrix.arch }}
+          RELEASE_CHANNEL: ${{ inputs.release_channel || 'development' }}
+        run: |
+          test "$(uname -m)" = "$EXPECTED_ARCH"
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          out_dir="$(mktemp -d "$RUNNER_TEMP/agent-bridge-desktop-unix.XXXXXX")"
+          printf 'out_dir=%s\n' "$out_dir" >> "$GITHUB_OUTPUT"
+          if [[ "$RUNNER_OS" == macOS ]]; then
+            # Require a native GUI login domain; do not substitute a headless display.
+            launchctl print "gui/$(id -u)" >/dev/null
+          fi
+          # Both PR and dispatch use the tracked exact-record notice review matrix.
+          # The packager owns the sole private Xvfb/D-Bus/Openbox layer on Linux.
+          python3 scripts/rust/package-desktop-unix.py --repo . --out-dir "$out_dir" \
+            --release-channel "$RELEASE_CHANNEL"
+
+      # Both the extracted companion version and native GUI observation must pass.
+      # Development archive names have a development-candidate suffix; stable
+      # archives have canonical names but remain unpublished candidates.
+      - name: Upload desktop archives and qualification evidence
+        uses: actions/upload-artifact@v7
+        with:
+          name: agent-bridge-desktop-${{ matrix.platform }}-${{ inputs.release_channel || 'development' }}-candidate-${{ github.sha }}
+          path: ${{ steps.package.outputs.out_dir }}
+          if-no-files-found: error

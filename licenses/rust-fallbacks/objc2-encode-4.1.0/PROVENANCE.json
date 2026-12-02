@@ -1,0 +1,51 @@
+{
+  "crate_sha256": "ef25abbcd74fb2609453eb695bd2f860d389e457f67dc17cafc8b8cbc89d0c33",
+  "historical_notice_timeline": {
+    "added_commit": "9961247c1a82027d6edbe6c516011b1363b9354c",
+    "maintainer_discussion": "https://github.com/madsmtm/objc2/issues/826#issuecomment-6107377999",
+    "relicensing_context": "https://github.com/madsmtm/objc2/issues/23",
+    "removed_before_source_revision": true,
+    "removed_commit": "cfb199226661ec6e4939fcd7cd7531b3c5453076"
+  },
+  "license": "MIT",
+  "operator_selection": {
+    "selected_license": "MIT",
+    "statement": "The release operator selected MIT for this exact locked package version and retained the historical upstream MIT notice alongside the exact-revision repository LICENSE.md and later upstream MIT text. This record documents provenance and operator selection only and makes no assertion of legal completeness or upstream sign-off."
+  },
+  "package": "objc2-encode@4.1.0",
+  "registry": "registry+https://github.com/rust-lang/crates.io-index",
+  "source_path": "crates/objc2-encode",
+  "source_revision": "8d214f5477365ffcbcbb7de058c86ed9a518efb7",
+  "upstream_notices": [
+    {
+      "file": "LICENSE-HISTORICAL-MIT.txt",
+      "git_blob": "e9ab3babc0d8602b83dccde8a462f8f3dc1e52ad",
+      "origin": "historical_upstream_mit_notice_prior_to_locked_revision",
+      "repository": "madsmtm/objc2",
+      "revision": "757cd841d0293341dbefd9b99d7548dec244ffde",
+      "sha256": "e353f37b12aefbb9f9b29490e837cfee05d9bda70804b3562839a3285c1df1e5",
+      "source_path": "LICENSE.txt",
+      "url": "https://github.com/madsmtm/objc2/blob/757cd841d0293341dbefd9b99d7548dec244ffde/LICENSE.txt"
+    },
+    {
+      "file": "LICENSE-MIT.txt",
+      "git_blob": "ce8c4c17fd88f6cf5f3720c08fa685434e3cbcbb",
+      "origin": "later_upstream_license_text_added_after_locked_revision",
+      "repository": "madsmtm/objc2",
+      "revision": "ee9a7ada2131f5944b8750428e265c15632f2a19",
+      "sha256": "f6a2e783669a0dd7a2c3b8a4f76db40ae49033e66e1bdc30f3aa25fe5577b070",
+      "source_path": "LICENSE-MIT.txt",
+      "url": "https://github.com/madsmtm/objc2/blob/ee9a7ada2131f5944b8750428e265c15632f2a19/LICENSE-MIT.txt"
+    },
+    {
+      "file": "LICENSE.md",
+      "git_blob": "540ae4c81adb5f64a9f61e222b688880da24300e",
+      "origin": "exact_locked_revision_repository_license_context",
+      "repository": "madsmtm/objc2",
+      "revision": "8d214f5477365ffcbcbb7de058c86ed9a518efb7",
+      "sha256": "7f976f7e9cb2d87df7230606feb932c3f21ac0e664045a775b600046ff850c54",
+      "source_path": "LICENSE.md",
+      "url": "https://github.com/madsmtm/objc2/blob/8d214f5477365ffcbcbb7de058c86ed9a518efb7/LICENSE.md"
+    }
+  ]
+}
