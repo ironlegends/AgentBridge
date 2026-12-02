@@ -1,0 +1,87 @@
+# Bounded Schedules and Approved Codex Code Reviews
+
+Agent Bridge supports bounded recurring schedules inside the existing workstation runtime (`RuntimeAutomation`) paired with native-only, operator-approved read-only Codex Rust source reviews (`LocalAgentManager` and `MaintenanceReviewExecutor`).
+
+This feature does **not** add new MCP tools, expose an arbitrary agent launcher, inject credentials, or invoke a shell. The public unified MCP catalogue remains unchanged at **46 tools**.
+
+---
+
+## 1. Private Operator Configuration
+
+All schedule definitions, agent definitions, and persisted scheduler state live exclusively inside the operator-private settings directory (never inside the agent-writable workspace or repository):
+
+- `<settings>/schedules.json` (read-only by runtime)
+- `<settings>/agents.json` (read-only by runtime)
+- `<settings>/schedules.state.json` (runtime-owned atomic state via `write_operator_setting_state`)
+- `<settings>/agent-reviews.state.json` (runtime-owned, versioned, bounded redacted intent/cleanup ledger; fixed local-only storage target)
+
+Initialize and validate locally while the workstation is stopped:
+
+```powershell
+agent-bridge settings init <private-directory>
+agent-bridge agents init <private-directory>
+agent-bridge agents review-home <private-directory> <definition-name>
+agent-bridge agents validate <private-directory> <workspace>
+```
+
+- `agents init` creates a new empty `agents.json` (`max_concurrent: 1`) and refuses to overwrite an existing file.
+- `agents review-home` provisions an isolated directory tree under `<settings>/agent-review/<definition-name>/` (`codex`, `work`, `profile`, `appdata`, `localappdata`, `temp`). Any Codex CLI sign-in is a separate, explicit operator action inside that dedicated `CODEX_HOME`; Bridge only checks metadata (physical single-link `auth.json` presence) and never reads or copies personal profiles or credentials.
+- `agents validate` verifies the catalogue schema, executable pins and Windows Authenticode publisher without launching Codex or starting inference. Its `codex_binary_validation` result reports binary and signature checks separately from the untested app-server handshake; it is diagnostic, not a launch ticket.
+
+### Updating Codex (operator only)
+
+With Bridge stopped, the operator obtains or updates the official native Windows Codex CLI. Select the actual `codex.exe` at an absolute physical path outside the agent-writable workspace and private settings, not a shim or PATH lookup. Its installation directory is not required to follow a package layout. Compute the exact binary hash (for example, `Get-FileHash -Algorithm SHA256 -LiteralPath <absolute-codex.exe-path>`), review the assignment, source pins, model, effort and arguments again, and explicitly update the corresponding `executable` and `sha256` fields in the protected `agents.json`. Run `agents validate` and re-establish the catalogue seal and schedule approvals as required before restarting. Bridge does not edit operator approvals, install packages, or automatically accept replacement binaries.
+
+At explicit validation and on use of a selected definition, Bridge verifies the approved path and SHA-256 from the physically pinned image and validates that same opened image with Windows Authenticode (signer subject common name and organization both `OpenAI OpCo, LLC`). Windows certificate-chain and revocation checks still apply. No package registry, manifest layout, or required release number is involved. Missing or replaced binaries and invalid signatures refuse the selected review; the ordinary gateway and other approved reviews do not depend on that executable. Bridge neither updates nor launches Codex as part of gateway initialization. A separately admitted scheduled or manual review still requires the existing strict read-only app-server protocol gates before source is sent. The receipt's `cli_version`, when present, is bounded thread-reported metadata, not proof of a release or an admission condition.
+
+Runtime `launch_available` and per-definition `can_start` report supervisor/profile or assignment eligibility, not executable or protocol qualification. `launch_validation: "on_use"` and runtime `pin_validation: "not_checked"` distinguish this from explicit validation; actual preparation and launch still check the selected definition.
+
+### Catalogue & Schedule Limits
+
+- **`agents.json`**: `version: 1`, `max_concurrent` (`1..=16`), up to 32 definitions. Each approved Codex review entry requires:
+  - `approved: true`, `max_concurrent: 1`, lowercase identifier (`<= 64` chars)
+  - Exact operator-approved absolute physical `codex.exe` path and its lowercase SHA-256; no release or binary hash is compiled into Bridge.
+  - Exact arguments `["app-server", "--stdio"]` (no shell, URLs, tokens, or interpolation)
+  - `maintenance: { "mission_id": "mis_...", "subtask_id": "sub_...", "source_review": { "files": [...] } }`
+  - `1..=8` unique relative `.rs` paths (`<= 64 KiB` total, physical single-link files without context tokens)
+  - Unique `(mission_id, subtask_id)` pairs across the catalogue
+- **`schedules.json`**: `version: 1`, `max_concurrent` (`1..=16`), strict schema (`deny_unknown_fields`). Supports `every_minutes`, `daily_utc`, or `weekly_utc`, `missed_policy` (`skip` or `run_once_on_start`), `loop_limits`, and target (`existing_mission: { mission_id, subtask_id }` or `mission_template`).
+
+---
+
+## 2. Mandatory Review & Security Gates
+
+Every scheduled or manual Codex review run must satisfy all gates before and during execution:
+
+1. **Existing mission & subtask only**: `MaintenanceReviewExecutor` executes only `existing_mission` schedules matching the exact `mission_id` and `subtask_id` configured in `agents.json`. Fresh `mission_template` schedules are refused (`AGENT_MAINTENANCE_TEMPLATE_REFUSED` or `AGENT_MISSION_STDIO_ADAPTER_UNQUALIFIED`) before any mission, context, or subtask is created.
+2. **Native consent & explicit mission grants (no auto-grant)**:
+   - An attached mission member records a revision-bound `handoff: desktop-copy` checkpoint.
+   - Native operator `prepare` creates the private worker context in memory and exposes only its public `context_id`.
+   - The mission owner explicitly grants mission membership to that `context_id`.
+   - Native operator `attach` accepts the existing invitation (`attached` member).
+   - The mission owner explicitly assigns the target `subtask_id` (`status == "pending"`).
+3. **Profile ceiling & live profile**: Both the startup ceiling and the live active profile must be `Full Control` or `Fully Unlocked`. Lowering the live profile immediately triggers `ProfileControl` revocation and stops active owned runs. A request for an existing mission that exceeds the active profile is refused before it claims a schedule slot.
+4. **Durable intent & read-only protocol**:
+   - Before spawning `codex.exe`, Bridge atomically persists an unresolved review record keyed by the approved subtask ID, then commits the existing durable `in_progress` update keyed by `codex-review-<subtask_id>`. Both must succeed. Older databases with the same intent key refuse another launch even without a new ledger record.
+   - Scheduled admission carries an internal profile/stop generation and monotonic plus schedule-clock deadline, not native request fields. Slow image/signature/source qualification happens before final admission. Spawn and every private stdin write, including each partial source-bearing frame continuation, recheck the generation, stop state, deadline, exact membership/assignment/revision and live profile under the shared Core and admission gates. Nonblocking pipe writes never wait for capacity with the Core lock held.
+   - `codex.exe` runs inside a hidden Windows Job (`OwnedChild`) with minimal environment, isolated empty `cwd`, `-c sandbox_mode="read-only"`, `-c approval_policy="never"`, `-c web_search="disabled"`, `mcp_servers={}`, `plugins={}`, disabled tools/shell features, ephemeral thread, and a closed structured JSON findings schema (`file`, `line`, `severity`, `category`, max 12 findings, no raw source text or model prose stored in receipts).
+5. **Stop, cleanup confirmation, and no automatic relaunch**:
+   - Global emergency stop (`emergency_stop` / native `stop_all`) shares a generation-local cancellation fence and the durable SQLite `scheduler_control` stop bit, including when schedules are absent. The scheduler reconciles prior stopped state on startup; only explicit local `resume_schedules` may clear the global bit, and a still-set legacy stop remains a refusal. Resume clears an existing `schedules.state.json` stop bit even without a schedule catalogue, without creating state for a never-configured scheduler. A stop request closes new admission before waiting for the transition gate. A failed persistence/cleanup request is not a confirmed stop; the in-process fence remains closed, and the operator must retry/reconcile before restart. Profile revocation, individual run stop, and ordinary shutdown do not clear or set the durable global bit.
+   - Stop, shutdown, deadline exhaustion, or profile change fences further source writes and requests owned Job termination. Lifecycle shutdown signals without waiting for Core, a stop transition, or a final effect; an already admitted effect remains owned until it returns. The final spawn and each nonblocking pipe chunk retain their authorization gates, and cleanup still waits for admitted work. A successful cleanup receipt is recorded only after the root and descendants are confirmed gone. The private ledger stores only mission/subtask/run identifiers, revision, closed status, cleanup confirmation and optional exit code (no source, actor handles, provider prose, or credentials). Unresolved intent remains unresolved across restart; no missing process or lost acknowledgement proves cleanup. Failed terminal persistence blocks fresh launches and is retried without replaying the mission mutation or source dispatch.
+   - The ledger retains up to 256 subtask records without silent eviction. Its absence is backward compatible; malformed state disables the optional review supervisor and refuses qualified completion verification, not ordinary gateway startup. A retained intent or the historical mission operation prevents another launch of the same subtask, even after reassignment or catalogue renaming. A qualified subtask's completed Core status is not accepted if its exact mission/subtask has an unresolved durable review receipt or an old manager intent without a cleanup ledger. A manually completed subtask without such intent remains valid. Reconcile uncertain work explicitly; use a newly approved subtask for a different review. The bounded structured findings remain in the existing mission summary, not the private ledger.
+6. **Weakly-owned reduction & operator surfaces**:
+   - `GET /api/automation` and `POST /api/automation/action` (`enable`, `disable`, `run_now`, `emergency_stop`, `resume_schedules`) require authenticated local operator headers.
+   - Native `OperatorRead::Sessions` includes the attached operator `local_agents` snapshot alongside automation loop observations. The legacy authenticated `GET /api/sessions` handler shares the snapshot logic; a detached session view has no attached agent manager.
+   - `OperatorWrite::LocalAgents` is restricted to native IPC (`NativeOperator::post`) and is never mounted on the loopback HTTP or OAuth MCP routers or exposed through Telegram.
+   - The owning generation's weak reduction helpers (`local_agent_reduction_targets`, `stop_local_agent_run`) connect the existing Telegram agent target branch to the same attached manager. Choices contain only currently owned active review run IDs and bounded labels; the existing 64-choice limit presents agent runs first, then schedule and loop choices.
+   - Telegram is disabled by default for each generation and requires explicit local consent to a fixed bot, private chat allowlist and up to eight exact selected targets. Existing freshness, durable cursor admission and rate limits still apply. Generic `/pause` and `/stop` remain denied; a selected agent target can only request termination of that exact owned run, never prepare, attach, start or grant authority. Unknown or stale targets are refused. `StopRequested` is not cleanup confirmation; the existing supervisor owns termination verification and mission receipt persistence.
+   - Telegram `/emergency_stop` requests shutdown of the owning workstation generation through the existing drain/join path, not a remote start, resume or generic native dispatch. Its cancellation signal does not perform SQLite I/O; owned cleanup must persist the emergency latch before confirming clean shutdown. A crash before that persistence remains unconfirmed. A stale generation cannot target a replacement.
+
+---
+
+## 3. Remaining Qualification Gaps
+
+- **Live Codex CLI qualification**: The deterministic `agent_bridge_process_fixture` (`app-server`) uses a synthetic process identity, not evidence of an official CLI or remote inference. End-to-end execution of the operator-selected signed CLI against a real dedicated login home remains a separate operator-approved qualification step; an incompatible handshake refuses the review.
+- **Desktop UI controls**: `app/src-tauri/src/backend.rs` explicitly rejects `OperatorWrite::LocalAgents` over HTTP fallback; dedicated Tauri UI IPC actions (`local_agent_action`) are not exposed in this public branch.
+- **Unix platform support**: `LocalAgentManager` process supervision and isolated directory pinning require Windows (`OwnedChild` job objects) and remain unavailable on non-Windows targets (`AGENT_PLATFORM_UNQUALIFIED`); the optional adapter does not prevent ordinary gateway startup.
+- **Live Telegram qualification**: The native Telegram reduction adapter is wired to the owned review manager. Local deterministic adapter tests do not constitute evidence of live bot delivery or production process cleanup.

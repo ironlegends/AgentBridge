@@ -276,6 +276,23 @@ pub(crate) fn private_open_options(options: &mut OpenOptions) {
     options.custom_flags(FILE_FLAG_OPEN_REPARSE_POINT);
 }
 
+pub(crate) fn replace_atomically(src: &Path, dst: &Path) -> Result<()> {
+    use windows_sys::Win32::Storage::FileSystem::{
+        MoveFileExW, MOVEFILE_REPLACE_EXISTING, MOVEFILE_WRITE_THROUGH,
+    };
+    if unsafe {
+        MoveFileExW(
+            wide(src.as_os_str()).as_ptr(),
+            wide(dst.as_os_str()).as_ptr(),
+            MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH,
+        )
+    } == 0
+    {
+        return Err(LifecycleError::Uncertain("atomic operator state replace refused"));
+    }
+    Ok(())
+}
+
 fn process_creation(handle: HANDLE) -> Result<u64> {
     let mut created: FILETIME = unsafe { zeroed() };
     let mut exited: FILETIME = unsafe { zeroed() };

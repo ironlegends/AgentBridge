@@ -22,6 +22,7 @@ const MAX_SNAPSHOT_BYTES: usize = 1_900_000;
 pub(crate) enum Client {
     OAuth { provider: &'static str, client_hash: String },
     Local(&'static str),
+    Managed(String),
 }
 
 impl Client {
@@ -29,6 +30,7 @@ impl Client {
         match self {
             Self::OAuth { provider, client_hash } => (provider, "http", &client_hash[..8]),
             Self::Local(transport) => ("local", transport, "local"),
+            Self::Managed(id) => ("local", "stdio", id.as_str()),
         }
     }
 }
@@ -50,6 +52,7 @@ struct Session {
     last_activity: Instant,
     request_count: u64,
     in_flight: usize,
+    managed_closed: bool,
     tool_calls: VecDeque<ToolCall>,
     tool_calls_evicted: u64,
     links: Links,
@@ -64,6 +67,7 @@ impl Session {
             last_activity: activity,
             request_count: 0,
             in_flight: 0,
+            managed_closed: false,
             tool_calls: VecDeque::new(),
             tool_calls_evicted: 0,
             links: Links::default(),
@@ -71,7 +75,8 @@ impl Session {
     }
 
     fn live(&self, now: Instant) -> bool {
-        self.in_flight > 0 || now.saturating_duration_since(self.last_activity) <= LIVE_WINDOW
+        !self.managed_closed
+            && (self.in_flight > 0 || now.saturating_duration_since(self.last_activity) <= LIVE_WINDOW)
     }
 }
 
@@ -156,7 +161,7 @@ fn collect_links(dispatch: impl FnOnce() -> Option<String>) -> (Option<String>, 
 #[derive(Debug)]
 struct Registry {
     sessions: HashMap<Client, Session>,
-    pending: HashMap<Client, usize>,
+    pending: HashMap<Client, (String, usize)>,
     // Exclude even contexts whose session or link was evicted this boot.
     // On overflow, omit earlier contexts rather than mislabel them.
     seen_contexts: Option<BTreeSet<String>>,
@@ -179,6 +184,7 @@ impl Default for Registry {
 #[derive(Debug, Default)]
 pub(crate) struct ClientSessions {
     registry: Mutex<Registry>,
+    git_activity: Arc<crate::git_checkpoints::GitActivityTracker>,
 }
 
 struct Request<'a> {
@@ -187,22 +193,23 @@ struct Request<'a> {
     started: Instant,
     wall_time: String,
     registered: bool,
+    checkpoint_session: Option<String>,
 }
 
 /// A response-admission receipt owned by its transport until the output boundary.
 /// Dropping it does not admit activity; Request::drop releases in-flight accounting.
 pub(crate) struct DispatchAdmission<'a> {
     request: Request<'a>,
-    admitted: Option<(Links, Option<String>)>,
+    admitted: Option<(Links, Option<String>, Option<(String, Value)>)>,
 }
 
 impl DispatchAdmission<'_> {
     pub(crate) fn finish(self, delivered: bool) -> (Option<String>, Option<ActivityAttribution>) {
         let Self { request, admitted } = self;
         if delivered {
-            if let Some((links, tool)) = admitted {
+            if let Some((links, tool, git_tool_args)) = admitted {
                 let activity = links.activity.clone();
-                return (request.finish(links, tool, Instant::now()), activity);
+                return (request.finish(links, tool, git_tool_args, Instant::now()), activity);
             }
         }
         let session_id = request.owner.session_id(&request.client);
@@ -223,20 +230,25 @@ impl ClientSessions {
         // refusal cannot show a new client or displace an existing one.
         let pending_has_room = registry.pending.len() < MAX_SESSIONS
             || registry.pending.contains_key(&client);
-        let registered = if let Some(session) = registry.sessions.get_mut(&client) {
+        let checkpoint_session = if let Some(session) = registry.sessions.get_mut(&client) {
             session.in_flight += 1;
-            true
+            Some(session.id.clone())
         } else if pending_has_room {
-            *registry.pending.entry(client.clone()).or_default() += 1;
-            true
-        } else {
-            false
-        };
-        Request { owner: self, client, started, wall_time, registered }
+            let pending = registry.pending.entry(client.clone()).or_insert_with(||
+                (agent_bridge_missions::operator::random_token_hex(16), 0));
+            pending.1 += 1;
+            Some(pending.0.clone())
+        } else { None };
+        let registered = checkpoint_session.is_some();
+        Request { owner: self, client, started, wall_time, registered, checkpoint_session }
     }
 
     pub(crate) fn session_id(&self, client: &Client) -> Option<String> {
         self.lock().sessions.get(client).map(|session| session.id.clone())
+    }
+
+    pub(crate) fn git_activity(&self) -> &Arc<crate::git_checkpoints::GitActivityTracker> {
+        &self.git_activity
     }
 
     pub(crate) fn dispatch(
@@ -288,8 +300,29 @@ impl ClientSessions {
             is_error: bool,
         }
 
+        let mut git_tool_args: Option<(String, Value)> = None;
+        if let Ok(parsed) = serde_json::from_str::<Value>(frame) {
+            if parsed.get("method").and_then(Value::as_str) == Some("tools/call") {
+                if let Some(params) = parsed.get("params").and_then(Value::as_object) {
+                    if let Some(name) = params.get("name").and_then(Value::as_str) {
+                        if crate::git_checkpoints::is_mutating_workspace_tool(name) {
+                            git_tool_args = Some((name.to_owned(), params.get("arguments").cloned().unwrap_or(Value::Null)));
+                        }
+                    }
+                }
+            }
+        }
+
         let request = self.begin(client, Instant::now());
-        let (response, mut links) = collect_links(dispatch);
+        let tracker = Arc::clone(&self.git_activity);
+        let session = request.checkpoint_session.clone().unwrap_or_default();
+        let tool_name = git_tool_args.as_ref().map(|(name, _)| name.clone()).unwrap_or_default();
+        let (response, mut links) = if crate::git_checkpoints::is_mutating_workspace_tool(&tool_name) {
+            agent_bridge_desktop::DesktopFiles::with_pre_git_effect(move |workspace| {
+                tracker.maybe_pre_agent_checkpoint(&session, &tool_name, workspace)
+                    .map_err(|error| error.to_string())
+            }, || collect_links(dispatch))
+        } else { collect_links(dispatch) };
         // Only a successful router reply within the transport limit admits
         // activity. A silent notification supplies no admission outcome.
         let admitted = response.as_deref().filter(|body| body.len() <= response_limit)
@@ -310,7 +343,35 @@ impl ClientSessions {
             links.activity = None;
             links.contexts.clear();
         }
-        (response, DispatchAdmission { request, admitted: Some((links, tool)) })
+        let tracked_git = if tool.is_some() { git_tool_args } else { None };
+        (response, DispatchAdmission { request, admitted: Some((links, tool, tracked_git)) })
+    }
+
+    /// Accepted reply from a pinned provider's private stdio protocol.
+    /// This is a real observed response, not a synthesized MCP tool call.
+    #[cfg(windows)]
+    pub(crate) fn note_managed_provider_reply(&self, run_id: &str, context_id: &str) {
+        if !agent_bridge_missions::valid_id("ctx", context_id) {
+            return;
+        }
+        let mut links = Links::default();
+        links.contexts.push_back(context_id.to_owned());
+        self.begin(Client::Managed(run_id.to_owned()), Instant::now())
+            .finish(links, None, None, Instant::now());
+    }
+
+    #[cfg(windows)]
+    pub(crate) fn managed_activity(&self, run_id: &str) -> Option<(String, usize, Duration)> {
+        let registry = self.lock();
+        let session = registry.sessions.get(&Client::Managed(run_id.to_owned()))?;
+        Some((session.id.clone(), session.in_flight, session.last_activity.elapsed()))
+    }
+
+    #[cfg(windows)]
+    pub(crate) fn close_managed(&self, run_id: &str) {
+        if let Some(session) = self.lock().sessions.get_mut(&Client::Managed(run_id.to_owned())) {
+            session.managed_closed = true;
+        }
     }
 
     fn views(&self, now: Instant) -> (Vec<SessionView>, Option<BTreeSet<String>>) {
@@ -397,7 +458,14 @@ pub(crate) fn earlier_from_database(
 }
 
 impl Request<'_> {
-    fn finish(mut self, links: Links, tool: Option<String>, now: Instant) -> Option<String> {
+    fn finish(
+        mut self,
+        links: Links,
+        tool: Option<String>,
+        git_tool_args: Option<(String, Value)>,
+        now: Instant,
+    ) -> Option<String> {
+        let (provider, _, _) = self.client.display();
         let mut registry = self.owner.lock();
         if let Some(seen) = &mut registry.seen_contexts {
             seen.extend(links.contexts.iter().cloned());
@@ -414,12 +482,17 @@ impl Request<'_> {
                 registry.admissions_dropped = registry.admissions_dropped.saturating_add(1);
                 return None;
             };
-            registry.sessions.remove(&evict);
+            if let Some(evicted) = registry.sessions.remove(&evict) {
+                self.owner.git_activity.forget_session(&evicted.id);
+            }
             registry.sessions_evicted = registry.sessions_evicted.saturating_add(1);
         }
         if !registry.sessions.contains_key(&self.client) {
             let mut session = Session::new(self.started, self.wall_time.clone());
-            session.in_flight = registry.pending.remove(&self.client).unwrap_or(0);
+            if let Some((id, in_flight)) = registry.pending.remove(&self.client) {
+                session.id = id;
+                session.in_flight = in_flight;
+            }
             registry.sessions.insert(self.client.clone(), session);
         }
         let session = registry.sessions.get_mut(&self.client).expect("admitted session");
@@ -446,7 +519,31 @@ impl Request<'_> {
         for command in links.commands {
             remember(&mut session.links.commands, command, same_command);
         }
-        Some(session.id.clone())
+        let session_id = session.id.clone();
+        let recent_activity = session
+            .tool_calls
+            .iter()
+            .rev()
+            .find_map(|c| c.activity.clone());
+        let recent_context = recent_activity
+            .as_ref()
+            .map(|a| a.context_id().to_owned())
+            .or_else(|| session.links.contexts.back().cloned());
+        let recent_mission = recent_activity
+            .as_ref()
+            .and_then(|a| a.mission_id().map(str::to_owned));
+        drop(registry);
+        if let Some((tracked_tool, args)) = git_tool_args {
+            self.owner.git_activity.record_tool_success(
+                &tracked_tool,
+                &args,
+                Some(&session_id),
+                Some(provider),
+                recent_context.as_deref(),
+                recent_mission.as_deref(),
+            );
+        }
+        Some(session_id)
     }
 }
 
@@ -457,8 +554,8 @@ impl Drop for Request<'_> {
             if let Some(session) = registry.sessions.get_mut(&self.client) {
                 session.in_flight -= 1;
             } else if let Some(pending) = registry.pending.get_mut(&self.client) {
-                *pending -= 1;
-                if *pending == 0 {
+                pending.1 -= 1;
+                if pending.1 == 0 && !self.owner.git_activity.has_checkpoint(&pending.0) {
                     registry.pending.remove(&self.client);
                 }
             }
@@ -547,7 +644,7 @@ mod tests {
     }
 
     fn accept(registry: &ClientSessions, client: Client, time: Instant) {
-        registry.begin(client, time).finish(Links::default(), None, time);
+        registry.begin(client, time).finish(Links::default(), None, None, time);
     }
 
     #[test]
@@ -672,7 +769,7 @@ mod tests {
             }
             None
         });
-        registry.begin(Client::Local("stdio"), now).finish(links, None, now);
+        registry.begin(Client::Local("stdio"), now).finish(links, None, None, now);
         let snapshot = registry.snapshot("example-boot", None, None).unwrap();
         let session = &snapshot["sessions"][0];
         let commands = session["commands"].as_array().unwrap();
@@ -701,7 +798,7 @@ mod tests {
                 link_command(Some(&command));
                 None
             });
-            registry.begin(client.clone(), now).finish(links, Some(format!("example-tool-{index}")), now);
+            registry.begin(client.clone(), now).finish(links, Some(format!("example-tool-{index}")), None, now);
         }
         let (views, seen) = registry.views(now);
         let session = &views[0];

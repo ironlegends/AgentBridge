@@ -362,12 +362,76 @@ pub fn browser_profiles(settings: &Path) -> Result<(PathBuf, PathBuf)> {
     Ok((valid_root(&group.join("chatgpt"), true)?, valid_root(&group.join("gemini"), true)?))
 }
 
-pub fn read_operator_setting(root: &Path, name: &str) -> Result<Vec<u8>> {
-    if !matches!(name, "extensions.json" | "commands.json" | "unified-v1.json") {
-        return Err(LifecycleError::Invalid("unknown operator setting"));
+/// Explicitly provision or validate a dedicated provider pilot home. The
+/// caller cannot select arbitrary environment roots or a personal profile.
+/// The runtime only validates existing directories; it never signs in.
+pub fn operator_review_directories(settings: &Path, name: &str, create: bool) -> Result<Vec<PathBuf>> {
+    if name.is_empty()
+        || name.len() > 64
+        || !name
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'_' | b'-'))
+        || matches!(
+            name,
+            "con"
+                | "prn"
+                | "aux"
+                | "nul"
+                | "com1"
+                | "com2"
+                | "com3"
+                | "com4"
+                | "com5"
+                | "com6"
+                | "com7"
+                | "com8"
+                | "com9"
+                | "lpt1"
+                | "lpt2"
+                | "lpt3"
+                | "lpt4"
+                | "lpt5"
+                | "lpt6"
+                | "lpt7"
+                | "lpt8"
+                | "lpt9"
+        )
+    {
+        return Err(LifecycleError::Invalid("invalid review definition name"));
     }
-    use cap_fs_ext::{DirExt, FollowSymlinks, OpenOptionsFollowExt};
-    use cap_std::fs::{Dir, OpenOptions as RelativeOptions};
+    let settings = valid_root(settings, false)?;
+    let root = valid_root(&settings.join("agent-review"), create)?;
+    let root = valid_root(&root.join(name), create)?;
+    ["codex", "work", "profile", "appdata", "localappdata", "temp"]
+        .iter()
+        .map(|part| valid_root(&root.join(part), create))
+        .collect()
+}
+
+/// Explicit local opt-in. An existing agent catalogue is never overwritten.
+pub fn initialize_agent_settings(path: &Path) -> Result<()> {
+    use cap_fs_ext::{FollowSymlinks, OpenOptionsFollowExt};
+    let dir = open_operator_settings_directory(path)?;
+    let mut options = cap_std::fs::OpenOptions::new();
+    options.read(true).write(true).create_new(true).follow(FollowSymlinks::No);
+    let mut file = dir.open_with("agents.json", &options)?.into_std();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        file.set_permissions(fs::Permissions::from_mode(0o600))?;
+    }
+    // The file is empty until its actual handle has been checked.
+    platform::verify_private_handle(&file, false)?;
+    file.write_all(b"{\"version\":1,\"max_concurrent\":1,\"definitions\":[]}\n")?;
+    file.sync_all()?;
+    drop(file);
+    let _ = read_operator_setting(path, "agents.json")?;
+    Ok(())
+}
+
+fn open_operator_settings_directory(root: &Path) -> Result<cap_std::fs::Dir> {
+    use cap_fs_ext::DirExt;
+    use cap_std::fs::Dir;
     let root = valid_root(root, false)?;
     let mut base = PathBuf::new();
     let mut parts = Vec::new();
@@ -385,7 +449,25 @@ pub fn read_operator_setting(root: &Path, name: &str) -> Result<Vec<u8>> {
         if platform::is_reparse(&handle.metadata()?) { return Err(LifecycleError::Invalid("reparse settings directory")); }
     }
     platform::verify_private_handle(&dir.try_clone()?.into_std_file(), true)?;
-    let mut options = RelativeOptions::new();
+    Ok(dir)
+}
+
+pub fn read_operator_setting(root: &Path, name: &str) -> Result<Vec<u8>> {
+    if !matches!(name, "extensions.json" | "commands.json" | "unified-v1.json" | "agents.json" | "schedules.json" | "schedules.state.json" | "telegram-control.dpapi") {
+        return Err(LifecycleError::Invalid("unknown operator setting"));
+    }
+    read_operator_setting_file(root, name)
+}
+
+/// Fixed, local-only review ledger. Not an operator catalogue or tool setting.
+pub fn read_agent_review_state(root: &Path) -> Result<Vec<u8>> {
+    read_operator_setting_file(root, "agent-reviews.state.json")
+}
+
+fn read_operator_setting_file(root: &Path, name: &str) -> Result<Vec<u8>> {
+    use cap_fs_ext::{FollowSymlinks, OpenOptionsFollowExt};
+    let dir = open_operator_settings_directory(root)?;
+    let mut options = cap_std::fs::OpenOptions::new();
     options.read(true).follow(FollowSymlinks::No);
     let file = dir.open_with(name, &options)?.into_std();
     platform::verify_private_handle(&file, false)?;
@@ -393,6 +475,93 @@ pub fn read_operator_setting(root: &Path, name: &str) -> Result<Vec<u8>> {
     file.take(128 * 1024 + 1).read_to_end(&mut bytes)?;
     if bytes.len() > 128 * 1024 { return Err(LifecycleError::Invalid("settings file exceeds limit")); }
     Ok(bytes)
+}
+
+/// Telegram's credential, replay cursor and redacted receipts use a distinct
+/// fixed-name owner-private DPAPI record, never a general settings writer.
+#[cfg(windows)]
+pub fn write_telegram_ciphertext(root: &Path, bytes: &[u8]) -> Result<()> {
+    use cap_fs_ext::{FollowSymlinks, OpenOptionsFollowExt};
+    use cap_std::fs::OpenOptions as RelativeOptions;
+    const NAME: &str = "telegram-control.dpapi";
+    if bytes.is_empty() || bytes.len() > 16 * 1024 {
+        return Err(LifecycleError::Invalid("telegram vault size"));
+    }
+    let dir = open_operator_settings_directory(root)?;
+    let mut existing = RelativeOptions::new();
+    existing.read(true).follow(FollowSymlinks::No);
+    match dir.open_with(NAME, &existing) {
+        Ok(file) => platform::verify_private_handle(&file.into_std(), false)?,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {},
+        Err(e) => return Err(e.into()),
+    }
+    let stage = format!(".{NAME}.pending.{}", random_id()?);
+    let mut options = RelativeOptions::new();
+    options.write(true).create_new(true).follow(FollowSymlinks::No);
+    let result = (|| {
+        let mut file = dir.open_with(&stage, &options)?.into_std();
+        platform::verify_private_handle(&file, false)?;
+        file.write_all(bytes)?;
+        file.sync_all()?;
+        drop(file);
+        dir.rename(&stage, &dir, NAME)?;
+        let saved = dir.open_with(NAME, &existing)?.into_std();
+        platform::verify_private_handle(&saved, false)?;
+        Ok::<(), LifecycleError>(())
+    })();
+    if result.is_err() { let _ = dir.remove_file(&stage); }
+    result
+}
+
+/// Persists only runtime-owned state files under an already private settings root.
+/// Operator-authored catalogues (`schedules.json`, `agents.json`) stay read-only.
+pub fn write_operator_setting_state(root: &Path, name: &str, bytes: &[u8]) -> Result<()> {
+    if name != "schedules.state.json" {
+        return Err(LifecycleError::Invalid("operator setting state target refused"));
+    }
+    write_operator_state_file(root, name, bytes)
+}
+
+/// A separate fixed target; never permit this through generic setting writes.
+pub fn write_agent_review_state(root: &Path, bytes: &[u8]) -> Result<()> {
+    write_operator_state_file(root, "agent-reviews.state.json", bytes)
+}
+
+fn write_operator_state_file(root: &Path, name: &str, bytes: &[u8]) -> Result<()> {
+    if bytes.len() > 128 * 1024 {
+        return Err(LifecycleError::Invalid("settings state exceeds limit"));
+    }
+    let root = valid_root(root, false)?;
+    let target = root.join(name);
+    if name == "agent-reviews.state.json" {
+        match fs::symlink_metadata(&target) {
+            Ok(_) => { let _ = read_operator_setting_file(&root, name)?; }
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {},
+            Err(err) => return Err(err.into()),
+        }
+    } else {
+        let _ = existing_file(&target)?;
+    }
+    let temp = root.join(format!("{name}.tmp.{}", random_id()?));
+    let mut options = OpenOptions::new();
+    options.write(true).create_new(true);
+    platform::private_open_options(&mut options);
+    let write_result = (|| -> Result<()> {
+        let mut file = options.open(&temp)?;
+        platform::verify_private_handle(&file, false)?;
+        file.write_all(bytes)?;
+        file.sync_all()?;
+        Ok(())
+    })();
+    if let Err(err) = write_result {
+        let _ = fs::remove_file(&temp);
+        return Err(err);
+    }
+    if let Err(err) = platform::replace_atomically(&temp, &target) {
+        let _ = fs::remove_file(&temp);
+        return Err(err);
+    }
+    Ok(())
 }
 
 fn ensure_session_directories(root: &Path, id: &str) -> Result<()> {

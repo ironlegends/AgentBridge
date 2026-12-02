@@ -487,6 +487,18 @@ mod os_protect {
     }
 }
 
+/// Separate DPAPI domain for the Telegram reduction vault; never reuse an OAuth
+/// server slot or write plaintext credentials to the token index.
+#[cfg(windows)]
+pub(crate) fn protect_telegram_secret(binding: &str, plaintext: &[u8]) -> Result<Vec<u8>> {
+    os_protect::protect(&format!("telegram-control-v1:{binding}"), plaintext)
+}
+
+#[cfg(windows)]
+pub(crate) fn unprotect_telegram_secret(binding: &str, ciphertext: &[u8]) -> Result<Vec<u8>> {
+    os_protect::unprotect(&format!("telegram-control-v1:{binding}"), ciphertext)
+}
+
 pub struct OAuthTokenStore;
 
 /// Protect a native mission handle under the current Windows user. The binding

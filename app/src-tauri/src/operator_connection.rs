@@ -205,7 +205,9 @@ impl OperatorClient {
 
     pub fn get(&self, path: &'static str) -> Result<Value, String> {
         if !matches!(path, "/api/profile" | "/api/overview" | "/api/missions" | "/api/oauth"
-            | "/api/extensions" | "/api/skills" | "/api/diagnostics" | "/api/sessions")
+            | "/api/extensions" | "/api/skills" | "/api/diagnostics" | "/api/sessions"
+            | "/api/automation"
+            | "/api/git/overview")
         {
             return Err("Unsupported local operator read operation.".to_owned());
         }
@@ -214,7 +216,11 @@ impl OperatorClient {
 
     pub fn post(&self, path: &'static str, body: Value) -> Result<Value, String> {
         if !matches!(path, "/api/profile" | "/api/oauth/enroll" | "/api/oauth/approve"
-            | "/api/skills/action" | "/api/extensions/decide" | "/api/shutdown") {
+            | "/api/skills/action" | "/api/extensions/decide" | "/api/shutdown"
+            | "/api/automation/action"
+            | "/api/git/diff" | "/api/git/checkpoints" | "/api/git/restore/preview"
+            | "/api/git/restore/apply" | "/api/git/stage" | "/api/git/commit"
+            | "/api/git/push" | "/api/git/pr") {
             return Err("Unsupported local operator action.".to_owned());
         }
         self.request("POST", path, Some(body))
@@ -342,20 +348,31 @@ pub(crate) fn profile_snapshot(value: Value) -> Result<Value, String> {
     {
         return Err("The workstation returned inconsistent live profile limits.".to_owned());
     }
-    Ok(json!({
+    let mut snapshot = json!({
         "configured": true,
         "connected": true,
         "activeProfile": active,
         "maxProfile": maximum,
         "availableProfiles": expected,
         "error": null,
-    }))
+    });
+    // A string preserves the full monotonic u64 in the JavaScript renderer.
+    // Older attached consoles still support non-Git profile controls.
+    if let Some(revision) = value.get("profile_revision") {
+        let revision = revision.as_str().and_then(|raw| {
+            raw.parse::<u64>().ok().filter(|n| n.to_string() == raw).map(|_| raw)
+        }).ok_or("The workstation returned an invalid profile revision.")?;
+        snapshot["profileRevision"] = json!(revision);
+    }
+    Ok(snapshot)
 }
 
 pub(crate) fn response_error(status: u16, code: Option<&str>) -> String {
     match (status, code) {
         (401, _) => "Operator authentication expired or was refused. Reconnect to the current local session; OAuth does not need to be renewed.",
         (403, Some("PROFILE_ABOVE_STARTUP_LIMIT")) => "This mode exceeds the maximum authorized when the workstation started.",
+        (403, Some("WRITE_PROFILE_REQUIRED")) => "Switch access to Write or higher before changing Git files or checkpoints.",
+        (403, Some("CONFIRMATION_REQUIRED")) => "Explicit restore confirmation is required before modifying workspace files.",
         (403, _) => "The attached workstation refused this local operator action.",
         (409, Some("LIVE_PROFILE_UNAVAILABLE")) => "The selected operator console is not attached to a live workstation.",
         (409 | 503, Some("WORKSTATION_SHUTDOWN_UNAVAILABLE")) => "The selected operator console cannot stop its workstation.",
@@ -364,6 +381,21 @@ pub(crate) fn response_error(status: u16, code: Option<&str>) -> String {
         (409, Some("EXTENSION_DECISION_FAILED")) => "An extension authorization is already running. Refresh its status before another decision.",
         (400, Some("EXTENSION_DECISION_FAILED")) => "The extension decision could not be confirmed. Refresh the exact proposal before trying again.",
         (400, Some("SKILL_ACTION_FAILED")) => "The workstation could not apply the requested skill action.",
+        (409, Some("EMERGENCY_STOP_ACTIVE")) => "Emergency stop is active. Resume schedules before running.",
+        (409, Some("SCHEDULE_ALREADY_RUNNING")) => "This schedule already has an active run.",
+        (409, Some("CONCURRENCY_LIMIT_REACHED")) => "Maximum concurrent schedule runs reached. Wait for an active run to finish.",
+        (409, Some("DEFINITION_NOT_APPROVED")) => "The pinned agent definition is missing or unapproved.",
+        (409, Some("PROFILE_CEILING_EXCEEDED")) => "Schedule profile exceeds the workstation startup limit.",
+        (409, Some("GIT_REPOSITORY_CHANGED")) => "Refresh Changes and confirm the current Git view again.",
+        (409, Some("RESTORE_CONFIRMATION_MISMATCH")) => "Changed files shifted since preview. Refresh and confirm the exact file list.",
+        (400, Some("RESTORE_NO_CHANGES")) => "The workspace already matches that checkpoint.",
+        (404, Some("CHECKPOINT_NOT_FOUND")) => "The selected checkpoint was not found.",
+        (400, Some("NOTHING_STAGED")) => "Stage at least one file before committing.",
+        (400, Some("DETACHED_HEAD")) => "Checkout a committed branch before pushing or opening a pull request.",
+        (400, Some("GIT_NOT_REPOSITORY")) => "The selected workspace is not a Git repository.",
+        (400, Some("PROJECT_NOT_CONFIGURED")) => "Choose an approved project workspace first.",
+        (503, Some("GH_CLI_UNAVAILABLE")) => "GitHub CLI (gh) was not found on PATH.",
+        (400, Some("INVALID_GIT_INPUT" | "GIT_COMMAND_FAILED" | "GH_PR_FAILED")) => "The requested Git operation failed. Check repository state and inputs.",
         _ => "The attached workstation refused or could not complete the operator request.",
     }.to_owned()
 }

@@ -12,14 +12,37 @@ static SEQ: AtomicU64 = AtomicU64::new(0);
 struct TempDir(PathBuf);
 impl TempDir {
     fn new(label: &str) -> Self {
-        let n = SEQ.fetch_add(1, Ordering::Relaxed);
-        let dir = { let t = std::env::temp_dir(); if cfg!(unix) { std::fs::canonicalize(&t).unwrap_or(t) } else { t } }.join(format!(
-            "ab-lifecycle-test-{label}-{}-{n}",
-            std::process::id()
-        ));
-        let _ = fs::remove_dir_all(&dir);
-        fs::create_dir_all(&dir).expect("create temp dir");
-        Self(dir)
+        #[cfg(unix)]
+        let parent = fs::canonicalize(
+            std::env::var_os("HOME").expect("HOME must be set"),
+        )
+        .expect("canonicalize HOME");
+
+        #[cfg(not(unix))]
+        let parent = std::env::temp_dir();
+
+        loop {
+            let n = SEQ.fetch_add(1, Ordering::Relaxed);
+            let dir = parent.join(format!(
+                "ab-lifecycle-test-{label}-{}-{n}",
+                std::process::id()
+            ));
+
+            #[cfg(unix)]
+            let result = {
+                use std::os::unix::fs::DirBuilderExt;
+                fs::DirBuilder::new().mode(0o700).create(&dir)
+            };
+
+            #[cfg(not(unix))]
+            let result = fs::create_dir(&dir);
+
+            match result {
+                Ok(()) => return Self(dir),
+                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                Err(error) => panic!("create temp dir {}: {error}", dir.display()),
+            }
+        }
     }
 }
 impl Drop for TempDir {
@@ -94,4 +117,56 @@ fn host_invocation_parsing_and_fail_closed_lifecycle_guards() {
         timeout: Duration::from_secs(2),
     });
     assert!(missing_stop.is_err(), "stop on missing dir must fail: {missing_stop:?}");
+}
+
+#[test]
+fn operator_settings_read_and_state_write_enforce_allowlist() {
+    use agent_bridge_lifecycle::{
+        initialize_operator_settings, read_operator_setting, write_operator_setting_state,
+    };
+
+    let root = TempDir::new("op-settings");
+    let settings = root.0.join("settings");
+    initialize_operator_settings(&settings).unwrap();
+
+    use agent_bridge_lifecycle::private_store::{open_private_file, OpenMode};
+    use std::io::Write;
+
+    open_private_file(&settings.join("schedules.json"), OpenMode::CreateNew)
+        .unwrap()
+        .write_all(br#"{"version":1,"max_concurrent":1,"schedules":[]}"#)
+        .unwrap();
+
+    open_private_file(&settings.join("agents.json"), OpenMode::CreateNew)
+        .unwrap()
+        .write_all(br#"{"version":1,"max_concurrent":1,"definitions":[]}"#)
+        .unwrap();
+
+    assert!(read_operator_setting(&settings, "schedules.json").is_ok());
+    assert!(read_operator_setting(&settings, "agents.json").is_ok());
+    assert!(matches!(
+        read_operator_setting(&settings, "unknown.json"),
+        Err(LifecycleError::Invalid(_))
+    ));
+
+    // Config catalogues remain strictly read-only from runtime state writers.
+    assert!(matches!(
+        write_operator_setting_state(&settings, "schedules.json", b"{}"),
+        Err(LifecycleError::Invalid(_))
+    ));
+    assert!(matches!(
+        write_operator_setting_state(&settings, "agents.json", b"{}"),
+        Err(LifecycleError::Invalid(_))
+    ));
+
+    write_operator_setting_state(&settings, "schedules.state.json", br#"{"version":1,"v":1}"#).unwrap();
+    assert_eq!(
+        read_operator_setting(&settings, "schedules.state.json").unwrap(),
+        br#"{"version":1,"v":1}"#
+    );
+    write_operator_setting_state(&settings, "schedules.state.json", br#"{"version":1,"v":2}"#).unwrap();
+    assert_eq!(
+        read_operator_setting(&settings, "schedules.state.json").unwrap(),
+        br#"{"version":1,"v":2}"#
+    );
 }

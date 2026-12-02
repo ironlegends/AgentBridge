@@ -18,6 +18,72 @@ updated proposal requires a fresh review. Task Room progress uses the reported
 completed and total steps; it is not estimated. The interface honors the
 system's reduced-motion preference.
 
+## Git changes and checkpoints
+
+Open **Changes** from the desktop navigation row to inspect uncommitted files
+in the approved workspace, view secret-redacted diffs, save private-ref
+checkpoints (`refs/agent-bridge/checkpoints/*`), preview and confirm file
+restores, and run profile-gated stage, commit, fast-forward push, and `gh` pull
+request actions.
+
+- **Workspace and profile authority:** Reads, diffs, and restore previews work
+  in `read-only` mode; creating checkpoints, restoring files, staging,
+  committing, pushing, and opening pull requests require `workspace-write` or
+  higher on the selected workspace and active workstation profile.
+- **Preserved Git state and safe restore:** Checkpoints use a temporary index
+  under private refs so `HEAD`, `.git/index`, and unselected files stay intact.
+  Observed file writes, edits and moves save a `pre-agent` checkpoint at the
+  first authorized filesystem effect per session in a Git workspace. Concurrent
+  first effects serialize; failed checkpoints refuse the effect and can be retried. Applying a restore requires an exact preview match and
+  `RESTORE` confirmation, saves a verified `pre-restore` backup first, and
+  requires exclusive local Windows NTFS ownership for existing-file edits or
+  deletes (unsupported platforms and volumes refuse existing-file restores).
+- **Bounded local repository actions:** Repository Git hooks are disabled,
+  force-push is never used, and push uses only the confirmed object ID and
+  destination branch, without following tags or recursing into submodules.
+  `gh` PR creation requires typed confirmation of the explicit repository,
+  base and **mutable remote head branch**. The remote tip is checked before
+  dispatch, but GitHub can change it afterward; the confirmation covers that
+  possibility, not an atomic remote-tip precondition. The public 46-tool MCP
+  catalog remains unchanged.
+- **Repository qualification:** The selected physical root, Git admin directory,
+  common directory and real index are checked; a linked worktree must have a
+  reciprocal registration. Existing writable administrative trees (including
+  object directories, private refs and reflogs) must be physical and unlinked;
+  mutable administrative files must not be hard-linked. Qualification is bounded
+  to 4,096 directories, 262,144 entries and 64 levels; unsupported layouts refuse. File selections are literal known file paths, not
+  directories or patterns. Renames are shown as separate additions/deletions;
+  sensitive file diffs are hidden. Object replacement is disabled and the
+  restore preview binds target byte hashes, including for newly created files.
+  The displayed checkpoint list is limited to 25; lookup is by exact private ref.
+- **Git configuration and credentials:** This path accepts a bounded set of
+  ordinary repository settings and rejects other settings (including config
+  includes, filters, executable helpers, alternate object stores and the optional
+  `extensions.worktreeConfig` extension). Conventional linked worktrees remain
+  supported. All remote subsections must use the bounded remote-name grammar;
+  a resolved publication destination cannot also be a configured remote name.
+  Ambient Git overrides and system/global config are not inherited. Use
+  repository-local author identity for commits. Git and `gh` are resolved from
+  absolute PATH entries outside the workspace and its Git administration;
+  the PR availability indicator uses the same check.
+  For GitHub HTTPS publication, an operator may opt in to the existing GitHub CLI
+  login by setting `AGENT_BRIDGE_GIT_HTTPS_GH_SHA256` in the **local launcher**
+  to the independently verified SHA-256 of the installed `gh` executable before
+  starting Bridge. The exact external image is verified before use; the only
+  helper command is its built-in `auth git-credential`, scoped to GitHub HTTPS,
+  with redirects and prompts disabled and an external working directory. Use
+  an ordinary ASCII installation path (spaces are supported). It uses the operator's existing GitHub CLI
+  authentication; no token is put into the plan, command arguments or response.
+  Without the opt-in, no HTTPS credential helper is enabled. Other HTTPS hosts
+  do not use this helper. Unsupported configuration is refused rather than
+  running a repository-selected program. Review submodule changes outside this
+  view. No cross-process atomicity against arbitrary concurrent filesystem edits
+  is claimed.
+- **Current view:** Diff and mutation requests carry the displayed physical
+  repository/index identity and operator generation. Reload or workspace change
+  invalidates old selections and pending confirmations. A stale view requires
+  a fresh overview before another action.
+
 ## Choose the operating mode
 
 | Configuration | Owner and operator transport |

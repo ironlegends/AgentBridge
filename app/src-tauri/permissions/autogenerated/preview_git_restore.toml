@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-preview-git-restore"
+description = "Enables the preview_git_restore command without any pre-configured scope."
+commands.allow = ["preview_git_restore"]
+
+[[permission]]
+identifier = "deny-preview-git-restore"
+description = "Denies the preview_git_restore command without any pre-configured scope."
+commands.deny = ["preview_git_restore"]

@@ -1048,6 +1048,7 @@ pub(crate) struct PreparedWorkstation {
     pub(crate) service: axum::Router,
     pub(crate) profile: ProfileControl,
     pub(crate) database: Option<runtime::SharedCoreDatabase>,
+    pub(crate) automation: Option<Arc<crate::automation::RuntimeAutomation>>,
     pub(crate) ui_config: crate::ui::UiConfig,
     // Keep OAuth ownership and the physical project pin until explicit cleanup,
     // even after the HTTP future has returned and released its router clone.
@@ -1060,9 +1061,15 @@ pub(crate) struct PreparedWorkstation {
     _core_pin: Option<crate::database_binding::DatabaseBinding>,
 }
 impl PreparedWorkstation {
+    pub(crate) fn stop_scheduler(&self) {
+        if let Some(automation) = &self.automation {
+            automation.begin_shutdown();
+        }
+    }
     pub(crate) fn drain_requests(&self)
         -> impl std::future::Future<Output = Result<(), RuntimeError>> + Send + 'static
     {
+        self.stop_scheduler();
         let requests = Arc::clone(&self.requests);
         let effects=self.effects.clone();
         effects.close();
@@ -1331,7 +1338,22 @@ pub(crate) async fn prepare_workstation(
     let request_audit = Arc::new(RequestAudit::open_with_optional_history_dir(
         Some(&crate::audit_history::default_history_dir(request.settings_dir)),
     )?);
+    request_audit
+        .sessions
+        .git_activity()
+        .bind_project(qualified.clone(), Some(active_profile.shared()));
     let startup = StartupObservation::new(Arc::clone(&request_audit), started);
+    // The optional private catalogue is selected only at local startup.
+    // The existing provider owner retains uncertain cleanup across Stop.
+    let local_agent_seal = if let Some(manager) =
+        crate::local_agents::LocalAgentManager::load(request.settings_dir, &qualified)?
+    {
+        let seal = manager.codex_review_seal().map(str::to_owned);
+        supervisors.providers.push(active_profile.attach_local_agents(manager)?);
+        seal
+    } else {
+        None
+    };
 
     // The initial empty-state observation was outside the OAuth lock.
     // Recheck now under exclusive ownership: another OAuth grant/state
@@ -1455,6 +1477,29 @@ pub(crate) async fn prepare_workstation(
     let listener=agent_bridge_http::bind_loopback(request.port).await?;
     let requests = Arc::new(Semaphore::new(32));
     let effects=OperationAdmission::default();
+    if let (Some(seal), Some(shared_db)) = (local_agent_seal, database.as_ref()) {
+        if crate::session_profile::rank(active_profile.startup_profile())
+            >= crate::session_profile::rank(DesktopProfile::FullControl)
+        {
+            active_profile.enable_local_maintenance(
+                &seal,
+                Arc::clone(shared_db),
+                Arc::clone(&request_audit),
+                effects.clone(),
+            )?;
+        }
+    }
+    let automation = if let Some(ref shared_db) = database {
+        let (instance, owner, _shutdown_tx) = crate::automation::RuntimeAutomation::start(
+            request.settings_dir,
+            Arc::clone(shared_db),
+            active_profile.clone(),
+        )?;
+        supervisors.providers.push(owner);
+        Some(instance)
+    } else {
+        None
+    };
     let legacy_catalogue_sha256 = router_catalogue_digest(&tools)?;
     let app=Gateway{
         oauth:Arc::clone(&oauth),router:Arc::new(tools), unified,
@@ -1484,7 +1529,7 @@ pub(crate) async fn prepare_workstation(
     startup.complete();
     Ok(PreparedWorkstation {
         listener: Some(listener), requests, effects, service, profile: active_profile, database,
-        ui_config, _oauth: oauth, supervisors: std::mem::take(&mut supervisors.items),
+        automation, ui_config, _oauth: oauth, supervisors: std::mem::take(&mut supervisors.items),
         providers: std::mem::take(&mut supervisors.providers),
         cleanup_complete:false,
         #[cfg(windows)]
@@ -1504,8 +1549,10 @@ pub fn serve_workstation(request: WorkstationStart<'_>) -> Result<(), RuntimeErr
         let (signal_sender, signal_receiver) = tokio::sync::watch::channel(false);
         let process_signal = signal_sender.clone();
         let signal_effects=prepared.effects.clone();
+        let signal_automation = prepared.automation.clone();
         let signal_task = tokio::spawn(async move {
             crate::ui::shutdown_signal().await;
+            if let Some(automation) = signal_automation { automation.begin_shutdown(); }
             signal_effects.close();
             let _ = process_signal.send(true);
         });
@@ -1513,10 +1560,12 @@ pub fn serve_workstation(request: WorkstationStart<'_>) -> Result<(), RuntimeErr
         let service = prepared.service.clone();
         let mcp_shutdown = signal_receiver.clone();
         let closing_effects=prepared.effects.clone();
+        let closing_automation = prepared.automation.clone();
         let serve_mcp = async move {
             axum::serve(listener, service)
                 .with_graceful_shutdown(async move {
                     crate::ui::wait_for_shutdown(mcp_shutdown).await;
+                    if let Some(automation) = closing_automation { automation.begin_shutdown(); }
                     closing_effects.close();
                 })
                 .await?;
@@ -1525,7 +1574,7 @@ pub fn serve_workstation(request: WorkstationStart<'_>) -> Result<(), RuntimeErr
         let served = if ui_port.is_some() {
             tokio::try_join!(serve_mcp, crate::ui::serve_embedded(
                 prepared.ui_config.clone(), prepared.profile.clone(),
-                prepared.database.clone(), signal_receiver, signal_sender,prepared.effects.clone(),
+                prepared.database.clone(), prepared.automation.clone(), signal_receiver, signal_sender, prepared.effects.clone(),
             )).map(|_| ())
         } else {
             serve_mcp.await

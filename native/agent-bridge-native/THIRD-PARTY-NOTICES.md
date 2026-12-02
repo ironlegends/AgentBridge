@@ -32,6 +32,6 @@ VirtualDesktopAccessor, Ciantic and contributors, is MIT-licensed. Source commit
 `8172097993b1194e3d5e2ff38421ebb06f867b6c`. The package includes the upstream MIT
 license, source commit and fixed DLL pin. Desktop 1 is never leased or removed.
 
-The helper is a self-contained .NET 10.0.12 WPF WinExe. Its package includes the
+The helper is a self-contained .NET 10.0.15 WPF WinExe. Its package includes the
 .NET license and third-party notices from the selected SDK. It exposes no network
 listener and requests the ordinary caller token (`asInvoker`, `uiAccess=false`).
