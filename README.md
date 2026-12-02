@@ -4,7 +4,7 @@
 
 [![Release](https://img.shields.io/github/v/release/ironlegends/AgentBridge)](https://github.com/ironlegends/AgentBridge/releases)
 [![License](https://img.shields.io/badge/license-Apache%202.0-blue)](LICENSE)
-[![Windows](https://img.shields.io/badge/Windows-x64%20stable-blue)](docs/RELEASE-v2.2.0.md)
+[![Windows](https://img.shields.io/badge/Windows-x64%20stable-blue)](docs/RELEASE-v2.4.0.md)
 [![Glama MCP server](https://glama.ai/mcp/servers/ironlegends/AgentBridge/badges/score.svg)](https://glama.ai/mcp/servers/ironlegends/AgentBridge)
 
 Agent Bridge turns ChatGPT Web, Gemini Web, and other compatible AI chats into local coding and automation agents. Keep using the chat you already know while your AI works directly on your computer.
@@ -29,25 +29,27 @@ No separate model API key is required for these web connections. Agent Bridge do
 | Feature | Capabilities |
 |---|---|
 | Coding | Read, edit, debug, build, and test code |
-| Terminal | Run commands and manage processes |
-| Files | Browse, search, create, and modify files |
+| Terminal | Run locally pinned commands or explicitly enabled direct processes |
+| Files | Browse, search, create, edit, and share checksum-verified workspace files |
 | Browser | Navigate and automate websites in isolated sessions |
 | Desktop | Interact with supported windows and applications (experimental) |
-| Multi-agent | Share tasks, checkpoints, and progress |
-| Skills and extensions | Add reusable instructions and MCP tools |
+| Missions and multi-agent | Share missions, subtasks, checkpoints, and Task Rooms in SQLite, with cancellation, optional Mission Focus (10 initial tools for one selected mission), and signed actor identities that survive restarts and support key recovery |
+| Skills and extensions | Add documentary skills and locally approved external HTTP or `stdio` MCP servers |
 
-## How it works
+## How a message reaches your workstation
 
-**AI web chat -> Agent Bridge -> Your computer**
+<p align="center">
+  <a href="docs/architecture-overview.svg"><img src="docs/architecture-overview.svg" width="806" alt="A user asks an AI assistant for help. The assistant calls a tool over HTTPS with OAuth or local stdio. Agent Bridge checks permissions and returns either the tool result or an error. The assistant replies in the chat."></a>
+</p>
 
-Your AI reasons in its original chat interface. Agent Bridge runs authorized operations locally using the Model Context Protocol (MCP). No separate coding agent is required.
+Ask your assistant to summarize the README. If the workspace allows the read, Agent Bridge returns the file text and the assistant summarizes it. If access is denied, the assistant receives an error and the file stays unread. [Architecture and trust boundaries](docs/ARCHITECTURE.md)
 
-| Client | Connection |
-|---|---|
-| ChatGPT Web | Secure MCP Tunnel and authenticated OAuth route |
-| Gemini Web | HTTPS / OAuth |
-| Other compatible web chats | Custom MCP integration, where supported |
-| Claude Code, Codex, Cursor and other local clients | MCP over stdio or supported local HTTP |
+| Client | Connection | Availability |
+|---|---|---|
+| ChatGPT Web | Secure MCP Tunnel and authenticated OAuth 2.1 HTTPS route | Signed `v2.4.0` desktop and `main` |
+| Gemini Web | Authenticated HTTPS / OAuth 2.1 route | Signed `v2.4.0` desktop and `main` |
+| Other OAuth MCP clients (Claude Code, Codex CLI, Cursor, VS Code, web connectors) | Generic OAuth 2.1 `AI client` family (public clients, PKCE `S256`, rotating refresh tokens, local consent) | Proposed for `v2.5.0` |
+| Local MCP harnesses (Claude Code, Codex CLI, Cursor, custom tools) | Local MCP over `stdio` (22 foreground workspace tools; declared output schemas on `main`) or loopback HTTP | `v2.4.0`, Glama `v2.4.1` (read-only `stdio`), and `main` |
 
 ## Getting started
 
@@ -57,7 +59,7 @@ Your AI reasons in its original chat interface. Agent Bridge runs authorized ope
 4. Connect your AI chat through MCP and approve its access locally.
 5. Start using your web chat as a local agent.
 
-See the [Quick Start Guide](docs/QUICKSTART.md) for the required configuration, including Secure MCP Tunnel for ChatGPT Web and the authenticated HTTPS route for Gemini Web. Your AI plan must support custom MCP integrations.
+See the [Quick Start Guide](docs/QUICKSTART.md) for the portable release setup, managed Windows activation and rollback on `main`, Secure MCP Tunnel for ChatGPT Web, authenticated HTTPS for Gemini Web, and local or generic OAuth MCP client setup. Your AI plan must support custom MCP integrations.
 
 ## Your computer, your permissions
 
@@ -74,13 +76,23 @@ Permissions are controlled locally and cannot be escalated through MCP. Fully Un
 
 | Platform | Status |
 |---|---|
-| Windows 10/11 x64 | Stable portable desktop release |
-| macOS | Experimental |
-| Linux | Experimental |
+| Windows 10/11 x64 | Stable signed portable desktop release (`v2.4.0`, WebView2); managed activation/rollback script on unreleased `main` |
+| macOS | Experimental (build from source) |
+| Linux | Experimental (build from source; Glama read-only `stdio` image at `v2.4.1`) |
 
-Built with Rust and Tauri, Agent Bridge offers a native desktop app and a headless CLI (build from source). The Windows unified catalogue exposes up to 46 MCP tools. The core runtime does not require a separately installed Node.js, Python or Electron runtime; the qualified Windows browser bundle includes its own pinned dependencies.
+Built with Rust and Tauri v2 (WebView2 on Windows), Agent Bridge offers a native desktop app and a headless CLI (build from source). The default Windows unified catalogue exposes 46 MCP tools (up to 48 with opt-in handoff/attempt tools), alongside five specialized views, the 22-tool foreground `stdio` catalogue, and the 10-tool Mission Focus catalogue. The core runtime does not require a separately installed Node.js, Python, or Electron runtime; the qualified Windows browser bundle includes its own pinned dependencies.
 
-Some desktop automation features are experimental. Restricted Low-IL processes are unsupported. The portable release is not Authenticode-signed and has no installer or automatic updater. See [release notes](docs/RELEASE-v2.2.0.md) for the supported scope.
+Portable releases are verified with a detached P-256 signature over `SHA256SUMS` (`licenses/agent-bridge-release-public.pem`); they are not Authenticode-signed and have no automatic updater. Some desktop automation features remain experimental, and restricted Low-IL processes are unsupported.
+
+### Releases and current main
+
+| Track | Scope | Notes |
+|---|---|---|
+| Signed desktop `v2.4.0` | [Release Notes (v2.4.0)](docs/RELEASE-v2.4.0.md) | Current signed Windows x64 portable desktop release; Mission Focus (10 initial tools for an operator-selected mission with short-lived tickets), signed mission actor contexts with restart continuity and key recovery, mission/subtask cancellation, CLI request audit summaries, and SQLite schema 8. |
+| Glama `v2.4.1` (MCP directory only) | [Glama Patch Notes (v2.4.1)](docs/RELEASE-v2.4.1.md) | Glama-only patch aligning the read-only MCP server image version with its verified source revision; same tools and SQLite schema 8 as `v2.4.0`; no new Windows desktop archive. |
+| Unreleased `main` (source checkout) | [Changelog](CHANGELOG.md) | Authenticated managed Windows x64 activation, update, launch, and rollback from signed local archives (`scripts/windows/install-release.ps1`, PowerShell 7.2+, explicit local consent and SQLite schema check); declared output schemas for all 22 foreground `stdio` tools; desktop lockfile updated to `cookie 0.18.3` (upstream fix for GHSA-8wcq-xq25-7fhm; Windows x64 desktop does not fork). |
+
+Git checkpoints, optional Telegram controls and recurring missions are being prepared for public review ahead of 2.5.0.
 
 ## Documentation
 
@@ -92,6 +104,9 @@ Some desktop automation features are experimental. Restricted Low-IL processes a
 - [Unix Platform Parity](docs/UNIX-PARITY.md)
 - [MCP Modernization](docs/MCP-MODERNIZATION.md)
 - [Public Release Scope](docs/PUBLIC-RELEASE-SCOPE.md)
+- [Release Notes (v2.4.0)](docs/RELEASE-v2.4.0.md)
+- [Glama Patch Notes (v2.4.1)](docs/RELEASE-v2.4.1.md)
+- [Changelog](CHANGELOG.md)
 - [Release Notices](docs/RELEASE-NOTICES.md)
 - [Security Policy](SECURITY.md)
 - [Contributing](CONTRIBUTING.md)

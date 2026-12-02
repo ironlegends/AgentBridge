@@ -262,7 +262,7 @@ pub(crate) fn is_valid_session_id(value: &str) -> bool {
 }
 
 fn is_valid_provider(value: &str) -> bool {
-    matches!(value, "gemini" | "chatgpt" | "local")
+    matches!(value, "gemini" | "chatgpt" | "client" | "local")
 }
 
 fn is_valid_error_name(value: &str) -> bool {

@@ -19,5 +19,5 @@
 - [ ] Repository hygiene passes (`python3 scripts/rust/repository_hygiene.py --repo .`)
 - [ ] Rust comment ratchet passes (`python3 scripts/rust/comment_ratchet.py --base-ref origin/main`)
 - [ ] Added or updated regression tests (happy path + fail-closed cases)
-- [ ] Updated `README.md` / `docs/` if CLI flags, tools, or security invariants changed
+- [ ] Updated `README.md` and the relevant `docs/` files (required for every PR)
 - [ ] Confirmed zero secrets, personal paths, or debug artifacts (`*.pdb`) are included

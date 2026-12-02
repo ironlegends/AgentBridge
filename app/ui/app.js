@@ -669,7 +669,7 @@
     }
   }
 
-  const SESSION_PROVIDERS = { chatgpt: "ChatGPT", gemini: "Gemini", local: "Local app" };
+  const SESSION_PROVIDERS = { chatgpt: "ChatGPT", gemini: "Gemini", client: "AI client", local: "Local app" };
   const SESSION_TRANSPORTS = { http: "HTTP", stdio: "Terminal (stdio)" };
   const SESSIONS_LOADING = '<div class="item-meta">Loading sessions…</div>';
 
@@ -833,7 +833,7 @@
     return title + lost + '<ol class="audit-list">' + rows.map(row => {
       const when = Number.isSafeInteger(row.timestamp_unix_ms) ? new Date(row.timestamp_unix_ms).toJSON() : null;
       const duration = Number.isSafeInteger(row.duration_ms) && row.duration_ms >= 0 ? row.duration_ms + " ms" : "";
-      const source = ["local", "chatgpt", "gemini"].includes(row.provider) ? row.provider : "";
+      const source = ["local", "chatgpt", "gemini", "client"].includes(row.provider) ? row.provider : "";
       const context = /^ctx_[0-9a-f]{32}$/.test(row.context_id || "") ? row.context_id : "";
       const mission = /^mis_[0-9a-f]{32}$/.test(row.mission_id || "") ? row.mission_id : "";
       const meta = [when, source, duration, context, mission].filter(Boolean).join(" · ");
@@ -1234,7 +1234,7 @@
         renderMain(panel);
       }
 
-      const providerNames = { chatgpt: "ChatGPT", gemini: "Gemini" };
+      const providerNames = { chatgpt: "ChatGPT", gemini: "Gemini", client: "AI client" };
       let html = "";
       if (!oauth.configured) {
         html += '<div class="set-card"><div class="set-title">Web connections</div>' +
@@ -1243,7 +1243,7 @@
         html += '<div class="set-card">' +
           '<div class="set-row">' +
             '<div class="set-col-grow"><div class="set-title">Web connections</div><div class="set-sub origin-full">' + escapeHtml(oauth.origin) + "</div></div>" +
-            '<button class="mini-btn sm" id="enrollBtn" type="button" title="Let a new ChatGPT or Gemini client ask for access during the next 10 minutes">Allow new (10 min)</button>' +
+            '<button class="mini-btn sm" id="enrollBtn" type="button" title="Let a new AI client ask for access during the next 10 minutes">Allow new (10 min)</button>' +
           "</div>";
         const pending = oauth.pending || [];
         if (pending.length === 0) {

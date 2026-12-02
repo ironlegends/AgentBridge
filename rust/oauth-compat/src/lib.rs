@@ -38,6 +38,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::fmt;
 
 pub const LEGACY_SCHEMA: i64 = 1;
+pub const PUBLIC_ROTATION_MAX: usize = 1024;
 pub const PUBLIC_SCOPE: &str = "mcp";
 pub const MAX_INPUT_BYTES: usize = 8 * 1024 * 1024;
 const JS_MAX_SAFE_INTEGER: i64 = 9_007_199_254_740_991;
@@ -240,36 +241,54 @@ impl HistoricalSnapshot {
             issues.add(DiagnosticCode::RevocationExtensionPresent);
         }
 
-        let mut valid_clients = HashMap::<&str, bool>::new();
+        #[derive(Clone, Copy)]
+        struct ClientState {
+            valid: bool,
+            is_public: bool,
+        }
+
+        let mut valid_clients = HashMap::<&str, ClientState>::new();
         if let Some(clients) = clients {
             for (id, value) in clients {
                 let Some(record) = value.as_object() else {
                     issues.add(DiagnosticCode::MalformedClientRecord);
                     structural = false;
-                    valid_clients.insert(id.as_str(), false);
+                    valid_clients.insert(id.as_str(), ClientState { valid: false, is_public: false });
                     continue;
                 };
                 // Stored after an exact owner-approved authorization:
-                // redirects, method, secretHash, created and provisional
-                // expires. The stored provisional TTL is NOT the grant TTL;
-                // the original sidecar does not use client.expires for
-                // authorization after the client becomes persistent.
+                // redirects, method, optional secretHash, created and
+                // provisional expires. The stored provisional TTL is NOT the
+                // grant TTL; the original sidecar does not use client.expires
+                // for authorization after the client becomes persistent.
                 let redirects_valid = record.get("redirects")
                     .and_then(Value::as_array)
                     .is_some_and(|redirects| !redirects.is_empty()
                         && redirects.len() <= 6
                         && redirects.iter().all(|value| value.as_str()
                             .is_some_and(|text| !text.is_empty())));
-                let method_valid = matches!(
-                    record.get("method").and_then(Value::as_str),
-                    Some("client_secret_basic" | "client_secret_post")
-                );
+                let provider = match record.get("provider") {
+                    None => Some("legacy"),
+                    Some(Value::String(value))
+                        if matches!(value.as_str(), "gemini" | "chatgpt" | "client") =>
+                    {
+                        Some(value.as_str())
+                    }
+                    _ => None,
+                };
+                let method = record.get("method").and_then(Value::as_str);
                 // Check ONLY type/presence, not the sensitive hash contents.
-                let hash_present = record.get("secretHash").is_some_and(Value::is_string);
+                let (auth_valid, is_public) = match (provider, method) {
+                    (Some("client"), Some("none")) => (!record.contains_key("secretHash"), true),
+                    (
+                        Some("legacy" | "gemini" | "chatgpt" | "client"),
+                        Some("client_secret_basic" | "client_secret_post"),
+                    ) => (record.get("secretHash").is_some_and(Value::is_string), false),
+                    _ => (false, false),
+                };
                 let created_valid = optional_epoch_ms(record, "created");
                 let expiry_valid = optional_epoch_ms(record, "expires");
-                let valid = redirects_valid && method_valid && hash_present
-                    && created_valid && expiry_valid;
+                let valid = redirects_valid && auth_valid && created_valid && expiry_valid;
                 if !valid {
                     issues.add(DiagnosticCode::MalformedClientRecord);
                     structural = false;
@@ -283,7 +302,7 @@ impl HistoricalSnapshot {
                 if revoked {
                     issues.add(DiagnosticCode::RevocationExtensionPresent);
                 }
-                valid_clients.insert(id.as_str(), valid && !revoked);
+                valid_clients.insert(id.as_str(), ClientState { valid: valid && !revoked, is_public });
             }
         }
 
@@ -299,21 +318,35 @@ impl HistoricalSnapshot {
                 let client_id = record.get("clientId").and_then(Value::as_str);
                 let resource = record.get("resource").and_then(Value::as_str);
                 let scope = record.get("scope").and_then(Value::as_str);
-                // Presence/type only: never read or reproduce refreshHash.
-                let refresh_hash_present =
-                    record.get("refreshHash").is_some_and(Value::is_string);
+                // Only compared against spent digests; never reproduced or exported.
+                let refresh_hash = record.get("refreshHash").and_then(Value::as_str);
+                let refresh_hash_present = refresh_hash.is_some();
                 let expiry = record.get("expires").and_then(epoch_ms);
+                let client_state = client_id.and_then(|client| valid_clients.get(client).copied());
+                let client_valid = client_state.is_some_and(|state| state.valid);
+                let rotation_valid = match client_state {
+                    Some(state) if state.valid && state.is_public => {
+                        refresh_hash.is_some_and(digest_shape)
+                            && record
+                                .get("spentRefreshHashes")
+                                .is_some_and(|value| valid_spent_hashes(value, refresh_hash))
+                    }
+                    Some(state) if state.valid && !state.is_public => {
+                        !record.contains_key("spentRefreshHashes")
+                    }
+                    _ => record
+                        .get("spentRefreshHashes")
+                        .is_none_or(|value| valid_spent_hashes(value, refresh_hash)),
+                };
                 let shape_valid = client_id.is_some() && resource.is_some()
                     && scope.is_some() && refresh_hash_present && expiry.is_some()
+                    && rotation_valid
                     && CapabilityIdentity::from_marker(record.get("capability")).is_ok();
                 if !shape_valid {
                     issues.add(DiagnosticCode::MalformedGrantRecord);
                     structural = false;
                 }
 
-                let client_valid = client_id
-                    .and_then(|client| valid_clients.get(client).copied())
-                    .unwrap_or(false);
                 if client_id.is_some() && !client_valid {
                     issues.add(DiagnosticCode::MissingClientForGrant);
                     structural = false;
@@ -439,6 +472,21 @@ fn epoch_ms(value: &Value) -> Option<i64> {
 fn optional_epoch_ms(record: &Map<String, Value>, key: &str) -> bool {
     record.get(key).map_or(true, |value| epoch_ms(value).is_some())
 }
+fn digest_shape(value: &str) -> bool {
+    value.len() == 43
+        && value.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+}
+fn valid_spent_hashes(value: &Value, current_refresh: Option<&str>) -> bool {
+    let Some(items) = value.as_array() else { return false; };
+    if items.len() > PUBLIC_ROTATION_MAX {
+        return false;
+    }
+    items.iter().all(|item| {
+        item.as_str().is_some_and(|digest| {
+            digest_shape(digest) && current_refresh != Some(digest)
+        })
+    })
+}
 fn contains_revocation_extension(record: &Map<String, Value>) -> bool {
     // Legacy schema 1 has NO persistent tombstone field. Preserve all
     // unknown fields; an extension implying revoked/disabled status must
@@ -530,5 +578,166 @@ impl<'de> Deserialize<'de> for NoDuplicateValue {
             }
         }
         deserializer.deserialize_any(UniqueVisitor)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    const RESOURCE: &str = "https://example.com/mcp";
+
+    fn policy() -> InspectionPolicy<'static> {
+        InspectionPolicy {
+            audience: Audience::Workstation,
+            resource: RESOURCE,
+            at_epoch_ms: 1_000,
+        }
+    }
+
+    fn digest(ch: char) -> String {
+        ch.to_string().repeat(43)
+    }
+
+    fn inspect_value(doc: &Value) -> CompatibilityReport {
+        let bytes = serde_json::to_vec(doc).unwrap();
+        inspect_provided_json(&bytes, policy()).unwrap()
+    }
+
+    #[test]
+    fn accepts_public_client_with_valid_rotation_state_and_preserves_fields() {
+        let client_id = format!("client_{}", digest('c'));
+        let grant_id = digest('g');
+        let doc = json!({
+            "schema": 1,
+            "audience": "workstation",
+            "clients": {
+                client_id.clone(): {
+                    "redirects": ["http://127.0.0.1:4100/cb"],
+                    "provider": "client",
+                    "method": "none",
+                    "created": 100,
+                    "expires": 5_000
+                }
+            },
+            "grants": {
+                grant_id.clone(): {
+                    "clientId": client_id,
+                    "resource": RESOURCE,
+                    "scope": "mcp",
+                    "audience": "workstation",
+                    "refreshHash": digest('r'),
+                    "spentRefreshHashes": [digest('s')],
+                    "expires": 5_000
+                }
+            },
+            "access": {
+                digest('a'): {
+                    "grant": grant_id,
+                    "expires": 5_000
+                }
+            }
+        });
+        let bytes = serde_json::to_vec(&doc).unwrap();
+        let snapshot = HistoricalSnapshot::from_json_bytes(&bytes).unwrap();
+        let report = snapshot.inspect(policy()).unwrap();
+        assert!(report.format_compatible);
+        assert!(!report.has_diagnostics());
+        assert_eq!(snapshot.into_preserved_value(), doc);
+    }
+
+    #[test]
+    fn rejects_invalid_client_auth_and_provider_combinations() {
+        let client_id = format!("client_{}", digest('c'));
+        let cases = [
+            json!({"redirects":["https://chatgpt.com/connector_platform_oauth_redirect"],"provider":"chatgpt","method":"none"}),
+            json!({"redirects":["https://oauth-redirect.googleusercontent.com/r/app"],"provider":"gemini","method":"none"}),
+            json!({"redirects":["http://127.0.0.1:4100/cb"],"method":"none"}),
+            json!({"redirects":["http://127.0.0.1:4100/cb"],"provider":"client","method":"none","secretHash":digest('h')}),
+            json!({"redirects":["http://127.0.0.1:4100/cb"],"provider":"client","method":"none","secretHash":null}),
+            json!({"redirects":["http://127.0.0.1:4100/cb"],"provider":"client","method":"client_secret_post"}),
+        ];
+        for client in cases {
+            let report = inspect_value(&json!({
+                "schema": 1,
+                "audience": "workstation",
+                "clients": { client_id.clone(): client },
+                "grants": {},
+                "access": {}
+            }));
+            assert!(!report.format_compatible);
+            assert!(report.diagnostics.iter().any(|d| d.code == DiagnosticCode::MalformedClientRecord));
+        }
+    }
+
+    #[test]
+    fn rejects_invalid_public_or_confidential_grant_rotation_and_missing_refs() {
+        let public_id = format!("client_{}", digest('p'));
+        let conf_id = format!("client_{}", digest('k'));
+        let grant_id = digest('g');
+        let base_public = json!({"redirects":["http://127.0.0.1:4100/cb"],"provider":"client","method":"none"});
+        let base_conf = json!({"redirects":["https://example.com/cb"],"provider":"client","method":"client_secret_post","secretHash":digest('h')});
+
+        let bad_public_grants = [
+            json!({"clientId":public_id,"resource":RESOURCE,"scope":"mcp","audience":"workstation","refreshHash":digest('r'),"expires":5_000}),
+            json!({"clientId":public_id,"resource":RESOURCE,"scope":"mcp","audience":"workstation","refreshHash":digest('r'),"spentRefreshHashes":["bad"],"expires":5_000}),
+            json!({"clientId":public_id,"resource":RESOURCE,"scope":"mcp","audience":"workstation","refreshHash":digest('r'),"spentRefreshHashes":[digest('r')],"expires":5_000}),
+            json!({"clientId":public_id,"resource":RESOURCE,"scope":"mcp","audience":"workstation","refreshHash":digest('r'),"spentRefreshHashes":vec![digest('x'); PUBLIC_ROTATION_MAX + 1],"expires":5_000}),
+        ];
+        for grant in bad_public_grants {
+            let report = inspect_value(&json!({
+                "schema": 1,
+                "audience": "workstation",
+                "clients": { public_id.clone(): base_public.clone() },
+                "grants": { grant_id.clone(): grant },
+                "access": {}
+            }));
+            assert!(!report.format_compatible);
+            assert!(report.diagnostics.iter().any(|d| d.code == DiagnosticCode::MalformedGrantRecord));
+        }
+
+        let bad_conf = inspect_value(&json!({
+            "schema": 1,
+            "audience": "workstation",
+            "clients": { conf_id.clone(): base_conf },
+            "grants": {
+                grant_id.clone(): {
+                    "clientId": conf_id,
+                    "resource": RESOURCE,
+                    "scope": "mcp",
+                    "audience": "workstation",
+                    "refreshHash": digest('r'),
+                    "spentRefreshHashes": [],
+                    "expires": 5_000
+                }
+            },
+            "access": {}
+        }));
+        assert!(!bad_conf.format_compatible);
+        assert!(bad_conf.diagnostics.iter().any(|d| d.code == DiagnosticCode::MalformedGrantRecord));
+
+        let missing_client = inspect_value(&json!({
+            "schema": 1,
+            "audience": "workstation",
+            "clients": {},
+            "grants": {
+                grant_id: {
+                    "clientId": public_id,
+                    "resource": RESOURCE,
+                    "scope": "mcp",
+                    "audience": "workstation",
+                    "refreshHash": digest('r'),
+                    "spentRefreshHashes": [],
+                    "expires": 5_000
+                }
+            },
+            "access": {
+                digest('a'): { "grant": digest('m'), "expires": 5_000 }
+            }
+        }));
+        assert!(!missing_client.format_compatible);
+        assert!(missing_client.diagnostics.iter().any(|d| d.code == DiagnosticCode::MissingClientForGrant));
+        assert!(missing_client.diagnostics.iter().any(|d| d.code == DiagnosticCode::OrphanedAccess));
     }
 }

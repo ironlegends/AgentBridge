@@ -157,7 +157,7 @@ fn oauth_owner_cli(args:&[OsString])->Result<(),RuntimeError>{
             // console so the operator can compare the actual client interface.
             let list=pending.iter().map(|req|serde_json::json!({
                 "id":req.id,"client_id":req.client_id,
-                "provider":if req.client_id.starts_with("chatgpt_"){"chatgpt"}else{"gemini"},
+                "provider":req.provider.name(),
                 "redirect_uri":req.redirect_uri,"resource":req.resource,
                 "scope":req.scope,"expires_epoch_ms":req.expires_epoch_ms,
                 "audience":format!("{:?}",req.audience),"capability":req.capability

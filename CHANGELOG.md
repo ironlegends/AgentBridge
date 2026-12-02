@@ -4,6 +4,10 @@ User-visible changes are grouped by version and dated using the UTC publication 
 
 ## [Unreleased]
 
+### Added
+
+- OAuth for any MCP client (Claude Code, Codex CLI, Cursor, VS Code, web connectors) through a generic client family, with public clients and refresh token rotation; enrollment window, local owner approval and PKCE unchanged.
+
 ### Security
 
 - The desktop dependency graph now uses cookie 0.18.3, the upstream fix for GHSA-8wcq-xq25-7fhm: private cookie nonces could repeat in processes that fork. The Windows x64 build does not fork.

@@ -959,7 +959,7 @@ pub fn get_oauth_pending(runtime: &AppRuntime) -> Result<Value, String> {
                     json!({
                         "id": req.id,
                         "clientId": req.client_id,
-                        "provider": if req.client_id.starts_with("chatgpt_") { "chatgpt" } else { "gemini" },
+                        "provider": req.provider.name(),
                         "redirectUri": req.redirect_uri,
                         "resource": req.resource,
                         "scope": req.scope,

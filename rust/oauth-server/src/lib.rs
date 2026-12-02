@@ -24,8 +24,9 @@ pub use model::ConnectorClient;
 
 use model::{
     Binding, Client, Code, Pending, Policy, ACCESS_TTL_MS, APPROVAL_TTL_MS,
-    CLIENT_MAX, CODE_TTL_MS, GRANT_TTL_MS, PENDING_MAX, PROVISIONAL_MAX, SCOPE,
-    callback_family, digest, equal, expiry_ms, now_ms, random_token, token_shape,
+    CLIENT_MAX, CODE_TTL_MS, GRANT_TTL_MS, PENDING_MAX, PROVISIONAL_MAX,
+    PUBLIC_ROTATION_MAX, SCOPE, callback_family, digest, equal, expiry_ms,
+    now_ms, random_token, redirect_matches, token_shape, valid_grant_rotation,
     verifier_shape,
 };
 use serde_json::{json, Map, Value};
@@ -222,6 +223,9 @@ impl OAuthServer {
         // This is an issued-client check, NOT a provisional or request ID.
         let client=self.persisted_client(client_id)
             .ok_or(OAuthError::bad("invalid_token",401))?;
+        if !valid_grant_rotation(grant,client.is_public()) {
+            return Err(OAuthError::bad("invalid_token",401));
+        }
         Ok(AuthorizedIdentity{client_id:client_id.to_owned(),provider:client.provider,
             audience:self.policy.audience,scope:SCOPE.into(),
             resource:self.policy.resource.clone(),capability})
@@ -258,30 +262,173 @@ impl OAuthServer {
         self.persisted_client(id).or_else(||self.provisional.get(id)
             .filter(|c|c.expires>now).cloned())
     }
-    fn authenticate_client(&self,auth:Option<&str>,input:&BTreeMap<String,String>)
-        ->Result<String>
+    fn resolve_client(&self,auth:Option<&str>,input:&BTreeMap<String,String>)
+        ->Result<ResolvedClient>
     {
-        let (id,secret,method)=if let Some(header)=auth{
+        if let Some(header)=auth{
             if input.contains_key("client_id") || input.contains_key("client_secret"){
                 return Err(OAuthError::bad("invalid_client",401));
             }
             let (id,secret)=model::basic_client(header)
                 .ok_or(OAuthError::bad("invalid_client",401))?;
-            (id,secret,"client_secret_basic")
-        }else{
-            (input.get("client_id").cloned().unwrap_or_default(),
-            input.get("client_secret").cloned().unwrap_or_default(),
-            "client_secret_post")
-        };
-        if id.is_empty()||secret.is_empty()||secret.len()>4096{
+            if id.is_empty()||secret.is_empty()||secret.len()>4096{
+                return Err(OAuthError::bad("invalid_client",401));
+            }
+            let client=self.persisted_client(&id)
+                .ok_or(OAuthError::bad("invalid_client",401))?;
+            let Some(secret_hash)=client.secret_hash.as_deref() else{
+                return Err(OAuthError::bad("invalid_client",401));
+            };
+            if client.method!="client_secret_basic" || !equal(&digest(&secret),secret_hash){
+                return Err(OAuthError::bad("invalid_client",401));
+            }
+            return Ok(ResolvedClient::Confidential{id});
+        }
+        let id=input.get("client_id").cloned().unwrap_or_default();
+        if id.is_empty(){
             return Err(OAuthError::bad("invalid_client",401));
         }
         let client=self.persisted_client(&id)
             .ok_or(OAuthError::bad("invalid_client",401))?;
-        if client.method!=method || !equal(&digest(&secret),&client.secret_hash){
-            return Err(OAuthError::bad("invalid_client",401));
+        match client.method.as_str(){
+            "none"=>{
+                if input.contains_key("client_secret") || client.secret_hash.is_some(){
+                    return Err(OAuthError::bad("invalid_client",401));
+                }
+                Ok(ResolvedClient::Public{id,provider:client.provider})
+            }
+            "client_secret_post"=>{
+                let secret=input.get("client_secret").map(String::as_str).unwrap_or("");
+                if secret.is_empty()||secret.len()>4096{
+                    return Err(OAuthError::bad("invalid_client",401));
+                }
+                let Some(secret_hash)=client.secret_hash.as_deref() else{
+                    return Err(OAuthError::bad("invalid_client",401));
+                };
+                if !equal(&digest(secret),secret_hash){
+                    return Err(OAuthError::bad("invalid_client",401));
+                }
+                Ok(ResolvedClient::Confidential{id})
+            }
+            _=>Err(OAuthError::bad("invalid_client",401)),
         }
-        Ok(id)
+    }
+    pub(crate) fn authenticate_client(&self,auth:Option<&str>,input:&BTreeMap<String,String>)
+        ->Result<String>
+    {
+        match self.resolve_client(auth,input)?{
+            ResolvedClient::Confidential{id}=>Ok(id),
+            ResolvedClient::Public{..}=>Err(OAuthError::bad("invalid_client",401)),
+        }
+    }
+    pub(crate) fn public_proof_valid(
+        &self,
+        authorization: Option<&str>,
+        input: &BTreeMap<String, String>,
+        now: i64,
+        revoke: bool,
+    ) -> bool {
+        let Ok(ResolvedClient::Public { id, .. }) = self.resolve_client(authorization, input) else {
+            return false;
+        };
+        if revoke {
+            let digest_value = digest(input.get("token").map(String::as_str).unwrap_or(""));
+            let access_grant = collection(&self.data, "access")
+                .ok()
+                .and_then(|access| access.get(&digest_value))
+                .and_then(|v| v.get("grant"))
+                .and_then(Value::as_str);
+            return collection(&self.data, "grants").ok().is_some_and(|grants| {
+                grants.iter().any(|(gid, g)| {
+                    g.get("clientId").and_then(Value::as_str) == Some(id.as_str())
+                        && (g.get("refreshHash").and_then(Value::as_str)
+                            .is_some_and(|h| equal(h, &digest_value))
+                            || access_grant == Some(gid.as_str()))
+                })
+            });
+        }
+        match input.get("grant_type").map(String::as_str) {
+            Some("authorization_code") => {
+                let code = input.get("code").map(String::as_str).unwrap_or("");
+                let verifier = input.get("code_verifier").map(String::as_str).unwrap_or("");
+                self.codes.get(&digest(code)).is_some_and(|saved| {
+                    saved.expires > now
+                        && saved.binding.client_id == id
+                        && input.get("redirect_uri").is_some_and(|v| v == &saved.binding.redirect)
+                        && verifier_shape(verifier)
+                        && equal(&digest(verifier), &saved.binding.challenge)
+                })
+            }
+            Some("refresh_token") => {
+                let refresh = input.get("refresh_token").map(String::as_str).unwrap_or("");
+                if !token_shape(refresh) {
+                    return false;
+                }
+                let refresh_digest = digest(refresh);
+                collection(&self.data, "grants").ok().is_some_and(|grants| {
+                    grants.values().any(|g| {
+                        g.get("clientId").and_then(Value::as_str) == Some(id.as_str())
+                            && g.get("resource").and_then(Value::as_str)
+                                == Some(self.policy.resource.as_str())
+                            && g.get("scope").and_then(Value::as_str) == Some(SCOPE)
+                            && self.policy.audience_valid(g.get("audience"))
+                            && !model::revoked_extension(g)
+                            && self.grant_capability(g).is_some()
+                            && valid_grant_rotation(g, true)
+                            && g.get("expires").and_then(Value::as_i64)
+                                .is_some_and(|expires| expires > now)
+                            && g.get("refreshHash").and_then(Value::as_str)
+                                .is_some_and(|v| equal(v, &refresh_digest))
+                    })
+                })
+            }
+            _ => false,
+        }
+    }
+    pub(crate) fn revoke_public_refresh_replay(
+        &mut self,
+        authorization: Option<&str>,
+        input: &BTreeMap<String, String>,
+        now: i64,
+    ) -> std::result::Result<bool, OAuthError> {
+        if input.get("grant_type").map(String::as_str) != Some("refresh_token") {
+            return Ok(false);
+        }
+        let Ok(ResolvedClient::Public { id, .. }) = self.resolve_client(authorization, input) else {
+            return Ok(false);
+        };
+        let refresh = input.get("refresh_token").map(String::as_str).unwrap_or("");
+        if !token_shape(refresh) {
+            return Ok(false);
+        }
+        let refresh_digest = digest(refresh);
+        let replayed = collection(&self.data, "grants")?.iter().find_map(|(grant_id, g)| {
+            (g.get("clientId").and_then(Value::as_str) == Some(id.as_str())
+                && g.get("resource").and_then(Value::as_str)
+                    == Some(self.policy.resource.as_str())
+                && g.get("scope").and_then(Value::as_str) == Some(SCOPE)
+                && self.policy.audience_valid(g.get("audience"))
+                && !model::revoked_extension(g)
+                && self.grant_capability(g).is_some()
+                && valid_grant_rotation(g, true)
+                && g.get("expires").and_then(Value::as_i64)
+                    .is_some_and(|expires| expires > now)
+                && g.get("spentRefreshHashes").and_then(Value::as_array)
+                    .is_some_and(|spent| spent.iter().any(|item|
+                        item.as_str().is_some_and(|h| equal(h, &refresh_digest)))))
+                .then(|| grant_id.clone())
+        });
+        let Some(grant_id) = replayed else {
+            return Ok(false);
+        };
+        self.persist(|data| {
+            collection_mut(data, "grants")?.remove(&grant_id);
+            collection_mut(data, "access")?.retain(|_, a| {
+                a.get("grant").and_then(Value::as_str) != Some(grant_id.as_str())
+            });
+            Ok(())
+        })?;
+        Ok(true)
     }
 
     fn persist<F,T>(&mut self,change:F)->Result<T>
@@ -345,20 +492,20 @@ impl OAuthServer {
         if redirects.is_empty()||redirects.len()>6 {
             return Err(OAuthError::bad("invalid_redirect_uri",400));
         }
-        // DCR is allowed only during local enrollment, and callback families
-        // are from official ChatGPT/Gemini domains. One registration cannot
-        // mix these clients. The COMPLETE exact redirect URI is stored under
-        // its generated client ID, and is required again at authorize and
-        // token exchange; never trust an arbitrary remotely supplied URL.
+        // DCR is allowed only during local enrollment. One registration cannot
+        // mix callback families. The exact redirect URI (or loopback host/path
+        // pattern) is stored under its generated client ID, and the exact
+        // requested URI is bound at authorize and verified at token exchange.
         let first=redirects[0].as_str()
             .and_then(|url|callback_family(url,true))
             .ok_or(OAuthError::bad("invalid_redirect_uri",400))?;
         if redirects.iter().any(|v|v.as_str()
-            .is_none_or(|url|!first.callback(url,true)))
+            .and_then(|url|callback_family(url,true))!=Some(first))
         {return Err(OAuthError::bad("invalid_redirect_uri",400));}
         let method=match obj.get("token_endpoint_auth_method"){
             None=>"client_secret_basic",
-            Some(Value::String(s)) if s=="client_secret_basic"||s=="client_secret_post"=>s,
+            Some(Value::String(s)) if s=="client_secret_basic"||s=="client_secret_post"=>s.as_str(),
+            Some(Value::String(s)) if s=="none" && first==ConnectorClient::Generic=>"none",
             _=>return Err(OAuthError::bad("confidential_client_required",400)),
         };
         if let Some(types)=obj.get("grant_types"){
@@ -375,23 +522,36 @@ impl OAuthServer {
             || collection(&self.data,"clients")?.len()>=CLIENT_MAX
         {return Err(OAuthError::bad("registration_limit",429));}
         let client_id=format!("{}{}",first.id_prefix(),random_token()?);
-        let client_secret=random_token()?;
+        let (client_secret,secret_hash)=if method=="none"{
+            (None,None)
+        }else{
+            let secret=random_token()?;
+            let hash=digest(&secret);
+            (Some(secret),Some(hash))
+        };
         let redirects:Vec<String>=redirects.iter()
             .filter_map(|v|v.as_str().map(str::to_owned)).collect();
         let client=Client{
             redirects:redirects.clone(),provider:first,method:method.to_owned(),
-            secret_hash:digest(&client_secret),created:now,expires:expiry_ms(now,APPROVAL_TTL_MS)?,
+            secret_hash,created:now,expires:expiry_ms(now,APPROVAL_TTL_MS)?,
         };
         self.provisional.insert(client_id.clone(),client);
         self.last_registration=Some(now);
-        Ok(json!({
-            "client_id":client_id,"client_secret":client_secret,
-            "client_secret_expires_at":0,"client_id_issued_at":now/1000,
+        let mut response=json!({
+            "client_id":client_id,
+            "client_id_issued_at":now/1000,
             "redirect_uris":redirects,
             "token_endpoint_auth_method":method,
             "grant_types":["authorization_code","refresh_token"],
             "response_types":["code"],"scope":SCOPE
-        }))
+        });
+        if let Some(secret)=client_secret{
+            let map=response.as_object_mut()
+                .ok_or(OAuthError::Uncertain("registration_shape_invalid"))?;
+            map.insert("client_secret".into(),json!(secret));
+            map.insert("client_secret_expires_at".into(),json!(0));
+        }
+        Ok(response)
     }
 
     pub(crate) fn authorize(&mut self,input:&BTreeMap<String,String>,now:i64)
@@ -403,7 +563,7 @@ impl OAuthServer {
         let client=self.registered_or_provisional(client_id,now)
             .ok_or(OAuthError::bad("invalid_client_or_redirect",400))?;
         if !client.provider.matches_id(client_id)
-            || !client.redirects.iter().any(|s|s==redirect)
+            || !client.redirects.iter().any(|s|redirect_matches(s,redirect))
             || !client.provider.callback(redirect,false)
         {
             return Err(OAuthError::bad("invalid_client_or_redirect",400))
@@ -493,10 +653,12 @@ impl OAuthServer {
         Ok(AuthorizationFlow::RedirectToGoogle(callback.to_string()))
     }
 
-    pub(crate) fn exchange(
-        &mut self,input:&BTreeMap<String,String>,authorization:Option<&str>,now:i64
+    pub(crate) fn exchange_observed(
+        &mut self,input:&BTreeMap<String,String>,authorization:Option<&str>,now:i64,
+        observe:&mut impl FnMut(VerifiedOAuthClient),
     )->Result<Value>{
-        let client_id=self.authenticate_client(authorization,input)?;
+        let resolved=self.resolve_client(authorization,input)?;
+        let client_id=resolved.client_id().to_owned();
         if input.get("resource").is_some_and(|s|s!=&self.policy.resource){
             return Err(OAuthError::bad("invalid_target",400));
         }
@@ -536,6 +698,11 @@ impl OAuthServer {
                         "refreshHash":digest(&refresh),"expires":grant_expires
                     })
                 };
+                if let ResolvedClient::Public{id,provider}=&resolved {
+                    grant.as_object_mut().ok_or(OAuthError::Uncertain("grant_shape_invalid"))?
+                        .insert("spentRefreshHashes".into(),json!([]));
+                    observe(VerifiedOAuthClient::new(*provider,id));
+                }
                 if !saved.binding.capability.is_legacy() {
                     grant.as_object_mut().ok_or(OAuthError::Uncertain("grant_shape_invalid"))?
                         .insert("capability".into(),serde_json::to_value(&saved.binding.capability)?);
@@ -552,44 +719,105 @@ impl OAuthServer {
                 let refresh=input.get("refresh_token").map(String::as_str).unwrap_or("");
                 if !token_shape(refresh){return Err(OAuthError::bad("invalid_grant",400));}
                 let refresh_digest=digest(refresh);
-                let pair=collection(&self.data,"grants")?.iter().find_map(|(id,g)|{
-                    (g.get("clientId").and_then(Value::as_str)==Some(client_id.as_str())
-                        && g.get("resource").and_then(Value::as_str)
-                            ==Some(self.policy.resource.as_str())
-                        && g.get("scope").and_then(Value::as_str)==Some(SCOPE)
-                        && self.policy.audience_valid(g.get("audience"))
-                        && !model::revoked_extension(g)
-                        && self.grant_capability(g).is_some()
-                        && g.get("expires").and_then(Value::as_i64)
-                            .is_some_and(|expires|expires>now)
-                        && g.get("refreshHash").and_then(Value::as_str)
-                            .is_some_and(|v|equal(v,&refresh_digest)))
-                        .then(||id.clone())
-                }).ok_or(OAuthError::bad("invalid_grant",400))?;
-                let access=random_token()?;
-                let grant_expires=expiry_ms(now,GRANT_TTL_MS)?;
-                let access_expires=expiry_ms(now,ACCESS_TTL_MS)?;
-                self.persist(|data|{
-                    let grant=collection_mut(data,"grants")?.get_mut(&pair)
-                        .ok_or(OAuthError::Uncertain("refresh_grant_disappeared"))?;
-                    grant.as_object_mut()
-                        .ok_or(OAuthError::Incompatible("malformed_grant"))?
-                        .insert("expires".into(),json!(grant_expires));
-                    collection_mut(data,"access")?.insert(digest(&access),
-                        json!({"grant":pair,"expires":access_expires}));
-                    Ok(())
-                })?;
-                // The historical refresh token does NOT rotate.
-                Ok(token_response(access,refresh.to_owned()))
+                match resolved {
+                    ResolvedClient::Confidential{..}=>{
+                        let pair=collection(&self.data,"grants")?.iter().find_map(|(id,g)|{
+                            (g.get("clientId").and_then(Value::as_str)==Some(client_id.as_str())
+                                && g.get("resource").and_then(Value::as_str)
+                                    ==Some(self.policy.resource.as_str())
+                                && g.get("scope").and_then(Value::as_str)==Some(SCOPE)
+                                && self.policy.audience_valid(g.get("audience"))
+                                && !model::revoked_extension(g)
+                                && self.grant_capability(g).is_some()
+                                && valid_grant_rotation(g,false)
+                                && g.get("expires").and_then(Value::as_i64)
+                                    .is_some_and(|expires|expires>now)
+                                && g.get("refreshHash").and_then(Value::as_str)
+                                    .is_some_and(|v|equal(v,&refresh_digest)))
+                                .then(||id.clone())
+                        }).ok_or(OAuthError::bad("invalid_grant",400))?;
+                        let access=random_token()?;
+                        let grant_expires=expiry_ms(now,GRANT_TTL_MS)?;
+                        let access_expires=expiry_ms(now,ACCESS_TTL_MS)?;
+                        self.persist(|data|{
+                            let grant=collection_mut(data,"grants")?.get_mut(&pair)
+                                .ok_or(OAuthError::Uncertain("refresh_grant_disappeared"))?;
+                            grant.as_object_mut()
+                                .ok_or(OAuthError::Incompatible("malformed_grant"))?
+                                .insert("expires".into(),json!(grant_expires));
+                            collection_mut(data,"access")?.insert(digest(&access),
+                                json!({"grant":pair,"expires":access_expires}));
+                            Ok(())
+                        })?;
+                        // Confidential refresh tokens do NOT rotate.
+                        Ok(token_response(access,refresh.to_owned()))
+                    }
+                    ResolvedClient::Public{id,provider}=>{
+                        if self.revoke_public_refresh_replay(authorization,input,now)?{
+                            return Err(OAuthError::bad("invalid_grant",400));
+                        }
+                        let (pair,spent_len)=collection(&self.data,"grants")?.iter().find_map(|(grant_id,g)|{
+                            (g.get("clientId").and_then(Value::as_str)==Some(id.as_str())
+                                && g.get("resource").and_then(Value::as_str)
+                                    ==Some(self.policy.resource.as_str())
+                                && g.get("scope").and_then(Value::as_str)==Some(SCOPE)
+                                && self.policy.audience_valid(g.get("audience"))
+                                && !model::revoked_extension(g)
+                                && self.grant_capability(g).is_some()
+                                && valid_grant_rotation(g,true)
+                                && g.get("expires").and_then(Value::as_i64)
+                                    .is_some_and(|expires|expires>now)
+                                && g.get("refreshHash").and_then(Value::as_str)
+                                    .is_some_and(|v|equal(v,&refresh_digest)))
+                                .then(||(
+                                    grant_id.clone(),
+                                    g.get("spentRefreshHashes").and_then(Value::as_array).map_or(0,Vec::len),
+                                ))
+                        }).ok_or(OAuthError::bad("invalid_grant",400))?;
+                        observe(VerifiedOAuthClient::new(provider,&id));
+                        if spent_len>=PUBLIC_ROTATION_MAX{
+                            self.persist(|data|{
+                                collection_mut(data,"grants")?.remove(&pair);
+                                collection_mut(data,"access")?.retain(|_,a|
+                                    a.get("grant").and_then(Value::as_str)!=Some(pair.as_str()));
+                                Ok(())
+                            })?;
+                            return Err(OAuthError::bad("invalid_grant",400));
+                        }
+                        let access=random_token()?;
+                        let new_refresh=random_token()?;
+                        let new_refresh_hash=digest(&new_refresh);
+                        let grant_expires=expiry_ms(now,GRANT_TTL_MS)?;
+                        let access_expires=expiry_ms(now,ACCESS_TTL_MS)?;
+                        self.persist(|data|{
+                            let grant=collection_mut(data,"grants")?.get_mut(&pair)
+                                .ok_or(OAuthError::Uncertain("refresh_grant_disappeared"))?;
+                            let obj=grant.as_object_mut()
+                                .ok_or(OAuthError::Incompatible("malformed_grant"))?;
+                            let spent=obj.get_mut("spentRefreshHashes")
+                                .and_then(Value::as_array_mut)
+                                .ok_or(OAuthError::Incompatible("malformed_grant"))?;
+                            spent.push(json!(refresh_digest));
+                            obj.insert("refreshHash".into(),json!(new_refresh_hash));
+                            obj.insert("expires".into(),json!(grant_expires));
+                            collection_mut(data,"access")?.insert(digest(&access),
+                                json!({"grant":pair,"expires":access_expires}));
+                            Ok(())
+                        })?;
+                        Ok(token_response(access,new_refresh))
+                    }
+                }
             }
             _=>Err(OAuthError::bad("unsupported_grant_type",400)),
         }
     }
 
-    pub(crate) fn revoke(
-        &mut self,input:&BTreeMap<String,String>,authorization:Option<&str>,now:i64
+    pub(crate) fn revoke_observed(
+        &mut self,input:&BTreeMap<String,String>,authorization:Option<&str>,now:i64,
+        observe:&mut impl FnMut(VerifiedOAuthClient),
     )->Result<Value>{
-        let client_id=self.authenticate_client(authorization,input)?;
+        let resolved=self.resolve_client(authorization,input)?;
+        let client_id=resolved.client_id().to_owned();
         if input.get("resource").is_some_and(|s|s!=&self.policy.resource){
             return Err(OAuthError::bad("invalid_target",400));
         }
@@ -606,6 +834,9 @@ impl OAuthServer {
             (refresh_match||access_grant.as_deref()==Some(id)).then(||id.clone())
         }).collect::<Vec<_>>();
         if !revoked.is_empty(){
+            if let ResolvedClient::Public{id,provider}=&resolved{
+                observe(VerifiedOAuthClient::new(*provider,id));
+            }
             let set=revoked.into_iter().collect::<std::collections::HashSet<_>>();
             self.persist(|data|{
                 collection_mut(data,"grants")?.retain(|id,_|!set.contains(id));
@@ -616,6 +847,17 @@ impl OAuthServer {
         }
         self.prune(now)?;
         Ok(json!({}))
+    }
+}
+enum ResolvedClient{
+    Confidential{id:String},
+    Public{id:String,provider:ConnectorClient},
+}
+impl ResolvedClient{
+    fn client_id(&self)->&str{
+        match self{
+            Self::Confidential{id}|Self::Public{id,..}=>id,
+        }
     }
 }
 fn token_response(access:String,refresh:String)->Value{
@@ -637,6 +879,7 @@ fn collection_mut<'a>(source:&'a mut Value,key:&str)->Result<&'a mut Map<String,
 pub struct LocalApprovalRequest{
     pub id:String,
     pub client_id:String,
+    pub provider:ConnectorClient,
     pub redirect_uri:String,
     pub resource:String,
     pub scope:String,
@@ -706,19 +949,22 @@ impl LocalOwner{
     fn validate_local_request(
         &self,doc:&store::ApprovalRequest,now:i64
     )->Result<LocalApprovalRequest>{
-        let callback=callback_family(&doc.redirect,false);
+        let Some(provider)=callback_family(&doc.redirect,false)
+            .filter(|kind|kind.matches_id(&doc.client_id))
+        else{
+            return Err(OAuthError::bad("expired_or_invalid_request",400));
+        };
         if !token_shape(&doc.id)||!token_shape(&doc.binding_hash)
             || doc.expires<=now || doc.expires>expiry_ms(now,APPROVAL_TTL_MS)?
             || doc.scope!=SCOPE||doc.resource!=self.policy.resource
             || doc.audience!=self.policy.audience_str()
             || !doc.capability.validate()
             || (self.policy.audience!=Audience::Workstation && !doc.capability.is_legacy())
-            || callback.is_none_or(|kind|!kind.matches_id(&doc.client_id))
         {
             return Err(OAuthError::bad("expired_or_invalid_request",400));
         }
         Ok(LocalApprovalRequest{
-            id:doc.id.clone(),client_id:doc.client_id.clone(),
+            id:doc.id.clone(),client_id:doc.client_id.clone(),provider,
             redirect_uri:doc.redirect.clone(),resource:doc.resource.clone(),
             scope:doc.scope.clone(),expires_epoch_ms:doc.expires,
             audience:self.policy.audience,capability:doc.capability.clone(),

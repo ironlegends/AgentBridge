@@ -440,3 +440,837 @@ fn capability_manifest_seal_is_separate_immutable_private_and_matches_selected_i
     assert!(server.bind_capability_manifest(&bytes).is_err(),"an existing seal is never replaced");
     assert_eq!(fs::read(&seal).unwrap(),b"tampered");
 }
+
+fn send_http(server: &mut OAuthServer, request: HttpRequest<'_>) -> HttpResponse {
+    match server.handle_http(request) {
+        HttpAction::Reply(reply) => reply,
+        HttpAction::McpAuthorized(_) => panic!("unexpected MCP authorization"),
+    }
+}
+
+fn register_client(server: &mut OAuthServer, payload: Value) -> HttpResponse {
+    server.last_registration = None;
+    let body = serde_json::to_vec(&payload).unwrap();
+    send_http(server, HttpRequest {
+        method: "POST",
+        target: "/oauth/register",
+        origin: None,
+        authorization: None,
+        content_type: Some("application/json"),
+        body: &body,
+    })
+}
+
+fn authorize_get(
+    server: &mut OAuthServer,
+    client_id: &str,
+    redirect_uri: &str,
+    challenge: &str,
+    scope: &str,
+    resource: &str,
+) -> HttpResponse {
+    let query = url::form_urlencoded::Serializer::new(String::new())
+        .append_pair("response_type", "code")
+        .append_pair("client_id", client_id)
+        .append_pair("redirect_uri", redirect_uri)
+        .append_pair("code_challenge_method", "S256")
+        .append_pair("code_challenge", challenge)
+        .append_pair("state", "test-state-123")
+        .append_pair("scope", scope)
+        .append_pair("resource", resource)
+        .finish();
+    let target = format!("/oauth/authorize?{query}");
+    send_http(server, HttpRequest {
+        method: "GET",
+        target: &target,
+        origin: None,
+        authorization: None,
+        content_type: None,
+        body: b"",
+    })
+}
+
+fn form_post(
+    server: &mut OAuthServer,
+    target: &str,
+    authorization: Option<&str>,
+    pairs: &[(&str, &str)],
+) -> HttpResponse {
+    let mut serializer = url::form_urlencoded::Serializer::new(String::new());
+    for (key, value) in pairs {
+        serializer.append_pair(key, value);
+    }
+    let body = serializer.finish();
+    send_http(server, HttpRequest {
+        method: "POST",
+        target,
+        origin: None,
+        authorization,
+        content_type: Some("application/x-www-form-urlencoded"),
+        body: body.as_bytes(),
+    })
+}
+
+fn header_value<'a>(reply: &'a HttpResponse, name: &str) -> Option<&'a str> {
+    reply.headers.iter().find(|(k, _)| k == name).map(|(_, v)| v.as_str())
+}
+
+#[track_caller]
+fn approve_and_get_code(
+    server: &mut OAuthServer,
+    owner: &LocalOwner,
+    client_id: &str,
+    redirect_uri: &str,
+    verifier: &str,
+) -> String {
+    let challenge = digest(verifier);
+    let waiting = authorize_get(server, client_id, redirect_uri, &challenge, "mcp", RESOURCE);
+    assert_eq!(waiting.status, 200);
+    assert_eq!(header_value(&waiting, "cache-control"), Some("no-store"));
+    assert_eq!(header_value(&waiting, "referrer-policy"), Some("no-referrer"));
+    let req = owner.pending_requests().unwrap().into_iter()
+        .find(|r| r.client_id == client_id && r.redirect_uri == redirect_uri)
+        .unwrap();
+    owner.approve_request(&req.id, |_| true).unwrap();
+    let redirect = authorize_get(server, client_id, redirect_uri, &challenge, "mcp", RESOURCE);
+    assert_eq!(redirect.status, 302);
+    assert_eq!(header_value(&redirect, "cache-control"), Some("no-store"));
+    assert_eq!(header_value(&redirect, "referrer-policy"), Some("no-referrer"));
+    let location = header_value(&redirect, "location").unwrap();
+    let parsed = url::Url::parse(location).unwrap();
+    assert!(parsed.query_pairs().any(|(k, v)| k == "iss" && v == ORIGIN));
+    assert!(parsed.query_pairs().any(|(k, v)| k == "state" && v == "test-state-123"));
+    parsed.query_pairs().find(|(k, _)| k == "code").unwrap().1.into_owned()
+}
+
+fn mcp_call(server: &mut OAuthServer, access: &str) -> HttpAction {
+    let auth = format!("Bearer {access}");
+    server.handle_http(HttpRequest {
+        method: "POST",
+        target: "/mcp",
+        origin: None,
+        authorization: Some(&auth),
+        content_type: Some("application/json"),
+        body: br#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#,
+    })
+}
+
+#[test]
+fn public_generic_loopback_rotation_restart_replay_and_revocation() {
+    let root = TemporaryState::new();
+    let config = OAuthConfig {
+        state_dir: root.0.clone(),
+        public_origin: ORIGIN.into(),
+        audience: Audience::Workstation,
+    };
+    let mut server = OAuthServer::open(config.clone()).unwrap();
+    let owner = LocalOwner::open(config.clone()).unwrap();
+
+    let meta_reply = send_http(&mut server, HttpRequest {
+        method: "GET",
+        target: "/.well-known/oauth-authorization-server",
+        origin: None,
+        authorization: None,
+        content_type: None,
+        body: b"",
+    });
+    assert_eq!(meta_reply.status, 200);
+    let meta: Value = serde_json::from_slice(&meta_reply.body).unwrap();
+    assert_eq!(
+        meta["token_endpoint_auth_methods_supported"],
+        json!(["client_secret_post", "client_secret_basic", "none"])
+    );
+
+    owner.enable_enrollment(|| true).unwrap();
+    let reg_reply = register_client(&mut server, json!({
+        "redirect_uris": ["http://127.0.0.1:4100/cb"],
+        "token_endpoint_auth_method": "none"
+    }));
+    assert_eq!(reg_reply.status, 201);
+    let reg: Value = serde_json::from_slice(&reg_reply.body).unwrap();
+    let client_id = reg["client_id"].as_str().unwrap().to_owned();
+    assert!(client_id.starts_with("client_"));
+    assert_eq!(reg["token_endpoint_auth_method"], "none");
+    assert!(reg.get("client_secret").is_none());
+    assert!(reg.get("client_secret_expires_at").is_none());
+
+    let other_reg: Value = serde_json::from_slice(&register_client(&mut server, json!({
+        "redirect_uris": ["http://127.0.0.1:4101/cb"],
+        "token_endpoint_auth_method": "none"
+    })).body).unwrap();
+    let other_client_id = other_reg["client_id"].as_str().unwrap().to_owned();
+
+    let verifier = "V".repeat(43);
+    let challenge = digest(&verifier);
+    for bad_redirect in [
+        "http://localhost:4200/cb",
+        "http://[::1]:4200/cb",
+        "http://127.0.0.1:4200/cb/",
+        "https://127.0.0.1:4200/cb",
+        "http://127.0.0.1:4200/other",
+    ] {
+        let reply = authorize_get(&mut server, &client_id, bad_redirect, &challenge, "mcp", RESOURCE);
+        assert_eq!(reply.status, 400, "unexpected acceptance of {bad_redirect}");
+    }
+
+    let bound_redirect = "http://127.0.0.1:4200/cb";
+    let waiting = authorize_get(&mut server, &client_id, bound_redirect, &challenge, "mcp", RESOURCE);
+    assert_eq!(waiting.status, 200);
+    let pending = owner.pending_requests().unwrap();
+    assert_eq!(pending.len(), 1);
+    assert_eq!(pending[0].provider, ConnectorClient::Generic);
+    assert_eq!(pending[0].provider.name(), "client");
+    assert_eq!(pending[0].provider.display_label(), "AI client");
+    assert_eq!(pending[0].redirect_uri, bound_redirect);
+
+    owner.approve_request(&pending[0].id, |_| true).unwrap();
+    let redirect = authorize_get(&mut server, &client_id, bound_redirect, &challenge, "mcp", RESOURCE);
+    assert_eq!(redirect.status, 302);
+    let location = url::Url::parse(header_value(&redirect, "location").unwrap()).unwrap();
+    assert_eq!(location.host_str(), Some("127.0.0.1"));
+    assert_eq!(location.port(), Some(4200));
+    assert_eq!(location.path(), "/cb");
+    assert!(location.query_pairs().any(|(k, v)| k == "iss" && v == ORIGIN));
+    let code = location.query_pairs().find(|(k, _)| k == "code").unwrap().1.into_owned();
+
+    assert_eq!(server.data["clients"][&client_id]["provider"], "client");
+    assert_eq!(server.data["clients"][&client_id]["method"], "none");
+    assert!(server.data["clients"][&client_id].get("secretHash").is_none());
+
+    assert_eq!(form_post(&mut server, "/oauth/token", None, &[
+        ("grant_type", "authorization_code"),
+        ("client_id", &client_id),
+        ("redirect_uri", "http://127.0.0.1:4100/cb"),
+        ("code", &code),
+        ("code_verifier", &verifier),
+    ]).status, 400);
+    assert_eq!(form_post(&mut server, "/oauth/token", None, &[
+        ("grant_type", "authorization_code"),
+        ("client_id", &client_id),
+        ("redirect_uri", bound_redirect),
+        ("code", &code),
+        ("code_verifier", &"W".repeat(43)),
+    ]).status, 400);
+    assert_eq!(form_post(&mut server, "/oauth/token", None, &[
+        ("grant_type", "authorization_code"),
+        ("client_id", &other_client_id),
+        ("redirect_uri", bound_redirect),
+        ("code", &code),
+        ("code_verifier", &verifier),
+    ]).status, 401);
+    assert_eq!(form_post(&mut server, "/oauth/token", None, &[
+        ("grant_type", "authorization_code"),
+        ("client_id", &client_id),
+        ("redirect_uri", bound_redirect),
+        ("code", &code),
+        ("code_verifier", &verifier),
+        ("resource", "https://wrong.example/mcp"),
+    ]).status, 400);
+    assert_eq!(form_post(&mut server, "/oauth/token", None, &[
+        ("grant_type", "authorization_code"),
+        ("client_id", &client_id),
+        ("redirect_uri", bound_redirect),
+        ("code", &code),
+        ("code_verifier", &verifier),
+        ("scope", "admin"),
+    ]).status, 400);
+    assert_eq!(form_post(&mut server, "/oauth/token", None, &[
+        ("grant_type", "authorization_code"),
+        ("client_id", &client_id),
+        ("client_secret", ""),
+        ("redirect_uri", bound_redirect),
+        ("code", &code),
+        ("code_verifier", &verifier),
+    ]).status, 401);
+    assert_eq!(form_post(&mut server, "/oauth/token", Some("Basic Y2xpZW50Og=="), &[
+        ("grant_type", "authorization_code"),
+        ("redirect_uri", bound_redirect),
+        ("code", &code),
+        ("code_verifier", &verifier),
+    ]).status, 401);
+
+    let exchange = form_post(&mut server, "/oauth/token", None, &[
+        ("grant_type", "authorization_code"),
+        ("client_id", &client_id),
+        ("redirect_uri", bound_redirect),
+        ("code", &code),
+        ("code_verifier", &verifier),
+    ]);
+    assert_eq!(exchange.status, 200);
+    let tokens1: Value = serde_json::from_slice(&exchange.body).unwrap();
+    let access1 = tokens1["access_token"].as_str().unwrap().to_owned();
+    let refresh1 = tokens1["refresh_token"].as_str().unwrap().to_owned();
+
+    match mcp_call(&mut server, &access1) {
+        HttpAction::McpAuthorized(id) => {
+            assert_eq!(id.provider, ConnectorClient::Generic);
+            assert_eq!(id.client_id, client_id);
+        }
+        HttpAction::Reply(_) => panic!("public generic token must authorize MCP"),
+    }
+
+    let rotated1 = form_post(&mut server, "/oauth/token", None, &[
+        ("grant_type", "refresh_token"),
+        ("client_id", &client_id),
+        ("refresh_token", &refresh1),
+    ]);
+    assert_eq!(rotated1.status, 200);
+    let tokens2: Value = serde_json::from_slice(&rotated1.body).unwrap();
+    let access2 = tokens2["access_token"].as_str().unwrap().to_owned();
+    let refresh2 = tokens2["refresh_token"].as_str().unwrap().to_owned();
+    assert_ne!(refresh2, refresh1);
+
+    drop(server);
+    let mut server = OAuthServer::open(config.clone()).unwrap();
+    assert!(matches!(mcp_call(&mut server, &access2), HttpAction::McpAuthorized(_)));
+
+    let rotated2 = form_post(&mut server, "/oauth/token", None, &[
+        ("grant_type", "refresh_token"),
+        ("client_id", &client_id),
+        ("refresh_token", &refresh2),
+    ]);
+    assert_eq!(rotated2.status, 200);
+    let tokens3: Value = serde_json::from_slice(&rotated2.body).unwrap();
+    let access3 = tokens3["access_token"].as_str().unwrap().to_owned();
+    let refresh3 = tokens3["refresh_token"].as_str().unwrap().to_owned();
+
+    let replay = form_post(&mut server, "/oauth/token", None, &[
+        ("grant_type", "refresh_token"),
+        ("client_id", &client_id),
+        ("refresh_token", &refresh1),
+    ]);
+    assert_eq!(replay.status, 400);
+    let replay_body: Value = serde_json::from_slice(&replay.body).unwrap();
+    assert_eq!(replay_body["error"], "invalid_grant");
+
+    assert!(matches!(mcp_call(&mut server, &access1), HttpAction::Reply(HttpResponse { status: 401, .. })));
+    assert!(matches!(mcp_call(&mut server, &access2), HttpAction::Reply(HttpResponse { status: 401, .. })));
+    assert!(matches!(mcp_call(&mut server, &access3), HttpAction::Reply(HttpResponse { status: 401, .. })));
+    assert_eq!(form_post(&mut server, "/oauth/token", None, &[
+        ("grant_type", "refresh_token"),
+        ("client_id", &client_id),
+        ("refresh_token", &refresh3),
+    ]).status, 400);
+    assert!(server.data["grants"].as_object().unwrap().is_empty());
+    assert!(server.data["access"].as_object().unwrap().is_empty());
+
+    let code_a = approve_and_get_code(&mut server, &owner, &client_id, "http://127.0.0.1:4100/cb", &verifier);
+    let tok_a: Value = serde_json::from_slice(&form_post(&mut server, "/oauth/token", None, &[
+        ("grant_type", "authorization_code"),
+        ("client_id", &client_id),
+        ("redirect_uri", "http://127.0.0.1:4100/cb"),
+        ("code", &code_a),
+        ("code_verifier", &verifier),
+    ]).body).unwrap();
+    let access_a = tok_a["access_token"].as_str().unwrap().to_owned();
+    let refresh_a = tok_a["refresh_token"].as_str().unwrap().to_owned();
+
+    let second_reg: Value = serde_json::from_slice(&register_client(&mut server, json!({
+        "redirect_uris": ["http://127.0.0.1:4101/cb"],
+        "token_endpoint_auth_method": "none"
+    })).body).unwrap();
+    let second_client_id = second_reg["client_id"].as_str().unwrap().to_owned();
+
+    let code_b = approve_and_get_code(&mut server, &owner, &second_client_id, "http://127.0.0.1:4101/cb", &verifier);
+    let tok_b: Value = serde_json::from_slice(&form_post(&mut server, "/oauth/token", None, &[
+        ("grant_type", "authorization_code"),
+        ("client_id", &second_client_id),
+        ("redirect_uri", "http://127.0.0.1:4101/cb"),
+        ("code", &code_b),
+        ("code_verifier", &verifier),
+    ]).body).unwrap();
+    let access_b = tok_b["access_token"].as_str().unwrap().to_owned();
+    let refresh_b = tok_b["refresh_token"].as_str().unwrap().to_owned();
+
+    assert_eq!(form_post(&mut server, "/oauth/revoke", None, &[
+        ("client_id", &second_client_id),
+        ("token", &access_a),
+    ]).status, 200);
+    assert!(matches!(mcp_call(&mut server, &access_a), HttpAction::McpAuthorized(_)));
+
+    let stolen_code = approve_and_get_code(&mut server, &owner, &second_client_id, "http://127.0.0.1:4101/cb", &verifier);
+    assert_eq!(form_post(&mut server, "/oauth/token", None, &[
+        ("grant_type", "authorization_code"),
+        ("client_id", &client_id),
+        ("redirect_uri", "http://127.0.0.1:4101/cb"),
+        ("code", &stolen_code),
+        ("code_verifier", &verifier),
+    ]).status, 400);
+
+    assert_eq!(form_post(&mut server, "/oauth/revoke", None, &[
+        ("client_id", &client_id),
+        ("client_secret", "forbidden"),
+        ("token", &access_a),
+    ]).status, 401);
+    assert_eq!(form_post(&mut server, "/oauth/revoke", Some("Basic Y2xpZW50Og=="), &[
+        ("token", &access_a),
+    ]).status, 401);
+    assert_eq!(form_post(&mut server, "/oauth/revoke", None, &[
+        ("client_id", &client_id),
+        ("token", &access_a),
+    ]).status, 200);
+    assert!(matches!(mcp_call(&mut server, &access_a), HttpAction::Reply(HttpResponse { status: 401, .. })));
+    assert_eq!(form_post(&mut server, "/oauth/token", None, &[
+        ("grant_type", "refresh_token"),
+        ("client_id", &client_id),
+        ("refresh_token", &refresh_a),
+    ]).status, 400);
+
+    let grant_b = server.data["access"][digest(&access_b)]["grant"].as_str().unwrap().to_owned();
+    let max_spent: Vec<Value> = (0..model::PUBLIC_ROTATION_MAX)
+        .map(|i| json!(digest(&format!("spent-{i}"))))
+        .collect();
+    server.persist(|data| {
+        collection_mut(data, "grants")?.get_mut(&grant_b).unwrap()
+            .as_object_mut().unwrap()
+            .insert("spentRefreshHashes".into(), Value::Array(max_spent));
+        Ok(())
+    }).unwrap();
+    let overflow = form_post(&mut server, "/oauth/token", None, &[
+        ("grant_type", "refresh_token"),
+        ("client_id", &second_client_id),
+        ("refresh_token", &refresh_b),
+    ]);
+    assert_eq!(overflow.status, 400);
+    assert!(matches!(mcp_call(&mut server, &access_b), HttpAction::Reply(HttpResponse { status: 401, .. })));
+    assert!(server.data["grants"].get(&grant_b).is_none());
+}
+
+#[test]
+fn generic_redirect_classification_mixed_families_and_confidential_behavior() {
+    let root = TemporaryState::new();
+    let config = OAuthConfig {
+        state_dir: root.0.clone(),
+        public_origin: ORIGIN.into(),
+        audience: Audience::Workstation,
+    };
+    let mut server = OAuthServer::open(config.clone()).unwrap();
+    let owner = LocalOwner::open(config).unwrap();
+    owner.enable_enrollment(|| true).unwrap();
+
+    for accepted in [
+        "com.example.app:/oauth/cb",
+        "com.example.app:/",
+        "http://127.0.0.1:4100/",
+        "http://[::1]:4100/cb",
+        "http://localhost:4100/cb",
+        "https://example.com/cb",
+    ] {
+        let reply = register_client(&mut server, json!({
+            "redirect_uris": [accepted],
+            "token_endpoint_auth_method": "none"
+        }));
+        assert_eq!(reply.status, 201, "expected generic redirect acceptance for {accepted}");
+    }
+
+    let verifier = "V".repeat(43);
+    let priv_reg: Value = serde_json::from_slice(&register_client(&mut server, json!({
+        "redirect_uris": ["com.example.app:/oauth/cb"],
+        "token_endpoint_auth_method": "none"
+    })).body).unwrap();
+    let priv_id = priv_reg["client_id"].as_str().unwrap();
+    assert_eq!(authorize_get(&mut server, priv_id, "com.example.app:/oauth/other", &digest(&verifier), "mcp", RESOURCE).status, 400);
+    let priv_code = approve_and_get_code(&mut server, &owner, priv_id, "com.example.app:/oauth/cb", &verifier);
+    assert_eq!(form_post(&mut server, "/oauth/token", None, &[
+        ("grant_type", "authorization_code"),
+        ("client_id", priv_id),
+        ("redirect_uri", "com.example.app:/oauth/cb"),
+        ("code", &priv_code),
+        ("code_verifier", &verifier),
+    ]).status, 200);
+
+    for rejected in [
+        "cursor://anysphere/cb",
+        "vscode://publisher.ext/cb",
+        "com.example.app://oauth/cb",
+        "com.+:/callback",
+        "com.-example.app:/cb",
+        "myapp:/cb",
+        "COM.example.app:/cb",
+        "javascript:alert(1)",
+        "data:text/plain,hi",
+        "file:///etc/passwd",
+        "http://example.com/cb",
+        "http://127.0.0.1/cb",
+        "http://127.0.0.1:0/cb",
+        "http://127.0.0.1:8080",
+        "http://user@127.0.0.1:8080/cb",
+        "http://127.0.0.1:8080/cb?x=1",
+        "http://127.0.0.1:8080/cb#frag",
+        "https://chatgpt.com/other",
+        "https://oauth-redirect.googleusercontent.com/other",
+        "https://oauth-redirect-sandbox.googleusercontent.com/other",
+        "https://oauth-redirect-test.googleusercontent.com/other",
+        "https://user@example.com/cb",
+        "https://example.com/cb?x=1",
+        "https://example.com/cb#f",
+        "https://example.com/approved/../other",
+        "https://example.com/a/%2e%2e/b",
+        "https://EXAMPLE.com/cb",
+        "https://example.com:443/cb",
+    ] {
+        let reply = register_client(&mut server, json!({
+            "redirect_uris": [rejected],
+            "token_endpoint_auth_method": "none"
+        }));
+        assert_eq!(reply.status, 400, "expected rejection for {rejected}");
+        let body: Value = serde_json::from_slice(&reply.body).unwrap();
+        assert_eq!(body["error"], "invalid_redirect_uri", "wrong error for {rejected}");
+    }
+
+    for mixed in [
+        json!(["https://chatgpt.com/connector_platform_oauth_redirect", "https://example.com/cb"]),
+        json!(["https://oauth-redirect.googleusercontent.com/r/app", "http://127.0.0.1:4100/cb"]),
+    ] {
+        let reply = register_client(&mut server, json!({
+            "redirect_uris": mixed,
+            "token_endpoint_auth_method": "client_secret_post"
+        }));
+        assert_eq!(reply.status, 400);
+        let body: Value = serde_json::from_slice(&reply.body).unwrap();
+        assert_eq!(body["error"], "invalid_redirect_uri");
+    }
+
+    for official in [
+        "https://chatgpt.com/connector_platform_oauth_redirect",
+        "https://oauth-redirect.googleusercontent.com/r/app",
+    ] {
+        let reply = register_client(&mut server, json!({
+            "redirect_uris": [official],
+            "token_endpoint_auth_method": "none"
+        }));
+        assert_eq!(reply.status, 400);
+        let body: Value = serde_json::from_slice(&reply.body).unwrap();
+        assert_eq!(body["error"], "confidential_client_required");
+    }
+
+    let conf_reply = register_client(&mut server, json!({
+        "redirect_uris": ["https://example.com/cb"],
+        "token_endpoint_auth_method": "client_secret_post"
+    }));
+    assert_eq!(conf_reply.status, 201);
+    let conf: Value = serde_json::from_slice(&conf_reply.body).unwrap();
+    let conf_id = conf["client_id"].as_str().unwrap();
+    let conf_secret = conf["client_secret"].as_str().unwrap();
+    let conf_code = approve_and_get_code(&mut server, &owner, conf_id, "https://example.com/cb", &verifier);
+    let conf_tokens: Value = serde_json::from_slice(&form_post(&mut server, "/oauth/token", None, &[
+        ("grant_type", "authorization_code"),
+        ("client_id", conf_id),
+        ("client_secret", conf_secret),
+        ("redirect_uri", "https://example.com/cb"),
+        ("code", &conf_code),
+        ("code_verifier", &verifier),
+    ]).body).unwrap();
+    let conf_refresh = conf_tokens["refresh_token"].as_str().unwrap();
+    let refreshed: Value = serde_json::from_slice(&form_post(&mut server, "/oauth/token", None, &[
+        ("grant_type", "refresh_token"),
+        ("client_id", conf_id),
+        ("client_secret", conf_secret),
+        ("refresh_token", conf_refresh),
+    ]).body).unwrap();
+    assert_eq!(refreshed["refresh_token"].as_str(), Some(conf_refresh));
+}
+
+#[test]
+fn public_client_rate_and_audit_attribution_only_after_proof() {
+    let root = TemporaryState::new();
+    let config = OAuthConfig {
+        state_dir: root.0.clone(),
+        public_origin: ORIGIN.into(),
+        audience: Audience::Workstation,
+    };
+    let mut server = OAuthServer::open(config.clone()).unwrap();
+    let owner = LocalOwner::open(config.clone()).unwrap();
+    owner.enable_enrollment(|| true).unwrap();
+
+    let pub_reg: Value = serde_json::from_slice(&register_client(&mut server, json!({
+        "redirect_uris": ["http://127.0.0.1:4100/cb"],
+        "token_endpoint_auth_method": "none"
+    })).body).unwrap();
+    let pub_id = pub_reg["client_id"].as_str().unwrap().to_owned();
+
+    let conf_reg: Value = serde_json::from_slice(&register_client(&mut server, json!({
+        "redirect_uris": ["https://example.com/cb"],
+        "token_endpoint_auth_method": "client_secret_post"
+    })).body).unwrap();
+    let conf_id = conf_reg["client_id"].as_str().unwrap().to_owned();
+    let conf_secret = conf_reg["client_secret"].as_str().unwrap().to_owned();
+
+    let verifier = "V".repeat(43);
+    let code = approve_and_get_code(&mut server, &owner, &pub_id, "http://127.0.0.1:4100/cb", &verifier);
+
+    fn observed_post(
+        server: &mut OAuthServer,
+        target: &str,
+        pairs: &[(&str, &str)],
+    ) -> (HttpResponse, Vec<(ConnectorClient, String)>) {
+        let mut ser = url::form_urlencoded::Serializer::new(String::new());
+        for (k, v) in pairs {
+            ser.append_pair(k, v);
+        }
+        let body = ser.finish();
+        let mut seen = Vec::new();
+        let action = server.handle_http_observed(HttpRequest {
+            method: "POST",
+            target,
+            origin: None,
+            authorization: None,
+            content_type: Some("application/x-www-form-urlencoded"),
+            body: body.as_bytes(),
+        }, |client| seen.push((client.provider(), client.client_id_sha256().to_owned())));
+        let HttpAction::Reply(reply) = action else { panic!("token/revoke must not dispatch MCP") };
+        (reply, seen)
+    }
+
+    let base = server.public_requests;
+    let base_private = server.private_requests;
+    let (bad_code, seen) = observed_post(&mut server, "/oauth/token", &[
+        ("grant_type", "authorization_code"),
+        ("client_id", &pub_id),
+        ("redirect_uri", "http://127.0.0.1:4100/cb"),
+        ("code", &code),
+        ("code_verifier", &"W".repeat(43)),
+    ]);
+    assert_eq!(bad_code.status, 400);
+    assert!(seen.is_empty());
+    assert_eq!(server.public_requests, base + 1);
+    assert_eq!(server.private_requests, base_private);
+
+    let (good_code, seen) = observed_post(&mut server, "/oauth/token", &[
+        ("grant_type", "authorization_code"),
+        ("client_id", &pub_id),
+        ("redirect_uri", "http://127.0.0.1:4100/cb"),
+        ("code", &code),
+        ("code_verifier", &verifier),
+    ]);
+    assert_eq!(good_code.status, 200);
+    assert_eq!(seen.len(), 1);
+    assert_eq!(seen[0].0, ConnectorClient::Generic);
+    assert_eq!(server.public_requests, base + 1);
+    assert_eq!(server.private_requests, base_private + 1);
+    let tokens: Value = serde_json::from_slice(&good_code.body).unwrap();
+    let access = tokens["access_token"].as_str().unwrap().to_owned();
+    let refresh1 = tokens["refresh_token"].as_str().unwrap().to_owned();
+
+    let (bad_refresh, seen) = observed_post(&mut server, "/oauth/token", &[
+        ("grant_type", "refresh_token"),
+        ("client_id", &pub_id),
+        ("refresh_token", &"Z".repeat(43)),
+    ]);
+    assert_eq!(bad_refresh.status, 400);
+    assert!(seen.is_empty());
+    assert_eq!(server.public_requests, base + 2);
+    assert_eq!(server.private_requests, base_private + 1);
+
+    let (good_refresh, seen) = observed_post(&mut server, "/oauth/token", &[
+        ("grant_type", "refresh_token"),
+        ("client_id", &pub_id),
+        ("refresh_token", &refresh1),
+    ]);
+    assert_eq!(good_refresh.status, 200);
+    assert_eq!(seen.len(), 1);
+    assert_eq!(server.public_requests, base + 2);
+    assert_eq!(server.private_requests, base_private + 2);
+
+    let (replay, seen) = observed_post(&mut server, "/oauth/token", &[
+        ("grant_type", "refresh_token"),
+        ("client_id", &pub_id),
+        ("refresh_token", &refresh1),
+    ]);
+    assert_eq!(replay.status, 400);
+    assert!(seen.is_empty());
+    assert_eq!(server.public_requests, base + 3);
+    assert_eq!(server.private_requests, base_private + 2);
+
+    let code2 = approve_and_get_code(&mut server, &owner, &pub_id, "http://127.0.0.1:4100/cb", &verifier);
+    let pub_after_code2 = server.public_requests;
+    let (tok2, seen2) = observed_post(&mut server, "/oauth/token", &[
+        ("grant_type", "authorization_code"),
+        ("client_id", &pub_id),
+        ("redirect_uri", "http://127.0.0.1:4100/cb"),
+        ("code", &code2),
+        ("code_verifier", &verifier),
+    ]);
+    assert_eq!(tok2.status, 200);
+    assert_eq!(seen2.len(), 1);
+    assert_eq!(server.public_requests, pub_after_code2);
+    assert_eq!(server.private_requests, base_private + 3);
+    let access2 = serde_json::from_slice::<Value>(&tok2.body).unwrap()["access_token"].as_str().unwrap().to_owned();
+
+    let (unknown_revoke, seen) = observed_post(&mut server, "/oauth/revoke", &[
+        ("client_id", &pub_id),
+        ("token", &access),
+    ]);
+    assert_eq!(unknown_revoke.status, 200);
+    assert!(seen.is_empty());
+    assert_eq!(server.public_requests, pub_after_code2 + 1);
+    assert_eq!(server.private_requests, base_private + 3);
+
+    let (own_revoke, seen) = observed_post(&mut server, "/oauth/revoke", &[
+        ("client_id", &pub_id),
+        ("token", &access2),
+    ]);
+    assert_eq!(own_revoke.status, 200);
+    assert_eq!(seen.len(), 1);
+    assert_eq!(server.public_requests, pub_after_code2 + 1);
+    assert_eq!(server.private_requests, base_private + 4);
+
+    // Local approval persists the confidential client before token requests.
+    approve_and_get_code(&mut server, &owner, &conf_id, "https://example.com/cb", &verifier);
+    let (conf_bad, seen) = observed_post(&mut server, "/oauth/token", &[
+        ("grant_type", "authorization_code"),
+        ("client_id", &conf_id),
+        ("client_secret", &conf_secret),
+        ("redirect_uri", "https://example.com/cb"),
+        ("code", &"N".repeat(43)),
+        ("code_verifier", &verifier),
+    ]);
+    assert_eq!(conf_bad.status, 400);
+    assert_eq!(seen.len(), 1);
+    assert_eq!(server.private_requests, base_private + 5);
+
+    let code3 = approve_and_get_code(&mut server, &owner, &pub_id, "http://127.0.0.1:4100/cb", &verifier);
+    let (tok3, _) = observed_post(&mut server, "/oauth/token", &[
+        ("grant_type", "authorization_code"),
+        ("client_id", &pub_id),
+        ("redirect_uri", "http://127.0.0.1:4100/cb"),
+        ("code", &code3),
+        ("code_verifier", &verifier),
+    ]);
+    assert_eq!(tok3.status, 200);
+    let refresh3 = serde_json::from_slice::<Value>(&tok3.body).unwrap()["refresh_token"].as_str().unwrap().to_owned();
+
+    server.public_requests = 240;
+    let priv_before_full = server.private_requests;
+    let (full_ok, seen) = observed_post(&mut server, "/oauth/token", &[
+        ("grant_type", "refresh_token"),
+        ("client_id", &pub_id),
+        ("refresh_token", &refresh3),
+    ]);
+    assert_eq!(full_ok.status, 200);
+    assert_eq!(seen.len(), 1);
+    assert_eq!(server.private_requests, priv_before_full + 1);
+
+    let (full_bad, seen) = observed_post(&mut server, "/oauth/token", &[
+        ("grant_type", "refresh_token"),
+        ("client_id", &pub_id),
+        ("refresh_token", &"Z".repeat(43)),
+    ]);
+    assert_eq!(full_bad.status, 429);
+    assert!(seen.is_empty());
+    assert_eq!(server.private_requests, priv_before_full + 1);
+
+    server.public_requests = 0;
+    let code_r = approve_and_get_code(&mut server, &owner, &pub_id, "http://127.0.0.1:4100/cb", &verifier);
+    let (tok_r0, _) = observed_post(&mut server, "/oauth/token", &[
+        ("grant_type", "authorization_code"),
+        ("client_id", &pub_id),
+        ("redirect_uri", "http://127.0.0.1:4100/cb"),
+        ("code", &code_r),
+        ("code_verifier", &verifier),
+    ]);
+    assert_eq!(tok_r0.status, 200);
+    let tok_r0_json: Value = serde_json::from_slice(&tok_r0.body).unwrap();
+    let access_r0 = tok_r0_json["access_token"].as_str().unwrap().to_owned();
+    let refresh_r0 = tok_r0_json["refresh_token"].as_str().unwrap().to_owned();
+    let grant_r = server.data["access"][digest(&access_r0)]["grant"].as_str().unwrap().to_owned();
+
+    let (rot_r1, _) = observed_post(&mut server, "/oauth/token", &[
+        ("grant_type", "refresh_token"),
+        ("client_id", &pub_id),
+        ("refresh_token", &refresh_r0),
+    ]);
+    assert_eq!(rot_r1.status, 200);
+    let rot_r1_json: Value = serde_json::from_slice(&rot_r1.body).unwrap();
+    let access_r1 = rot_r1_json["access_token"].as_str().unwrap().to_owned();
+    let refresh_r1 = rot_r1_json["refresh_token"].as_str().unwrap().to_owned();
+
+    server.public_requests = 240;
+    let priv_before_replay = server.private_requests;
+    let (replay_full, seen) = observed_post(&mut server, "/oauth/token", &[
+        ("grant_type", "refresh_token"),
+        ("client_id", &pub_id),
+        ("refresh_token", &refresh_r0),
+    ]);
+    assert_eq!(replay_full.status, 429);
+    assert!(seen.is_empty());
+    assert_eq!(server.private_requests, priv_before_replay);
+
+    drop(server);
+    let mut server = OAuthServer::open(config).unwrap();
+    assert!(server.data["grants"].get(&grant_r).is_none());
+    assert!(matches!(mcp_call(&mut server, &access_r0), HttpAction::Reply(HttpResponse { status: 401, .. })));
+    assert!(matches!(mcp_call(&mut server, &access_r1), HttpAction::Reply(HttpResponse { status: 401, .. })));
+    let (r1_after, seen) = observed_post(&mut server, "/oauth/token", &[
+        ("grant_type", "refresh_token"),
+        ("client_id", &pub_id),
+        ("refresh_token", &refresh_r1),
+    ]);
+    assert_eq!(r1_after.status, 400);
+    assert!(seen.is_empty());
+    assert_eq!(server.private_requests, 0);
+}
+
+#[test]
+fn persisted_state_validator_rejects_invalid_public_and_confidential_records() {
+    let write_state = |root: &PathBuf, doc: Value| {
+        let path = root.join("oauth-workstation.json");
+        fs::write(&path, serde_json::to_vec(&doc).unwrap()).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+        }
+    };
+
+    let now = now_ms().unwrap();
+    let pub_id = format!("client_{}", "P".repeat(43));
+    let conf_id = format!("client_{}", "C".repeat(43));
+    let grant_id = "G".repeat(43);
+    let access_hash = digest(&"A".repeat(43));
+    let base_pub = json!({"redirects":["http://127.0.0.1:4100/cb"],"provider":"client","method":"none","created":now,"expires":now + APPROVAL_TTL_MS});
+    let base_conf = json!({"redirects":["https://example.com/cb"],"provider":"client","method":"client_secret_post","secretHash":digest(&"S".repeat(43)),"created":now,"expires":now + APPROVAL_TTL_MS});
+
+    let valid_root = TemporaryState::new();
+    let valid_cfg = OAuthConfig { state_dir: valid_root.0.clone(), public_origin: ORIGIN.into(), audience: Audience::Workstation };
+    drop(OAuthServer::open(valid_cfg.clone()).unwrap());
+    write_state(&valid_root.0, json!({
+        "schema": 1,
+        "audience": "workstation",
+        "clients": { pub_id.clone(): base_pub.clone() },
+        "grants": {
+            grant_id.clone(): {
+                "clientId": pub_id.clone(),
+                "resource": RESOURCE,
+                "scope": "mcp",
+                "audience": "workstation",
+                "refreshHash": digest(&"R".repeat(43)),
+                "spentRefreshHashes": [digest(&"Q".repeat(43))],
+                "expires": now + GRANT_TTL_MS
+            }
+        },
+        "access": { access_hash: { "grant": grant_id.clone(), "expires": now + ACCESS_TTL_MS } }
+    }));
+    assert!(OAuthServer::open(valid_cfg).is_ok());
+
+    let invalid_docs = [
+        json!({"schema":1,"audience":"workstation","clients":{format!("chatgpt_{}", "A".repeat(43)):{"redirects":["https://chatgpt.com/connector_platform_oauth_redirect"],"provider":"chatgpt","method":"none"}},"grants":{},"access":{}}),
+        json!({"schema":1,"audience":"workstation","clients":{format!("gemini_{}", "A".repeat(43)):{"redirects":["https://oauth-redirect.googleusercontent.com/r/app"],"provider":"gemini","method":"none"}},"grants":{},"access":{}}),
+        json!({"schema":1,"audience":"workstation","clients":{pub_id.clone():{"redirects":["http://127.0.0.1:4100/cb"],"provider":"client","method":"none","secretHash":digest(&"S".repeat(43))}},"grants":{},"access":{}}),
+        json!({"schema":1,"audience":"workstation","clients":{conf_id.clone():{"redirects":["https://example.com/cb"],"provider":"client","method":"client_secret_post"}},"grants":{},"access":{}}),
+        json!({"schema":1,"audience":"workstation","clients":{pub_id.clone():base_pub.clone()},"grants":{grant_id.clone():{"clientId":pub_id.clone(),"resource":RESOURCE,"scope":"mcp","audience":"workstation","refreshHash":digest(&"R".repeat(43)),"expires":now + GRANT_TTL_MS}},"access":{}}),
+        json!({"schema":1,"audience":"workstation","clients":{pub_id.clone():base_pub.clone()},"grants":{grant_id.clone():{"clientId":pub_id.clone(),"resource":RESOURCE,"scope":"mcp","audience":"workstation","refreshHash":digest(&"R".repeat(43)),"spentRefreshHashes":["bad"],"expires":now + GRANT_TTL_MS}},"access":{}}),
+        json!({"schema":1,"audience":"workstation","clients":{pub_id.clone():base_pub.clone()},"grants":{grant_id.clone():{"clientId":pub_id.clone(),"resource":RESOURCE,"scope":"mcp","audience":"workstation","refreshHash":"bad","spentRefreshHashes":[],"expires":now + GRANT_TTL_MS}},"access":{}}),
+        json!({"schema":1,"audience":"workstation","clients":{pub_id.clone():base_pub},"grants":{grant_id.clone():{"clientId":pub_id.clone(),"resource":RESOURCE,"scope":"mcp","audience":"workstation","refreshHash":digest(&"R".repeat(43)),"spentRefreshHashes":vec![json!(digest(&"Q".repeat(43))); model::PUBLIC_ROTATION_MAX + 1],"expires":now + GRANT_TTL_MS}},"access":{}}),
+        json!({"schema":1,"audience":"workstation","clients":{conf_id.clone():base_conf},"grants":{grant_id.clone():{"clientId":conf_id,"resource":RESOURCE,"scope":"mcp","audience":"workstation","refreshHash":digest(&"R".repeat(43)),"spentRefreshHashes":[],"expires":now + GRANT_TTL_MS}},"access":{}}),
+        json!({"schema":1,"audience":"workstation","clients":{},"grants":{grant_id:{"clientId":pub_id,"resource":RESOURCE,"scope":"mcp","audience":"workstation","refreshHash":digest(&"R".repeat(43)),"spentRefreshHashes":[],"expires":now + GRANT_TTL_MS}},"access":{}}),
+    ];
+
+    for (idx, doc) in invalid_docs.into_iter().enumerate() {
+        let root = TemporaryState::new();
+        let cfg = OAuthConfig { state_dir: root.0.clone(), public_origin: ORIGIN.into(), audience: Audience::Workstation };
+        drop(OAuthServer::open(cfg.clone()).unwrap());
+        write_state(&root.0, doc);
+        assert!(OAuthServer::open(cfg).is_err(), "invalid persisted state case {idx} must fail closed");
+    }
+}

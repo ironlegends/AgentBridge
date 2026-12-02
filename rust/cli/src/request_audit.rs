@@ -589,6 +589,7 @@ impl RequestDetails {
         let provider = match identity.provider() {
             ConnectorClient::Gemini => "gemini",
             ConnectorClient::ChatGpt => "chatgpt",
+            ConnectorClient::Generic => "client",
         };
         self.update(|record| {
             record.provider = Some(provider);
@@ -600,6 +601,7 @@ impl RequestDetails {
         let provider = match identity.provider {
             ConnectorClient::Gemini => "gemini",
             ConnectorClient::ChatGpt => "chatgpt",
+            ConnectorClient::Generic => "client",
         };
         let client_hash: String = Sha256::digest(identity.client_id.as_bytes()).iter().map(|b| format!("{b:02x}")).collect();
         self.update(|record| {
