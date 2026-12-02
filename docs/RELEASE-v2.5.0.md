@@ -19,7 +19,7 @@ Agent Bridge 2.5.0 brings recurring missions, operator-approved code reviews and
 | macOS Apple Silicon (ARM64) | Pending final native qualification |
 | Linux x64 (Ubuntu 24.04 qualification target) | Pending final native qualification |
 
-These are intended distributions, not available downloads or claims of equivalent runtime support. Each target must qualify its exact graphical package and supported operations. Windows-specific review, Telegram and managed activation paths are not implied to work on macOS or Linux. Some native desktop automation features remain experimental; restricted Low-IL processes remain unsupported. No codesigning or macOS notarization status is asserted for 2.5.0.
+These are intended distributions, not available downloads or claims of equivalent runtime support. Each target must qualify its exact graphical package and supported operations. Windows-specific review, Telegram and managed activation paths are not implied to work on macOS or Linux. Some native desktop automation features remain experimental; restricted Low-IL processes remain unsupported. No codesigning or macOS notarization status is asserted for 2.5.0. For the twelve exact locked `objc2`-family crates in the macOS dependency closure that omit license files from their crates.io archives, `licenses/rust-fallbacks/` pins the exact-revision `LICENSE.md`, historical upstream MIT notice selected by the operator, later upstream license texts for each crate's declared licenses, and per-crate provenance without asserting legal completeness or upstream sign-off.
 
 ## Upgrade and compatibility
 

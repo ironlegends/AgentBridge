@@ -1,0 +1,71 @@
+{
+  "crate_sha256": "96c1358452b371bf9f104e21ec536d37a650eb10f7ee379fff67d2e08d537f1f",
+  "historical_notice_timeline": {
+    "added_commit": "9961247c1a82027d6edbe6c516011b1363b9354c",
+    "maintainer_discussion": "https://github.com/madsmtm/objc2/issues/826#issuecomment-6107377999",
+    "relicensing_context": "https://github.com/madsmtm/objc2/issues/23",
+    "removed_before_source_revision": true,
+    "removed_commit": "cfb199226661ec6e4939fcd7cd7531b3c5453076"
+  },
+  "license": "Zlib OR Apache-2.0 OR MIT",
+  "operator_selection": {
+    "selected_license": "MIT",
+    "statement": "The release operator selected MIT from the declared Zlib OR Apache-2.0 OR MIT license expression for this exact locked package version and retained the historical upstream MIT notice alongside the exact-revision repository LICENSE.md and later upstream MIT, Apache-2.0, and Zlib texts. This record documents provenance and operator selection only and makes no assertion of legal completeness or upstream sign-off."
+  },
+  "package": "objc2-quartz-core@0.3.2",
+  "registry": "registry+https://github.com/rust-lang/crates.io-index",
+  "source_path": "framework-crates/objc2-quartz-core",
+  "source_revision": "7b1abfd750a2cacaea71d6a56ecfb83cb7de560b",
+  "upstream_notices": [
+    {
+      "file": "LICENSE-APACHE.txt",
+      "git_blob": "367635181689ec6e1efadf43eaa48503acaf34a8",
+      "origin": "later_upstream_license_text_added_after_locked_revision",
+      "repository": "madsmtm/objc2",
+      "revision": "ee9a7ada2131f5944b8750428e265c15632f2a19",
+      "sha256": "0c9a5f6fe28e27015e12506ffe58c9e007cead169af9670ec15c1df0d14e4f2a",
+      "source_path": "LICENSE-APACHE.txt",
+      "url": "https://github.com/madsmtm/objc2/blob/ee9a7ada2131f5944b8750428e265c15632f2a19/LICENSE-APACHE.txt"
+    },
+    {
+      "file": "LICENSE-HISTORICAL-MIT.txt",
+      "git_blob": "e9ab3babc0d8602b83dccde8a462f8f3dc1e52ad",
+      "origin": "historical_upstream_mit_notice_prior_to_locked_revision",
+      "repository": "madsmtm/objc2",
+      "revision": "757cd841d0293341dbefd9b99d7548dec244ffde",
+      "sha256": "e353f37b12aefbb9f9b29490e837cfee05d9bda70804b3562839a3285c1df1e5",
+      "source_path": "LICENSE.txt",
+      "url": "https://github.com/madsmtm/objc2/blob/757cd841d0293341dbefd9b99d7548dec244ffde/LICENSE.txt"
+    },
+    {
+      "file": "LICENSE-MIT.txt",
+      "git_blob": "ce8c4c17fd88f6cf5f3720c08fa685434e3cbcbb",
+      "origin": "later_upstream_license_text_added_after_locked_revision",
+      "repository": "madsmtm/objc2",
+      "revision": "ee9a7ada2131f5944b8750428e265c15632f2a19",
+      "sha256": "f6a2e783669a0dd7a2c3b8a4f76db40ae49033e66e1bdc30f3aa25fe5577b070",
+      "source_path": "LICENSE-MIT.txt",
+      "url": "https://github.com/madsmtm/objc2/blob/ee9a7ada2131f5944b8750428e265c15632f2a19/LICENSE-MIT.txt"
+    },
+    {
+      "file": "LICENSE-ZLIB.txt",
+      "git_blob": "e53b4121d96c9c337cc7fee57c0177e4a63b1da0",
+      "origin": "later_upstream_license_text_added_after_locked_revision",
+      "repository": "madsmtm/objc2",
+      "revision": "ee9a7ada2131f5944b8750428e265c15632f2a19",
+      "sha256": "fced3e7fedc235fa83ed0108b0df74d86b435d06436356f46917a903cbadd80a",
+      "source_path": "LICENSE-ZLIB.txt",
+      "url": "https://github.com/madsmtm/objc2/blob/ee9a7ada2131f5944b8750428e265c15632f2a19/LICENSE-ZLIB.txt"
+    },
+    {
+      "file": "LICENSE.md",
+      "git_blob": "540ae4c81adb5f64a9f61e222b688880da24300e",
+      "origin": "exact_locked_revision_repository_license_context",
+      "repository": "madsmtm/objc2",
+      "revision": "7b1abfd750a2cacaea71d6a56ecfb83cb7de560b",
+      "sha256": "7f976f7e9cb2d87df7230606feb932c3f21ac0e664045a775b600046ff850c54",
+      "source_path": "LICENSE.md",
+      "url": "https://github.com/madsmtm/objc2/blob/7b1abfd750a2cacaea71d6a56ecfb83cb7de560b/LICENSE.md"
+    }
+  ]
+}

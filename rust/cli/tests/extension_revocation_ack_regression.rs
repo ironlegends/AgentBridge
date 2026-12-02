@@ -19,16 +19,14 @@ fn bin() -> PathBuf {
 }
 
 fn fixture_bin() -> PathBuf {
-    let test = std::env::current_exe().expect("test executable");
     let exe_name = if cfg!(windows) {
         "agent_bridge_process_fixture.exe"
     } else {
         "agent_bridge_process_fixture"
     };
-    let fixture = test
+    let fixture = bin()
         .parent()
-        .and_then(|p| p.parent())
-        .expect("Cargo target debug path")
+        .expect("agent-bridge binary parent directory")
         .join("examples")
         .join(exe_name);
     assert!(
