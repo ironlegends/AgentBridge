@@ -4,6 +4,10 @@ User-visible changes are grouped by version and dated using the UTC publication 
 
 ## [Unreleased]
 
+### Security
+
+- The desktop dependency graph now uses cookie 0.18.3, the upstream fix for GHSA-8wcq-xq25-7fhm: private cookie nonces could repeat in processes that fork. The Windows x64 build does not fork.
+
 ## [2.4.1] - 2026-11-28
 
 ### Fixed
