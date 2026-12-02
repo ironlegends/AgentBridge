@@ -975,7 +975,7 @@ mod tests {
                 "definitions": [{
                     "name": "maint",
                     "approved": true,
-                    "executable": "C:\\Program Files\\Agent\\worker.exe",
+                    "executable": settings.join("worker.exe"),
                     "sha256": "b".repeat(64),
                     "arguments": ["--check"],
                     "model": "gpt-5",
