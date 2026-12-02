@@ -34,6 +34,8 @@ No separate model API key is required for these web connections. Agent Bridge do
 | Browser | Navigate and automate websites in isolated sessions |
 | Desktop | Interact with supported windows and applications (experimental) |
 | Missions and multi-agent | Share missions, subtasks, checkpoints, and Task Rooms in SQLite, with cancellation, optional Mission Focus (10 initial tools for one selected mission), and signed actor identities that survive restarts and support key recovery |
+| Bounded schedules & reviews | Run approved, read-only source reviews on a schedule. Each selected Codex review requires an [operator-pinned, OpenAI-signed Windows executable and compatible read-only handshake](docs/SCHEDULES-AND-REVIEWS.md); the optional CLI is not required for gateway startup. Local emergency stop is durable, and unresolved review intents are retained instead of automatically replayed. |
+| Git changes and checkpoints | Review redacted diffs, save private-ref checkpoints, restore confirmed files, and run profile-gated stage, commit, fast-forward push, and `gh` PR actions ([Desktop Application](docs/UNIFIED-DESKTOP.md#git-changes-and-checkpoints)) |
 | Skills and extensions | Add documentary skills and locally approved external HTTP or `stdio` MCP servers |
 
 ## How a message reaches your workstation
@@ -72,6 +74,14 @@ See the [Quick Start Guide](docs/QUICKSTART.md) for the portable release setup, 
 
 Permissions are controlled locally and cannot be escalated through MCP. Fully Unlocked processes can access resources permitted by your OS account; choose this mode only for trusted work.
 
+### Optional Telegram stop controls (Windows native desktop)
+
+The Windows native desktop application provides optional, reduction-only Telegram controls in Settings (`Telegram stop controls`). The channel is off by default and starts disabled after every service restart. Enabling it requires explicit per-session local consent, an allowlist of private chat IDs, and the owner-private Windows DPAPI vault (`telegram-control.dpapi`).
+
+A failed reply pauses further network requests using the persisted backoff, but fresh, authorized emergency stops already received can still be applied locally. Oversized polling batches shrink to single updates with bounded reads; an incomplete singleton is never acknowledged. The persistent cursor expires conservatively before Telegram's week-long idle ID reset, with replay protection retained across restarts.
+
+Telegram can only request `/status`, `/emergency_stop`, or exact per-session reductions (`/pause schedule <id>` or `/stop loop <id>`) selected locally when enabling. It cannot start or resume work, approve requests, change permission profiles, or add MCP tools (the unified Windows catalogue stays at 46 tools). See [Telegram reduction-only trust boundary](docs/ARCHITECTURE.md#6-telegram-reduction-only-trust-boundary).
+
 ## Platform support
 
 | Platform | Status |
@@ -80,7 +90,7 @@ Permissions are controlled locally and cannot be escalated through MCP. Fully Un
 | macOS | Experimental (build from source) |
 | Linux | Experimental (build from source; Glama read-only `stdio` image at `v2.4.1`) |
 
-Built with Rust and Tauri v2 (WebView2 on Windows), Agent Bridge offers a native desktop app and a headless CLI (build from source). The default Windows unified catalogue exposes 46 MCP tools (up to 48 with opt-in handoff/attempt tools), alongside five specialized views, the 22-tool foreground `stdio` catalogue, and the 10-tool Mission Focus catalogue. The core runtime does not require a separately installed Node.js, Python, or Electron runtime; the qualified Windows browser bundle includes its own pinned dependencies.
+Built with Rust and Tauri v2 (WebView2 on Windows), Agent Bridge offers a native desktop app and a headless CLI (build from source). The default Windows unified catalogue exposes 46 MCP tools (up to 48 with opt-in handoff/attempt tools), alongside five specialized views, the 22-tool foreground `stdio` catalogue, and the 10-tool Mission Focus catalogue. The core runtime does not require a separately installed Node.js, Python, or Electron runtime; the qualified Windows browser bundle includes its own pinned dependencies. Unreleased `main` pins Node.js 26.14.0 LTS, playwright-core 1.65.2 and Chromium 159.0.8154.6 (Playwright revision 1255) for the browser bundle. The unreleased Windows x64 WPF helper and its matching test fixture pin self-contained .NET 10.0.15 LTS; the separate WinApp derivative retains NativeAOT/runtime 10.0.13 as recorded in its build provenance.
 
 Portable releases are verified with a detached P-256 signature over `SHA256SUMS` (`licenses/agent-bridge-release-public.pem`); they are not Authenticode-signed and have no automatic updater. Some desktop automation features remain experimental, and restricted Low-IL processes are unsupported.
 
@@ -92,7 +102,7 @@ Portable releases are verified with a detached P-256 signature over `SHA256SUMS`
 | Glama `v2.4.1` (MCP directory only) | [Glama Patch Notes (v2.4.1)](docs/RELEASE-v2.4.1.md) | Glama-only patch aligning the read-only MCP server image version with its verified source revision; same tools and SQLite schema 8 as `v2.4.0`; no new Windows desktop archive. |
 | Unreleased `main` (source checkout) | [Changelog](CHANGELOG.md) | Authenticated managed Windows x64 activation, update, launch, and rollback from signed local archives (`scripts/windows/install-release.ps1`, PowerShell 7.2+, explicit local consent and SQLite schema check); declared output schemas for all 22 foreground `stdio` tools; desktop lockfile updated to `cookie 0.18.3` (upstream fix for GHSA-8wcq-xq25-7fhm; Windows x64 desktop does not fork). |
 
-Git checkpoints, optional Telegram controls and recurring missions are being prepared for public review ahead of 2.5.0.
+Git checkpoints and confirmed workspace restore are available in the desktop **Changes** view on this branch. Git actions require a current physical repository binding; supported repository configuration is restricted, GitHub HTTPS can reuse an explicitly SHA-256-approved external GitHub CLI login, and PR confirmation covers the mutable remote branch rather than promising an immutable remote commit. See [Git changes and checkpoints](docs/UNIFIED-DESKTOP.md#git-changes-and-checkpoints). Optional Telegram controls and recurring missions are being prepared for public review ahead of 2.5.0.
 
 ## Documentation
 
@@ -100,6 +110,7 @@ Git checkpoints, optional Telegram controls and recurring missions are being pre
 - [Desktop Application](docs/UNIFIED-DESKTOP.md)
 - [MCP Tools](docs/TOOLS.md)
 - [Permissions and Security](docs/WORKSTATION-MODES.md)
+- [Schedules and Approved Reviews](docs/SCHEDULES-AND-REVIEWS.md)
 - [Architecture](docs/ARCHITECTURE.md)
 - [Unix Platform Parity](docs/UNIX-PARITY.md)
 - [MCP Modernization](docs/MCP-MODERNIZATION.md)

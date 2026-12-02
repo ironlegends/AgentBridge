@@ -59,6 +59,13 @@ pub(crate) fn private_open_options(options: &mut OpenOptions) {
     options.mode(0o600).custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC);
 }
 pub(crate) fn is_reparse(_md: &Metadata) -> bool { false }
+pub(crate) fn replace_atomically(src: &Path, dst: &Path) -> Result<()> {
+    fs::rename(src, dst)?;
+    if let Some(parent) = dst.parent() {
+        fs::File::open(parent)?.sync_all()?;
+    }
+    Ok(())
+}
 
 #[cfg(target_os = "linux")]
 fn proc_start(pid: u32) -> Result<u64> {

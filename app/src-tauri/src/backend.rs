@@ -5,6 +5,7 @@ use crate::status_card::with_status_card;
 use crate::native_runtime::NativeView;
 use crate::supervisor::{self, Action, TaskState, Workstation};
 use agent_bridge_runtime::backend::{OperatorRead, OperatorWrite};
+use agent_bridge_runtime::operator_git_view::{ReceiptKind, ReceiptScope};
 use agent_bridge_core::{inspect_existing, CoreDatabase};
 use agent_bridge_desktop::{DesktopConfig, DesktopFiles};
 use agent_bridge_extensions::{OAuthTokenStore, Registry};
@@ -34,6 +35,9 @@ fn operator_read(runtime: &AppRuntime, operation: OperatorRead) -> Result<Value,
         OperatorRead::SessionHistory { boot, session } => {
             return runtime.operator.client()?.session_history(boot, session);
         }
+        OperatorRead::Automation => "/api/automation",
+        OperatorRead::Telegram => return Err("Telegram controls require the owned native workstation.".into()),
+        OperatorRead::GitOverview => "/api/git/overview",
     };
     runtime.operator.client()?.get(path)
 }
@@ -50,6 +54,17 @@ fn operator_write(runtime: &AppRuntime, operation: OperatorWrite, payload: Value
         OperatorWrite::ExtensionsReload => "/api/extensions/reload",
         OperatorWrite::SkillsAction => "/api/skills/action",
         OperatorWrite::CopyHandoff => "/api/missions/handoff",
+        OperatorWrite::AutomationAction => "/api/automation/action",
+        OperatorWrite::LocalAgents => return Err("Local agent actions require native workstation IPC.".into()),
+        OperatorWrite::Telegram => return Err("Telegram controls require the owned native workstation.".into()),
+        OperatorWrite::GitDiff => "/api/git/diff",
+        OperatorWrite::GitCheckpointCreate => "/api/git/checkpoints",
+        OperatorWrite::GitRestorePreview => "/api/git/restore/preview",
+        OperatorWrite::GitRestoreApply => "/api/git/restore/apply",
+        OperatorWrite::GitStage => "/api/git/stage",
+        OperatorWrite::GitCommit => "/api/git/commit",
+        OperatorWrite::GitPush => "/api/git/push",
+        OperatorWrite::GitOpenPr => "/api/git/pr",
     };
     runtime.operator.client()?.post(path, payload)
 }
@@ -703,12 +718,14 @@ pub fn save_panel_settings(runtime: &AppRuntime, mut incoming: PanelSettings) ->
         return Ok(panel);
     }
     incoming.normalize();
-    save_settings_to_disk(&runtime.config_root, &incoming)?;
     {
-        let mut guard = runtime
-            .settings
-            .lock()
-            .map_err(|_| "Settings lock poisoned".to_owned())?;
+        let authority = standalone_git_authority(runtime)?;
+        let mut generation = authority.try_lock().map_err(|_| "A local Git action is in progress.")?;
+        let mut guard = runtime.settings.lock().map_err(|_| "Settings lock poisoned".to_owned())?;
+        if guard.workspace != incoming.workspace || guard.profile != incoming.profile {
+            *generation = agent_bridge_missions::operator::random_token_hex(32);
+        }
+        save_settings_to_disk(&runtime.config_root, &incoming)?;
         *guard = incoming;
     }
     get_panel_state(runtime)
@@ -746,20 +763,18 @@ pub fn set_permission_profile(
     if matches!(profile, "full-control" | "fully-unlocked") && !confirmed {
         return Err("Explicit confirmation is required before enabling elevated profiles.".to_owned());
     }
-    let mut updated = runtime
-        .settings
-        .lock()
-        .map_err(|_| "Settings lock poisoned".to_owned())?
-        .clone();
-    updated.profile = profile.to_owned();
-    updated.normalize();
-    save_settings_to_disk(&runtime.config_root, &updated)?;
     {
-        let mut guard = runtime
-            .settings
-            .lock()
-            .map_err(|_| "Settings lock poisoned".to_owned())?;
-        *guard = updated.clone();
+        let authority = standalone_git_authority(runtime)?;
+        let mut generation = authority.try_lock().map_err(|_| "A local Git action is in progress.")?;
+        let mut guard = runtime.settings.lock().map_err(|_| "Settings lock poisoned".to_owned())?;
+        let mut updated = guard.clone();
+        updated.profile = profile.to_owned();
+        updated.normalize();
+        if guard.profile != updated.profile || guard.workspace != updated.workspace {
+            *generation = agent_bridge_missions::operator::random_token_hex(32);
+        }
+        save_settings_to_disk(&runtime.config_root, &updated)?;
+        *guard = updated;
     }
     get_panel_state(runtime)
 }
@@ -1179,6 +1194,82 @@ pub fn get_sessions(runtime: &AppRuntime) -> Result<Value, String> {
     Ok(snapshot)
 }
 
+pub fn get_automation_snapshot(runtime: &AppRuntime) -> Result<Value, String> {
+    if runtime.is_live() {
+        let mut snap = operator_read(runtime, OperatorRead::Automation)?;
+        snap["available"] = json!(true);
+        return Ok(snap);
+    }
+    Ok(json!({
+        "available": false,
+        "configured": false,
+        "emergency_stop": false,
+        "max_concurrent": 1,
+        "active_count": 0,
+        "schedules": [],
+        "recent_loops": [],
+        "reason": "Connect Bridge to inspect and run local maintenance schedules."
+    }))
+}
+
+pub fn run_automation_action(
+    runtime: &AppRuntime,
+    action: &str,
+    schedule_id: Option<String>,
+) -> Result<Value, String> {
+    if !matches!(
+        action,
+        "enable" | "disable" | "run_now" | "emergency_stop" | "resume_schedules"
+    ) {
+        return Err("Unsupported automation action.".to_owned());
+    }
+    if !runtime.is_live() {
+        return Err("Connect Bridge before changing or running schedules.".to_owned());
+    }
+    let mut snap = operator_write(
+        runtime,
+        OperatorWrite::AutomationAction,
+        json!({
+            "action": action,
+            "schedule_id": schedule_id,
+        }),
+    )?;
+    snap["available"] = json!(true);
+    Ok(snap)
+}
+
+pub fn get_telegram_status(runtime: &AppRuntime) -> Result<Value, String> {
+    if !runtime.native_config.is_configured() {
+        return Ok(json!({ "available": false, "enabled": false, "reason": "Native workstation required" }));
+    }
+    runtime.native_config.require()?;
+    let view = runtime.native_runtime.snapshot();
+    if !view.running || !view.owned {
+        return Ok(json!({ "available": false, "enabled": false, "reason": "Start the native workstation first" }));
+    }
+    let generation = view.descriptor.as_ref().ok_or("Native generation unavailable")?.generation;
+    let mut result = view.read(OperatorRead::Telegram)?;
+    runtime.native_runtime.revalidate_view(&view)?;
+    result["generation"] = json!(generation);
+    Ok(result)
+}
+
+pub fn telegram_action(runtime: &AppRuntime, generation: u64, payload: Value) -> Result<Value, String> {
+    runtime.native_config.require()?;
+    if runtime.native_runtime.is_closing() {
+        return Err("Native workstation is stopping".into());
+    }
+    let view = runtime.native_runtime.snapshot();
+    if !view.running || !view.owned || view.descriptor.as_ref().map(|d| d.generation) != Some(generation) {
+        return Err("Telegram settings changed with the service; refresh Settings.".into());
+    }
+    runtime.native_runtime.revalidate_view(&view)?;
+    let mut result = view.write(OperatorWrite::Telegram, payload)?;
+    runtime.native_runtime.revalidate_view(&view)?;
+    result["generation"] = json!(generation);
+    Ok(result)
+}
+
 pub fn get_diagnostics(runtime: &AppRuntime) -> Result<Value, String> {
     if runtime.is_live() {
         return operator_read(runtime, OperatorRead::Diagnostics).map(map_attached_diagnostics);
@@ -1256,6 +1347,254 @@ pub fn get_diagnostics(runtime: &AppRuntime) -> Result<Value, String> {
             "confinedProcesses": cfg!(windows),
         },
     }))
+}
+
+// The standalone panel has no NativeOperator generation. Keep a process-local
+// selection epoch per app configuration, serialized with local Git actions and
+// settings changes. The registry is bounded and never evicts a live authority.
+type StandaloneGitAuthority = std::sync::Arc<std::sync::Mutex<String>>;
+fn standalone_git_authority(runtime: &AppRuntime) -> Result<StandaloneGitAuthority, String> {
+    use std::collections::HashMap;
+    use std::sync::{Arc, Mutex, OnceLock};
+    static AUTHORITIES: OnceLock<Mutex<HashMap<std::path::PathBuf, StandaloneGitAuthority>>> = OnceLock::new();
+    let mut entries = AUTHORITIES.get_or_init(|| Mutex::new(HashMap::new())).lock()
+        .map_err(|_| "Local Git authority unavailable.")?;
+    let key = runtime.config_root.to_path_buf();
+    if let Some(authority) = entries.get(&key) { return Ok(Arc::clone(authority)); }
+    if entries.len() >= 256 { return Err("Local Git authority capacity reached.".into()); }
+    let authority = Arc::new(Mutex::new(agent_bridge_missions::operator::random_token_hex(32)));
+    entries.insert(key, Arc::clone(&authority));
+    Ok(authority)
+}
+
+// The detached selection epoch is displayed; use a separate private key for
+// receipts so a new epoch cannot rebind a previously displayed fingerprint.
+fn standalone_git_receipt_key() -> &'static str {
+    static KEY: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    KEY.get_or_init(|| agent_bridge_missions::operator::random_token_hex(32)).as_str()
+}
+
+fn git_identity_parts(displayed: &str) -> Result<(&str, &str), String> {
+    let (physical, generation) = displayed.split_once('.')
+        .ok_or("Refresh Changes before this Git action.")?;
+    if [physical, generation].iter().any(|part| part.len() != 64 ||
+        !part.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))) {
+        return Err("Refresh Changes before this Git action.".into());
+    }
+    Ok((physical, generation))
+}
+
+fn standalone_git_action(runtime: &AppRuntime, displayed: &str,
+    action: impl FnOnce(&Path, agent_bridge_desktop::DesktopProfile)
+        -> Result<Value, agent_bridge_runtime::git_checkpoints::GitError>,
+) -> Result<Value, String> {
+    let (physical, expected_generation) = git_identity_parts(displayed)?;
+    let authority = standalone_git_authority(runtime)?;
+    let generation = authority.try_lock().map_err(|_| "A local Git action is in progress.")?;
+    if expected_generation != generation.as_str() {
+        return Err("Repository selection changed. Refresh Changes.".into());
+    }
+    let (workspace, profile) = standalone_git_context(runtime)?;
+    // The physical check runs in the exact backend ApprovedProject used by the
+    // action, not a separate overview followed by a second unbound open.
+    agent_bridge_runtime::git_checkpoints::with_repository_identity(physical, || action(&workspace, profile))
+        .map_err(|e| e.message)
+}
+
+fn standalone_git_context(runtime: &AppRuntime) -> Result<(std::path::PathBuf, agent_bridge_desktop::DesktopProfile), String> {
+    let settings = runtime
+        .settings
+        .lock()
+        .map_err(|_| "Settings lock poisoned".to_owned())?
+        .clone();
+    if settings.workspace.is_empty() {
+        return Err("Choose an approved workspace directory in Settings first.".to_owned());
+    }
+    let profile = settings
+        .profile
+        .parse::<agent_bridge_desktop::DesktopProfile>()
+        .unwrap_or(agent_bridge_desktop::DesktopProfile::ReadOnly);
+    Ok((std::path::PathBuf::from(settings.workspace), profile))
+}
+
+pub fn get_git_overview(runtime: &AppRuntime) -> Result<Value, String> {
+    if runtime.is_live() {
+        return operator_read(runtime, OperatorRead::GitOverview);
+    }
+    let authority = standalone_git_authority(runtime)?;
+    let generation = authority.try_lock().map_err(|_| "A local Git action is in progress.")?;
+    let (workspace, profile) = standalone_git_context(runtime)?;
+    let mut overview = agent_bridge_runtime::git_checkpoints::overview(&workspace, profile, None)
+        .map_err(|e| e.message)?;
+    let physical = overview["repository_identity"].as_str().ok_or("Repository identity unavailable.")?;
+    overview["repository_identity"] = json!(format!("{physical}.{}", generation.as_str()));
+    Ok(overview)
+}
+
+pub fn get_git_diff(runtime: &AppRuntime, repository_identity: &str, path: &str, staged: bool) -> Result<Value, String> {
+    git_identity_parts(repository_identity)?;
+    if runtime.is_live() {
+        return operator_write(runtime, OperatorWrite::GitDiff, json!({ "repository_identity": repository_identity, "path": path, "staged": staged }));
+    }
+    standalone_git_action(runtime, repository_identity, |workspace, _| {
+        agent_bridge_runtime::git_checkpoints::diff(workspace, path, staged)
+    })
+}
+
+pub fn create_git_checkpoint(runtime: &AppRuntime, repository_identity: &str, label: Option<String>) -> Result<Value, String> {
+    git_identity_parts(repository_identity)?;
+    if runtime.is_live() {
+        return operator_write(runtime, OperatorWrite::GitCheckpointCreate, json!({ "repository_identity": repository_identity, "label": label }));
+    }
+    standalone_git_action(runtime, repository_identity, |workspace, profile| {
+        agent_bridge_runtime::git_checkpoints::create_checkpoint(
+            workspace,
+            profile,
+            label.as_deref(),
+            Some("manual"),
+            None,
+            None,
+        )
+        .map(|cp| json!({ "ok": true, "checkpoint": cp }))
+    })
+}
+
+pub fn preview_git_restore(
+    runtime: &AppRuntime,
+    repository_identity: &str,
+    checkpoint_id: &str,
+    paths: Option<Vec<String>>,
+) -> Result<Value, String> {
+    git_identity_parts(repository_identity)?;
+    if runtime.is_live() {
+        return operator_write(
+            runtime,
+            OperatorWrite::GitRestorePreview,
+            json!({ "repository_identity": repository_identity, "checkpoint_id": checkpoint_id, "paths": paths }),
+        );
+    }
+    standalone_git_action(runtime, repository_identity, |workspace, _| {
+        let reply = agent_bridge_runtime::git_checkpoints::preview_restore(
+            workspace,
+            checkpoint_id,
+            paths.as_deref(),
+        )?;
+        ReceiptScope::new(standalone_git_receipt_key(), repository_identity, ReceiptKind::Restore).seal_reply(reply)
+    })
+}
+
+pub fn apply_git_restore(
+    runtime: &AppRuntime,
+    repository_identity: &str,
+    checkpoint_id: &str,
+    paths: Option<Vec<String>>,
+    confirmed_files: Vec<String>,
+    confirm: &str,
+    preview_fingerprint: &str,
+) -> Result<Value, String> {
+    git_identity_parts(repository_identity)?;
+    if runtime.is_live() {
+        return operator_write(
+            runtime,
+            OperatorWrite::GitRestoreApply,
+            json!({
+                "repository_identity": repository_identity,
+                "checkpoint_id": checkpoint_id,
+                "paths": paths,
+                "confirmed_files": confirmed_files,
+                "confirm": confirm,
+                "preview_fingerprint": preview_fingerprint,
+            }),
+        );
+    }
+    standalone_git_action(runtime, repository_identity, |workspace, profile| {
+        let scope = ReceiptScope::new(standalone_git_receipt_key(), repository_identity, ReceiptKind::Restore);
+        let fingerprint = scope.open(preview_fingerprint)?;
+        agent_bridge_runtime::git_checkpoints::apply_restore(
+            workspace,
+            profile,
+            checkpoint_id,
+            paths.as_deref(),
+            &confirmed_files,
+            confirm,
+            fingerprint,
+        )
+    })
+}
+
+pub fn stage_git_files(runtime: &AppRuntime, repository_identity: &str, paths: Vec<String>, staged: bool) -> Result<Value, String> {
+    git_identity_parts(repository_identity)?;
+    if runtime.is_live() {
+        return operator_write(
+            runtime,
+            OperatorWrite::GitStage,
+            json!({ "repository_identity": repository_identity, "paths": paths, "staged": staged }),
+        );
+    }
+    standalone_git_action(runtime, repository_identity, |workspace, profile| {
+        agent_bridge_runtime::git_checkpoints::stage_files(workspace, profile, &paths, staged)
+    })
+}
+
+pub fn commit_git_changes(runtime: &AppRuntime, repository_identity: &str, message: &str) -> Result<Value, String> {
+    git_identity_parts(repository_identity)?;
+    if runtime.is_live() {
+        return operator_write(runtime, OperatorWrite::GitCommit, json!({ "repository_identity": repository_identity, "message": message }));
+    }
+    standalone_git_action(runtime, repository_identity, |workspace, profile| {
+        agent_bridge_runtime::git_checkpoints::commit_changes(workspace, profile, message)
+    })
+}
+
+pub fn push_git_branch(
+    runtime: &AppRuntime, repository_identity: &str, remote: Option<String>, prepare: bool,
+    confirmation: Option<agent_bridge_runtime::git_checkpoints::PublicationConfirmation>,
+) -> Result<Value, String> {
+    git_identity_parts(repository_identity)?;
+    if runtime.is_live() {
+        return operator_write(runtime, OperatorWrite::GitPush, json!({ "repository_identity": repository_identity, "remote": remote, "prepare": prepare, "confirmation": confirmation }));
+    }
+    standalone_git_action(runtime, repository_identity, |workspace, profile| {
+        let scope = ReceiptScope::new(standalone_git_receipt_key(), repository_identity, ReceiptKind::Push);
+        let confirmation = scope.open_publication(confirmation)?;
+        let reply = agent_bridge_runtime::git_checkpoints::push_branch(workspace, profile, remote.as_deref(), prepare, confirmation.as_ref())?;
+        if prepare { scope.seal_reply(reply) } else { Ok(reply) }
+    })
+}
+
+pub fn open_git_pr(
+    runtime: &AppRuntime,
+    repository_identity: &str,
+    title: &str,
+    body: &str,
+    base: Option<String>,
+    draft: bool,
+    prepare: bool,
+    confirmation: Option<agent_bridge_runtime::git_checkpoints::PublicationConfirmation>,
+) -> Result<Value, String> {
+    git_identity_parts(repository_identity)?;
+    if runtime.is_live() {
+        return operator_write(
+            runtime,
+            OperatorWrite::GitOpenPr,
+            json!({ "repository_identity": repository_identity, "title": title, "body": body, "base": base, "draft": draft, "prepare": prepare, "confirmation": confirmation }),
+        );
+    }
+    standalone_git_action(runtime, repository_identity, |workspace, profile| {
+        let scope = ReceiptScope::new(standalone_git_receipt_key(), repository_identity, ReceiptKind::PullRequest);
+        let confirmation = scope.open_publication(confirmation)?;
+        let reply = agent_bridge_runtime::git_checkpoints::open_pr(
+            workspace,
+            profile,
+            title,
+            body,
+            base.as_deref(),
+            draft,
+            prepare,
+            confirmation.as_ref(),
+        )?;
+        if prepare { scope.seal_reply(reply) } else { Ok(reply) }
+    })
 }
 
 #[cfg(test)]
@@ -1366,6 +1705,81 @@ mod tests {
         let updated = set_permission_profile(&runtime, "workspace-write", true).unwrap();
         assert_eq!(first["statusCard"]["current"]["title"], "Stopped");
         assert_eq!(updated["statusCard"], first["statusCard"]);
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn standalone_git_checkpoint_and_restore_respects_profile() {
+        let root = temp_dir("git-backend");
+        let repo = root.join("repo");
+        fs::create_dir_all(&repo).unwrap();
+        let run_git = |args: &[&str]| {
+            let out = std::process::Command::new("git")
+                .args(args)
+                .current_dir(&repo)
+                .output()
+                .unwrap();
+            assert!(out.status.success());
+        };
+        run_git(&["init", "-b", "main"]);
+        run_git(&["config", "user.name", "Test"]);
+        run_git(&["config", "user.email", "test@example.invalid"]);
+        fs::write(repo.join("a.txt"), "before\n").unwrap();
+        run_git(&["add", "a.txt"]);
+        run_git(&["commit", "-m", "init"]);
+
+        let runtime = AppRuntime::new(root.join("app-config"));
+        let mut s = PanelSettings::default();
+        s.workspace = repo.display().to_string();
+        s.onboarding_completed = true;
+        save_panel_settings(&runtime, s).unwrap();
+
+        let ov = get_git_overview(&runtime).unwrap();
+        assert_eq!(ov["can_write"], false);
+        let old_identity = ov["repository_identity"].as_str().unwrap();
+        assert!(create_git_checkpoint(&runtime, old_identity, Some("blocked".into())).is_err());
+
+        set_permission_profile(&runtime, "workspace-write", true).unwrap();
+        assert!(create_git_checkpoint(&runtime, "", Some("cached UI".into())).is_err());
+        assert!(create_git_checkpoint(&runtime, old_identity, Some("stale view".into())).is_err());
+        let current = get_git_overview(&runtime).unwrap();
+        assert_eq!(current["checkpoints"], json!([]));
+        let identity = current["repository_identity"].as_str().unwrap();
+        let cp = create_git_checkpoint(&runtime, identity, Some("saved".into())).unwrap();
+        let cp_id = cp["checkpoint"]["id"].as_str().unwrap().to_owned();
+
+        fs::write(repo.join("a.txt"), "after\n").unwrap();
+        let d = get_git_diff(&runtime, identity, "a.txt", false).unwrap();
+        assert!(d["diff"].as_str().unwrap().contains("+after"));
+
+        let prev = preview_git_restore(&runtime, identity, &cp_id, None).unwrap();
+        assert_eq!(prev["exact_files"], json!(["a.txt"]));
+
+        let fingerprint = prev["preview_fingerprint"].as_str().unwrap();
+        let original = runtime.settings.lock().unwrap().clone();
+        let mut switched = original.clone();
+        switched.workspace = root.join("other").display().to_string();
+        fs::create_dir_all(&switched.workspace).unwrap();
+        save_panel_settings(&runtime, switched).unwrap();
+        save_panel_settings(&runtime, original).unwrap();
+        assert!(get_git_diff(&runtime, identity, "a.txt", false).is_err());
+        assert!(apply_git_restore(&runtime, identity, &cp_id, None, vec!["a.txt".into()], "RESTORE", fingerprint).is_err());
+        let current = get_git_overview(&runtime).unwrap();
+        let identity = current["repository_identity"].as_str().unwrap();
+        assert!(apply_git_restore(&runtime, identity, &cp_id, None, vec!["a.txt".into()], "RESTORE", fingerprint).is_err());
+        assert_eq!(fs::read_to_string(repo.join("a.txt")).unwrap(), "after\n");
+        let prev = preview_git_restore(&runtime, identity, &cp_id, None).unwrap();
+        let fingerprint = prev["preview_fingerprint"].as_str().unwrap();
+        assert!(apply_git_restore(&runtime, identity, &cp_id, None, vec!["a.txt".into()], "NO", fingerprint).is_err());
+        let restored = apply_git_restore(&runtime, identity, &cp_id, None, vec!["a.txt".into()], "RESTORE", fingerprint);
+        if agent_bridge_desktop::GIT_RESTORE_EXISTING_MUTATIONS_SUPPORTED {
+            assert_eq!(restored.unwrap()["index_preserved"], true);
+            assert_eq!(fs::read_to_string(repo.join("a.txt")).unwrap(), "before\n");
+        } else {
+            assert!(restored.is_err());
+            assert_eq!(fs::read_to_string(repo.join("a.txt")).unwrap(), "after\n");
+        }
+
         let _ = fs::remove_dir_all(&root);
     }
 }

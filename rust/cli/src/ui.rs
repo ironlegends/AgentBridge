@@ -13,6 +13,7 @@
 
 use crate::runtime::{RuntimeError, SharedCoreDatabase};
 use crate::session_profile::ProfileControl;
+use crate::operator_git_view::{ReceiptKind, ReceiptScope};
 use crate::operation_admission::OperationAdmission;
 use agent_bridge_core::{inspect_existing, CoreDatabase};
 use agent_bridge_desktop::{DesktopConfig, DesktopFiles, DesktopProfile};
@@ -61,6 +62,7 @@ struct UiState {
     started_at_unix: u64,
     profile: Option<ProfileControl>,
     live_database: Option<SharedCoreDatabase>,
+    automation: Option<Arc<crate::automation::RuntimeAutomation>>,
     shutdown_sender: Option<watch::Sender<bool>>,
     oauth_owner: crate::extensions::UiOAuthOwner,
     effects: OperationAdmission,
@@ -179,7 +181,7 @@ fn parse_args(args: &[OsString]) -> Result<UiConfig, RuntimeError> {
 }
 
 async fn serve(config: UiConfig) -> Result<(), RuntimeError> {
-    serve_with_profile(config, None, None, None, None,OperationAdmission::default()).await
+    serve_with_profile(config, None, None, None, None, None, OperationAdmission::default()).await
 }
 
 /// The optional local transport view exposes a single read and uses the
@@ -227,6 +229,7 @@ pub(crate) async fn start_local_session_view(
             .map(|duration| duration.as_secs()).unwrap_or(0),
         profile: None,
         live_database: Some(database),
+        automation: None,
         shutdown_sender: None,
         oauth_owner: crate::extensions::UiOAuthOwner::default(),
         effects: effects.clone(),
@@ -253,17 +256,19 @@ pub(crate) async fn serve_embedded(
     config: UiConfig,
     profile: ProfileControl,
     live_database: Option<SharedCoreDatabase>,
+    automation: Option<Arc<crate::automation::RuntimeAutomation>>,
     shutdown: watch::Receiver<bool>,
     shutdown_sender: watch::Sender<bool>,
     effects: OperationAdmission,
 ) -> Result<(), RuntimeError> {
-    serve_with_profile(config, Some(profile), live_database, Some(shutdown), Some(shutdown_sender),effects).await
+    serve_with_profile(config, Some(profile), live_database, automation, Some(shutdown), Some(shutdown_sender), effects).await
 }
 
 async fn serve_with_profile(
     config: UiConfig,
     profile: Option<ProfileControl>,
     live_database: Option<SharedCoreDatabase>,
+    automation: Option<Arc<crate::automation::RuntimeAutomation>>,
     shutdown: Option<watch::Receiver<bool>>,
     shutdown_sender: Option<watch::Sender<bool>>,
     effects: OperationAdmission,
@@ -293,6 +298,7 @@ async fn serve_with_profile(
         started_at_unix,
         profile,
         live_database,
+        automation,
         shutdown_sender,
         effects: effects.clone(),
     });
@@ -305,6 +311,8 @@ async fn serve_with_profile(
         .route("/api/shutdown", post(handle_shutdown))
         .route("/api/missions", get(handle_missions))
         .route("/api/missions/handoff", post(handle_copy_handoff))
+        .route("/api/automation", get(handle_automation_get))
+        .route("/api/automation/action", post(handle_automation_action))
         .route("/api/oauth", get(handle_oauth_list))
         .route("/api/oauth/enroll", post(handle_oauth_enroll))
         .route("/api/oauth/approve", post(handle_oauth_approve))
@@ -317,6 +325,15 @@ async fn serve_with_profile(
         .route("/api/diagnostics", get(handle_diagnostics))
         .route("/api/sessions", get(handle_sessions))
         .route("/api/sessions/history/{boot}/{session}", get(handle_session_history))
+        .route("/api/git/overview", get(handle_git_overview))
+        .route("/api/git/diff", post(handle_git_diff))
+        .route("/api/git/checkpoints", post(handle_git_checkpoint_create))
+        .route("/api/git/restore/preview", post(handle_git_restore_preview))
+        .route("/api/git/restore/apply", post(handle_git_restore_apply))
+        .route("/api/git/stage", post(handle_git_stage))
+        .route("/api/git/commit", post(handle_git_commit))
+        .route("/api/git/push", post(handle_git_push))
+        .route("/api/git/pr", post(handle_git_open_pr))
         .with_state(state);
 
     println!(
@@ -1458,8 +1475,18 @@ async fn handle_sessions(State(state): State<Arc<UiState>>, headers: HeaderMap) 
     };
     let database = state.live_database.clone();
     let path = state.config.database.clone();
+    let profile = state.profile.clone();
+    let automation = state.automation.clone();
     let result = state.blocking(move || {
-        audit.sessions.snapshot(&audit.boot_id, database.as_ref(), path.as_deref())
+        let mut snapshot = audit.sessions.snapshot(&audit.boot_id, database.as_ref(), path.as_deref())?;
+        if let Some(profile) = profile {
+            if let Ok(active) = profile.read() {
+                if let Some(agents) = profile.local_agents_operator_snapshot(*active) {
+                    snapshot["local_agents"] = agents;
+                }
+            }
+        }
+        Ok::<_, RuntimeError>(snapshot)
     }).await;
     match result {
         Ok(Ok(mut snapshot)) => {
@@ -1479,6 +1506,9 @@ async fn handle_sessions(State(state): State<Arc<UiState>>, headers: HeaderMap) 
                 hide_copy(&mut snapshot);
             }
             snapshot["available"] = json!(true);
+            if let Some(ref runtime) = automation {
+                snapshot["automation_loops"] = runtime.recent_loops_json();
+            }
             json_response(StatusCode::OK, snapshot)
         }
         _ => json_response(StatusCode::SERVICE_UNAVAILABLE, json!({"error": "SESSIONS_UNAVAILABLE"})),
@@ -1512,6 +1542,590 @@ async fn read_session_history(state: Arc<UiState>, boot: u128, session: u128) ->
     match history {
         Ok(history) => json_response(StatusCode::OK, json!(history)),
         Err(_) => json_response(StatusCode::SERVICE_UNAVAILABLE, json!({"available":false})),
+    }
+}
+
+fn git_error_response(error: crate::git_checkpoints::GitError) -> Response {
+    let status = StatusCode::from_u16(error.status).unwrap_or(StatusCode::BAD_REQUEST);
+    json_response(status, error.to_response_value())
+}
+
+fn git_result_response(result: Result<Value, crate::git_checkpoints::GitError>) -> Response {
+    match result {
+        Ok(value) => json_response(StatusCode::OK, value),
+        Err(error) => git_error_response(error),
+    }
+}
+
+// Keep the same live read gate through the operation. A poisoned controller
+// is not a standalone read-only console and must not mint a new view.
+fn git_read_profile(state: &UiState) -> Result<(Option<std::sync::RwLockReadGuard<'_, DesktopProfile>>, u64), crate::git_checkpoints::GitError> {
+    match state.profile.as_ref() {
+        Some(control) => control.read_revision().map(|(guard, revision)| (Some(guard), revision))
+            .map_err(|_| git_stale_view()),
+        None => Ok((None, 0)),
+    }
+}
+
+fn require_git_project(state: &UiState) -> Result<PathBuf, crate::git_checkpoints::GitError> {
+    state.config.project.clone().ok_or_else(|| {
+        crate::git_checkpoints::GitError::new(
+            400,
+            "PROJECT_NOT_CONFIGURED",
+            "Select and attach an approved project directory first.",
+        )
+    })
+}
+
+// Unlike the legacy HTTP bearer, this process-local key is never supplied to
+// an operator client. The displayed view still binds the individual adapter.
+fn git_view_key() -> &'static str {
+    static KEY: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    KEY.get_or_init(|| agent_bridge_missions::operator::random_token_hex(32)).as_str()
+}
+
+// Bind the physical repository to this adapter and the revision observed
+// under the authoritative profile gate, including downgrade/re-elevation.
+fn git_generation_identity(state: &UiState, physical: &str, revision: u64) -> String {
+    use sha2::{Digest, Sha256};
+    hex::encode(Sha256::digest(format!("agent-bridge-git-view-v2:{revision}:{physical}:{}:{}", state.token, git_view_key()).as_bytes()))
+}
+
+fn git_view_identity(state: &UiState, displayed: &str, revision: u64) -> Result<String, crate::git_checkpoints::GitError> {
+    let (physical, generation) = displayed.split_once('.').ok_or_else(git_stale_view)?;
+    if physical.len() != 64 || !physical.bytes().all(|b| b.is_ascii_hexdigit())
+        || !constant_time_eq(generation.as_bytes(), git_generation_identity(state, physical, revision).as_bytes()) { return Err(git_stale_view()); }
+    Ok(physical.to_owned())
+}
+
+fn git_stale_view() -> crate::git_checkpoints::GitError {
+    crate::git_checkpoints::GitError::new(409, "GIT_REPOSITORY_CHANGED", "Refresh the Changes view before this action.")
+}
+
+async fn handle_git_overview(State(state): State<Arc<UiState>>, headers: HeaderMap) -> Response {
+    if let Err(response) = validate_loopback_request(&headers, &state, true) {
+        return response;
+    }
+    let project = match require_git_project(&state) {
+        Ok(path) => path,
+        Err(error) => return git_error_response(error),
+    };
+    let tracker = state
+        .config
+        .request_audit
+        .as_ref()
+        .map(|audit| Arc::clone(audit.sessions.git_activity()));
+    let view_state = Arc::clone(&state);
+    let result = state
+        .blocking(move || {
+            let (guard, revision) = git_read_profile(&view_state)?;
+            let profile = guard.as_deref().copied().unwrap_or(DesktopProfile::ReadOnly);
+            let mut value = crate::git_checkpoints::overview(&project, profile, tracker.as_deref())?;
+            if let Some(physical) = value["repository_identity"].as_str() {
+                value["repository_identity"] = json!(format!("{physical}.{}", git_generation_identity(&view_state, physical, revision)));
+            }
+            if guard.is_some() {
+                value["profile_revision"] = json!(revision.to_string());
+            }
+            Ok(value)
+        })
+        .await
+        .unwrap_or_else(|_| {
+            Err(crate::git_checkpoints::GitError::new(
+                500,
+                "INTERNAL_ERROR",
+                "Git overview task failed.",
+            ))
+        });
+    git_result_response(result)
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct GitDiffBody {
+    #[serde(default)]
+    repository_identity: String,
+    path: String,
+    #[serde(default)]
+    staged: bool,
+}
+
+async fn handle_git_diff(
+    State(state): State<Arc<UiState>>,
+    headers: HeaderMap,
+    body: Body,
+) -> Response {
+    if let Err(response) = validate_loopback_request(&headers, &state, true) {
+        return response;
+    }
+    let req: GitDiffBody = match read_json_body(body).await {
+        Ok(value) => value,
+        Err(response) => return response,
+    };
+    let project = match require_git_project(&state) {
+        Ok(path) => path,
+        Err(error) => return git_error_response(error),
+    };
+    let view_state = Arc::clone(&state);
+    let result = state
+        .blocking(move || {
+            let (_guard, revision) = git_read_profile(&view_state)?;
+            let physical = git_view_identity(&view_state, &req.repository_identity, revision)?;
+            crate::git_checkpoints::with_repository_identity(&physical, || {
+                crate::git_checkpoints::diff(&project, &req.path, req.staged)
+            })
+        })
+        .await
+        .unwrap_or_else(|_| {
+            Err(crate::git_checkpoints::GitError::new(
+                500,
+                "INTERNAL_ERROR",
+                "Git diff task failed.",
+            ))
+        });
+    git_result_response(result)
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct GitCheckpointBody {
+    #[serde(default)]
+    repository_identity: String,
+    #[serde(default)]
+    label: Option<String>,
+}
+
+async fn handle_git_checkpoint_create(
+    State(state): State<Arc<UiState>>,
+    headers: HeaderMap,
+    body: Body,
+) -> Response {
+    if let Err(response) = validate_loopback_request(&headers, &state, true) {
+        return response;
+    }
+    let req: GitCheckpointBody = match read_json_body(body).await {
+        Ok(value) => value,
+        Err(response) => return response,
+    };
+    let project = match require_git_project(&state) {
+        Ok(path) => path,
+        Err(error) => return git_error_response(error),
+    };
+    let authority = state.profile.clone();
+    let view_state = Arc::clone(&state);
+    let result = state
+        .blocking(move || {
+            let (guard, revision) = authority.as_ref().ok_or_else(|| crate::git_checkpoints::GitError::new(403, "WRITE_PROFILE_REQUIRED", "Live Git write authority required."))?
+                .read_revision().map_err(|_| git_stale_view())?;
+            let profile = *guard;
+            crate::git_checkpoints::require_write_profile(profile)?;
+            let physical = git_view_identity(&view_state, &req.repository_identity, revision)?;
+            crate::git_checkpoints::with_repository_identity(&physical, || {
+                crate::git_checkpoints::create_checkpoint(
+                    &project,
+                    profile,
+                    req.label.as_deref(),
+                    Some("manual"),
+                    None,
+                    None,
+                )
+                .map(|cp| json!({ "ok": true, "checkpoint": cp }))
+            })
+        })
+        .await
+        .unwrap_or_else(|_| {
+            Err(crate::git_checkpoints::GitError::new(
+                500,
+                "INTERNAL_ERROR",
+                "Checkpoint creation task failed.",
+            ))
+        });
+    git_result_response(result)
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct GitRestorePreviewBody {
+    #[serde(default)]
+    repository_identity: String,
+    checkpoint_id: String,
+    #[serde(default)]
+    paths: Option<Vec<String>>,
+}
+
+async fn handle_git_restore_preview(
+    State(state): State<Arc<UiState>>,
+    headers: HeaderMap,
+    body: Body,
+) -> Response {
+    if let Err(response) = validate_loopback_request(&headers, &state, true) {
+        return response;
+    }
+    let req: GitRestorePreviewBody = match read_json_body(body).await {
+        Ok(value) => value,
+        Err(response) => return response,
+    };
+    let project = match require_git_project(&state) {
+        Ok(path) => path,
+        Err(error) => return git_error_response(error),
+    };
+    let view_state = Arc::clone(&state);
+    let result = state
+        .blocking(move || {
+            let (_guard, revision) = git_read_profile(&view_state)?;
+            let physical = git_view_identity(&view_state, &req.repository_identity, revision)?;
+            crate::git_checkpoints::with_repository_identity(&physical, || {
+                let reply = crate::git_checkpoints::preview_restore(
+                    &project,
+                    &req.checkpoint_id,
+                    req.paths.as_deref(),
+                )?;
+                ReceiptScope::new(git_view_key(), &req.repository_identity, ReceiptKind::Restore).seal_reply(reply)
+            })
+        })
+        .await
+        .unwrap_or_else(|_| {
+            Err(crate::git_checkpoints::GitError::new(
+                500,
+                "INTERNAL_ERROR",
+                "Restore preview task failed.",
+            ))
+        });
+    git_result_response(result)
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct GitRestoreApplyBody {
+    #[serde(default)]
+    repository_identity: String,
+    checkpoint_id: String,
+    #[serde(default)]
+    paths: Option<Vec<String>>,
+    confirmed_files: Vec<String>,
+    confirm: String,
+    preview_fingerprint: String,
+}
+
+async fn handle_git_restore_apply(
+    State(state): State<Arc<UiState>>,
+    headers: HeaderMap,
+    body: Body,
+) -> Response {
+    if let Err(response) = validate_loopback_request(&headers, &state, true) {
+        return response;
+    }
+    let req: GitRestoreApplyBody = match read_json_body(body).await {
+        Ok(value) => value,
+        Err(response) => return response,
+    };
+    let project = match require_git_project(&state) {
+        Ok(path) => path,
+        Err(error) => return git_error_response(error),
+    };
+    let authority = state.profile.clone();
+    let view_state = Arc::clone(&state);
+    let result = state
+        .blocking(move || {
+            let (guard, revision) = authority.as_ref().ok_or_else(|| crate::git_checkpoints::GitError::new(403, "WRITE_PROFILE_REQUIRED", "Live Git write authority required."))?
+                .read_revision().map_err(|_| git_stale_view())?;
+            let profile = *guard;
+            crate::git_checkpoints::require_write_profile(profile)?;
+            let physical = git_view_identity(&view_state, &req.repository_identity, revision)?;
+            crate::git_checkpoints::with_repository_identity(&physical, || {
+                let scope = ReceiptScope::new(git_view_key(), &req.repository_identity, ReceiptKind::Restore);
+                let fingerprint = scope.open(&req.preview_fingerprint)?;
+                crate::git_checkpoints::apply_restore(
+                    &project,
+                    profile,
+                    &req.checkpoint_id,
+                    req.paths.as_deref(),
+                    &req.confirmed_files,
+                    &req.confirm,
+                    fingerprint,
+                )
+            })
+        })
+        .await
+        .unwrap_or_else(|_| {
+            Err(crate::git_checkpoints::GitError::new(
+                500,
+                "INTERNAL_ERROR",
+                "Restore apply task failed.",
+            ))
+        });
+    git_result_response(result)
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct GitStageBody {
+    #[serde(default)]
+    repository_identity: String,
+    paths: Vec<String>,
+    staged: bool,
+}
+
+async fn handle_git_stage(
+    State(state): State<Arc<UiState>>,
+    headers: HeaderMap,
+    body: Body,
+) -> Response {
+    if let Err(response) = validate_loopback_request(&headers, &state, true) {
+        return response;
+    }
+    let req: GitStageBody = match read_json_body(body).await {
+        Ok(value) => value,
+        Err(response) => return response,
+    };
+    let project = match require_git_project(&state) {
+        Ok(path) => path,
+        Err(error) => return git_error_response(error),
+    };
+    let authority = state.profile.clone();
+    let view_state = Arc::clone(&state);
+    let result = state
+        .blocking(move || {
+            let (guard, revision) = authority.as_ref().ok_or_else(|| crate::git_checkpoints::GitError::new(403, "WRITE_PROFILE_REQUIRED", "Live Git write authority required."))?
+                .read_revision().map_err(|_| git_stale_view())?;
+            let profile = *guard;
+            crate::git_checkpoints::require_write_profile(profile)?;
+            let physical = git_view_identity(&view_state, &req.repository_identity, revision)?;
+            crate::git_checkpoints::with_repository_identity(&physical, || {
+                crate::git_checkpoints::stage_files(&project, profile, &req.paths, req.staged)
+            })
+        })
+        .await
+        .unwrap_or_else(|_| {
+            Err(crate::git_checkpoints::GitError::new(
+                500,
+                "INTERNAL_ERROR",
+                "Git stage task failed.",
+            ))
+        });
+    git_result_response(result)
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct GitCommitBody {
+    #[serde(default)]
+    repository_identity: String,
+    message: String,
+}
+
+async fn handle_git_commit(
+    State(state): State<Arc<UiState>>,
+    headers: HeaderMap,
+    body: Body,
+) -> Response {
+    if let Err(response) = validate_loopback_request(&headers, &state, true) {
+        return response;
+    }
+    let req: GitCommitBody = match read_json_body(body).await {
+        Ok(value) => value,
+        Err(response) => return response,
+    };
+    let project = match require_git_project(&state) {
+        Ok(path) => path,
+        Err(error) => return git_error_response(error),
+    };
+    let authority = state.profile.clone();
+    let view_state = Arc::clone(&state);
+    let result = state
+        .blocking(move || {
+            let (guard, revision) = authority.as_ref().ok_or_else(|| crate::git_checkpoints::GitError::new(403, "WRITE_PROFILE_REQUIRED", "Live Git write authority required."))?
+                .read_revision().map_err(|_| git_stale_view())?;
+            let profile = *guard;
+            crate::git_checkpoints::require_write_profile(profile)?;
+            let physical = git_view_identity(&view_state, &req.repository_identity, revision)?;
+            crate::git_checkpoints::with_repository_identity(&physical, || {
+                crate::git_checkpoints::commit_changes(&project, profile, &req.message)
+            })
+        })
+        .await
+        .unwrap_or_else(|_| {
+            Err(crate::git_checkpoints::GitError::new(
+                500,
+                "INTERNAL_ERROR",
+                "Git commit task failed.",
+            ))
+        });
+    git_result_response(result)
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct GitPushBody {
+    #[serde(default)]
+    repository_identity: String,
+    #[serde(default)]
+    remote: Option<String>,
+    #[serde(default)]
+    prepare: bool,
+    #[serde(default)]
+    confirmation: Option<crate::git_checkpoints::PublicationConfirmation>,
+}
+
+async fn handle_git_push(
+    State(state): State<Arc<UiState>>,
+    headers: HeaderMap,
+    body: Body,
+) -> Response {
+    if let Err(response) = validate_loopback_request(&headers, &state, true) {
+        return response;
+    }
+    let req: GitPushBody = match read_json_body(body).await {
+        Ok(value) => value,
+        Err(response) => return response,
+    };
+    let project = match require_git_project(&state) {
+        Ok(path) => path,
+        Err(error) => return git_error_response(error),
+    };
+    let authority = state.profile.clone();
+    let view_state = Arc::clone(&state);
+    let result = state
+        .blocking(move || {
+            let (guard, revision) = authority.as_ref().ok_or_else(|| crate::git_checkpoints::GitError::new(403, "WRITE_PROFILE_REQUIRED", "Live Git write authority required."))?
+                .read_revision().map_err(|_| git_stale_view())?;
+            let profile = *guard;
+            crate::git_checkpoints::require_write_profile(profile)?;
+            let physical = git_view_identity(&view_state, &req.repository_identity, revision)?;
+            crate::git_checkpoints::with_repository_identity(&physical, || {
+                let scope = ReceiptScope::new(git_view_key(), &req.repository_identity, ReceiptKind::Push);
+                let confirmation = scope.open_publication(req.confirmation)?;
+                let reply = crate::git_checkpoints::push_branch(&project, profile, req.remote.as_deref(), req.prepare, confirmation.as_ref())?;
+                if req.prepare { scope.seal_reply(reply) } else { Ok(reply) }
+            })
+        })
+        .await
+        .unwrap_or_else(|_| {
+            Err(crate::git_checkpoints::GitError::new(
+                500,
+                "INTERNAL_ERROR",
+                "Git push task failed.",
+            ))
+        });
+    git_result_response(result)
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct GitOpenPrBody {
+    #[serde(default)]
+    repository_identity: String,
+    title: String,
+    #[serde(default)]
+    body: String,
+    #[serde(default)]
+    base: Option<String>,
+    #[serde(default)]
+    draft: bool,
+    #[serde(default)]
+    prepare: bool,
+    #[serde(default)]
+    confirmation: Option<crate::git_checkpoints::PublicationConfirmation>,
+}
+
+async fn handle_git_open_pr(
+    State(state): State<Arc<UiState>>,
+    headers: HeaderMap,
+    body: Body,
+) -> Response {
+    if let Err(response) = validate_loopback_request(&headers, &state, true) {
+        return response;
+    }
+    let req: GitOpenPrBody = match read_json_body(body).await {
+        Ok(value) => value,
+        Err(response) => return response,
+    };
+    let project = match require_git_project(&state) {
+        Ok(path) => path,
+        Err(error) => return git_error_response(error),
+    };
+    let authority = state.profile.clone();
+    let view_state = Arc::clone(&state);
+    let result = state
+        .blocking(move || {
+            let (guard, revision) = authority.as_ref().ok_or_else(|| crate::git_checkpoints::GitError::new(403, "WRITE_PROFILE_REQUIRED", "Live Git write authority required."))?
+                .read_revision().map_err(|_| git_stale_view())?;
+            let profile = *guard;
+            crate::git_checkpoints::require_write_profile(profile)?;
+            let physical = git_view_identity(&view_state, &req.repository_identity, revision)?;
+            crate::git_checkpoints::with_repository_identity(&physical, || {
+                let scope = ReceiptScope::new(git_view_key(), &req.repository_identity, ReceiptKind::PullRequest);
+                let confirmation = scope.open_publication(req.confirmation)?;
+                let reply = crate::git_checkpoints::open_pr(
+                    &project,
+                    profile,
+                    &req.title,
+                    &req.body,
+                    req.base.as_deref(),
+                    req.draft,
+                    req.prepare,
+                    confirmation.as_ref(),
+                )?;
+                if req.prepare { scope.seal_reply(reply) } else { Ok(reply) }
+            })
+        })
+        .await
+        .unwrap_or_else(|_| {
+            Err(crate::git_checkpoints::GitError::new(
+                500,
+                "INTERNAL_ERROR",
+                "Pull request creation task failed.",
+            ))
+        });
+    git_result_response(result)
+}
+
+async fn handle_automation_get(State(state): State<Arc<UiState>>, headers: HeaderMap) -> Response {
+    if let Err(resp) = validate_loopback_request(&headers, &state, true) {
+        return resp;
+    }
+    let Some(automation) = state.automation.clone() else {
+        return json_response(StatusCode::OK, json!({
+            "configured": false,
+            "emergency_stop": false,
+            "max_concurrent": 1,
+            "active_count": 0,
+            "schedules": [],
+            "recent_loops": [],
+        }));
+    };
+    let result = state.blocking(move || automation.snapshot_json()).await;
+    match result {
+        Ok(snapshot) => json_response(StatusCode::OK, snapshot),
+        Err(_) => json_response(StatusCode::SERVICE_UNAVAILABLE, json!({"error": "AUTOMATION_UNAVAILABLE"})),
+    }
+}
+
+async fn handle_automation_action(
+    State(state): State<Arc<UiState>>,
+    headers: HeaderMap,
+    body: Body,
+) -> Response {
+    if let Err(resp) = validate_loopback_request(&headers, &state, true) {
+        return resp;
+    }
+    let req: crate::automation::AutomationActionRequest = match read_json_body(body).await {
+        Ok(v) => v,
+        Err(resp) => return resp,
+    };
+    let Some(automation) = state.automation.clone() else {
+        return json_response(StatusCode::CONFLICT, json!({
+            "error": "AUTOMATION_UNAVAILABLE",
+            "message": "Automation runtime requires an attached workstation.",
+        }));
+    };
+    match state.blocking(move || automation.handle_action(req)).await {
+        Ok(Ok(snapshot)) => json_response(StatusCode::OK, snapshot),
+        Ok(Err((code, body))) => json_response(
+            StatusCode::from_u16(code).unwrap_or(StatusCode::BAD_REQUEST),
+            body,
+        ),
+        Err(_) => json_response(StatusCode::SERVICE_UNAVAILABLE, json!({"error": "AUTOMATION_UNAVAILABLE"})),
     }
 }
 
@@ -1658,11 +2272,12 @@ impl NativeOperator {
         profile: ProfileControl,
         live_database: Option<SharedCoreDatabase>,
     ) -> Self {
-        Self::with_admission(config,profile,live_database,OperationAdmission::default())
+        Self::with_admission(config,profile,live_database,None,OperationAdmission::default())
     }
 
     pub(crate) fn with_admission(
         mut config:UiConfig,profile:ProfileControl,live_database:Option<SharedCoreDatabase>,
+        automation: Option<Arc<crate::automation::RuntimeAutomation>>,
         effects:OperationAdmission,
     )->Self {
         config.port = 0;
@@ -1673,7 +2288,7 @@ impl NativeOperator {
             bound_port: 0,
             started_at_unix: SystemTime::now().duration_since(UNIX_EPOCH)
                 .map(|duration| duration.as_secs()).unwrap_or(0),
-            profile: Some(profile), live_database, shutdown_sender: None,
+            profile: Some(profile), live_database, automation, shutdown_sender: None,
             oauth_owner: crate::extensions::UiOAuthOwner::default(),
             effects,
         });
@@ -1714,6 +2329,9 @@ impl NativeOperator {
                     format!("{boot:032x}"), format!("{session:032x}"),
                 ))).await
             }
+            OperatorRead::Automation => handle_automation_get(state, headers).await,
+            OperatorRead::Telegram => unreachable!("native-only operation handled in OperatorControl"),
+            OperatorRead::GitOverview => handle_git_overview(state, headers).await,
         };
         let mut reply = self.reply(response).await?;
         if matches!(operation, OperatorRead::Overview) {
@@ -1738,6 +2356,28 @@ impl NativeOperator {
         let headers = self.headers();
         let body = Body::from(bounded.0);
         let response = match operation {
+            // Local registration and preparation are native IPC only. Do not
+            // add this operation to the embedded loopback or OAuth HTTP router.
+            OperatorWrite::LocalAgents => {
+                let Some(profile) = self.state.profile.clone() else {
+                    return Ok(crate::backend::OperatorReply {
+                        status: 503,
+                        body: json!({"error":"AGENT_MANAGER_UNAVAILABLE"}),
+                    });
+                };
+                let result = self.state.blocking(move || profile.local_agent_command(payload)).await;
+                return Ok(match result {
+                    Ok(Ok(value)) => crate::backend::OperatorReply { status: 200, body: value },
+                    Ok(Err(error)) => crate::backend::OperatorReply {
+                        status: 400,
+                        body: json!({"error": crate::local_agents::public_error(&error)}),
+                    },
+                    Err(_) => crate::backend::OperatorReply {
+                        status: 503,
+                        body: json!({"error":"AGENT_MANAGER_UNAVAILABLE"}),
+                    },
+                });
+            }
             OperatorWrite::SetProfile => handle_set_profile(state, headers, body).await,
             OperatorWrite::OAuthEnroll => handle_oauth_enroll(state, headers, body).await,
             OperatorWrite::OAuthApprove => handle_oauth_approve(state, headers, body).await,
@@ -1746,6 +2386,16 @@ impl NativeOperator {
             OperatorWrite::ExtensionsReload => handle_extensions_reload(state, headers, body).await,
             OperatorWrite::SkillsAction => handle_skills_action(state, headers, body).await,
             OperatorWrite::CopyHandoff => handle_copy_handoff(state, headers, body).await,
+            OperatorWrite::AutomationAction => handle_automation_action(state, headers, body).await,
+            OperatorWrite::Telegram => unreachable!("native-only operation handled in OperatorControl"),
+            OperatorWrite::GitDiff => handle_git_diff(state, headers, body).await,
+            OperatorWrite::GitCheckpointCreate => handle_git_checkpoint_create(state, headers, body).await,
+            OperatorWrite::GitRestorePreview => handle_git_restore_preview(state, headers, body).await,
+            OperatorWrite::GitRestoreApply => handle_git_restore_apply(state, headers, body).await,
+            OperatorWrite::GitStage => handle_git_stage(state, headers, body).await,
+            OperatorWrite::GitCommit => handle_git_commit(state, headers, body).await,
+            OperatorWrite::GitPush => handle_git_push(state, headers, body).await,
+            OperatorWrite::GitOpenPr => handle_git_open_pr(state, headers, body).await,
         };
         self.reply(response).await
     }
@@ -1861,6 +2511,30 @@ mod native_operator_tests {
     }
 
     #[tokio::test]
+    async fn automation_routes_require_local_operator_authentication() {
+        let operator = operator();
+        let mut headers = operator.headers();
+        headers.remove("X-Agent-Bridge-Token");
+        let denied_get = operator.reply(handle_automation_get(
+            State(Arc::clone(&operator.state)), headers.clone(),
+        ).await).await.unwrap();
+        assert_eq!(denied_get.status, 401);
+        assert!(denied_get.body.get("schedules").is_none());
+
+        let denied_post = operator.reply(handle_automation_action(
+            State(Arc::clone(&operator.state)),
+            headers,
+            Body::from(r#"{"action":"emergency_stop"}"#),
+        ).await).await.unwrap();
+        assert_eq!(denied_post.status, 401);
+
+        let reply = operator.get(crate::backend::OperatorRead::Automation).await.unwrap();
+        assert_eq!(reply.status, 200);
+        assert_eq!(reply.body["configured"], false);
+        assert_eq!(reply.body["schedules"], json!([]));
+    }
+
+    #[tokio::test]
     async fn local_session_listener_restarts_with_the_same_descriptor() {
         use std::sync::Mutex;
 
@@ -1919,6 +2593,184 @@ mod native_operator_tests {
         let operator = operator();
         let response = json_response(StatusCode::OK, json!({"value":"x".repeat(2*1024*1024)}));
         assert!(operator.reply(response).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn native_git_routes_enforce_auth_and_profile_boundaries() {
+        let dir = crate::test_state_base().join(format!(
+            "ui-git-{}",
+            agent_bridge_missions::operator::random_token_hex(8)
+        ));
+        struct Cleanup(PathBuf);
+        impl Drop for Cleanup {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let _cleanup = Cleanup(dir.clone());
+        std::fs::create_dir_all(&dir).unwrap();
+        let run_git = |args: &[&str]| {
+            let out = std::process::Command::new("git")
+                .args(args)
+                .current_dir(&dir)
+                .output()
+                .unwrap();
+            assert!(out.status.success());
+        };
+        run_git(&["init", "-b", "main"]);
+        run_git(&["config", "user.name", "Test"]);
+        run_git(&["config", "user.email", "test@example.invalid"]);
+        std::fs::write(dir.join("file.txt"), "one\n").unwrap();
+        run_git(&["add", "file.txt"]);
+        run_git(&["commit", "-m", "init"]);
+
+        let profile = ProfileControl::new(DesktopProfile::WorkspaceWrite);
+        profile.set(DesktopProfile::ReadOnly).unwrap();
+        let operator = NativeOperator::new(
+            UiConfig {
+                port: 0,
+                database: None,
+                settings_dir: None,
+                oauth_state: None,
+                oauth_origin: None,
+                oauth_audience: None,
+                project: Some(dir.clone()),
+                open_browser: false,
+                capability_selection: None,
+                request_audit: None,
+                extension_status: None,
+            },
+            profile.clone(),
+            None,
+        );
+
+        let mut headers = operator.headers();
+        headers.remove("X-Agent-Bridge-Token");
+        let unauth = operator
+            .reply(handle_git_overview(State(Arc::clone(&operator.state)), headers).await)
+            .await
+            .unwrap();
+        assert_eq!(unauth.status, 401);
+
+        let ov = operator.get(crate::backend::OperatorRead::GitOverview).await.unwrap();
+        assert_eq!(ov.status, 200);
+        assert_eq!(ov.body["can_write"], false);
+        assert_eq!(ov.body["profile_revision"], "1");
+
+        let denied = operator
+            .post(crate::backend::OperatorWrite::GitCheckpointCreate, json!({"label": "nope"}))
+            .await
+            .unwrap();
+        assert_eq!(denied.status, 403);
+        assert_eq!(denied.body["error"], "WRITE_PROFILE_REQUIRED");
+
+        profile.set(DesktopProfile::WorkspaceWrite).unwrap();
+        // A cached pre-guardrails renderer cannot acquire write authority by
+        // omitting the displayed identity, even after the profile is elevated.
+        let cached = operator.post(crate::backend::OperatorWrite::GitCheckpointCreate,
+            json!({"label":"cached"})).await.unwrap();
+        assert_eq!(cached.status, 409);
+        let cached_http = operator.reply(handle_git_checkpoint_create(
+            State(Arc::clone(&operator.state)), operator.headers(), Body::from(r#"{"label":"cached HTTP"}"#),
+        ).await).await.unwrap();
+        assert_eq!(cached_http.status, 409);
+        let old_diff = operator.post(crate::backend::OperatorWrite::GitDiff,
+            json!({"path":"file.txt","staged":false})).await.unwrap();
+        assert_eq!(old_diff.status, 409);
+        let physical = ov.body["repository_identity"].as_str().unwrap().split_once('.').unwrap().0;
+        let stale = operator.post(crate::backend::OperatorWrite::GitCheckpointCreate,
+            json!({"label":"stale","repository_identity":format!("{physical}.{}", "0".repeat(64))})).await.unwrap();
+        assert_eq!(stale.status, 409);
+        let old = operator.post(crate::backend::OperatorWrite::GitCheckpointCreate,
+            json!({"label":"old read view","repository_identity":ov.body["repository_identity"]})).await.unwrap();
+        assert_eq!(old.status, 409);
+        let empty = operator.get(crate::backend::OperatorRead::GitOverview).await.unwrap();
+        assert_eq!(empty.body["checkpoints"], json!([]));
+        assert_eq!(empty.body["profile_revision"], "2");
+        assert_ne!(empty.body["repository_identity"], ov.body["repository_identity"]);
+        let ov = empty;
+        let created = operator
+            .post(crate::backend::OperatorWrite::GitCheckpointCreate, json!({"label": "ok", "repository_identity": ov.body["repository_identity"]}))
+            .await
+            .unwrap();
+        assert_eq!(created.status, 200);
+        let cp_id = created.body["checkpoint"]["id"].as_str().unwrap().to_owned();
+
+        std::fs::write(dir.join("file.txt"), "two\n").unwrap();
+        let preview = operator
+            .post(
+                crate::backend::OperatorWrite::GitRestorePreview,
+                json!({"checkpoint_id": cp_id, "repository_identity": ov.body["repository_identity"]}),
+            )
+            .await
+            .unwrap();
+        assert_eq!(preview.status, 200);
+        assert_eq!(preview.body["exact_files"], json!(["file.txt"]));
+
+        // The same profile and unchanged Git status after ABA do not revive
+        // either the old view or its confirmation under a fresh view.
+        profile.set(DesktopProfile::ReadOnly).unwrap();
+        profile.set(DesktopProfile::WorkspaceWrite).unwrap();
+        let old_diff = operator.post(crate::backend::OperatorWrite::GitDiff,
+            json!({"path":"file.txt","repository_identity":ov.body["repository_identity"]})).await.unwrap();
+        assert_eq!(old_diff.status, 409);
+        let fresh = operator.get(crate::backend::OperatorRead::GitOverview).await.unwrap();
+        assert_eq!(fresh.body["profile_revision"], "4");
+        assert_ne!(fresh.body["repository_identity"], ov.body["repository_identity"]);
+        for identity in [&ov.body["repository_identity"], &fresh.body["repository_identity"]] {
+            let stale = operator.post(crate::backend::OperatorWrite::GitRestoreApply, json!({
+                "repository_identity":identity, "checkpoint_id":cp_id,
+                "confirmed_files":["file.txt"], "confirm":"RESTORE",
+                "preview_fingerprint":preview.body["preview_fingerprint"],
+            })).await.unwrap();
+            assert_eq!(stale.status, 409);
+            assert_eq!(std::fs::read_to_string(dir.join("file.txt")).unwrap(), "two\n");
+        }
+        let previous_view = ov.body["repository_identity"].as_str().unwrap();
+        let raw_id = "a".repeat(64);
+        for (operation, kind, mut payload) in [
+            (crate::backend::OperatorWrite::GitPush, ReceiptKind::Push,
+                json!({"remote":"origin","prepare":false,"confirmation":{"id":raw_id,"confirm":"PUSH"}})),
+            (crate::backend::OperatorWrite::GitOpenPr, ReceiptKind::PullRequest,
+                json!({"title":"Synthetic PR","prepare":false,"confirmation":{"id":raw_id,"confirm":"CREATE PR"}})),
+        ] {
+            // Synthetic adapter receipt, not a real remote or backend plan.
+            let sealed = ReceiptScope::new(git_view_key(), previous_view, kind)
+                .seal_reply(json!({"confirmation_id":raw_id})).unwrap();
+            for identity in [&ov.body["repository_identity"], &fresh.body["repository_identity"]] {
+                payload["repository_identity"] = identity.clone();
+                payload["confirmation"]["id"] = sealed["confirmation_id"].clone();
+                let rejected = operator.post(operation, payload.clone()).await.unwrap();
+                assert_eq!(rejected.status, 409);
+                assert_eq!(rejected.body["error"], "GIT_REPOSITORY_CHANGED");
+            }
+        }
+        let ov = fresh;
+        let preview = operator.post(crate::backend::OperatorWrite::GitRestorePreview,
+            json!({"checkpoint_id":cp_id,"repository_identity":ov.body["repository_identity"]})).await.unwrap();
+        assert_eq!(preview.status, 200);
+
+        let applied = operator
+            .post(
+                crate::backend::OperatorWrite::GitRestoreApply,
+                json!({
+                    "checkpoint_id": cp_id,
+                    "repository_identity": ov.body["repository_identity"],
+                    "confirmed_files": ["file.txt"],
+                    "confirm": "RESTORE",
+                    "preview_fingerprint": preview.body["preview_fingerprint"]
+                }),
+            )
+            .await
+            .unwrap();
+        if agent_bridge_desktop::GIT_RESTORE_EXISTING_MUTATIONS_SUPPORTED {
+            assert_eq!(applied.status, 200);
+            assert_eq!(std::fs::read_to_string(dir.join("file.txt")).unwrap(), "one\n");
+        } else {
+            assert_eq!(applied.status, 400);
+            assert_eq!(applied.body["error"],"RESTORE_EXISTING_MUTATION_UNSUPPORTED");
+            assert_eq!(std::fs::read_to_string(dir.join("file.txt")).unwrap(), "two\n");
+        }
     }
 
     #[tokio::test]

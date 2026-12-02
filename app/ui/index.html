@@ -86,6 +86,11 @@
           <span>Sessions</span>
           <span id="sessionsBadge" role="img" class="nav-badge neutral hidden"></span>
         </button>
+        <button id="changesNavBtn" class="nav-btn" type="button">
+          <svg viewBox="0 0 16 16" width="15" height="15" fill="none" aria-hidden="true"><circle cx="4.5" cy="3.5" r="1.5" stroke="currentColor" stroke-width="1.4"/><circle cx="4.5" cy="12.5" r="1.5" stroke="currentColor" stroke-width="1.4"/><circle cx="11.5" cy="6.5" r="1.5" stroke="currentColor" stroke-width="1.4"/><path d="M4.5 5v6M4.5 5.5c0 2 7 .5 7 2.5" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></svg>
+          <span>Changes</span>
+          <span id="changesBadge" class="nav-badge neutral hidden">0</span>
+        </button>
         <button id="approvalsNavBtn" class="nav-btn" type="button">
           <svg viewBox="0 0 16 16" width="15" height="15" fill="none" aria-hidden="true"><path d="M8 2.2l4.8 2v3.6c0 2.9-2 5.2-4.8 6-2.8-.8-4.8-3.1-4.8-6V4.2L8 2.2z" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"/></svg>
           <span>Approvals</span>
@@ -109,6 +114,8 @@
         <div id="sessionsBody" class="sessions-body"></div>
         <h3 id="tasksHeading" class="list-heading page-heading">Tasks</h3>
         <div id="missionsBody" class="missions-body"></div>
+        <h3 id="schedulesHeading" class="list-heading page-heading">Schedules</h3>
+        <div id="automationBody" class="missions-body"></div>
       </div>
     </section>
 
@@ -120,6 +127,17 @@
         <span class="head-spacer" aria-hidden="true"></span>
       </div>
       <div id="sessionBody" class="scroll-body"></div>
+    </section>
+
+    <!-- GIT CHANGES AND CHECKPOINTS PAGE -->
+    <section id="pageChanges" class="page subpage" aria-labelledby="changesTitle">
+      <div class="subpage-head">
+        <button class="back-btn" data-back type="button" aria-label="Back"><svg viewBox="0 0 16 16" width="14" height="14" fill="none" aria-hidden="true"><path d="M10 3.5L5.5 8l4.5 4.5" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
+        <h2 id="changesTitle" class="subpage-title">Changes</h2>
+        <button id="refreshChangesBtn" class="icon-btn" type="button" title="Refresh Git changes and checkpoints" aria-label="Refresh Git changes"><svg viewBox="0 0 16 16" width="14" height="14" fill="none" aria-hidden="true"><path d="M13 7A5 5 0 1 0 11 12M13 3v4H9" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
+      </div>
+      <p id="gitRestoreStatus" class="item-meta" role="status" hidden>Restoring confirmed files…</p>
+      <div id="changesBody" class="scroll-body"></div>
     </section>
 
     <!-- APPROVALS PAGE -->
@@ -237,6 +255,38 @@
           </div>
         </details>
 
+        <details id="telegramSettings" class="adv-details">
+          <summary class="adv-summary">
+            <span>Telegram stop controls</span>
+            <svg class="chevron" viewBox="0 0 16 16" width="12" height="12" fill="none" aria-hidden="true"><path d="M6 3.5L10.5 8 6 12.5" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>
+          </summary>
+          <div class="adv-body">
+            <div class="adv-group">
+              <p id="telegramStatus" class="set-sub" role="status" aria-live="polite">Off. Native workstation required.</p>
+              <p class="set-sub">Use a dedicated bot and private chat IDs. Telegram can request status, emergency shutdown, or a locally selected pause/stop. No start, resume, approval or privilege change is permitted.</p>
+              <label class="field-label" for="telegramToken">Bot token</label>
+              <input id="telegramToken" class="text-input" type="password" maxlength="145" autocomplete="off" spellcheck="false" disabled>
+              <label class="field-label" for="telegramChats">Allowed private chat IDs (comma separated, up to 8)</label>
+              <input id="telegramChats" class="text-input" type="password" maxlength="256" autocomplete="off" spellcheck="false" disabled>
+              <p id="telegramTargetChoices" class="set-sub">No selected reduction targets.</p>
+              <label class="field-label" for="telegramTargets">Optional exact commands (separate with semicolons, up to 8)</label>
+              <input id="telegramTargets" class="text-input" maxlength="512" autocomplete="off" spellcheck="false" disabled>
+              <label class="field-label" for="telegramConsent">
+                <input id="telegramConsent" type="checkbox" disabled> I authorize outbound Telegram polling, minimal replies, emergency shutdown and only the exact selected reduction commands from these private chats for this service session.
+              </label>
+              <div class="btn-row">
+                <button id="telegramEnable" class="mini-btn sm" type="button" disabled>Save &amp; enable</button>
+                <button id="telegramEnableSaved" class="mini-btn sm" type="button" disabled>Enable saved</button>
+              </div>
+              <div class="btn-row">
+                <button id="telegramDisable" class="mini-btn sm" type="button" disabled>Turn off</button>
+              </div>
+              <p id="telegramAudit" class="set-sub"></p>
+              <p class="set-sub">The private OS vault retains the replay cursor and redacted receipts. The channel starts off after every restart. A stop request is not a confirmation of completed cleanup.</p>
+            </div>
+          </div>
+        </details>
+
         <details class="adv-details">
           <summary class="adv-summary">
             <span>Diagnostics and skills</span>
@@ -264,6 +314,41 @@
         </div>
       </div>
     </div>
+
+    <!-- RESTORE CONFIRMATION -->
+    <dialog id="restoreModal" class="git-confirm-dialog" aria-labelledby="restoreModalTitle">
+      <div class="modal-card">
+        <h3 id="restoreModalTitle" class="modal-title">Restore checkpoint?</h3>
+        <p id="restoreModalMeta" class="modal-body"></p>
+        <p class="set-sub">Creates a verified backup first. Index, HEAD, and unselected files stay unchanged. Existing files require exclusive local Windows NTFS access; close editors first. Existing-file writes are not crash-atomic.</p>
+        <ul id="restoreModalFiles" class="git-restore-list"></ul>
+        <label class="extension-review-label">
+          <input id="restoreConfirmCheck" type="checkbox">
+          <span>I reviewed these exact files to restore.</span>
+        </label>
+        <div class="modal-actions">
+          <button id="restoreCancelBtn" class="mini-btn" type="button" autofocus>Cancel</button>
+          <button id="restoreConfirmBtn" class="action-btn danger-btn" type="button" disabled>Restore files</button>
+        </div>
+      </div>
+    </dialog>
+
+    <!-- EXACT GIT PUBLICATION CONFIRMATION -->
+    <dialog id="publicationModal" class="git-confirm-dialog" aria-labelledby="publicationModalTitle">
+      <div class="modal-card">
+        <h3 id="publicationModalTitle" class="modal-title">Confirm publication</h3>
+        <p class="modal-body">Review the exact action, destination, commit and input. Nothing is published until confirmed.</p>
+        <pre id="publicationDetails" class="git-diff-view"></pre>
+        <label class="extension-review-label" for="publicationConfirmText">
+          <span id="publicationConfirmLabel">Enter the confirmation phrase.</span>
+        </label>
+        <input id="publicationConfirmText" class="text-input" type="text" autocomplete="off">
+        <div class="modal-actions">
+          <button id="publicationCancelBtn" class="mini-btn" type="button" autofocus>Cancel</button>
+          <button id="publicationConfirmBtn" class="action-btn danger-btn" type="button" disabled>Publish</button>
+        </div>
+      </div>
+    </dialog>
 
     <!-- FIRST-RUN SETUP -->
     <div id="onboardingModal" class="modal-overlay hidden" role="dialog" aria-modal="true" aria-labelledby="obTitle">

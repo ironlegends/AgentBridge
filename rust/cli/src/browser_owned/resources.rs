@@ -136,10 +136,10 @@ impl Resources {
         let mut bytes = Vec::new(); manifest_file.read_to_end(&mut bytes)?;
         if Sha256::digest(&bytes).iter().map(|b| format!("{b:02x}")).collect::<String>() != expected_manifest.to_ascii_lowercase() { return Err("BROWSER_MANIFEST_CHANGED".into()); }
         let manifest: Manifest = serde_json::from_slice(&bytes)?;
-        if manifest.schema_version != 1 || manifest.protocol_version != 2 || manifest.node.version != "24.14.0"
-            || manifest.node.sha256 != "63c259c81e5d472b5f11c8d506070130cb04a1ecf84b80377a34ed6ec9048088"
-            || manifest.playwright.version != "1.65.1"
-            || manifest.playwright.sri != "sha512-hqPpz7blSMPxWVdoeE1yiBSzXsKiVOd2k+kjCvmUywD2GPO2Dd9HfcWnq9NN0GHbNZDFgZ9JfBFr+X5/BLo0qw=="
+        if manifest.schema_version != 1 || manifest.protocol_version != 2 || manifest.node.version != "26.14.0"
+            || manifest.node.sha256 != "14c768f33959dd5678c37be4d8c31784f6821dedd3b7fe49831858d6d1345623"
+            || manifest.playwright.version != "1.65.2"
+            || manifest.playwright.sri != "sha512-aHu9F46Mx5ha9iiB+VLZMUUtex3PBw4am9MHptc0IXaJhz++6YXsH96eEyThwCwMkIUiB8TdZcwXqnb3xKDzmA=="
             || manifest.browser.version != "159.0.8154.6" || manifest.browser.revision != "1255" {
             return Err("BROWSER_DEPENDENCY_PIN_MISMATCH".into());
         }

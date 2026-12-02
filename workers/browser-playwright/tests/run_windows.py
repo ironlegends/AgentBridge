@@ -19,7 +19,7 @@ for key in ['NODE_OPTIONS', 'NODE_PATH', 'NODE_V8_COVERAGE', 'NODE_REDIRECT_WARN
 if kind == 'js':
     bundle = Path(sys.argv[3]).resolve()
     node = bundle / 'node.exe'
-    if hashlib.sha256(node.read_bytes()).hexdigest() != '63c259c81e5d472b5f11c8d506070130cb04a1ecf84b80377a34ed6ec9048088':
+    if hashlib.sha256(node.read_bytes()).hexdigest() != '14c768f33959dd5678c37be4d8c31784f6821dedd3b7fe49831858d6d1345623':
         raise SystemExit('unqualified Node executable')
     environment['AGENT_BRIDGE_TEST_CHROME'] = str(bundle / 'browser/chrome-win64/chrome.exe')
     cwd = workspace / 'workers/browser-playwright'

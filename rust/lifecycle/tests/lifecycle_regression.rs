@@ -95,3 +95,45 @@ fn host_invocation_parsing_and_fail_closed_lifecycle_guards() {
     });
     assert!(missing_stop.is_err(), "stop on missing dir must fail: {missing_stop:?}");
 }
+
+#[test]
+fn operator_settings_read_and_state_write_enforce_allowlist() {
+    use agent_bridge_lifecycle::{
+        initialize_operator_settings, read_operator_setting, write_operator_setting_state,
+    };
+
+    let root = TempDir::new("op-settings");
+    let settings = root.0.join("settings");
+    initialize_operator_settings(&settings).unwrap();
+
+    fs::write(settings.join("schedules.json"), br#"{"version":1,"max_concurrent":1,"schedules":[]}"#).unwrap();
+    fs::write(settings.join("agents.json"), br#"{"version":1,"max_concurrent":1,"definitions":[]}"#).unwrap();
+
+    assert!(read_operator_setting(&settings, "schedules.json").is_ok());
+    assert!(read_operator_setting(&settings, "agents.json").is_ok());
+    assert!(matches!(
+        read_operator_setting(&settings, "unknown.json"),
+        Err(LifecycleError::Invalid(_))
+    ));
+
+    // Config catalogues remain strictly read-only from runtime state writers.
+    assert!(matches!(
+        write_operator_setting_state(&settings, "schedules.json", b"{}"),
+        Err(LifecycleError::Invalid(_))
+    ));
+    assert!(matches!(
+        write_operator_setting_state(&settings, "agents.json", b"{}"),
+        Err(LifecycleError::Invalid(_))
+    ));
+
+    write_operator_setting_state(&settings, "schedules.state.json", br#"{"version":1,"v":1}"#).unwrap();
+    assert_eq!(
+        read_operator_setting(&settings, "schedules.state.json").unwrap(),
+        br#"{"version":1,"v":1}"#
+    );
+    write_operator_setting_state(&settings, "schedules.state.json", br#"{"version":1,"v":2}"#).unwrap();
+    assert_eq!(
+        read_operator_setting(&settings, "schedules.state.json").unwrap(),
+        br#"{"version":1,"v":2}"#
+    );
+}

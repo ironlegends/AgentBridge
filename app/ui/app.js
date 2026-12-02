@@ -54,6 +54,12 @@
   let approvalsSnapshotKey = null;
   let missionsRead = 0;
   let missionsInFlight = 0;
+  let automationRead = 0;
+  let automationInFlight = 0;
+  let automationMutation = null;
+  let automationEmergency = null;
+  let automationAuthorityPending = false;
+  let automationSnapshot = null;
   // Sessions are shaped and classified (live, bounds, redaction) by the Rust get_sessions command; the page only renders them.
   let sessionsRequest = null;
   let sessionsSnapshot = null;
@@ -63,6 +69,30 @@
   let diagnosticsRead = 0;
   let diagnosticsInFlight = 0;
   let diagnosticsMutation = false;
+  let telegramState = null;
+  let telegramRead = 0;
+  let telegramReading = false;
+  let telegramPending = false;
+  let changesRead = 0;
+  let changesInFlight = 0;
+  let changesBusy = false;
+  let changesSnapshot = null;
+  let changesReadyRead = -1;
+  let changesRender = 0;
+  let changesAuthority = null;
+  let pendingRestore = null;
+  let pendingPublication = null;
+  const diffCache = new Map();
+  const selectedRestoreFiles = new Set();
+  const gitDrafts = {
+    checkpointLabel: "",
+    commitMessage: "",
+    pushRemote: "origin",
+    prTitle: "",
+    prBody: "",
+    prBase: "",
+    prDraft: false,
+  };
   let pageRefreshTimer = null;
   let pageEpoch = 0;
   let recentFoldersKey = null;
@@ -287,6 +317,127 @@
     renderStatus(busy);
     renderProfileControl();
     renderExtensionControls();
+    renderAutomationControls();
+    renderTelegramControls();
+  }
+
+  function clearTelegramDraft() {
+    $("telegramToken").value = "";
+    $("telegramChats").value = "";
+    $("telegramTargets").value = "";
+    $("telegramConsent").checked = false;
+  }
+
+  function currentTelegramGeneration() {
+    return isNative() && state.gateway.live && state.gateway.ownedRunning
+      && Number.isSafeInteger(state.gateway.generation) ? state.gateway.generation : null;
+  }
+
+  function renderTelegramControls() {
+    const generation = currentTelegramGeneration();
+    const data = telegramState;
+    const available = generation !== null && data?.generation === generation && data?.available === true;
+    const blocked = !available || operatorMutationsBlocked() || telegramPending;
+    const enabled = data?.enabled === true;
+    const consent = $("telegramConsent").checked === true;
+    for (const id of ["telegramToken", "telegramChats", "telegramTargets", "telegramConsent"])
+      $(id).disabled = blocked || enabled;
+    $("telegramEnable").disabled = blocked || enabled || !consent ||
+      !$("telegramToken").value || !$("telegramChats").value;
+    $("telegramEnableSaved").disabled = blocked || enabled || !consent ||
+      data?.saved !== true || typeof data?.saved_revision !== "string";
+    $("telegramDisable").disabled = blocked || !enabled;
+    const choices = Array.isArray(data?.target_choices) ? data.target_choices.slice(0, 64) : [];
+    const selected = Array.isArray(data?.selected_targets) ? data.selected_targets.slice(0, 8) : [];
+    $("telegramTargetChoices").textContent = !available ? "No available reduction targets." :
+      enabled ? (selected.length ? "Approved for this session: " + selected.join("; ") : "No targeted reductions approved.") :
+      (choices.length ? "Available exact commands: " + choices.map((choice) => choice.command + " (" + choice.label + ")").join("; ")
+        : "No currently available targets. Leave the field empty for status and emergency shutdown only.");
+    let text = available ? (enabled ? "On for this service session." : "Off.") :
+      "Off. Native workstation and private vault required.";
+    if (available && Number(data.cooldown_seconds || 0) > 0) text += " Cooldown active.";
+    const last = { shutdown_requested: " Emergency shutdown requested; cleanup not confirmed.",
+      shutdown_unavailable: " Emergency shutdown unavailable.", backoff: " Delivery or polling failed.",
+      quota_requires_reenable: " Long quota delay: polling stopped.",
+      vault_or_state_failed: " Private journal failed; polling stopped.",
+      vault_unavailable: " Private vault unavailable.", worker_failed: " Polling stopped.",
+      worker_unavailable: " Polling unavailable." }[data?.last];
+    if (available && last) text += last;
+    $("telegramStatus").textContent = text;
+    // Only closed-category backend audit entries; no token, ID or remote text.
+    const audit = Array.isArray(data?.audit) ? data.audit : [];
+    const entry = audit.at(-1);
+    $("telegramAudit").textContent = available && entry ?
+      "Last recorded decision: " + String(entry.kind).replaceAll("_", " ") + " / " +
+      String(entry.outcome).replaceAll("_", " ") + ". " + audit.length + " recent records." : "";
+  }
+
+  async function loadTelegramStatus() {
+    const generation = currentTelegramGeneration();
+    if (telegramReading || telegramPending || activePage !== "pageSettings") return;
+    if (generation === null) {
+      telegramState = null;
+      renderTelegramControls();
+      return;
+    }
+    const read = ++telegramRead;
+    const epoch = pageEpoch;
+    telegramReading = true;
+    const current = () => read === telegramRead && epoch === pageEpoch &&
+      activePage === "pageSettings" && generation === currentTelegramGeneration();
+    try {
+      const value = await invoke("get_telegram_status");
+      if (current() && value?.generation === generation) telegramState = value;
+      else if (current()) telegramState = { available: false };
+    } catch (_) {
+      if (current()) telegramState = { available: false };
+    } finally {
+      telegramReading = false;
+      renderTelegramControls();
+    }
+  }
+
+  async function runTelegramAction(action) {
+    const generation = currentTelegramGeneration();
+    const data = telegramState;
+    if (telegramPending || operatorMutationsBlocked() || generation === null ||
+        data?.available !== true || data?.generation !== generation) return;
+    let payload;
+    const consent = $("telegramConsent").checked === true;
+    if (action === "telegram_enable" && consent && data.enabled !== true &&
+        $("telegramToken").value && $("telegramChats").value) {
+      payload = { action, token: $("telegramToken").value, chat_ids: $("telegramChats").value, consent: true };
+    } else if (action === "telegram_enable_saved" && consent && data.enabled !== true &&
+        data.saved === true && typeof data.saved_revision === "string") {
+      payload = { action, revision: data.saved_revision, consent: true };
+    } else if (action === "telegram_disable" && data.enabled === true) {
+      payload = { action };
+    } else return;
+    if ((action === "telegram_enable" || action === "telegram_enable_saved") && $("telegramTargets").value)
+      payload.targets = $("telegramTargets").value;
+    const epoch = pageEpoch;
+    telegramRead++;
+    telegramPending = true;
+    clearTelegramDraft();
+    renderTelegramControls();
+    try {
+      const value = await invoke("telegram_action", { generation, payload });
+      if (generation !== currentTelegramGeneration() || epoch !== pageEpoch || activePage !== "pageSettings") return;
+      if (value?.generation !== generation) return;
+      telegramState = value;
+      showToast(value.enabled === true ? "Telegram enabled for this session." : "Telegram is off.");
+    } catch (_) {
+      if (epoch === pageEpoch && generation === currentTelegramGeneration()) {
+        telegramState = null;
+        showToast("Telegram action refused or unavailable. Refresh the status.");
+      }
+    } finally {
+      // Never copy secret input into saved UI settings, status or error text.
+      payload = null;
+      telegramPending = false;
+      renderTelegramControls();
+      if (activePage === "pageSettings") loadTelegramStatus();
+    }
   }
 
   function setInputValue(id, value) {
@@ -392,13 +543,18 @@
           if (activePage === "pageMissions") {
             loadSessions(true);
             if (!missionsInFlight) loadMissionsDrawer(true);
+            if (!automationInFlight && !automationMutation && !automationEmergency) loadAutomation(true);
           } else if (activePage === "pageSession") {
             loadSessions(true);
           } else if (activePage === "pageApprovals" && !approvalsInFlight
             && !refreshInFlight && !extensionPollTimer) {
             await loadApprovalsDrawer(true, true);
           } else if (activePage === "pageSettings" && !diagnosticsInFlight && !diagnosticsMutation) {
+            if ($("telegramSettings").open && !telegramReading && !telegramPending)
+              loadTelegramStatus();
             await loadSettingsDiagnostics();
+          } else if (activePage === "pageChanges" && !changesInFlight && !changesBusy && !pendingRestore && !pendingPublication) {
+            await loadChangesPage(true);
           }
         }
       } finally {
@@ -408,16 +564,28 @@
   }
 
   function showPage(pageId) {
+    if (pageId !== "pageSettings") {
+      telegramRead++;
+      telegramState = null;
+      clearTelegramDraft();
+    }
     activePage = pageId;
     pageEpoch++;
     missionsRead++;
+    automationRead++;
+    automationInFlight = 0;
     diagnosticsRead++;
+    invalidateChanges();
     schedulePageRefresh();
     if (pageId !== "pageApprovals") {
       clearTimeout(extensionPollTimer);
       extensionPollTimer = null;
       approvalsRead++;
       nativeApprovalsRefreshNeeded = false;
+    }
+    if (pageId !== "pageChanges") {
+      closeRestoreModal();
+      closePublicationModal();
     }
     document.querySelectorAll(".page").forEach((el) => {
       el.classList.toggle("active", el.id === pageId);
@@ -454,8 +622,30 @@
     if (isStaleNativeSnapshot(data)) return;
     const changedService = isNative(state) && isNative(data)
       && state.gateway.generation !== data.gateway.generation;
+    const changedGitAuthority = state && (changedService ||
+      state.settings?.workspace !== data.settings?.workspace ||
+      state.gateway?.generation !== data.gateway?.generation ||
+      state.liveProfile?.activeProfile !== data.liveProfile?.activeProfile ||
+      state.liveProfile?.profileRevision !== data.liveProfile?.profileRevision ||
+      state.liveProfile?.connected !== data.liveProfile?.connected ||
+      state.settings?.profile !== data.settings?.profile);
+    const changedAutomation = automationAuthority(state) !== automationAuthority(data)
+      || automationAuthorityPending;
     state = data;
+    if (changedAutomation && !stateError) {
+      automationAuthorityPending = false;
+      invalidateAutomation();
+      if (activePage === "pageMissions") loadAutomation();
+    }
+    if (changedGitAuthority || stateError || (changesSnapshot && changesAuthority !== stateGeneration)) {
+      invalidateChanges();
+      if (activePage === "pageChanges" && !stateError) loadChangesPage();
+    }
     if (changedService) {
+      telegramRead++;
+      telegramState = null;
+      clearTelegramDraft();
+      if (activePage === "pageSettings" && $("telegramSettings").open) loadTelegramStatus();
       extensionProbeEpoch++;
       extensionTestResults.clear();
       sessionsRequest = null;
@@ -666,6 +856,206 @@
       if (current()) render('<div class="empty-state"><div class="set-title">Tasks could not load</div><div class="set-sub">' + escapeHtml(err) + "</div></div>");
     } finally {
       missionsInFlight--;
+    }
+  }
+
+  function renderLoopEventsList(events) {
+    const items = listOf(events);
+    if (!items.length) return "";
+    return '<ol class="audit-list">' + items.slice(-8).reverse().map((ev) => {
+      const stopText = ev.stop_reason ? " · stop " + ev.stop_reason : "";
+      const tone = ev.stop_reason === "completed" ? " ok" : (ev.stop_reason ? " warn" : "");
+      return '<li class="audit-row"><div class="audit-main"><strong>#' + escapeHtml(ev.iteration) +
+        "</strong> <code>" + escapeHtml(ev.outcome) + '</code> <span class="pill' + tone + '">' +
+        escapeHtml(ev.stop_reason || ("+" + Number(ev.completed_delta || 0))) + "</span></div>" +
+        '<div class="audit-meta">' + escapeHtml((ev.timestamp_utc || "-") + stopText) + "</div></li>";
+    }).join("") + "</ol>";
+  }
+
+  // The native generation (or the attached HTTP workstation identity) owns
+  // the scheduler snapshot and both request lifetimes, not the current page.
+  function automationAuthority(data = state) {
+    if (!usesLiveWorkstation(data) || data.gateway.live !== true
+        || data.liveProfile?.connected !== true) return null;
+    return JSON.stringify([isNative(data), data.gateway.generation ?? null, data.gateway.port,
+      data.settings.databasePath, data.settings.settingsDir]);
+  }
+
+  function invalidateAutomation() {
+    automationRead++;
+    automationInFlight = 0;
+    automationMutation = null;
+    automationEmergency = null;
+    automationSnapshot = null;
+    $("automationBody").innerHTML = '<div class="empty-note">Loading schedules…</div>';
+  }
+
+  function automationActionsBlocked() {
+    return operatorMutationsBlocked() || automationAuthorityPending || !automationAuthority()
+      || automationSnapshot?.available !== true
+      || typeof automationSnapshot.emergency_stop !== "boolean";
+  }
+
+  function renderAutomationControls() {
+    const body = $("automationBody");
+    if (!body) return;
+    const unavailable = automationActionsBlocked();
+    const blocked = unavailable || Boolean(automationMutation || automationEmergency);
+    const snap = automationSnapshot || {};
+    const stopped = snap.emergency_stop === true;
+    const schedules = listOf(snap.schedules);
+    body.querySelectorAll("[data-automation-emergency]").forEach((btn) => {
+      const stop = btn.getAttribute("data-automation-emergency") === "emergency_stop";
+      // Only the reduction bypasses the ordinary schedule mutation lock.
+      btn.disabled = stop ? unavailable || Boolean(automationEmergency) || stopped : blocked || !stopped;
+    });
+    body.querySelectorAll("[data-schedule-toggle]").forEach((btn) => {
+      btn.disabled = blocked;
+    });
+    body.querySelectorAll("[data-schedule-run]").forEach((btn) => {
+      const id = btn.getAttribute("data-schedule-id");
+      const entry = schedules.find((item) => item.id === id);
+      const ineligible = !entry || stopped || entry.running === true
+        || entry.definition_approved !== true || entry.profile_allowed !== true;
+      btn.disabled = blocked || ineligible;
+    });
+  }
+
+  function renderAutomationSnapshot(data) {
+    automationSnapshot = data && typeof data === "object" ? data : null;
+    if (activePage !== "pageMissions") return;
+    const body = $("automationBody");
+    if (!body) return;
+    const schedules = listOf(data && data.schedules);
+    const emergency = data?.emergency_stop === true;
+    let html = "";
+    if (!data || data.available === false) {
+      html = '<div class="empty-state"><div class="set-title">Schedules unavailable</div><div class="set-sub">' +
+        escapeHtml((data && data.reason) || "Connect Bridge to inspect and run local maintenance schedules.") + "</div></div>";
+    } else {
+      html += '<div class="set-card">' +
+        '<div class="set-row"><div class="set-col-grow"><span class="set-title">Maintenance scheduler</span>' +
+        '<div class="set-sub">Active ' + escapeHtml(Number(data.active_count || 0)) + "/" +
+        escapeHtml(Number(data.max_concurrent || 1)) + "</div></div>" +
+        '<span class="pill ' + (emergency ? "warn" : "ok") + '">' +
+        (emergency ? "Emergency stop" : "Ready") + "</span></div>" +
+        '<div class="btn-row"><button class="mini-btn sm' + (emergency ? "" : " danger") +
+        '" data-automation-emergency="' + (emergency ? "resume_schedules" : "emergency_stop") +
+        '" type="button">' + (emergency ? "Resume schedules" : "Emergency stop") + "</button></div></div>";
+
+      if (!data.configured || schedules.length === 0) {
+        html += '<div class="empty-state compact"><div class="set-title">No schedules configured</div>' +
+          '<div class="set-sub">Add approved schedules in the private settings folder.</div></div>';
+      } else {
+        html += schedules.map((s) => {
+          const last = s.last_result;
+          const resultLine = last
+            ? '<div class="item-meta">Last: <span class="pill ' + (last.status === "completed" ? "ok" : "warn") + '">' +
+              escapeHtml(last.status) + "</span> " + escapeHtml(last.reason) + " (" + escapeHtml(last.iterations) + " iter)</div>"
+            : '<div class="item-meta">No runs yet.</div>';
+          return '<div class="set-card">' +
+            '<div class="set-row"><span class="set-title">' + escapeHtml(s.label || s.id) + '</span>' +
+            '<span class="pill ' + (s.enabled ? "ok" : "") + '">' + (s.enabled ? "Enabled" : "Disabled") + "</span></div>" +
+            '<div class="item-meta"><code>' + escapeHtml(s.definition) + "</code> · " +
+            escapeHtml(s.profile) + " · " + escapeHtml(s.rule_summary || "") + "</div>" +
+            resultLine +
+            renderLoopEventsList(s.recent_events) +
+            '<div class="btn-row">' +
+              '<button class="mini-btn sm" data-schedule-toggle="' + (s.enabled ? "disable" : "enable") +
+              '" data-schedule-id="' + escapeHtml(s.id) + '" type="button">' + (s.enabled ? "Disable" : "Enable") + "</button>" +
+              '<button class="mini-btn sm" data-schedule-run="run_now" data-schedule-id="' + escapeHtml(s.id) +
+              '" type="button">' + (s.running ? "Running…" : "Run now") + "</button>" +
+            "</div></div>";
+        }).join("");
+      }
+    }
+    if (body.innerHTML !== html) {
+      body.innerHTML = html;
+      for (const attribute of ["data-automation-emergency", "data-schedule-toggle", "data-schedule-run"]) {
+        const selector = "[" + attribute + "]";
+        body.querySelectorAll(selector).forEach((btn) => {
+          btn.addEventListener("click", () => {
+            if (activePage !== "pageMissions" || btn.disabled
+                || !Array.from(body.querySelectorAll(selector)).includes(btn)) return;
+            return invokeAutomationAction(btn.getAttribute(attribute), btn.getAttribute("data-schedule-id"));
+          });
+        });
+      }
+    }
+    renderAutomationControls();
+  }
+
+  async function invokeAutomationAction(action, scheduleId) {
+    const stop = action === "emergency_stop";
+    if (automationActionsBlocked() || automationEmergency) return;
+    const stopped = automationSnapshot.emergency_stop === true;
+    if (stop ? stopped : automationMutation || (action === "resume_schedules" && !stopped)
+        || (action === "run_now" && stopped)) return;
+
+    const request = { epoch: pageEpoch, authority: automationAuthority(), superseded: false };
+    const current = () => (stop ? automationEmergency : automationMutation) === request
+      && !automationAuthorityPending && request.authority === automationAuthority();
+    const visible = () => activePage === "pageMissions" && request.epoch === pageEpoch;
+    if (stop) {
+      automationEmergency = request;
+      // A previously captured run reply can predate the stop even if it arrives later.
+      if (automationMutation) automationMutation.superseded = true;
+    } else {
+      automationMutation = request;
+    }
+    automationRead++;
+    automationInFlight = 0;
+    renderAutomationControls();
+    try {
+      const updated = await invoke("run_automation_action", { action, scheduleId });
+      if (!current() || request.superseded) return;
+      renderAutomationSnapshot(updated);
+      if (visible()) {
+        showToast(stop && (updated?.available !== true || updated.emergency_stop !== true)
+          ? "Emergency stop was not confirmed." : "Schedule action applied.");
+      }
+    } catch (err) {
+      if (current() && !request.superseded && visible()) showToast(String(err));
+    } finally {
+      // Old callbacks must not unlock a replacement workstation's requests.
+      if (current()) {
+        if (stop) automationEmergency = null;
+        else automationMutation = null;
+        renderAutomationControls();
+        // Obtain the terminal run state after an overlapping stop, without
+        // replacing the stop confirmation with the older mutation response.
+        if (request.superseded && !automationEmergency && activePage === "pageMissions") {
+          loadAutomation(true);
+        }
+      }
+    }
+  }
+
+  async function loadAutomation(passive = false) {
+    const body = $("automationBody");
+    if (!body || automationAuthorityPending) return;
+    if (automationSnapshot) renderAutomationSnapshot(automationSnapshot);
+    // Keep the confirmed stop control visible during a long-running action.
+    // No read started during either mutation may replace its receipt.
+    if (automationMutation || automationEmergency) return;
+    const read = ++automationRead;
+    const epoch = pageEpoch;
+    const generation = stateGeneration;
+    const current = () => read === automationRead && epoch === pageEpoch
+      && activePage === "pageMissions" && generation === stateGeneration;
+    automationInFlight = read;
+    if (!passive && !automationSnapshot) body.innerHTML = '<div class="empty-note">Loading schedules…</div>';
+    try {
+      const data = await invoke("get_automation_snapshot");
+      if (!current()) return;
+      renderAutomationSnapshot(data);
+    } catch (err) {
+      if (current()) {
+        automationSnapshot = null;
+        body.innerHTML = '<div class="empty-state"><div class="set-title">Schedules could not load</div><div class="set-sub">' + escapeHtml(err) + "</div></div>";
+      }
+    } finally {
+      if (automationInFlight === read) automationInFlight = 0;
     }
   }
 
@@ -894,6 +1284,19 @@
         && sessionHistory.generation === stateGeneration;
       html += '<section class="set-card">' + (current ? renderAuditHistory(sessionHistory.value, selected)
         : '<h3 class="set-title">Audit history</h3><p class="item-meta">Loading audit history…</p>') + '</section>';
+    }
+    const missionIds = new Set(missions.map(mission => mission.missionId).filter(Boolean));
+    const loops = listOf((data && data.automationLoops) || (automationSnapshot && automationSnapshot.recent_loops))
+      .filter(loop => missionIds.has(loop.missionId || loop.mission_id));
+    if (loops.length > 0) {
+      html += '<section class="set-card"><h3 class="set-title">Loop history</h3>' +
+        loops.slice(0, 5).map((loopItem) => {
+          const reason = loopItem.stopReason || loopItem.stop_reason || "-";
+          const mid = loopItem.missionId || loopItem.mission_id || "";
+          return '<div class="mission-block"><div class="set-row"><span class="item-name">' + escapeHtml(mid) +
+            '</span><span class="pill ' + (reason === "completed" ? "ok" : "warn") + '">' + escapeHtml(reason) + "</span></div>" +
+            renderLoopEventsList(loopItem.events) + "</div>";
+        }).join("") + "</section>";
     }
     return html;
   }
@@ -1584,6 +1987,610 @@
     }
   }
 
+  function invalidateChanges() {
+    changesRead++;
+    changesReadyRead = -1;
+    changesAuthority = null;
+    changesSnapshot = null;
+    diffCache.clear();
+    selectedRestoreFiles.clear();
+    closeRestoreModal();
+    closePublicationModal();
+    renderChangesBadge();
+    if (activePage === "pageChanges") renderChangesPage();
+  }
+
+  function gitProfileMatches(snapshot) {
+    if (!hasLiveProfile()) return true; // Detached actions have a separate selection epoch.
+    const revision = state?.liveProfile?.profileRevision;
+    return state?.liveProfile?.connected === true && typeof revision === "string" &&
+      /^(0|[1-9][0-9]{0,19})$/.test(revision) && snapshot?.profile_revision === revision;
+  }
+
+  function gitViewCurrent(view) {
+    return view && activePage === "pageChanges" && view.epoch === pageEpoch &&
+      view.generation === stateGeneration && view.read === changesRead &&
+      changesReadyRead === changesRead && view.snapshot === changesSnapshot &&
+      changesAuthority === view.generation && gitProfileMatches(view.snapshot) &&
+      /^[a-f0-9]{64}\.[a-f0-9]{64}$/.test(view.snapshot?.repository_identity || "") &&
+      !stateError;
+  }
+
+  function captureGitView() {
+    return { snapshot: changesSnapshot, epoch: pageEpoch, generation: stateGeneration, read: changesRead };
+  }
+
+  function invokeGit(view, command, input) {
+    if (!gitViewCurrent(view)) throw new Error("Repository view changed. Refresh Changes.");
+    return invoke(command, { ...input, repositoryIdentity: view.snapshot.repository_identity });
+  }
+
+  function renderChangesBadge() {
+    const count = changesSnapshot && changesSnapshot.ok && Array.isArray(changesSnapshot.changes)
+      ? changesSnapshot.changes.length : 0;
+    const badge = $("changesBadge");
+    badge.classList.toggle("hidden", !(count > 0));
+    badge.textContent = count > 0 ? String(count) : "0";
+    if (count > 0) badge.setAttribute("aria-label", count + " changed file" + (count === 1 ? "" : "s"));
+    else badge.removeAttribute("aria-label");
+  }
+
+  function showGitConfirmation(dialog) {
+    // Preview requests replace the invoking row. Keep a live return target on the Changes page.
+    $("refreshChangesBtn").focus({ preventScroll: true });
+    dialog.showModal();
+  }
+
+  function closeRestoreModal() {
+    pendingRestore = null;
+    $("restoreConfirmCheck").checked = false;
+    $("restoreConfirmBtn").disabled = true;
+    if ($("restoreModal").open) $("restoreModal").close();
+  }
+
+  function captureGitDrafts() {
+    const cp = $("gitCpLabel");
+    if (cp) gitDrafts.checkpointLabel = cp.value;
+    const msg = $("gitCommitMsg");
+    if (msg) gitDrafts.commitMessage = msg.value;
+    const remote = $("gitPushRemote");
+    if (remote) gitDrafts.pushRemote = remote.value;
+    const title = $("gitPrTitle");
+    if (title) gitDrafts.prTitle = title.value;
+    const body = $("gitPrBody");
+    if (body) gitDrafts.prBody = body.value;
+    const base = $("gitPrBase");
+    if (base) gitDrafts.prBase = base.value;
+    const draft = $("gitPrDraft");
+    if (draft) gitDrafts.prDraft = Boolean(draft.checked);
+  }
+
+  function renderGitDiffBlock(path, staged) {
+    const key = (staged ? "S:" : "W:") + path;
+    const entry = diffCache.get(key);
+    if (!entry) return "";
+    if (entry.loading) return '<div class="item-meta">Loading diff…</div>';
+    if (entry.error) return '<div class="item-meta notice-warn">' + escapeHtml(entry.error) + "</div>";
+    if (entry.diff_redacted_reason === "sensitive_file") {
+      return '<div class="item-meta notice-warn">Diff hidden for sensitive file.</div>';
+    }
+    if (entry.binary) return '<div class="item-meta">Binary file changed.</div>';
+    const notes = [];
+    if (entry.redacted) notes.push("Secret patterns redacted");
+    if (entry.truncated) notes.push("Truncated to 64 KiB");
+    const header = notes.length ? '<div class="item-meta notice-warn">' + escapeHtml(notes.join(" · ")) + "</div>" : "";
+    const text = entry.diff ? escapeHtml(entry.diff) : "(No diff output)";
+    return header + '<pre class="git-diff-view">' + text + "</pre>";
+  }
+
+  function renderChangesPage() {
+    const body = $("changesBody");
+    const snap = changesSnapshot;
+    changesRender++;
+    if (!snap) {
+      body.innerHTML = '<div class="empty-note">Loading repository changes…</div>';
+      return;
+    }
+    if (snap.ok === false || snap.error) {
+      body.innerHTML = '<div class="empty-state"><div class="set-title">Repository unavailable</div>' +
+        '<div class="set-sub">' + escapeHtml(snap.error || "Select a Git project workspace.") + "</div></div>";
+      return;
+    }
+    captureGitDrafts();
+    const canWrite = snap.can_write === true;
+    const disabledWrite = !canWrite || operatorMutationsBlocked() || !gitViewCurrent(captureGitView()) || changesBusy || Boolean(pendingPublication) || Boolean(pendingRestore);
+    const changes = listOf(snap.changes);
+    const checkpoints = listOf(snap.checkpoints);
+    const branchText = snap.branch ? snap.branch : (snap.unborn ? "Unborn branch" : "Detached HEAD");
+    const headText = snap.head_short ? " · " + snap.head_short : "";
+
+    let html = '<section class="set-card">' +
+      '<div class="set-row"><span class="set-title">' + escapeHtml(branchText + headText) + "</span>" +
+      '<span class="pill ' + (canWrite ? "ok" : "warn") + '">' + (canWrite ? "Write enabled" : "Read-only") + "</span></div>" +
+      '<div class="item-meta">' + escapeHtml(snap.project || "") + '</div>' +
+      '<div class="set-sub">' + (canWrite
+        ? "Hooks disabled, fast-forward push only, backups before restore."
+        : "Read-only review. Switch Access to Write or higher to create checkpoints, commit, push, or restore.") +
+      "</div></section>";
+
+    html += '<section class="set-card"><div class="set-row"><h3 class="set-title">Changed files (' +
+      changes.length + (snap.changes_truncated ? "+" : "") + ')</h3>' +
+      (selectedRestoreFiles.size > 0
+        ? '<button id="clearRestoreSelBtn" class="mini-btn xs" type="button">Clear (' + selectedRestoreFiles.size + ")</button>"
+        : "") +
+      "</div>";
+    if (changes.length === 0) {
+      html += '<div class="item-meta">Working tree clean.</div>';
+    } else {
+      html += changes.map((c) => {
+        const checked = selectedRestoreFiles.has(c.path) ? " checked" : "";
+        const pills = [];
+        if (c.staged) pills.push('<span class="pill ok">staged</span>');
+        if (c.unstaged) pills.push('<span class="pill warn">modified</span>');
+        if (c.untracked) pills.push('<span class="pill accent">untracked</span>');
+        if (c.sensitive) pills.push('<span class="pill warn">sensitive</span>');
+        const attr = c.attribution
+          ? '<div class="item-meta">' + escapeHtml((SESSION_PROVIDERS[c.attribution.provider] || c.attribution.provider) +
+              " · " + c.attribution.tool_name +
+              (c.attribution.mission_id ? " · " + c.attribution.mission_id : "")) + "</div>"
+          : "";
+        return '<div class="git-file-row">' +
+          '<div class="git-file-head">' +
+            '<label class="git-file-select"><input type="checkbox" data-git-select="' + escapeHtml(c.path) + '"' + checked + ">" +
+            '<span class="git-file-path">' + escapeHtml(c.path) + "</span></label>" +
+            '<span class="pill-group">' + pills.join("") + "</span>" +
+          "</div>" + attr +
+          '<div class="git-file-actions">' +
+            '<button class="mini-btn xs" type="button" data-git-diff="' + escapeHtml(c.path) + '" data-git-staged="0">Diff</button>' +
+            (c.staged ? '<button class="mini-btn xs" type="button" data-git-diff="' + escapeHtml(c.path) + '" data-git-staged="1">Staged diff</button>' : "") +
+            (!c.staged || c.unstaged || c.untracked
+              ? '<button class="mini-btn xs" type="button" data-git-stage="1" data-git-path="' + escapeHtml(c.path) + '"' + (disabledWrite ? " disabled" : "") + ">Stage</button>"
+              : "") +
+            (c.staged
+              ? '<button class="mini-btn xs" type="button" data-git-stage="0" data-git-path="' + escapeHtml(c.path) + '"' + (disabledWrite ? " disabled" : "") + ">Unstage</button>"
+              : "") +
+          "</div>" +
+          renderGitDiffBlock(c.path, false) +
+          renderGitDiffBlock(c.path, true) +
+        "</div>";
+      }).join("");
+    }
+    html += "</section>";
+
+    html += '<section class="set-card"><h3 class="set-title">Checkpoints</h3>' +
+      '<div class="git-inline-form">' +
+        '<input id="gitCpLabel" class="text-input" type="text" placeholder="Checkpoint label (optional)"' + (disabledWrite ? " disabled" : "") + ">" +
+        '<button id="gitCreateCpBtn" class="mini-btn sm" type="button"' + (disabledWrite ? " disabled" : "") + ">Save</button>" +
+      "</div>";
+    if (checkpoints.length === 0) {
+      html += '<div class="item-meta">No checkpoints saved under private refs yet.</div>';
+    } else {
+      html += checkpoints.map((cp) =>
+        '<div class="git-cp-row">' +
+          '<div class="set-row"><span class="item-name">' + escapeHtml(cp.label || cp.id) + "</span>" +
+          '<span class="pill ' + (cp.kind === "pre-restore" ? "warn" : "accent") + '">' + escapeHtml(cp.kind) + "</span></div>" +
+          '<div class="item-meta"><code>' + escapeHtml(cp.id) + "</code> · " + escapeHtml(sinceText(cp.created_at)) + "</div>" +
+          '<div class="git-file-actions">' +
+            '<button class="mini-btn xs" type="button" data-git-restore="' + escapeHtml(cp.id) + '"' + (changesBusy ? " disabled" : "") + ">Preview restore</button>" +
+            (selectedRestoreFiles.size > 0
+              ? '<button class="mini-btn xs" type="button" data-git-restore-selected="' + escapeHtml(cp.id) + '"' + (changesBusy ? " disabled" : "") + ">Restore selected (" + selectedRestoreFiles.size + ")</button>"
+              : "") +
+          "</div>" +
+        "</div>"
+      ).join("");
+    }
+    html += "</section>";
+
+    const branchBlocked = disabledWrite || snap.detached === true || snap.unborn === true;
+    const prDisabled = branchBlocked || snap.gh_available !== true;
+    html += '<details class="adv-details"><summary class="adv-summary"><span>Commit, push, and pull request</span>' +
+      '<svg class="chevron" viewBox="0 0 16 16" width="12" height="12" fill="none" aria-hidden="true"><path d="M6 3.5L10.5 8 6 12.5" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>' +
+      "</summary><div class=\"adv-body\">" +
+      '<div class="adv-group"><h4 class="group-title">Commit staged changes</h4>' +
+        '<div class="git-action-stack">' +
+          '<textarea id="gitCommitMsg" class="text-input git-textarea" placeholder="Commit message"' + (disabledWrite ? " disabled" : "") + "></textarea>" +
+          '<button id="gitCommitBtn" class="mini-btn sm" type="button"' + (disabledWrite ? " disabled" : "") + ">Commit staged</button>" +
+        "</div></div>" +
+      '<div class="adv-group"><h4 class="group-title">Push branch (fast-forward only)</h4>' +
+        '<div class="git-inline-form">' +
+          '<input id="gitPushRemote" class="text-input" type="text" placeholder="origin"' + (branchBlocked ? " disabled" : "") + ">" +
+          '<button id="gitPushBtn" class="mini-btn sm" type="button"' + (branchBlocked ? " disabled" : "") + ">Push</button>" +
+        "</div></div>" +
+      '<div class="adv-group"><h4 class="group-title">Open pull request</h4>' +
+        (snap.gh_available ? "" : '<div class="item-meta notice-warn">GitHub CLI (gh) not found on PATH.</div>') +
+        '<div class="git-action-stack">' +
+          '<input id="gitPrTitle" class="text-input" type="text" placeholder="PR title"' + (prDisabled ? " disabled" : "") + ">" +
+          '<textarea id="gitPrBody" class="text-input git-textarea" placeholder="PR description"' + (prDisabled ? " disabled" : "") + "></textarea>" +
+          '<input id="gitPrBase" class="text-input" type="text" placeholder="Base branch (optional)"' + (prDisabled ? " disabled" : "") + ">" +
+          '<label class="extension-review-label"><input id="gitPrDraft" type="checkbox"' + (prDisabled ? " disabled" : "") + "><span>Draft PR</span></label>" +
+          '<button id="gitPrBtn" class="action-btn" type="button"' + (prDisabled ? " disabled" : "") + ">Create pull request</button>" +
+        "</div></div>" +
+      "</div></details>";
+
+    body.innerHTML = html;
+    if ($("gitCpLabel")) $("gitCpLabel").value = gitDrafts.checkpointLabel;
+    if ($("gitCommitMsg")) $("gitCommitMsg").value = gitDrafts.commitMessage;
+    if ($("gitPushRemote")) $("gitPushRemote").value = gitDrafts.pushRemote || "origin";
+    if ($("gitPrTitle")) $("gitPrTitle").value = gitDrafts.prTitle;
+    if ($("gitPrBody")) $("gitPrBody").value = gitDrafts.prBody;
+    if ($("gitPrBase")) $("gitPrBase").value = gitDrafts.prBase;
+    if ($("gitPrDraft")) $("gitPrDraft").checked = gitDrafts.prDraft;
+    bindChangesHandlers(body);
+  }
+
+  function bindChangesHandlers(body) {
+    const view = captureGitView();
+    const render = changesRender;
+    const current = () => render === changesRender && gitViewCurrent(view);
+    const clearBtn = $("clearRestoreSelBtn");
+    if (clearBtn) {
+      clearBtn.addEventListener("click", () => {
+        if (!current()) return;
+        selectedRestoreFiles.clear();
+        renderChangesPage();
+      });
+    }
+    body.querySelectorAll("[data-git-select]").forEach((box) => {
+      box.addEventListener("change", () => {
+        if (!current()) return;
+        const path = box.getAttribute("data-git-select");
+        if (box.checked) selectedRestoreFiles.add(path);
+        else selectedRestoreFiles.delete(path);
+        renderChangesPage();
+      });
+    });
+    body.querySelectorAll("[data-git-diff]").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        if (!current() || changesBusy) return;
+        const path = btn.getAttribute("data-git-diff");
+        const staged = btn.getAttribute("data-git-staged") === "1";
+        const key = (staged ? "S:" : "W:") + path;
+        if (diffCache.has(key) && !diffCache.get(key).loading) {
+          diffCache.delete(key);
+          renderChangesPage();
+          return;
+        }
+        const pending = { loading: true };
+        diffCache.set(key, pending);
+        renderChangesPage();
+        const stillCurrent = () => gitViewCurrent(view) && diffCache.get(key) === pending;
+        try {
+          const result = await invokeGit(view, "get_git_diff", { path, staged });
+          if (!stillCurrent()) return;
+          diffCache.set(key, result);
+        } catch (err) {
+          if (!stillCurrent()) return;
+          diffCache.set(key, { error: String(err) });
+        }
+        if (gitViewCurrent(view)) renderChangesPage();
+      });
+    });
+    body.querySelectorAll("[data-git-stage]").forEach((btn) => {
+      btn.addEventListener("click", () => current() && runGitMutation(view, async () => {
+        const path = btn.getAttribute("data-git-path");
+        const staged = btn.getAttribute("data-git-stage") === "1";
+        await invokeGit(view, "stage_git_files", { paths: [path], staged });
+        if (!gitViewCurrent(view)) return false;
+        diffCache.delete("S:" + path);
+        diffCache.delete("W:" + path);
+        showToast(staged ? "Staged " + path : "Unstaged " + path);
+      }));
+    });
+    const createCpBtn = $("gitCreateCpBtn");
+    if (createCpBtn) {
+      createCpBtn.addEventListener("click", () => current() && runGitMutation(view, async () => {
+        const label = ($("gitCpLabel")?.value || "").trim() || null;
+        await invokeGit(view, "create_git_checkpoint", { label });
+        if (!gitViewCurrent(view)) return false;
+        gitDrafts.checkpointLabel = "";
+        showToast("Checkpoint saved.");
+      }));
+    }
+    body.querySelectorAll("[data-git-restore]").forEach((btn) => {
+      btn.addEventListener("click", () => current() && openRestorePreview(view, btn.getAttribute("data-git-restore"), null));
+    });
+    body.querySelectorAll("[data-git-restore-selected]").forEach((btn) => {
+      btn.addEventListener("click", () => current() && openRestorePreview(
+        view, btn.getAttribute("data-git-restore-selected"),
+        Array.from(selectedRestoreFiles),
+      ));
+    });
+    const commitBtn = $("gitCommitBtn");
+    if (commitBtn) {
+      commitBtn.addEventListener("click", () => current() && runGitMutation(view, async () => {
+        const message = ($("gitCommitMsg")?.value || "").trim();
+        if (!message) {
+          showToast("Enter a commit message first.");
+          return false;
+        }
+        await invokeGit(view, "commit_git_changes", { message });
+        if (!gitViewCurrent(view)) return false;
+        gitDrafts.commitMessage = "";
+        diffCache.clear();
+        showToast("Committed staged changes.");
+      }));
+    }
+    const pushBtn = $("gitPushBtn");
+    if (pushBtn) {
+      pushBtn.addEventListener("click", () => {
+        if (!current()) return;
+        const remote = ($("gitPushRemote")?.value || "").trim() || null;
+        return beginPublication(view, "push_git_branch", { remote });
+      });
+    }
+    const prBtn = $("gitPrBtn");
+    if (prBtn) {
+      prBtn.addEventListener("click", () => {
+        if (!current()) return;
+        const title = ($("gitPrTitle")?.value || "").trim();
+        const bodyText = $("gitPrBody")?.value || "";
+        const base = ($("gitPrBase")?.value || "").trim() || null;
+        const draft = Boolean($("gitPrDraft")?.checked);
+        if (!title) {
+          showToast("Enter a pull request title first.");
+          return;
+        }
+        return beginPublication(view, "open_git_pr", { title, body: bodyText, base, draft });
+      });
+    }
+  }
+
+  function closePublicationModal() {
+    pendingPublication = null;
+    $("publicationConfirmText").value = "";
+    $("publicationConfirmBtn").disabled = true;
+    if ($("publicationModal").open) $("publicationModal").close();
+  }
+
+  function publicationMatchesCurrent(pending) {
+    return pending && gitViewCurrent(pending.view) && !operatorMutationsBlocked() &&
+      pending.epoch === pageEpoch && pending.generation === stateGeneration &&
+      changesSnapshot?.can_write === true &&
+      changesSnapshot.project === pending.project &&
+      changesSnapshot.head_oid === pending.head &&
+      changesSnapshot.branch === pending.branch;
+  }
+
+  async function beginPublication(view, command, input) {
+    if (!gitViewCurrent(view) || operatorMutationsBlocked() || changesBusy || pendingRestore || pendingPublication ||
+        changesSnapshot?.can_write !== true || !changesSnapshot.head_oid) return;
+    const snapshot = changesSnapshot;
+    const epoch = pageEpoch;
+    const generation = stateGeneration;
+    const expected = command === "push_git_branch" ? "push" : "open_pr";
+    const phrase = expected === "push" ? "PUSH" : "CREATE PR";
+    captureGitDrafts();
+    changesBusy = true;
+    renderChangesPage();
+    try {
+      const prepared = await invokeGit(view, command, { ...input, prepare: true });
+      const plan = prepared?.plan;
+      if (!gitViewCurrent(view) || epoch !== pageEpoch || generation !== stateGeneration ||
+          activePage !== "pageChanges" || changesSnapshot !== snapshot) return;
+      if (!prepared?.prepared || !/^[a-f0-9]{64}\.[a-f0-9]{64}$/.test(prepared.confirmation_id || "") ||
+          plan?.action !== expected || plan.confirm_text !== phrase ||
+          plan.head_oid !== snapshot.head_oid || plan.branch !== snapshot.branch ||
+          typeof plan.destination !== "string" || !plan.destination ||
+          (expected === "push" && (plan.remote !== (input.remote || "origin") ||
+            plan.target_ref !== "refs/heads/" + snapshot.branch)) ||
+          (expected === "open_pr" && (plan.title !== input.title || plan.body !== input.body ||
+            plan.draft !== input.draft || (input.base && plan.base !== input.base) ||
+            typeof plan.base !== "string" || !plan.base || typeof plan.repository !== "string" ||
+            typeof plan.head_binding !== "string" || !plan.head_binding))) {
+        showToast("Publication changed or preparation failed. Refresh and prepare again.");
+        return;
+      }
+      pendingPublication = {
+        command, input: Object.freeze({ ...input }), id: prepared.confirmation_id,
+        phrase, head: plan.head_oid, branch: plan.branch, project: snapshot.project,
+        epoch, generation, view,
+      };
+      $("publicationModalTitle").textContent = expected === "push" ? "Push exact commit?" : "Create PR from mutable remote branch?";
+      // Render only the server-resolved plan, as text, never as HTML.
+      $("publicationDetails").textContent = JSON.stringify(plan, null, 2);
+      $("publicationConfirmLabel").textContent = expected === "push"
+        ? "Enter " + phrase + " to confirm this exact publication."
+        : "Enter " + phrase + " to authorize the displayed remote branch, including changes after the observed commit.";
+      $("publicationConfirmText").value = "";
+      $("publicationConfirmBtn").disabled = true;
+      showGitConfirmation($("publicationModal"));
+    } catch (err) {
+      if (!gitViewCurrent(view)) return;
+      showToast(String(err));
+    } finally {
+      changesBusy = false;
+      if (activePage === "pageChanges") renderChangesPage();
+    }
+  }
+
+  async function executeConfirmedPublication() {
+    const pending = pendingPublication;
+    if (changesBusy || !publicationMatchesCurrent(pending) ||
+        $("publicationConfirmText").value !== pending.phrase) return;
+    // One UI use only. A failure or a changed backend plan needs fresh review.
+    closePublicationModal();
+    changesBusy = true;
+    renderChangesPage();
+    try {
+      const res = await invokeGit(pending.view, pending.command, {
+        ...pending.input, prepare: false,
+        confirmation: { id: pending.id, confirm: pending.phrase },
+      });
+      if (!gitViewCurrent(pending.view)) return;
+      if (pending.command === "open_git_pr") {
+        gitDrafts.prTitle = "";
+        gitDrafts.prBody = "";
+        gitDrafts.prBase = "";
+        gitDrafts.prDraft = false;
+        showToast(res.url ? "PR created: " + res.url : "Pull request created.");
+      } else {
+        showToast("Pushed " + (res.branch || "branch") + " to " + (res.remote || "origin") + ".");
+      }
+      await loadChangesPage();
+    } catch (err) {
+      if (!gitViewCurrent(pending.view)) return;
+      showToast(String(err));
+      await loadChangesPage();
+    } finally {
+      changesBusy = false;
+      if (activePage === "pageChanges") renderChangesPage();
+    }
+  }
+
+  async function runGitMutation(view, action) {
+    if (!gitViewCurrent(view) || operatorMutationsBlocked() || view.snapshot.can_write !== true || changesBusy || pendingPublication || pendingRestore) return;
+    captureGitDrafts();
+    changesBusy = true;
+    renderChangesPage();
+    try {
+      const outcome = await action();
+      if (outcome !== false && gitViewCurrent(view)) await loadChangesPage();
+    } catch (err) {
+      if (!gitViewCurrent(view)) return;
+      showToast(String(err));
+    } finally {
+      changesBusy = false;
+      if (activePage === "pageChanges") renderChangesPage();
+    }
+  }
+
+  async function openRestorePreview(view, checkpointId, paths) {
+    if (!gitViewCurrent(view) || changesBusy || pendingPublication || pendingRestore) return;
+    const snapshot = changesSnapshot;
+    const epoch = pageEpoch;
+    const generation = stateGeneration;
+    changesBusy = true;
+    renderChangesPage();
+    try {
+      const preview = await invokeGit(view, "preview_git_restore", { checkpointId, paths });
+      if (!gitViewCurrent(view) || epoch !== pageEpoch || generation !== stateGeneration ||
+          activePage !== "pageChanges" || changesSnapshot !== snapshot) return;
+      const files = listOf(preview.files);
+      if (files.length === 0) {
+        showToast("Working tree already matches this checkpoint.");
+        return;
+      }
+      if (!/^[a-f0-9]{64}\.[a-f0-9]{64}$/.test(preview.preview_fingerprint || "")) {
+        showToast("Restore preview is missing its state fingerprint.");
+        return;
+      }
+      pendingRestore = {
+        checkpointId,
+        paths,
+        exactFiles: listOf(preview.exact_files),
+        previewFingerprint: preview.preview_fingerprint,
+        blockedReason: typeof preview.restore_blocked_reason === "string" ? preview.restore_blocked_reason : "",
+        project: snapshot?.project, epoch, generation, view,
+      };
+      const cpLabel = preview.checkpoint?.label || checkpointId;
+      $("restoreModalMeta").textContent = "Checkpoint: " + cpLabel + " (" + checkpointId + ")" +
+        (pendingRestore.blockedReason ? " — " + pendingRestore.blockedReason : "");
+      $("restoreModalFiles").innerHTML = files.map((item) =>
+        '<li><code>' + escapeHtml(item.path) + '</code><span class="pill ' +
+        (item.action === "delete" ? "warn" : item.action === "create" ? "ok" : "accent") +
+        '">' + escapeHtml(item.action) + "</span></li>"
+      ).join("");
+      $("restoreConfirmCheck").checked = false;
+      const canWrite = Boolean(changesSnapshot && changesSnapshot.can_write === true);
+      $("restoreConfirmCheck").disabled = !canWrite || Boolean(pendingRestore.blockedReason);
+      $("restoreConfirmBtn").disabled = true;
+      showGitConfirmation($("restoreModal"));
+    } catch (err) {
+      if (!gitViewCurrent(view)) return;
+      showToast(String(err));
+    } finally {
+      changesBusy = false;
+      if (activePage === "pageChanges") renderChangesPage();
+    }
+  }
+
+  async function executeConfirmedRestore() {
+    if (!pendingRestore || operatorMutationsBlocked() || pendingRestore.blockedReason || changesBusy || !$("restoreConfirmCheck").checked) return;
+    if (!(changesSnapshot && changesSnapshot.can_write === true)) return;
+    if (!gitViewCurrent(pendingRestore.view) || pendingRestore.project !== changesSnapshot.project ||
+        pendingRestore.epoch !== pageEpoch || pendingRestore.generation !== stateGeneration) {
+      closeRestoreModal();
+      showToast("Restore preview is no longer current. Preview again.");
+      return;
+    }
+    const { checkpointId, paths, exactFiles, previewFingerprint, view } = pendingRestore;
+    changesBusy = true;
+    closeRestoreModal();
+    $("gitRestoreStatus").hidden = false;
+    try {
+      const receipt = await invokeGit(view, "apply_git_restore", {
+        checkpointId,
+        paths,
+        confirmedFiles: exactFiles,
+        confirm: "RESTORE",
+        previewFingerprint,
+      });
+      if (!gitViewCurrent(view)) return;
+      diffCache.clear();
+      selectedRestoreFiles.clear();
+      const backupId = receipt.backup_checkpoint?.id || "backup";
+      showToast("Restored " + exactFiles.length + " file(s). Backup: " + backupId);
+      await loadChangesPage();
+    } catch (err) {
+      if (!gitViewCurrent(view)) return;
+      showToast(String(err));
+      await loadChangesPage();
+    } finally {
+      $("gitRestoreStatus").hidden = true;
+      changesBusy = false;
+      if (activePage === "pageChanges") renderChangesPage();
+    }
+  }
+
+  async function loadChangesPage(passive = false) {
+    if (activePage !== "pageChanges") return;
+    captureGitDrafts();
+    const prior = changesSnapshot;
+    const read = ++changesRead;
+    const epoch = pageEpoch;
+    const generation = stateGeneration;
+    changesReadyRead = -1;
+    closeRestoreModal();
+    closePublicationModal();
+    // Porcelain status can remain identical while file bytes change. Every
+    // refresh drops both completed and in-flight diffs before rendering.
+    diffCache.clear();
+    if (!passive) {
+      changesSnapshot = null;
+      selectedRestoreFiles.clear();
+    }
+    const current = () => read === changesRead && epoch === pageEpoch
+      && activePage === "pageChanges" && generation === stateGeneration;
+    changesInFlight++;
+    renderChangesPage();
+    try {
+      const data = await invoke("get_git_overview");
+      if (!current()) return;
+      if (!passive || JSON.stringify(prior) !== JSON.stringify(data)) {
+        selectedRestoreFiles.clear();
+        diffCache.clear();
+      }
+      if (data?.ok === true && (!/^[a-f0-9]{64}\.[a-f0-9]{64}$/.test(data.repository_identity || "") ||
+          !gitProfileMatches(data))) {
+        throw new Error("Repository view or live access revision changed. Refresh Changes.");
+      }
+      changesSnapshot = data;
+      changesReadyRead = read;
+      changesAuthority = generation;
+      renderChangesBadge();
+      renderChangesPage();
+    } catch (err) {
+      if (!current()) return;
+      changesSnapshot = { ok: false, error: String(err) };
+      selectedRestoreFiles.clear();
+      diffCache.clear();
+      renderChangesBadge();
+      renderChangesPage();
+    } finally {
+      changesInFlight--;
+    }
+  }
+
   // WINDOW CONTROLS (minimize & close both hide directly to the system tray)
   $("minBtn").addEventListener("click", () => currentWindow.hide());
   $("hideBtn").addEventListener("click", () => currentWindow.hide());
@@ -1650,6 +2657,7 @@
     showPage("pageMissions");
     loadSessions();
     loadMissionsDrawer();
+    loadAutomation();
   });
   $("sessionsBody").addEventListener("click", (event) => {
     const row = event.target && event.target.closest ? event.target.closest("[data-session]") : null;
@@ -1666,6 +2674,7 @@
     renderSessionsView();
     loadSessions(true);
     loadMissionsDrawer(true);
+    loadAutomation(true);
   });
   $("approvalsNavBtn").addEventListener("click", () => {
     showPage("pageApprovals");
@@ -1674,7 +2683,32 @@
   $("settingsNavBtn").addEventListener("click", () => {
     showPage("pageSettings");
     loadSettingsDiagnostics();
+    if ($("telegramSettings").open) loadTelegramStatus();
   });
+  $("changesNavBtn").addEventListener("click", () => {
+    showPage("pageChanges");
+    loadChangesPage();
+  });
+  $("refreshChangesBtn").addEventListener("click", () => loadChangesPage());
+  $("restoreCancelBtn").addEventListener("click", closeRestoreModal);
+  $("restoreModal").addEventListener("cancel", closeRestoreModal);
+  $("restoreConfirmCheck").addEventListener("change", () => {
+    const canWrite = Boolean(gitViewCurrent(pendingRestore?.view) && changesSnapshot.can_write === true);
+    $("restoreConfirmBtn").disabled = changesBusy || !pendingRestore || Boolean(pendingRestore.blockedReason) || !canWrite || !$("restoreConfirmCheck").checked;
+  });
+  $("restoreConfirmBtn").addEventListener("click", executeConfirmedRestore);
+  function cancelPublication() {
+    closePublicationModal();
+    if (activePage === "pageChanges") renderChangesPage();
+  }
+  $("publicationCancelBtn").addEventListener("click", cancelPublication);
+  $("publicationModal").addEventListener("cancel", cancelPublication);
+  $("publicationConfirmText").addEventListener("input", () => {
+    $("publicationConfirmBtn").disabled = changesBusy ||
+      !publicationMatchesCurrent(pendingPublication) ||
+      $("publicationConfirmText").value !== pendingPublication?.phrase;
+  });
+  $("publicationConfirmBtn").addEventListener("click", executeConfirmedPublication);
   document.querySelectorAll("[data-back]").forEach((btn) => {
     btn.addEventListener("click", () => {
       showPage("pageMain");
@@ -1684,6 +2718,7 @@
   $("refreshMissionsBtn").addEventListener("click", () => {
     loadSessions();
     loadMissionsDrawer();
+    loadAutomation();
   });
   $("refreshApprovalsBtn").addEventListener("click", () => loadApprovalsDrawer());
   $("quitAppBtn").addEventListener("click", async () => {
@@ -1720,6 +2755,17 @@
     $(id).addEventListener("input", () => dirtyInputs.add(id));
     $(id).addEventListener("change", () => dirtyInputs.add(id));
   });
+
+  $("telegramSettings").addEventListener("toggle", () => {
+    if ($("telegramSettings").open) loadTelegramStatus();
+    else { telegramRead++; telegramState = null; clearTelegramDraft(); renderTelegramControls(); }
+  });
+  for (const id of ["telegramToken", "telegramChats", "telegramTargets", "telegramConsent"]) {
+    $(id).addEventListener("input", renderTelegramControls);
+    $(id).addEventListener("change", renderTelegramControls);
+  }
+  for (const [id, action] of [["telegramEnable", "telegram_enable"], ["telegramEnableSaved", "telegram_enable_saved"], ["telegramDisable", "telegram_disable"]])
+    $(id).addEventListener("click", () => runTelegramAction(action));
 
   $("chooseWorkspaceBtn").addEventListener("click", chooseAndSaveWorkspace);
 
@@ -1860,7 +2906,14 @@
       extensionProbeEpoch++;
       stateGeneration++;
       approvalsRead++;
+      if (activePage === "pageChanges") invalidateChanges();
       if (isNative(payload)) {
+        // A replacement notification is not an authoritative panel snapshot,
+        // but immediately retires the old scheduler controls and callbacks.
+        if (automationAuthority(payload) !== automationAuthority(state)) {
+          automationAuthorityPending = true;
+          invalidateAutomation();
+        }
         if (activePage === "pageApprovals") nativeApprovalsRefreshNeeded = true;
         panelRefreshNeeded = true;
         refreshState();
@@ -1871,10 +2924,12 @@
       panelRefreshNeeded = false;
       renderMain(payload);
       if (activePage === "pageApprovals" && !mutationsBlocked()) loadApprovalsDrawer(true);
+      if (activePage === "pageChanges" && !changesBusy && !pendingRestore && !pendingPublication) loadChangesPage(true);
     });
     listen("workstation-error", ({ payload }) => {
       stateGeneration++;
       approvalsRead++;
+      invalidateChanges();
       showToast(String(payload));
       if (panelBusy || profileChanging) {
         panelRefreshNeeded = true;

@@ -218,9 +218,125 @@ async fn get_sessions(runtime: State<'_, Arc<AppRuntime>>) -> Result<Value, Stri
 }
 
 #[tauri::command]
+async fn get_automation_snapshot(runtime: State<'_, Arc<AppRuntime>>) -> Result<Value, String> {
+    let runtime = Arc::clone(runtime.inner());
+    run_backend(move || backend::get_automation_snapshot(&runtime)).await
+}
+
+#[tauri::command]
+async fn run_automation_action(
+    runtime: State<'_, Arc<AppRuntime>>,
+    action: String,
+    schedule_id: Option<String>,
+) -> Result<Value, String> {
+    let runtime = Arc::clone(runtime.inner());
+    run_backend(move || backend::run_automation_action(&runtime, &action, schedule_id)).await
+}
+
+#[tauri::command]
+async fn get_telegram_status(runtime: State<'_, Arc<AppRuntime>>) -> Result<Value, String> {
+    let runtime = Arc::clone(runtime.inner());
+    run_backend(move || backend::get_telegram_status(&runtime)).await
+}
+
+#[tauri::command]
+async fn telegram_action(
+    runtime: State<'_, Arc<AppRuntime>>,
+    generation: u64,
+    payload: Value,
+) -> Result<Value, String> {
+    let runtime = Arc::clone(runtime.inner());
+    run_backend(move || backend::telegram_action(&runtime, generation, payload)).await
+}
+
+#[tauri::command]
 async fn get_diagnostics(runtime: State<'_, Arc<AppRuntime>>) -> Result<Value, String> {
     let runtime = Arc::clone(runtime.inner());
     run_backend(move || backend::get_diagnostics(&runtime)).await
+}
+
+#[tauri::command]
+async fn get_git_overview(runtime: State<'_, Arc<AppRuntime>>) -> Result<Value, String> {
+    let runtime = Arc::clone(runtime.inner());
+    run_backend(move || backend::get_git_overview(&runtime)).await
+}
+
+#[tauri::command]
+async fn get_git_diff(runtime: State<'_, Arc<AppRuntime>>, repository_identity: String, path: String, staged: bool) -> Result<Value, String> {
+    let runtime = Arc::clone(runtime.inner());
+    run_backend(move || backend::get_git_diff(&runtime, &repository_identity, &path, staged)).await
+}
+
+#[tauri::command]
+async fn create_git_checkpoint(runtime: State<'_, Arc<AppRuntime>>, repository_identity: String, label: Option<String>) -> Result<Value, String> {
+    let runtime = Arc::clone(runtime.inner());
+    run_backend(move || backend::create_git_checkpoint(&runtime, &repository_identity, label)).await
+}
+
+#[tauri::command]
+async fn preview_git_restore(
+    runtime: State<'_, Arc<AppRuntime>>,
+    repository_identity: String,
+    checkpoint_id: String,
+    paths: Option<Vec<String>>,
+) -> Result<Value, String> {
+    let runtime = Arc::clone(runtime.inner());
+    run_backend(move || backend::preview_git_restore(&runtime, &repository_identity, &checkpoint_id, paths)).await
+}
+
+#[tauri::command]
+async fn apply_git_restore(
+    runtime: State<'_, Arc<AppRuntime>>,
+    repository_identity: String,
+    checkpoint_id: String,
+    paths: Option<Vec<String>>,
+    confirmed_files: Vec<String>,
+    confirm: String,
+    preview_fingerprint: String,
+) -> Result<Value, String> {
+    let runtime = Arc::clone(runtime.inner());
+    run_backend(move || backend::apply_git_restore(&runtime, &repository_identity, &checkpoint_id, paths, confirmed_files, &confirm, &preview_fingerprint)).await
+}
+
+#[tauri::command]
+async fn stage_git_files(
+    runtime: State<'_, Arc<AppRuntime>>,
+    repository_identity: String,
+    paths: Vec<String>,
+    staged: bool,
+) -> Result<Value, String> {
+    let runtime = Arc::clone(runtime.inner());
+    run_backend(move || backend::stage_git_files(&runtime, &repository_identity, paths, staged)).await
+}
+
+#[tauri::command]
+async fn commit_git_changes(runtime: State<'_, Arc<AppRuntime>>, repository_identity: String, message: String) -> Result<Value, String> {
+    let runtime = Arc::clone(runtime.inner());
+    run_backend(move || backend::commit_git_changes(&runtime, &repository_identity, &message)).await
+}
+
+#[tauri::command]
+async fn push_git_branch(
+    runtime: State<'_, Arc<AppRuntime>>, repository_identity: String, remote: Option<String>, prepare: Option<bool>,
+    confirmation: Option<agent_bridge_runtime::git_checkpoints::PublicationConfirmation>,
+) -> Result<Value, String> {
+    let runtime = Arc::clone(runtime.inner());
+    run_backend(move || backend::push_git_branch(&runtime, &repository_identity, remote, prepare.unwrap_or(false), confirmation)).await
+}
+
+#[tauri::command]
+async fn open_git_pr(
+    runtime: State<'_, Arc<AppRuntime>>,
+    repository_identity: String,
+    title: String,
+    body: String,
+    base: Option<String>,
+    draft: bool,
+    prepare: Option<bool>,
+    confirmation: Option<agent_bridge_runtime::git_checkpoints::PublicationConfirmation>,
+) -> Result<Value, String> {
+    let runtime = Arc::clone(runtime.inner());
+    run_backend(move || backend::open_git_pr(&runtime, &repository_identity, &title, &body, base, draft, prepare.unwrap_or(false), confirmation)).await
 }
 
 async fn finish_exit(app: AppHandle, runtime: Arc<AppRuntime>, exit_code: i32) -> Result<(), String> {
@@ -524,8 +640,21 @@ pub fn run() {
             get_skills_overview,
             run_skill_action,
             get_diagnostics,
+            get_git_overview,
+            get_git_diff,
+            create_git_checkpoint,
+            preview_git_restore,
+            apply_git_restore,
+            stage_git_files,
+            commit_git_changes,
+            push_git_branch,
+            open_git_pr,
             get_sessions,
             get_session_history,
+            get_automation_snapshot,
+            run_automation_action,
+            get_telegram_status,
+            telegram_action,
             quit_app,
         ])
         .build(tauri::generate_context!())

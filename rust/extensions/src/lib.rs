@@ -3,6 +3,7 @@
 //! interface changes. It does not attest the code behind an unchanged interface.
 
 pub mod oauth;
+pub mod telegram;
 mod result_policy;
 mod pool;
 pub mod reload;

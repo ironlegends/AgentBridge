@@ -23,6 +23,7 @@ use uuid::Uuid;
 mod artifacts;
 pub mod skills;
 mod workspace_write;
+pub use workspace_write::{GitRestoreCreatedParents, GitRestoreState, GIT_RESTORE_EXISTING_MUTATIONS_SUPPORTED};
 pub mod unified;
 mod path_policy;
 mod unified_transfer;
@@ -704,7 +705,10 @@ impl DesktopFiles {
         let a = object(v, &["path"])?;
         let path = required_string(a, "path", MAX_PATH_BYTES)?;
         let parts = relative_parts(path, false)?;
-        let (parent, name) = self.parent_and_name(&parts)?;
+        let (parent, name, ancestors) = self.checked_parent(&parts)?;
+        if !workspace_write::is_absent(&parent, &name)? {
+            return Err(DesktopError::new("DESTINATION_EXISTS", "Directory must be new"));
+        }
         #[cfg(unix)]
         let builder = {
             use cap_std::fs::DirBuilderExt;
@@ -714,6 +718,12 @@ impl DesktopFiles {
         };
         #[cfg(not(unix))]
         let builder = DirBuilder::new();
+        self.check_parent(&ancestors, &parent)?;
+        self.before_workspace_mutation()?;
+        self.check_parent(&ancestors, &parent)?;
+        if !workspace_write::is_absent(&parent, &name)? {
+            return Err(DesktopError::new("DESTINATION_EXISTS", "Directory appeared"));
+        }
         parent.create_dir_with(&name, &builder)?;
         let opened = open_child_dir(&parent, &name)?;
         ensure_directory(&opened.dir_metadata()?)?;

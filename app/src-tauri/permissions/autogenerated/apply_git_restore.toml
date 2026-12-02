@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-apply-git-restore"
+description = "Enables the apply_git_restore command without any pre-configured scope."
+commands.allow = ["apply_git_restore"]
+
+[[permission]]
+identifier = "deny-apply-git-restore"
+description = "Denies the apply_git_restore command without any pre-configured scope."
+commands.deny = ["apply_git_restore"]

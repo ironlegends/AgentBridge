@@ -12,6 +12,7 @@
 //! public ctx_* ID is not an authenticator. Neither transport retries writes
 //! after uncertain delivery; callers must inspect/reconcile first.
 
+pub mod automation;
 pub mod mission;
 pub mod signed_actors;
 pub mod attempts;

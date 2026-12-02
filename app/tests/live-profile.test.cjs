@@ -8,6 +8,8 @@ const vm = require("node:vm");
 
 const html = readFileSync(path.join(__dirname, "..", "ui", "index.html"), "utf8");
 const script = readFileSync(path.join(__dirname, "..", "ui", "app.js"), "utf8");
+const gitIdentity = "a".repeat(64) + "." + "b".repeat(64);
+const gitReceipt = (raw) => raw.repeat(64) + "." + "f".repeat(64);
 const profiles = ["read-only", "workspace-write", "full-control", "fully-unlocked"];
 
 class Element {
@@ -18,6 +20,7 @@ class Element {
     this.textContent = "";
     this.innerHTML = "";
     this.id = attributes.id || "";
+    this.open = "open" in attributes;
     this.checked = "checked" in attributes;
     this.disabled = "disabled" in attributes;
     this.style = {};
@@ -36,6 +39,9 @@ class Element {
       },
     };
   }
+  showModal() { this.open = true; }
+  close() { this.open = false; }
+  focus() { this.focused = true; }
   getAttribute(name) { return this.attributes[name] ?? null; }
   setAttribute(name, value) { this.attributes[name] = String(value); }
   removeAttribute(name) { delete this.attributes[name]; }
@@ -159,7 +165,8 @@ function createUi({ events = true } = {}) {
     settle: async (call, value, reject = false) => {
       call.settled = true;
       if (reject) call.reject(value);
-      else call.resolve(value);
+      else call.resolve(call.command === "get_git_overview" && value?.ok === true
+        ? { repository_identity: gitIdentity, profile_revision: "0", ...value } : value);
       await Promise.resolve();
       await Promise.resolve();
       await Promise.resolve();
@@ -205,6 +212,7 @@ function panel(activeProfile = "read-only", overrides = {}) {
       configured: true,
       connected: true,
       activeProfile,
+      profileRevision: "0",
       maxProfile: "fully-unlocked",
       availableProfiles: profiles,
       error: null,
@@ -1760,4 +1768,693 @@ test("late extension Test response from old generation or replaced config is dis
 
   assert.doesNotMatch(ui.el("approvalsBody").innerHTML, /Check OK/);
   assert.doesNotMatch(ui.el("toast").textContent, /srv_late connected/);
+});
+
+test("Schedules panel renders escaped schedules, bounded loop events, and actions", async () => {
+  const ui = await ready(panel("workspace-write"));
+  const initialSnap = {
+    available: true,
+    configured: true,
+    emergency_stop: false,
+    max_concurrent: 2,
+    active_count: 0,
+    schedules: [
+      {
+        id: "repo-hygiene",
+        label: "Hygiene <script>",
+        enabled: true,
+        definition: "maint",
+        definition_approved: true,
+        profile: "workspace-write",
+        profile_allowed: true,
+        rule_summary: "every 30m",
+        running: false,
+        last_result: { status: "stopped", reason: "approval_required", iterations: 1 },
+        recent_events: [
+          { iteration: 1, timestamp_utc: "2026-11-27T00:00:00Z", outcome: "approval_required", stop_reason: "approval_required", completed_delta: 0 },
+        ],
+      },
+      {
+        id: "blocked-sched",
+        label: "Unapproved",
+        enabled: false,
+        definition: "unknown",
+        definition_approved: false,
+        profile: "workspace-write",
+        profile_allowed: true,
+        rule_summary: "daily 03:00 UTC",
+        running: false,
+        last_result: null,
+        recent_events: [],
+      },
+    ],
+    recent_loops: [],
+  };
+
+  await ui.el("missionsNavBtn").fire("click");
+  await ui.settle(ui.pending("get_automation_snapshot"), initialSnap);
+  const body = ui.el("automationBody");
+  assert.match(body.innerHTML, /Hygiene &lt;script&gt;/);
+  assert.doesNotMatch(body.innerHTML, /<script>/);
+  assert.match(body.innerHTML, /approval_required/);
+
+  const toggleBtn = body.querySelectorAll("[data-schedule-toggle]").find((b) => b.getAttribute("data-schedule-id") === "repo-hygiene");
+  const runApproved = body.querySelectorAll("[data-schedule-run]").find((b) => b.getAttribute("data-schedule-id") === "repo-hygiene");
+  const runUnapproved = body.querySelectorAll("[data-schedule-run]").find((b) => b.getAttribute("data-schedule-id") === "blocked-sched");
+  assert.equal(toggleBtn.disabled, false);
+  assert.equal(runApproved.disabled, false);
+  assert.equal(runUnapproved.disabled, true, "unapproved definitions cannot be manually run");
+
+  // Disable schedule action sends exact IPC args and updates UI
+  const toggleCall = toggleBtn.fire("click");
+  const action1 = ui.pending("run_automation_action");
+  assert.deepEqual(JSON.parse(JSON.stringify(action1.args)), { action: "disable", scheduleId: "repo-hygiene" });
+  const disabledSnap = structuredClone(initialSnap);
+  disabledSnap.schedules[0].enabled = false;
+  await ui.settle(action1, disabledSnap);
+  await toggleCall;
+  assert.match(ui.el("automationBody").innerHTML, />Disabled</);
+
+  // Manual run now
+  const runBtn = ui.el("automationBody").querySelectorAll("[data-schedule-run]").find((b) => b.getAttribute("data-schedule-id") === "repo-hygiene");
+  const runCall = runBtn.fire("click");
+  const action2 = ui.pending("run_automation_action");
+  assert.deepEqual(JSON.parse(JSON.stringify(action2.args)), { action: "run_now", scheduleId: "repo-hygiene" });
+  await ui.settle(action2, initialSnap);
+  await runCall;
+
+  // Emergency stop disables Run now across all schedules
+  const emBtn = ui.el("automationBody").querySelector("[data-automation-emergency]");
+  const emCall = emBtn.fire("click");
+  const action3 = ui.pending("run_automation_action");
+  assert.deepEqual(JSON.parse(JSON.stringify(action3.args)), { action: "emergency_stop", scheduleId: null });
+  const stoppedSnap = structuredClone(initialSnap);
+  stoppedSnap.emergency_stop = true;
+  await ui.settle(action3, stoppedSnap);
+  await emCall;
+  assert.match(ui.el("automationBody").innerHTML, /Emergency stop/);
+  assert.ok(ui.el("automationBody").querySelectorAll("[data-schedule-run]").every((b) => b.disabled));
+
+  // Session detail renders bounded loop history when present
+  await ui.settle(ui.pending("get_sessions"), {
+    available: true,
+    sessions: [{ sessionId: "s1", provider: "chatgpt", lastSeen: "2026-11-27T00:00:00Z", live: true,
+      contexts: [{ missions: [{ missionId: "mis_00000000000000000000000000000001" }] }], commands: [], toolCalls: [] }],
+    earlier: [],
+    automationLoops: [
+      { missionId: "other-session-mission", stopReason: "completed", events: [] },
+      {
+        missionId: "mis_00000000000000000000000000000001",
+        stopReason: "completed",
+        events: [{ iteration: 1, timestamp_utc: "2026-11-27T00:00:00Z", outcome: "completed:step", stop_reason: "completed", completed_delta: 1 }],
+      },
+    ],
+  });
+  const sessionsList = ui.el("sessionsBody");
+  const sessionRow = sessionsList.querySelector('[data-session="s:s1"]');
+  sessionsList.listeners.get("click")[0]({ target: { closest: selector => matches(sessionRow, selector) ? sessionRow : null } });
+  assert.match(ui.el("sessionBody").innerHTML, /Loop history/);
+  assert.doesNotMatch(ui.el("sessionBody").innerHTML, /other-session-mission/);
+  assert.match(ui.el("sessionBody").innerHTML, /mis_00000000000000000000000000000001/);
+});
+
+test("Telegram controls are native-only, consented and never retain credentials", async () => {
+  const ui = await ready(nativePanel("read-only", 3));
+  await ui.el("settingsNavBtn").fire("click");
+  ui.el("telegramSettings").open = true;
+  await ui.el("telegramSettings").fire("toggle");
+  const off = {
+    generation: 3,
+    available: true,
+    enabled: false,
+    saved: false,
+    audit: [],
+    agent_manager_available: false,
+    target_choices: [{ command: "/pause schedule fixture", label: "Registered schedule" }],
+  };
+  await ui.settle(ui.pending("get_telegram_status"), off);
+  ui.el("telegramToken").value = "123:synthetic_fixture_token";
+  ui.el("telegramChats").value = "42,123";
+  assert.match(ui.el("telegramTargetChoices").textContent, /\/pause schedule fixture/);
+  ui.el("telegramTargets").value = "/pause schedule fixture";
+  await ui.el("telegramChats").fire("input");
+  assert.equal(ui.el("telegramEnable").disabled, true);
+  await ui.el("telegramEnable").fire("click");
+  assert.equal(ui.calls.filter((c) => c.command === "telegram_action").length, 0);
+  ui.el("telegramConsent").checked = true;
+  await ui.el("telegramConsent").fire("change");
+  assert.equal(ui.el("telegramEnable").disabled, false);
+  const enable = ui.el("telegramEnable").fire("click");
+  const pending = ui.pending("telegram_action");
+  assert.deepEqual(JSON.parse(JSON.stringify(pending.args)), {
+    generation: 3,
+    payload: {
+      action: "telegram_enable",
+      token: "123:synthetic_fixture_token",
+      chat_ids: "42,123",
+      consent: true,
+      targets: "/pause schedule fixture",
+    },
+  });
+  assert.equal(ui.el("telegramToken").value, "");
+  assert.equal(ui.el("telegramChats").value, "");
+  assert.equal(ui.el("telegramTargets").value, "");
+  assert.equal(ui.el("telegramConsent").checked, false);
+  const on = {
+    ...off,
+    enabled: true,
+    saved: true,
+    saved_revision: "a".repeat(64),
+    selected_targets: ["/pause schedule fixture"],
+    audit: [{ kind: "status", outcome: "status" }],
+  };
+  await ui.settle(pending, on);
+  await enable;
+  await ui.settle(ui.pending("get_telegram_status"), on);
+  assert.match(ui.el("telegramStatus").textContent, /On for this service session/);
+  assert.match(ui.el("telegramAudit").textContent, /status/);
+  assert.doesNotMatch(ui.el("telegramAudit").textContent, /synthetic_fixture_token/);
+  assert.equal(ui.el("telegramEnable").disabled, true);
+  const disable = ui.el("telegramDisable").fire("click");
+  const stop = ui.pending("telegram_action");
+  assert.deepEqual(JSON.parse(JSON.stringify(stop.args)), {
+    generation: 3,
+    payload: { action: "telegram_disable" },
+  });
+  const saved = { ...on, enabled: false };
+  await ui.settle(stop, saved);
+  await disable;
+  await ui.settle(ui.pending("get_telegram_status"), saved);
+  assert.equal(ui.el("telegramEnableSaved").disabled, true);
+  ui.el("telegramConsent").checked = true;
+  await ui.el("telegramConsent").fire("change");
+  assert.equal(ui.el("telegramEnableSaved").disabled, false);
+});
+
+test("Telegram controls stay unavailable on legacy attachment and clear drafts on service change", async () => {
+  const attached = await ready(panel("read-only"));
+  await attached.el("settingsNavBtn").fire("click");
+  attached.el("telegramSettings").open = true;
+  await attached.el("telegramSettings").fire("toggle");
+  assert.equal(attached.calls.filter((c) => c.command === "get_telegram_status").length, 0);
+  for (const id of [
+    "telegramToken", "telegramChats", "telegramTargets", "telegramConsent",
+    "telegramEnable", "telegramEnableSaved", "telegramDisable",
+  ]) {
+    assert.equal(attached.el(id).disabled, true, id);
+  }
+
+  const ui = await ready(nativePanel("read-only", 3));
+  await ui.el("settingsNavBtn").fire("click");
+  ui.el("telegramSettings").open = true;
+  await ui.el("telegramSettings").fire("toggle");
+  await ui.settle(ui.pending("get_telegram_status"), {
+    generation: 3, available: true, enabled: false, saved: false, audit: [], target_choices: [],
+  });
+  ui.el("telegramToken").value = "123:synthetic_fixture_token";
+  ui.el("telegramChats").value = "42";
+  ui.el("telegramConsent").checked = true;
+  await ui.el("telegramConsent").fire("change");
+  await ui.emit("workstation-state", nativePanel("read-only", 4));
+  await ui.settle(ui.pending("get_panel_state"), nativePanel("read-only", 4));
+  assert.equal(ui.el("telegramToken").value, "");
+  assert.equal(ui.el("telegramChats").value, "");
+  assert.equal(ui.el("telegramConsent").checked, false);
+  await ui.settle(ui.pending("get_telegram_status"), {
+    generation: 4, available: true, enabled: false, saved: true,
+    saved_revision: "b".repeat(64), audit: [], target_choices: [],
+  });
+  assert.match(ui.el("telegramStatus").textContent, /Off\./);
+});
+
+function emergencyFixture() {
+  return {
+    available: true, configured: true, emergency_stop: false,
+    max_concurrent: 1, active_count: 0, recent_loops: [],
+    schedules: [{ id: "fixture", enabled: true, definition: "maint", running: false,
+      profile: "workspace-write", definition_approved: true, profile_allowed: true }],
+  };
+}
+
+test("Emergency stop remains clickable during an unresolved run and rejects its stale reply", async () => {
+  const ui = await ready(nativePanel("workspace-write"));
+  const initial = emergencyFixture();
+  await ui.el("missionsNavBtn").fire("click");
+  await ui.settle(ui.pending("get_automation_snapshot"), initial);
+  const body = ui.el("automationBody");
+  const run = body.querySelector("[data-schedule-run]");
+  const emergency = body.querySelector('[data-automation-emergency="emergency_stop"]');
+  const running = run.fire("click");
+  const pendingRun = ui.pending("run_automation_action");
+  assert.equal(pendingRun.args.action, "run_now");
+  assert.equal(run.disabled, true);
+  assert.equal(body.querySelector("[data-schedule-toggle]").disabled, true);
+  assert.equal(emergency.disabled, false, "Stop must remain a real clickable button");
+
+  const stopping = emergency.fire("click");
+  const pendingStop = ui.calls.find(call => call.command === "run_automation_action" && call !== pendingRun);
+  assert.ok(pendingStop, "Stop must be sent before Run now resolves");
+  assert.deepEqual(JSON.parse(JSON.stringify(pendingStop.args)), { action: "emergency_stop", scheduleId: null });
+  assert.equal(pendingRun.settled, false);
+  assert.equal(emergency.disabled, true);
+  await emergency.fire("click");
+  await ui.el("refreshMissionsBtn").fire("click");
+  assert.equal(ui.calls.filter(call => call.command === "run_automation_action").length, 2);
+  assert.equal(ui.calls.filter(call => call.command === "get_automation_snapshot").length, 1);
+
+  const stopped = { ...initial, emergency_stop: true };
+  await ui.settle(pendingStop, stopped);
+  await stopping;
+  const resume = body.querySelector('[data-automation-emergency="resume_schedules"]');
+  assert.ok(resume);
+  assert.equal(resume.disabled, true, "Do not resume while the earlier run is still pending");
+  assert.equal(body.querySelector("[data-schedule-run]").disabled, true);
+  await emergency.fire("click");
+  await resume.fire("click");
+  assert.equal(ui.calls.filter(call => call.command === "run_automation_action").length, 2);
+
+  // An earlier response reporting Ready must not undo the confirmed stop.
+  await ui.settle(pendingRun, initial);
+  await running;
+  assert.equal(body.querySelector("[data-schedule-run]").disabled, true);
+  assert.equal(resume.disabled, false);
+  await ui.settle(ui.pending("get_automation_snapshot"), stopped);
+  assert.equal(body.querySelector("[data-schedule-run]").disabled, true);
+  const resuming = body.querySelector('[data-automation-emergency="resume_schedules"]').fire("click");
+  const pendingResume = ui.pending("run_automation_action");
+  assert.equal(pendingResume.args.action, "resume_schedules");
+  await ui.settle(pendingResume, initial);
+  await resuming;
+  assert.equal(body.querySelector("[data-schedule-run]").disabled, false);
+});
+
+test("A failed emergency request can be retried during a run after navigating away and back", async () => {
+  const ui = await ready(panel("workspace-write"));
+  const initial = emergencyFixture();
+  await ui.el("missionsNavBtn").fire("click");
+  await ui.settle(ui.pending("get_automation_snapshot"), initial);
+  const body = ui.el("automationBody");
+  const running = body.querySelector("[data-schedule-run]").fire("click");
+  const pendingRun = ui.pending("run_automation_action");
+  const emergency = body.querySelector('[data-automation-emergency="emergency_stop"]');
+  const stopping = emergency.fire("click");
+  const pendingStop = ui.calls.find(call => call.command === "run_automation_action" && call !== pendingRun);
+
+  await ui.select("[data-back]")[0].fire("click");
+  await ui.el("missionsNavBtn").fire("click");
+  assert.equal(emergency.disabled, true);
+  await ui.settle(pendingStop, "Stop reply unavailable", true);
+  await stopping;
+  assert.doesNotMatch(ui.el("toast").textContent, /Stop reply unavailable/);
+  assert.equal(emergency.disabled, false);
+  assert.equal(body.querySelector("[data-schedule-run]").disabled, true);
+  const retry = emergency.fire("click");
+  const pendingRetry = ui.calls.find(call => call.command === "run_automation_action"
+    && call !== pendingRun && !call.settled);
+  assert.equal(pendingRetry.args.action, "emergency_stop");
+  const stopped = { ...initial, emergency_stop: true };
+  await ui.settle(pendingRun, initial);
+  await running;
+  assert.equal(emergency.disabled, true, "The independent stop remains pending");
+  await ui.settle(pendingRetry, stopped);
+  await retry;
+  assert.equal(body.querySelector("[data-schedule-run]").disabled, true);
+  assert.equal(body.querySelector('[data-automation-emergency="resume_schedules"]').disabled, false);
+});
+
+test("A replaced native workstation discards old schedule callbacks and detached buttons", async () => {
+  const ui = await ready(nativePanel("workspace-write", 1));
+  const initial = emergencyFixture();
+  await ui.el("missionsNavBtn").fire("click");
+  await ui.settle(ui.pending("get_automation_snapshot"), initial);
+  const body = ui.el("automationBody");
+  const oldRun = body.querySelector("[data-schedule-run]").fire("click");
+  const pendingOldRun = ui.pending("run_automation_action");
+  const oldButton = body.querySelector('[data-automation-emergency="emergency_stop"]');
+  const oldStop = oldButton.fire("click");
+  const pendingOldStop = ui.calls.find(call => call.command === "run_automation_action" && call !== pendingOldRun);
+
+  const replacement = nativePanel("workspace-write", 2);
+  await ui.emit("workstation-state", replacement);
+  assert.equal(body.querySelector("[data-automation-emergency]"), null);
+  await ui.settle(ui.pending("get_panel_state"), replacement);
+  await ui.settle(ui.pending("get_automation_snapshot"), initial);
+  const currentButton = body.querySelector('[data-automation-emergency="emergency_stop"]');
+  const currentRun = body.querySelector("[data-schedule-run]").fire("click");
+  const pendingCurrentRun = ui.calls.filter(call => call.command === "run_automation_action").at(-1);
+  const currentStop = currentButton.fire("click");
+  const pendingCurrentStop = ui.calls.filter(call => call.command === "run_automation_action").at(-1);
+  assert.notEqual(pendingCurrentStop, pendingCurrentRun);
+
+  await ui.settle(pendingOldStop, { ...initial, emergency_stop: true });
+  await oldStop;
+  await ui.settle(pendingOldRun, initial);
+  await oldRun;
+  assert.equal(body.querySelector('[data-automation-emergency="resume_schedules"]'), null);
+  assert.equal(currentButton.disabled, true);
+  assert.equal(body.querySelector("[data-schedule-run]").disabled, true);
+  await oldButton.fire("click");
+  assert.equal(ui.calls.filter(call => call.command === "run_automation_action").length, 4);
+
+  await ui.settle(pendingCurrentRun, initial);
+  await currentRun;
+  await ui.settle(pendingCurrentStop, { ...initial, emergency_stop: true });
+  await currentStop;
+  assert.equal(body.querySelector('[data-automation-emergency="resume_schedules"]').disabled, false);
+  assert.equal(body.querySelector("[data-schedule-run]").disabled, true);
+});
+
+test("Changes page escapes untrusted Git metadata and disables write actions in read-only mode", async () => {
+  const ui = await ready();
+  await ui.el("changesNavBtn").fire("click");
+  await ui.settle(ui.pending("get_git_overview"), {
+    ok: true,
+    can_write: false,
+    branch: "feat/<img src=x>",
+    head_short: "7a368fa",
+    gh_available: false,
+    changes: [
+      {
+        path: "src/<script>.js",
+        index_status: " ",
+        worktree_status: "M",
+        staged: false,
+        unstaged: true,
+        untracked: false,
+        sensitive: false,
+        attribution: { provider: "gemini", tool_name: "desktop_write_file", mission_id: "mis_" + "a".repeat(32) },
+      },
+      {
+        path: "src/app.js",
+        index_status: " ",
+        worktree_status: "M",
+        staged: false,
+        unstaged: true,
+        untracked: false,
+        sensitive: false,
+      },
+    ],
+    checkpoints: [{ id: "100-abcd", kind: "pre-agent", label: "<b>Before</b>", created_at: "2026-11-27T00:00:00Z" }],
+  });
+  const html = ui.el("changesBody").innerHTML;
+  assert.match(html, /&lt;img src=x&gt;/);
+  assert.match(html, /&lt;script&gt;\.js/);
+  assert.match(html, /data-git-diff="src\/&lt;script&gt;\.js"/);
+  assert.match(html, /&lt;b&gt;Before&lt;\/b&gt;/);
+  assert.ok(!html.includes("<script>"));
+  assert.equal(ui.select('[id="gitCreateCpBtn"]')[0].disabled, true);
+  assert.equal(ui.select('[id="gitCommitBtn"]')[0].disabled, true);
+  assert.equal(ui.select('[id="gitPushBtn"]')[0].disabled, true);
+  assert.equal(ui.select('[id="gitPrBtn"]')[0].disabled, true);
+  assert.equal(ui.select("[data-git-stage]")[0].disabled, true);
+
+  // Read-only diff view works and escapes HTML safely.
+  const diffClick = ui.select('[data-git-diff="src/app.js"]')[0].fire("click");
+  const diffCall = ui.pending("get_git_diff");
+  assert.equal(diffCall.args.path, "src/app.js");
+  await ui.settle(diffCall, { path: "src/app.js", staged: false, diff: "+<b>hi</b>", redacted: true, truncated: false, binary: false });
+  await diffClick;
+  assert.match(ui.el("changesBody").innerHTML, /\+&lt;b&gt;hi&lt;\/b&gt;/);
+  assert.match(ui.el("changesBody").innerHTML, /Secret patterns redacted/);
+
+  // Read-only restore preview inspects files but keeps restore confirmation disabled.
+  const prevClick = ui.select('[data-git-restore="100-abcd"]')[0].fire("click");
+  await ui.settle(ui.pending("preview_git_restore"), {
+    ok: true,
+    checkpoint: { id: "100-abcd", label: "Before" },
+    files: [{ path: "src/<script>.js", action: "restore" }],
+    exact_files: ["src/<script>.js"],
+    preview_fingerprint: gitReceipt("a"),
+  });
+  await prevClick;
+  assert.equal(ui.el("restoreModal").open, true);
+  await ui.el("restoreModal").fire("cancel");
+  assert.equal(ui.el("restoreModal").open, false);
+  assert.equal(ui.calls.filter(c => c.command === "apply_git_restore").length, 0);
+  assert.equal(ui.el("restoreConfirmCheck").disabled, true);
+  assert.equal(ui.el("restoreConfirmBtn").disabled, true);
+});
+
+test("Changes page requires exact preview confirmation before applying restore and gates PR on gh", async () => {
+  const ui = await ready(panel("workspace-write"));
+  await ui.el("changesNavBtn").fire("click");
+  await ui.settle(ui.pending("get_git_overview"), {
+    ok: true,
+    can_write: true,
+    branch: "main",
+    head_short: "7a368fa",
+    gh_available: true,
+    changes: [{ path: "app.txt", index_status: " ", worktree_status: "M", staged: false, unstaged: true, untracked: false, sensitive: false }],
+    checkpoints: [{ id: "200-beef", kind: "manual", label: "Safe point", created_at: "2026-11-27T00:00:00Z" }],
+  });
+  assert.equal(ui.el("changesBadge").textContent, "1");
+  assert.equal(ui.select('[id="gitCreateCpBtn"]')[0].disabled, false);
+  assert.equal(ui.select('[id="gitPrBtn"]')[0].disabled, false);
+
+  const prev = ui.select('[data-git-restore="200-beef"]')[0].fire("click");
+  await ui.settle(ui.pending("preview_git_restore"), {
+    ok: true,
+    checkpoint: { id: "200-beef", label: "Safe point" },
+    files: [{ path: "app.txt", action: "restore" }],
+    exact_files: ["app.txt"],
+    preview_fingerprint: gitReceipt("b"),
+  });
+  await prev;
+  assert.equal(ui.el("restoreConfirmBtn").disabled, true);
+  await ui.el("restoreConfirmBtn").fire("click");
+  assert.equal(ui.calls.filter((c) => c.command === "apply_git_restore").length, 0);
+
+  ui.el("restoreConfirmCheck").checked = true;
+  await ui.el("restoreConfirmCheck").fire("change");
+  assert.equal(ui.el("restoreConfirmBtn").disabled, false);
+
+  const apply = ui.el("restoreConfirmBtn").fire("click");
+  const applyCall = ui.pending("apply_git_restore");
+  assert.equal(ui.el("restoreModal").open, false);
+  assert.equal(ui.el("gitRestoreStatus").hidden, false);
+  await ui.el("restoreCancelBtn").fire("click");
+  assert.equal(ui.calls.filter(c => c.command === "apply_git_restore").length, 1);
+  assert.deepEqual(JSON.parse(JSON.stringify(applyCall.args)), {
+    checkpointId: "200-beef",
+    paths: null,
+    confirmedFiles: ["app.txt"],
+    confirm: "RESTORE",
+    previewFingerprint: gitReceipt("b"),
+    repositoryIdentity: gitIdentity,
+  });
+  await ui.settle(applyCall, { ok: true, backup_checkpoint: { id: "201-cafe" } });
+  await ui.settle(ui.pending("get_git_overview"), {
+    ok: true, can_write: true, branch: "main", head_short: "7a368fa", gh_available: true,
+    changes: [], checkpoints: [{ id: "201-cafe", kind: "pre-restore", label: "Before restore", created_at: "2026-11-27T00:00:01Z" }],
+  });
+  await apply;
+  assert.equal(ui.el("restoreModal").open, false);
+  assert.equal(ui.el("gitRestoreStatus").hidden, true);
+  assert.match(ui.el("toast").textContent, /201-cafe/);
+});
+
+test("Changes page refuses a restore preview blocked by the existing-file ownership platform", async () => {
+  const ui = await ready(panel("workspace-write"));
+  await ui.el("changesNavBtn").fire("click");
+  await ui.settle(ui.pending("get_git_overview"), {
+    ok: true, can_write: true, branch: "main", gh_available: true,
+    changes: [], checkpoints: [{ id: "200-beef", kind: "manual", label: "Safe point" }],
+  });
+  const click = ui.select('[data-git-restore="200-beef"]')[0].fire("click");
+  await ui.settle(ui.pending("preview_git_restore"), {
+    ok: true, checkpoint: { id: "200-beef" },
+    files: [{ path: "app.txt", action: "restore" }],
+    exact_files: ["app.txt"], preview_fingerprint: gitReceipt("b"),
+    restore_blocked_reason: "Exclusive existing-file restoration is unavailable.",
+  });
+  await click;
+  assert.equal(ui.el("restoreConfirmCheck").disabled, true);
+  assert.match(ui.el("restoreModalMeta").textContent, /Exclusive existing-file restoration is unavailable/);
+  ui.el("restoreConfirmCheck").checked = true;
+  await ui.el("restoreConfirmCheck").fire("change");
+  assert.equal(ui.el("restoreConfirmBtn").disabled, true);
+  await ui.el("restoreConfirmBtn").fire("click");
+  assert.equal(ui.calls.filter(c => c.command === "apply_git_restore").length, 0);
+});
+
+test("Git publication prepares exact inputs and requires typed confirmation before dispatch", async () => {
+  const ui = await ready(panel("workspace-write"));
+  const head = "a".repeat(40);
+  const overview = {
+    ok: true, can_write: true, branch: "feature", head_oid: head, head_short: head.slice(0, 8),
+    project: "C:/project", gh_available: true, changes: [], checkpoints: [],
+  };
+  await ui.el("changesNavBtn").fire("click");
+  await ui.settle(ui.pending("get_git_overview"), overview);
+  const remote = ui.select('[id="gitPushRemote"]')[0];
+  remote.value = "origin";
+  const open = ui.select('[id="gitPushBtn"]')[0].fire("click");
+  const prepare = ui.pending("push_git_branch");
+  assert.deepEqual(JSON.parse(JSON.stringify(prepare.args)), { remote: "origin", prepare: true, repositoryIdentity: gitIdentity });
+  await ui.settle(prepare, {
+    prepared: true, confirmation_id: gitReceipt("b"),
+    plan: { action: "push", confirm_text: "PUSH", remote: "origin", destination: "https://github.com/example/project.git",
+      branch: "feature", head_oid: head, target_ref: "refs/heads/feature" },
+  });
+  await open;
+  assert.equal(ui.el("publicationModal").open, true);
+  assert.match(ui.el("publicationDetails").textContent, /github\.com\/example\/project/);
+  assert.match(ui.el("publicationDetails").textContent, new RegExp(head));
+  assert.equal(ui.el("publicationConfirmBtn").disabled, true);
+  await ui.el("publicationConfirmBtn").fire("click");
+  assert.equal(ui.calls.filter(c => c.command === "push_git_branch").length, 1);
+  ui.el("publicationConfirmText").value = "CREATE PR";
+  await ui.el("publicationConfirmText").fire("input");
+  assert.equal(ui.el("publicationConfirmBtn").disabled, true);
+  ui.el("publicationConfirmText").value = "PUSH";
+  await ui.el("publicationConfirmText").fire("input");
+  assert.equal(ui.el("publicationConfirmBtn").disabled, false);
+  const confirm = ui.el("publicationConfirmBtn").fire("click");
+  const apply = ui.pending("push_git_branch");
+  assert.deepEqual(JSON.parse(JSON.stringify(apply.args)), {
+    remote: "origin", prepare: false, confirmation: { id: gitReceipt("b"), confirm: "PUSH" }, repositoryIdentity: gitIdentity,
+  });
+  assert.equal(ui.el("publicationModal").open, false);
+  await ui.settle(apply, { ok: true, branch: "feature", remote: "origin" });
+  await ui.settle(ui.pending("get_git_overview"), overview);
+  await confirm;
+  assert.equal(ui.calls.filter(c => c.command === "push_git_branch").length, 2);
+});
+
+test("Git publication cancels PR without dispatch and refuses mismatched prepared commit", async () => {
+  const ui = await ready(panel("workspace-write"));
+  const head = "a".repeat(40);
+  const overview = { ok: true, can_write: true, branch: "feature", head_oid: head,
+    project: "C:/project", gh_available: true, changes: [], checkpoints: [] };
+  await ui.el("changesNavBtn").fire("click");
+  await ui.settle(ui.pending("get_git_overview"), overview);
+  ui.select('[id="gitPrTitle"]')[0].value = "Feature";
+  ui.select('[id="gitPrBody"]')[0].value = "Exact body";
+  ui.select('[id="gitPrBase"]')[0].value = "main";
+  ui.select('[id="gitPrDraft"]')[0].checked = true;
+  const plan = { action: "open_pr", confirm_text: "CREATE PR", destination: "https://github.com/example/project.git",
+    repository: "github.com/example/project", branch: "feature", head_oid: head, base: "main",
+    title: "Feature", body: "Exact body", draft: true, head_binding: "Remote branch is mutable." };
+  let click = ui.select('[id="gitPrBtn"]')[0].fire("click");
+  let prepare = ui.pending("open_git_pr");
+  assert.deepEqual(JSON.parse(JSON.stringify(prepare.args)), {
+    title: "Feature", body: "Exact body", base: "main", draft: true, prepare: true, repositoryIdentity: gitIdentity,
+  });
+  await ui.settle(prepare, { prepared: true, confirmation_id: gitReceipt("c"), plan });
+  await click;
+  assert.match(ui.el("publicationDetails").textContent, /Exact body/);
+  await ui.el("publicationCancelBtn").fire("click");
+  assert.equal(ui.calls.filter(c => c.command === "open_git_pr").length, 1);
+  click = ui.select('[id="gitPrBtn"]')[0].fire("click");
+  prepare = ui.pending("open_git_pr");
+  await ui.settle(prepare, { prepared: true, confirmation_id: gitReceipt("d"), plan: { ...plan, head_oid: "e".repeat(40) } });
+  await click;
+  assert.equal(ui.el("publicationModal").open, false);
+  assert.equal(ui.calls.filter(c => c.command === "open_git_pr").length, 2);
+});
+
+
+test("Git reload discards stale diff replies and detached mutation controls", async () => {
+  const ui = await ready(panel("workspace-write"));
+  const data = { ok: true, can_write: true, project: "C:/project", branch: "main",
+    head_oid: "a".repeat(40), changes: [{ path: "app.txt", unstaged: true }], checkpoints: [] };
+  await ui.el("changesNavBtn").fire("click");
+  await ui.settle(ui.pending("get_git_overview"), data);
+  const oldStage = ui.select("[data-git-stage]")[0];
+  const oldDiff = ui.select("[data-git-diff]")[0].fire("click");
+  const diff = ui.pending("get_git_diff");
+  assert.equal(diff.args.repositoryIdentity, gitIdentity);
+  const reload = ui.el("refreshChangesBtn").fire("click");
+  await oldStage.fire("click");
+  assert.equal(ui.calls.filter(c => c.command === "stage_git_files").length, 0);
+  const replacement = "c".repeat(64) + "." + "d".repeat(64);
+  await ui.settle(ui.pending("get_git_overview"), { ...data, repository_identity: replacement });
+  await reload;
+  await ui.settle(diff, { diff: "old view content" });
+  await oldDiff;
+  assert.doesNotMatch(ui.el("changesBody").innerHTML, /old view content/);
+  const stage = ui.select("[data-git-stage]")[0].fire("click");
+  const request = ui.pending("stage_git_files");
+  assert.equal(request.args.repositoryIdentity, replacement);
+  await ui.settle(request, { ok: true });
+  await ui.settle(ui.pending("get_git_overview"), { ...data, repository_identity: replacement });
+  await stage;
+});
+
+
+test("Git passive refresh discards completed and pending diffs even with identical status", async () => {
+  const ui = await ready(nativePanel("workspace-write"));
+  const data = { ok: true, can_write: true, project: "C:/project", branch: "main",
+    head_oid: "a".repeat(40), changes: [{ path: "app.txt", unstaged: true }, { path: "other.txt", unstaged: true }], checkpoints: [] };
+  await ui.el("changesNavBtn").fire("click");
+  await ui.settle(ui.pending("get_git_overview"), data);
+  const completed = ui.select('[data-git-diff="app.txt"]')[0].fire("click");
+  await ui.settle(ui.pending("get_git_diff"), { diff: "old bytes" });
+  await completed;
+  assert.match(ui.el("changesBody").innerHTML, /old bytes/);
+  const waiting = ui.select('[data-git-diff="other.txt"]')[0].fire("click");
+  const late = ui.pending("get_git_diff");
+  const refresh = ui.runTimer(3000);
+  assert.doesNotMatch(ui.el("changesBody").innerHTML, /old bytes|Loading diff/);
+  await ui.settle(ui.pending("get_git_overview"), data);
+  await refresh;
+  await ui.settle(late, { diff: "late bytes" });
+  await waiting;
+  assert.doesNotMatch(ui.el("changesBody").innerHTML, /old bytes|late bytes/);
+  const again = ui.select('[data-git-diff="app.txt"]')[0].fire("click");
+  await ui.settle(ui.pending("get_git_diff"), { diff: "new bytes" });
+  await again;
+  assert.match(ui.el("changesBody").innerHTML, /new bytes/);
+});
+
+test("native Git pending restore and publication are invalidated by a same-profile ABA revision", async () => {
+  for (const kind of ["restore", "push"]) {
+    const original = nativePanel("workspace-write");
+    const ui = await ready(original);
+    const head = "a".repeat(40);
+    const data = { ok: true, can_write: true, project: "C:/project", branch: "main", head_oid: head,
+      changes: [{ path: "app.txt", unstaged: true }], checkpoints: [{ id: "200-beef", kind: "manual" }] };
+    await ui.el("changesNavBtn").fire("click");
+    await ui.settle(ui.pending("get_git_overview"), data);
+    if (kind === "restore") {
+      const click = ui.select('[data-git-restore="200-beef"]')[0].fire("click");
+      await ui.settle(ui.pending("preview_git_restore"), { files: [{ path: "app.txt", action: "restore" }],
+        exact_files: ["app.txt"], preview_fingerprint: gitReceipt("a") });
+      await click;
+      ui.el("restoreConfirmCheck").checked = true;
+      await ui.el("restoreConfirmCheck").fire("change");
+      assert.equal(ui.el("restoreConfirmBtn").disabled, false);
+    } else {
+      const click = ui.select('[id="gitPushBtn"]')[0].fire("click");
+      await ui.settle(ui.pending("push_git_branch"), { prepared: true, confirmation_id: gitReceipt("b"),
+        plan: { action: "push", confirm_text: "PUSH", remote: "origin", destination: "https://example.invalid/project.git",
+          branch: "main", head_oid: head, target_ref: "refs/heads/main" } });
+      await click;
+      ui.el("publicationConfirmText").value = "PUSH";
+      await ui.el("publicationConfirmText").fire("input");
+      assert.equal(ui.el("publicationConfirmBtn").disabled, false);
+    }
+    const updated = nativePanel("workspace-write");
+    updated.liveProfile.profileRevision = "2";
+    const polling = ui.poll();
+    await ui.settle(ui.pending("get_panel_state"), updated);
+    await polling;
+    assert.equal(ui.el("restoreModal").open, false);
+    assert.equal(ui.el("publicationModal").open, false);
+    assert.equal(ui.el("restoreConfirmBtn").disabled, true);
+    assert.equal(ui.el("publicationConfirmBtn").disabled, true);
+    await ui.el("restoreConfirmBtn").fire("click");
+    await ui.el("publicationConfirmBtn").fire("click");
+    assert.equal(ui.calls.filter(c => c.command === "apply_git_restore").length, 0);
+    assert.equal(ui.calls.filter(c => c.command === "push_git_branch").length, kind === "push" ? 1 : 0);
+    // A delayed overview from before the transition must not repopulate the view.
+    await ui.settle(ui.pending("get_git_overview"), data);
+    assert.match(ui.el("changesBody").innerHTML, /revision changed/);
+    assert.equal(ui.select('[id="gitCreateCpBtn"]').length, 0);
+    const refresh = ui.el("refreshChangesBtn").fire("click");
+    const replacement = "a".repeat(64) + "." + "c".repeat(64);
+    await ui.settle(ui.pending("get_git_overview"), { ...data, repository_identity: replacement, profile_revision: "2" });
+    await refresh;
+    assert.equal(ui.select('[id="gitCreateCpBtn"]')[0].disabled, false);
+  }
 });

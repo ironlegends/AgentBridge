@@ -172,6 +172,27 @@ pub(crate) fn copy_available(conn: &Connection, mission_id: &str, revision: i64,
     copy_grant(conn, mission_id, revision, context_id).ok().flatten().is_some()
 }
 
+/// Return only the current, explicitly granted copy revision. The caller
+/// must still check that exact revision when consuming the approval.
+pub fn desktop_copy_revision(conn: &Connection, mission_id: &str) -> Result<Option<i64>> {
+    verify_schema(conn)?;
+    require_id("mis", mission_id)?;
+    use rusqlite::OptionalExtension;
+    let revision: Option<i64> = conn
+        .query_row(
+            "SELECT current_revision FROM missions WHERE mission_id=?1",
+            [mission_id],
+            |row| row.get(0),
+        )
+        .optional()?;
+    match revision {
+        Some(revision) if copy_grant(conn, mission_id, revision, None)?.is_some() => {
+            Ok(Some(revision))
+        }
+        _ => Ok(None),
+    }
+}
+
 /// Only for an already authenticated local operator transport. This is not
 /// a new member or an MCP operation, and a mission locator alone grants nothing.
 pub fn desktop_copy_handoff(conn: &Connection, mission_id: &str, revision: i64) -> Result<Value> {

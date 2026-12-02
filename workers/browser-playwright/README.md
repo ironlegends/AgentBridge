@@ -11,8 +11,8 @@ profile, auxiliary web service or installation step at application startup.
 
 | Component | Release | Provenance and verification |
 | --- | --- | --- |
-| Node.js | 24.14.0 win-x64 | Official nodejs.org ZIP and node.exe SHA-256 from SHASUMS256.txt |
-| playwright-core | 1.65.1 | Exact npm archive SHA-512 integrity in package-lock.json |
+| Node.js | 26.14.0 LTS win-x64 | Official nodejs.org ZIP and node.exe SHA-256 from SHASUMS256.txt |
+| playwright-core | 1.65.2 | Exact npm archive SHA-512 integrity in package-lock.json |
 | Chromium for Testing | 159.0.8154.6, Playwright revision 1255 | Distribution URL from this Playwright package's browsers.json/installer, exact archive SHA-256 |
 
 The fixed hashes are constants in `scripts/rust/package-browser-worker.py`.
@@ -24,8 +24,8 @@ The output must be a fresh directory; it never replaces an installed runtime.
 
 Obtain the three official archives at build time:
 
-* https://nodejs.org/dist/v24.14.0/node-v24.14.0-win-x64.zip
-* https://registry.npmjs.org/playwright-core/-/playwright-core-1.65.1.tgz
+* https://nodejs.org/dist/v26.14.0/node-v26.14.0-win-x64.zip
+* https://registry.npmjs.org/playwright-core/-/playwright-core-1.65.2.tgz
 * https://cdn.playwright.dev/builds/cft/159.0.8154.6/win64/chrome-win64.zip
 
 Keep the Node release SHASUMS256.txt with build evidence. `npm ci --omit=dev

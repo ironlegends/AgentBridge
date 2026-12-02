@@ -703,3 +703,31 @@ fn supervisor_is_optional_and_only_a_typed_local_task_can_be_configured() {
         assert!(read_config(&path).is_err());
     }
 }
+
+#[test]
+fn git_operator_errors_and_session_view_only_boundaries() {
+    assert_eq!(
+        response_error(403, Some("WRITE_PROFILE_REQUIRED")),
+        "Switch access to Write or higher before changing Git files or checkpoints."
+    );
+    assert_eq!(
+        response_error(403, Some("CONFIRMATION_REQUIRED")),
+        "Explicit restore confirmation is required before modifying workspace files."
+    );
+    assert_eq!(
+        response_error(409, Some("RESTORE_CONFIRMATION_MISMATCH")),
+        "Changed files shifted since preview. Refresh and confirm the exact file list."
+    );
+    assert_eq!(
+        response_error(503, Some("GH_CLI_UNAVAILABLE")),
+        "GitHub CLI (gh) was not found on PATH."
+    );
+
+    let service = MockService::start();
+    let root = TestRoot::new();
+    let mut client = config(&root.0, service.port);
+    client.config.session_view_only = true;
+    assert!(client.get("/api/git/overview").is_err());
+    assert!(client.post("/api/git/checkpoints", json!({})).is_err());
+    assert!(service.state.lock().unwrap().requests.is_empty());
+}

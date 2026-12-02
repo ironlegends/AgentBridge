@@ -1071,6 +1071,9 @@ pub fn serve_stdio(
         Some(approved)
     };
     let mut supervisors = Vec::new();
+    let git_project = qualified
+        .as_ref()
+        .map(|work| (work.root.clone(), work.write_files, work.profile));
     let (gateway, database) = open_qualified(
         database_path, qualified, settings, window_approval, docs_approval,
         learn_approval,
@@ -1081,6 +1084,17 @@ pub fn serve_stdio(
     let audit = Arc::new(crate::request_audit::RequestAudit::open_with_optional_history_dir(
         history_dir.as_deref(),
     )?);
+    if let Some((project_root, write_files, profile)) = git_project {
+        let effective_profile = if write_files {
+            profile
+        } else {
+            DesktopProfile::ReadOnly
+        };
+        audit.sessions.git_activity().bind_project(
+            project_root,
+            Some(Arc::new(std::sync::RwLock::new(effective_profile))),
+        );
+    }
     let local_view = if let Some((port, descriptor)) = ui {
         let runtime = tokio::runtime::Builder::new_multi_thread().worker_threads(1).enable_all().build()?;
         let view = runtime.block_on(crate::ui::start_local_session_view(
