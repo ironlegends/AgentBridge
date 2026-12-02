@@ -43,7 +43,6 @@ UNIFIED_BUILD_INPUTS = {
     "scripts/rust/package-browser-worker.py", "scripts/rust/test_package_browser_worker.py",
     "scripts/rust/package-native-tools.py",
     "scripts/rust/package-desktop.py", "scripts/rust/release_components.py",
-    ".github/workflows/desktop-unix.yml",
     "scripts/rust/desktop-unix-reviews.json",
     "scripts/rust/package-desktop-unix.md",
     "scripts/rust/package-desktop-unix.py",
