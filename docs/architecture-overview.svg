@@ -1,0 +1,42 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="806" height="1058" viewBox="0 0 806 1058" role="img" aria-labelledby="title desc">
+<title id="title">How a message reaches Agent Bridge</title><desc id="desc">A user asks an assistant for help. The assistant selects a tool and connects through remote HTTPS with OAuth or local stdio. Agent Bridge checks access and returns an error if denied. If allowed, the workstation runs the tool and returns the result. SQLite stores mission state. When no local tool is needed, the assistant can reply directly. The assistant gives the user the answer.</desc>
+<defs><marker id="tip" viewBox="0 0 8 8" refX="7" refY="4" markerUnits="userSpaceOnUse" markerWidth="11" markerHeight="11" orient="auto"><path d="M1 1l6 3-6 3" fill="none" stroke="#a9b4be" stroke-width="1.55" stroke-linecap="round" stroke-linejoin="round"/></marker></defs>
+<style>text{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Arial,sans-serif;text-anchor:middle}.title{font-size:21px;font-weight:650;fill:#f0f6fc}.small,.route{font-size:16px;fill:#b1bac4}.route{font-weight:600;paint-order:stroke;stroke:#0d1117;stroke-width:7}.card{fill:#11161c;stroke:#404852;stroke-width:1.5}.bridge{stroke:#46b879;fill:#101916;stroke-width:2}.arrow{fill:none;stroke:#a9b4be;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}</style><rect width="806" height="1058" rx="18" fill="#0d1117"/>
+  <path class="arrow" d="M390 84V111" marker-end="url(#tip)"/>
+  <path class="arrow" d="M390 188V215" marker-end="url(#tip)"/>
+  <path class="arrow" d="M390 276V300H190V323" marker-end="url(#tip)"/>
+  <path class="arrow" d="M390 300H590V323" marker-end="url(#tip)"/>
+  <path class="arrow" d="M190 400V423H390"/>
+  <path class="arrow" d="M590 400V423H390V442" marker-end="url(#tip)"/>
+  <path class="arrow" d="M390 519V548H138V575" marker-end="url(#tip)"/>
+  <path class="arrow" d="M390 548H524V575" marker-end="url(#tip)"/>
+  <path class="arrow" d="M524 654V674H355V689" marker-end="url(#tip)"/>
+  <path class="arrow" d="M524 674H520V689" marker-end="url(#tip)"/>
+  <path class="arrow" d="M524 674H687V689" marker-end="url(#tip)"/>
+  <path class="arrow" d="M520 769V782" marker-end="url(#tip)"/>
+  <path class="arrow" d="M355 769V852H522"/>
+  <path class="arrow" d="M522 837V872" marker-end="url(#tip)"/>
+  <path class="arrow" d="M687 769V852H522"/>
+  <path class="arrow" d="M138 654V1004H175" marker-end="url(#tip)"/>
+  <path class="arrow" d="M522 932V961" marker-end="url(#tip)"/>
+  <g><rect class="card" x="180" y="12" width="420" height="72" rx="14"/><text class="title" x="390" y="55">You send a message</text></g>
+  <g><rect class="card" x="180" y="116" width="420" height="72" rx="14"/><text class="title" x="390" y="146">Your AI assistant</text><text class="small" x="390" y="171">ChatGPT · Claude · Gemini · Codex</text></g>
+  <g><rect class="card" x="180" y="220" width="420" height="56" rx="14"/><text class="title" x="390" y="255">Select and call an MCP tool</text></g>
+  <g><rect class="card" x="40" y="328" width="300" height="72" rx="14"/><text class="title" x="190" y="358">Remote connection</text><text class="small" x="190" y="383">HTTPS with OAuth</text></g>
+  <g><rect class="card" x="440" y="328" width="300" height="72" rx="14"/><text class="title" x="590" y="358">Local connection</text><text class="small" x="590" y="383">stdio</text></g>
+  <g><rect class="bridge" x="180" y="447" width="420" height="72" rx="14"/><text class="title" x="390" y="477">Agent Bridge</text><text class="small" x="390" y="502">Checks access for this tool call</text></g>
+  <g><rect class="card" x="18" y="580" width="239" height="74" rx="14"/><text class="title" x="137.5" y="610">Return an error</text><text class="small" x="137.5" y="635">No action runs</text></g>
+  <g><rect class="card" x="287" y="580" width="475" height="74" rx="14"/><text class="title" x="524.5" y="610">Run on your workstation</text><text class="small" x="524.5" y="635">The selected tool runs locally</text></g>
+  <g><rect class="card" x="276" y="694" width="157" height="75" rx="14"/><text class="title" x="354.5" y="724">Tools</text><text class="small" x="354.5" y="749">Files · Git · terminal</text></g>
+  <g><rect class="card" x="444" y="694" width="153" height="75" rx="14"/><text class="title" x="520.5" y="724">Missions</text><text class="small" x="520.5" y="749">Coordination</text></g>
+  <g><rect class="card" x="607" y="694" width="160" height="75" rx="14"/><text class="title" x="687" y="724">System</text><text class="small" x="687" y="749">Desktop · browser</text></g>
+  <g><rect class="card" x="438" y="787" width="168" height="50" rx="14"/><text class="title" x="522" y="819">SQLite</text></g>
+  <g><rect class="card" x="295" y="877" width="455" height="55" rx="14"/><text class="title" x="522.5" y="911.5">Return the tool result</text></g>
+  <g><rect class="card" x="180" y="966" width="420" height="77" rx="14"/><text class="title" x="390" y="996">Your AI assistant replies</text><text class="small" x="390" y="1021">You see the answer in the same chat</text></g>
+  <text class="route" x="233" y="541">Denied</text>
+  <text class="route" x="480" y="541">Allowed</text>
+  <path class="arrow" d="M600 152H624" marker-end="url(#tip)"/>
+  <rect class="card" x="630" y="116" width="160" height="72" rx="14"/>
+  <text class="title" x="710" y="146">Reply in chat</text>
+  <text class="small" x="710" y="171">No tool needed</text>
+</svg>

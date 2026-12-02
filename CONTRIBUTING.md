@@ -83,7 +83,7 @@ The current inventory, scope and retained-comment decisions are documented in [d
 
 1. Create a topic branch from `main` (e.g., `feat/short-name` or `fix/short-name`).
 2. Add or update native Rust regression tests in the affected crate's `tests/` directory covering both the happy path and fail-closed error cases.
-3. Update `README.md` or `docs/` if CLI flags, MCP tools, or security boundaries change.
+3. Update `README.md` and the relevant documentation under `docs/` in every pull request (and `CHANGELOG.md` when user-visible behavior changes) so the public overview and technical guides stay in sync.
 4. Run `cargo test --locked --workspace`, plus the desktop and script tests above when your change touches `app/` or `scripts/`, and confirm all tests pass.
 5. Open a pull request against `main` using the PR template.
 
