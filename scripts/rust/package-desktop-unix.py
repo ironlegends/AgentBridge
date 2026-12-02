@@ -400,30 +400,39 @@ def companion_version(binary: Path, version: str, env: dict[str, str]) -> dict:
 def qualify(temp: Path, binary: Path, companion: Path, version: str, mac: bool) -> dict:
     env = smoke_env(temp)
     cli = companion_version(companion, version, env)
+    # D-Bus/AT-SPI can write diagnostics to the session's stdout. Only the
+    # observer writes the receipt, exclusively, in a fresh private directory.
+    receipt = Path(tempfile.mkdtemp(prefix="window-proof-", dir=temp)) / "observation.json"
     if mac:
         source, probe = temp / "window.swift", temp / "window-probe"
         put(source, MAC_WINDOW.encode())
         run("/usr/bin/swiftc", source, "-o", probe, timeout=120)
         # Pass only the sanitized environment to the app and observation helper.
         # CGWindowListCopyWindowInfo never requests Screen Recording permission.
-        command = [sys.executable, str(Path(__file__).resolve()), "--_mac-window", str(binary), str(probe)]
+        command = [sys.executable, str(Path(__file__).resolve()), "--_mac-window", str(binary), str(probe), str(receipt)]
         method = "CoreGraphics onscreen normal-layer panel bounds and owner PID (two observations)"
     else:
         command = ["xvfb-run", "-a", "-s", "-screen 0 1280x800x24 -nolisten tcp",
                    "dbus-run-session", "--", sys.executable, str(Path(__file__).resolve()),
-                   "--_linux-window", str(binary)]
+                   "--_linux-window", str(binary), str(receipt)]
         env["GDK_BACKEND"] = "x11"
         method = "X11 visible exact window title and owner PID (two observations)"
     with subprocess.Popen(command, env=env, cwd=temp, stdin=subprocess.DEVNULL,
-                          stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                          stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                           start_new_session=True) as runner:
         try:
-            stdout, _ = runner.communicate(timeout=SMOKE_SECONDS + 30)
-            if runner.returncode != 0:
+            if runner.wait(timeout=SMOKE_SECONDS + 30) != 0:
                 raise RuntimeError("GUI smoke failed; no package will be published")
-            proof = json.loads(stdout)
         finally:
             terminate(runner, group=True)
+    proof = json.loads(COMMON.require_regular_file(receipt, "GUI observation", COMMON.MAX_TEXT_FILE_BYTES))
+    pid = proof.get("owner_pid") if isinstance(proof, dict) else None
+    observations = proof.get("observations") if isinstance(proof, dict) else None
+    if (type(pid) is not int or pid <= 0 or not isinstance(observations, list) or len(observations) != 2
+            or not all(isinstance(item, dict) and item.get("owner_pid") == pid and item.get("window_id")
+                       for item in observations)
+            or observations[0]["window_id"] != observations[1]["window_id"]):
+        raise ValueError("invalid GUI observation receipt")
     return {"result": "pass", "method": method, "proof": proof, "companion": cli,
             "fresh_environment": True,
             "session": "dedicated macOS GUI login" if mac else "private Xvfb and D-Bus",
@@ -610,10 +619,11 @@ if __name__ == "__main__":
     try:
         # Private child modes only observe the exact binary handed to them by
         # qualify(); they cannot build, sign or publish anything.
-        if len(sys.argv) == 3 and sys.argv[1] == "--_linux-window":
-            print(json.dumps(linux_probe(Path(sys.argv[2]))))
-        elif len(sys.argv) == 4 and sys.argv[1] == "--_mac-window":
-            print(json.dumps(wait_window(Path(sys.argv[2]), lambda pid: mac_window(pid, Path(sys.argv[3])))))
+        if len(sys.argv) == 4 and sys.argv[1] == "--_linux-window":
+            DESKTOP.write_json(Path(sys.argv[3]), linux_probe(Path(sys.argv[2])))
+        elif len(sys.argv) == 5 and sys.argv[1] == "--_mac-window":
+            DESKTOP.write_json(Path(sys.argv[4]),
+                               wait_window(Path(sys.argv[2]), lambda pid: mac_window(pid, Path(sys.argv[3]))))
         else:
             raise SystemExit(main(sys.argv[1:]))
     except Exception as error:

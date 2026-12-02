@@ -262,17 +262,23 @@ class PackagingTests(unittest.TestCase):
         observation = {"window_id": "0x123", "owner_pid": 321, "title": "Agent Bridge",
                        "title_property": "WM_NAME", "map_state": "IsViewable"}
         proof = {"owner_pid": 321, "observations": [observation, observation]}
-        runner = Mock(returncode=0)
-        runner.communicate.return_value = (json.dumps(proof).encode(), None)
-        # Only mock the GUI supervisor; execute the real companion fixture.
-        # subprocess.run uses Popen too, so scope the mock to its GUI command.
+        payload, exit_code = json.dumps(proof), 0
+        # Replace only the GUI supervisor with a real noisy subprocess. The
+        # companion fixture and receipt transport use actual process execution.
         real_popen = pkg.subprocess.Popen
         def popen(command, *args, **kwargs):
             if command[0] == "xvfb-run":
-                child = Mock()
-                child.__enter__ = Mock(return_value=runner)
-                child.__exit__ = Mock(return_value=False)
-                return child
+                receipt = Path(command[-1])
+                self.assertEqual(receipt.parent.parent, kwargs["cwd"])
+                self.assertFalse(receipt.exists())
+                script = ("import sys\n"
+                          "print('dbus-daemon: activated AT-SPI bus')\n"
+                          f"print({json.dumps(proof)!r})\n"
+                          f"payload = {payload!r}\n"
+                          "if payload is not None:\n"
+                          "    with open(sys.argv[1], 'x', encoding='utf-8') as f: f.write(payload)\n"
+                          f"sys.exit({exit_code})\n")
+                return real_popen([sys.executable, "-c", script, str(receipt)], *args, **kwargs)
             return real_popen(command, *args, **kwargs)
         with patch.object(pkg.subprocess, "Popen", side_effect=popen) as launch, patch.object(pkg, "terminate"), patch.object(pkg.platform, "platform", return_value="fixture"):
             result = pkg.qualify(self.root / "smoke", gui, cli, "2.5.0", False)
@@ -280,6 +286,11 @@ class PackagingTests(unittest.TestCase):
         self.assertEqual(result["proof"], proof)
         self.assertIn("X11 visible exact window title", result["method"])
         self.assertEqual(result["companion"]["stdout"], "agent-bridge 2.5.0\n")
+        for name, payload, exit_code, error in (
+                ("missing", None, 0, ValueError), ("malformed", "{", 0, ValueError),
+                ("invalid", "{}", 0, ValueError), ("failed", json.dumps(proof), 1, RuntimeError)):
+            with self.subTest(name=name), patch.object(pkg.subprocess, "Popen", side_effect=popen), patch.object(pkg, "terminate"), self.assertRaises(error):
+                pkg.qualify(self.root / name, gui, cli, "2.5.0", False)
         with patch.object(pkg.subprocess, "Popen", side_effect=popen) as launch, patch.object(pkg, "terminate"):
             with self.assertRaises(ValueError):
                 pkg.qualify(self.root / "bad-smoke", gui, cli, "2.5.1", False)
