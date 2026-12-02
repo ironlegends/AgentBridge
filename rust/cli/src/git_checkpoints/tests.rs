@@ -5,6 +5,7 @@ static SEQ: AtomicU64 = AtomicU64::new(0);
 
 fn hidden_git() -> Command {
     let mut cmd = Command::new("git");
+    cmd.args(["-c", "maintenance.auto=false", "-c", "gc.auto=0"]);
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
