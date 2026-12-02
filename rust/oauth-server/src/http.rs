@@ -9,14 +9,22 @@ use crate::model::{params, request_json, now_ms};
 use crate::ConnectorClient;
 use sha2::{Digest, Sha256};
 
-/// Audit metadata produced only after confidential client authentication.
-/// No raw client ID, credential, request parameter, or grant is exposed.
+/// Audit metadata produced after client authentication (confidential clients)
+/// or proof of possession of a valid code, refresh token, or token being revoked
+/// (public clients). No raw client ID, credential, request parameter, or grant
+/// is exposed.
 pub struct VerifiedOAuthClient {
     provider: ConnectorClient,
     client_id_sha256: String,
 }
 
 impl VerifiedOAuthClient {
+    pub(crate) fn new(provider: ConnectorClient, client_id: &str) -> Self {
+        Self {
+            provider,
+            client_id_sha256: hex::encode(Sha256::digest(client_id.as_bytes())),
+        }
+    }
     pub fn provider(&self) -> ConnectorClient { self.provider }
     pub fn client_id_sha256(&self) -> &str { &self.client_id_sha256 }
 }
@@ -88,8 +96,10 @@ impl OAuthServer {
         self.handle_http_observed(request, |_| {})
     }
 
-    /// The local audit observer receives only verified confidential-client
-    /// metadata from token/revoke, including later protocol refusals.
+    /// The local audit observer receives verified client metadata from
+    /// token/revoke: immediately after confidential client authentication, or
+    /// for public clients only after proof of possession of a valid code,
+    /// current refresh token, or owned token being revoked.
     pub fn handle_http_observed(&mut self, request: HttpRequest<'_>,
         mut observe: impl FnMut(VerifiedOAuthClient)) -> HttpAction
     {
@@ -105,10 +115,7 @@ impl OAuthServer {
     {
         let Ok(id) = self.authenticate_client(authorization, input) else { return false; };
         if let Some(client) = self.persisted_client(&id) {
-            observe(VerifiedOAuthClient {
-                provider: client.provider,
-                client_id_sha256: hex::encode(Sha256::digest(id.as_bytes())),
-            });
+            observe(VerifiedOAuthClient::new(client.provider, &id));
         }
         true
     }
@@ -177,11 +184,18 @@ impl OAuthServer {
                     "application/x-www-form-urlencoded")?;
                 let input=params(std::str::from_utf8(request.body)
                     .map_err(|_|OAuthError::bad("invalid_request",400))?,16_384)?;
-                // A public flood cannot exhaust the authenticated refresh
-                // and revocation budget (1000/min vs 240/min).
-                let authenticated=self.observe_authenticated_client(request.authorization,&input,observe);
+                // Confidential clients after authentication and public clients
+                // after a non-mutating proof of possession use the authenticated
+                // budget (1000/min); a spent public refresh token still revokes
+                // its grant even when the 240/min bucket is full.
+                let authenticated=self.observe_authenticated_client(request.authorization,&input,observe)
+                    || self.public_proof_valid(request.authorization,&input,now,false);
+                if !authenticated && self.revoke_public_refresh_replay(request.authorization,&input,now)? {
+                    self.count_request(false,now)?;
+                    return Err(OAuthError::bad("invalid_grant",400));
+                }
                 self.count_request(authenticated,now)?;
-                let response=self.exchange(&input,request.authorization,now)?;
+                let response=self.exchange_observed(&input,request.authorization,now,observe)?;
                 Ok(HttpAction::Reply(HttpResponse::json(200,response)))
             }
             ("POST","/oauth/revoke")=>{
@@ -189,11 +203,13 @@ impl OAuthServer {
                     "application/x-www-form-urlencoded")?;
                 let input=params(std::str::from_utf8(request.body)
                     .map_err(|_|OAuthError::bad("invalid_request",400))?,16_384)?;
-                // A public flood cannot exhaust the authenticated refresh
-                // and revocation budget (1000/min vs 240/min).
-                let authenticated=self.observe_authenticated_client(request.authorization,&input,observe);
+                // Confidential clients after authentication and public clients
+                // after a non-mutating proof of possession use the authenticated
+                // budget (1000/min); invalid proofs and replays stay in 240/min.
+                let authenticated=self.observe_authenticated_client(request.authorization,&input,observe)
+                    || self.public_proof_valid(request.authorization,&input,now,true);
                 self.count_request(authenticated,now)?;
-                let response=self.revoke(&input,request.authorization,now)?;
+                let response=self.revoke_observed(&input,request.authorization,now,observe)?;
                 Ok(HttpAction::Reply(HttpResponse::json(200,response)))
             }
             ("GET"|"POST"|"DELETE","/mcp")=>{

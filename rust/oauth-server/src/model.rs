@@ -13,6 +13,7 @@ pub(crate) const SCOPE: &str = "mcp";
 pub(crate) const CLIENT_MAX: usize = 16;
 pub(crate) const PROVISIONAL_MAX: usize = 64;
 pub(crate) const PENDING_MAX: usize = 32;
+pub(crate) const PUBLIC_ROTATION_MAX: usize = agent_bridge_oauth_compat::PUBLIC_ROTATION_MAX;
 pub(crate) const ACCESS_TTL_MS: i64 = 3_600_000;
 pub(crate) const GRANT_TTL_MS: i64 = 30 * 86_400_000;
 pub(crate) const APPROVAL_TTL_MS: i64 = 600_000;
@@ -65,7 +66,7 @@ impl Policy {
             "grant_types_supported":["authorization_code","refresh_token"],
             "code_challenge_methods_supported":["S256"],
             "authorization_response_iss_parameter_supported":true,
-            "token_endpoint_auth_methods_supported":["client_secret_post","client_secret_basic"],
+            "token_endpoint_auth_methods_supported":["client_secret_post","client_secret_basic","none"],
             "scopes_supported":[SCOPE]
         })
     }
@@ -116,28 +117,180 @@ pub(crate) fn token_shape(s: &str) -> bool {
         b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
 }
 
-/// Only the two official MCP-hosted connector callback families are
-/// admissible. Registered redirect URIs are subsequently bound EXACTLY to
-/// one generated confidential client, its PKCE code and its owner approval.
-/// The host-pattern check by itself is NEVER authorization.
-#[derive(Debug,Clone,Copy,PartialEq,Eq)]
-pub enum ConnectorClient { Gemini, ChatGpt }
+/// Supported MCP OAuth client families. Registered redirect URIs are bound
+/// to one generated client, its PKCE code and its owner approval.
+/// The redirect URI pattern check by itself is NEVER authorization.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ConnectorClient { Gemini, ChatGpt, Generic }
 impl ConnectorClient {
-    pub(crate) fn name(self) -> &'static str {
-        match self { Self::Gemini => "gemini", Self::ChatGpt => "chatgpt" }
-    }
-    pub(crate) fn id_prefix(self) -> &'static str {
-        match self { Self::Gemini => "gemini_", Self::ChatGpt => "chatgpt_" }
-    }
-    pub(crate) fn callback(self,redirect:&str,registration:bool)->bool {
+    pub fn name(self) -> &'static str {
         match self {
-            Self::Gemini => google_callback(redirect,registration),
-            Self::ChatGpt => chatgpt_callback(redirect),
+            Self::Gemini => "gemini",
+            Self::ChatGpt => "chatgpt",
+            Self::Generic => "client",
         }
     }
-    pub(crate) fn matches_id(self,client_id:&str)->bool {
+    pub fn display_label(self) -> &'static str {
+        match self {
+            Self::Gemini => "Gemini",
+            Self::ChatGpt => "ChatGPT",
+            Self::Generic => "AI client",
+        }
+    }
+    pub(crate) fn id_prefix(self) -> &'static str {
+        match self {
+            Self::Gemini => "gemini_",
+            Self::ChatGpt => "chatgpt_",
+            Self::Generic => "client_",
+        }
+    }
+    pub(crate) fn callback(self, redirect: &str, registration: bool) -> bool {
+        match self {
+            Self::Gemini => google_callback(redirect, registration),
+            Self::ChatGpt => chatgpt_callback(redirect),
+            Self::Generic => generic_callback(redirect),
+        }
+    }
+    pub(crate) fn matches_id(self, client_id: &str) -> bool {
         client_id.starts_with(self.id_prefix())
             && token_shape(&client_id[self.id_prefix().len()..])
+    }
+}
+
+const RESERVED_CONNECTOR_HOSTS: [&str; 4] = [
+    "chatgpt.com",
+    "oauth-redirect.googleusercontent.com",
+    "oauth-redirect-sandbox.googleusercontent.com",
+    "oauth-redirect-test.googleusercontent.com",
+];
+
+fn is_reserved_connector_host(host: &str) -> bool {
+    let normalized = host.trim_end_matches('.');
+    RESERVED_CONNECTOR_HOSTS
+        .iter()
+        .any(|reserved| normalized.eq_ignore_ascii_case(reserved))
+}
+
+fn has_forbidden_uri_chars(raw: &str) -> bool {
+    raw.is_empty()
+        || raw.bytes().any(|b| b <= 0x20 || b == 0x7f)
+        || raw.contains('?')
+        || raw.contains('#')
+        || raw.contains('\\')
+}
+
+fn generic_https_callback(raw: &str) -> bool {
+    if has_forbidden_uri_chars(raw) {
+        return false;
+    }
+    let Some(rest) = raw.strip_prefix("https://") else { return false; };
+    let authority = rest.split('/').next().unwrap_or("");
+    if authority.is_empty() || authority.contains('@') {
+        return false;
+    }
+    let Ok(url) = Url::parse(raw) else { return false; };
+    let Some(host) = url.host_str() else { return false; };
+    url.scheme() == "https"
+        && !url.cannot_be_a_base()
+        && url.username().is_empty()
+        && url.password().is_none()
+        && url.query().is_none()
+        && url.fragment().is_none()
+        && url.as_str() == raw
+        && !host.is_empty()
+        && !is_reserved_connector_host(host)
+}
+
+pub(crate) fn parse_loopback_http(raw: &str) -> Option<(&str, u16, &str)> {
+    if has_forbidden_uri_chars(raw) {
+        return None;
+    }
+    let rest = raw.strip_prefix("http://")?;
+    let (authority, _) = rest.split_once('/')?;
+    let raw_path = &rest[authority.len()..];
+    let (host, port_str) = if let Some(port) = authority.strip_prefix("127.0.0.1:") {
+        ("127.0.0.1", port)
+    } else if let Some(port) = authority.strip_prefix("[::1]:") {
+        ("[::1]", port)
+    } else if let Some(port) = authority.strip_prefix("localhost:") {
+        ("localhost", port)
+    } else {
+        return None;
+    };
+    if port_str.is_empty()
+        || port_str.starts_with('0')
+        || !port_str.bytes().all(|b| b.is_ascii_digit())
+    {
+        return None;
+    }
+    let port: u16 = port_str.parse().ok()?;
+    if port == 0 {
+        return None;
+    }
+    let url = Url::parse(raw).ok()?;
+    if url.scheme() != "http"
+        || url.port_or_known_default() != Some(port)
+        || !url.username().is_empty()
+        || url.password().is_some()
+        || url.query().is_some()
+        || url.fragment().is_some()
+        || url.path() != raw_path
+    {
+        return None;
+    }
+    Some((host, port, raw_path))
+}
+
+fn is_dns_label(label: &str) -> bool {
+    (1..=63).contains(&label.len())
+        && !label.starts_with('-')
+        && !label.ends_with('-')
+        && label
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+}
+
+fn private_use_callback(raw: &str) -> bool {
+    if has_forbidden_uri_chars(raw) {
+        return false;
+    }
+    let Some((scheme, rest)) = raw.split_once(':') else { return false; };
+    if scheme.is_empty()
+        || !scheme.as_bytes()[0].is_ascii_lowercase()
+        || !scheme.contains('.')
+        || !scheme.split('.').all(is_dns_label)
+        || scheme == "http"
+        || scheme == "https"
+    {
+        return false;
+    }
+    if !rest.starts_with('/') || rest.starts_with("//") {
+        return false;
+    }
+    let Ok(url) = Url::parse(raw) else { return false; };
+    url.scheme() == scheme
+        && url.host().is_none()
+        && url.port().is_none()
+        && url.username().is_empty()
+        && url.password().is_none()
+        && url.query().is_none()
+        && url.fragment().is_none()
+        && url.path() == rest
+}
+
+pub(crate) fn generic_callback(raw: &str) -> bool {
+    generic_https_callback(raw) || parse_loopback_http(raw).is_some() || private_use_callback(raw)
+}
+
+pub(crate) fn redirect_matches(registered: &str, requested: &str) -> bool {
+    if registered == requested {
+        return true;
+    }
+    match (parse_loopback_http(registered), parse_loopback_http(requested)) {
+        (Some((reg_host, _, reg_path)), Some((req_host, _, req_path))) => {
+            reg_host == req_host && reg_path == req_path
+        }
+        _ => false,
     }
 }
 
@@ -159,8 +312,9 @@ pub(crate) fn chatgpt_callback(raw:&str)->bool {
         b.is_ascii_alphanumeric()||b==b'_'||b==b'-')
 }
 pub(crate) fn callback_family(raw:&str,registration:bool)->Option<ConnectorClient>{
-    if ConnectorClient::Gemini.callback(raw,registration){Some(ConnectorClient::Gemini)}
-    else if ConnectorClient::ChatGpt.callback(raw,registration){Some(ConnectorClient::ChatGpt)}
+    if ConnectorClient::ChatGpt.callback(raw,registration){Some(ConnectorClient::ChatGpt)}
+    else if ConnectorClient::Gemini.callback(raw,registration){Some(ConnectorClient::Gemini)}
+    else if ConnectorClient::Generic.callback(raw,registration){Some(ConnectorClient::Generic)}
     else{None}
 }
 
@@ -230,41 +384,90 @@ pub(crate) struct Client {
     pub redirects: Vec<String>,
     pub provider: ConnectorClient,
     pub method: String,
-    pub secret_hash: String,
+    pub secret_hash: Option<String>,
     pub created: i64,
     pub expires: i64,
 }
 impl Client {
+    pub fn is_public(&self) -> bool {
+        self.method == "none"
+    }
     pub fn from_json(value: &Value) -> Option<Self> {
         if revoked_extension(value) { return None }
         let obj = value.as_object()?;
         let redirects: Vec<_> = obj.get("redirects")?.as_array()?.iter()
             .map(|x| x.as_str().map(str::to_owned)).collect::<Option<_>>()?;
-        let provider=match obj.get("provider").and_then(Value::as_str) {
-            Some("gemini")=>ConnectorClient::Gemini,
-            Some("chatgpt")=>ConnectorClient::ChatGpt,
-            None if redirects.iter().all(|url|google_callback(url,true))=>
-                ConnectorClient::Gemini, // existing Gemini-only state
-            _=>return None,
+        let provider = match obj.get("provider") {
+            Some(Value::String(s)) if s == "gemini" => ConnectorClient::Gemini,
+            Some(Value::String(s)) if s == "chatgpt" => ConnectorClient::ChatGpt,
+            Some(Value::String(s)) if s == "client" => ConnectorClient::Generic,
+            None if redirects.iter().all(|url| google_callback(url, true)) => {
+                ConnectorClient::Gemini // existing Gemini-only state
+            }
+            _ => return None,
         };
-        if redirects.is_empty()||redirects.len()>6
-            || !redirects.iter().all(|url|provider.callback(url,true))
-        {return None}
+        if redirects.is_empty() || redirects.len() > 6
+            || !redirects.iter().all(|url| provider.callback(url, true))
+        { return None }
         let method = obj.get("method")?.as_str()?.to_owned();
-        if !matches!(method.as_str(),"client_secret_basic" | "client_secret_post") { return None }
-        let secret_hash=obj.get("secretHash")?.as_str()?.to_owned();
-        if !token_shape(&secret_hash) { return None }
+        let secret_hash = match method.as_str() {
+            "none" => {
+                if provider != ConnectorClient::Generic || obj.contains_key("secretHash") {
+                    return None;
+                }
+                None
+            }
+            "client_secret_basic" | "client_secret_post" => {
+                let hash = obj.get("secretHash")?.as_str()?.to_owned();
+                if !token_shape(&hash) { return None }
+                Some(hash)
+            }
+            _ => return None,
+        };
         // Historic persistent client expires is its provisional TTL, not a
         // revocation flag. The C# compatibility inspector accepts omission.
         let created = obj.get("created").and_then(Value::as_i64).unwrap_or(0);
         let expires = obj.get("expires").and_then(Value::as_i64).unwrap_or(0);
-        Some(Self{redirects,provider,method,secret_hash,created,expires})
+        Some(Self { redirects, provider, method, secret_hash, created, expires })
     }
     pub fn json(&self) -> Value {
-        json!({
-            "redirects":self.redirects, "provider":self.provider.name(), "method":self.method,
-            "secretHash":self.secret_hash, "created":self.created, "expires":self.expires
-        })
+        let mut map = serde_json::Map::new();
+        map.insert("redirects".into(), json!(self.redirects));
+        map.insert("provider".into(), json!(self.provider.name()));
+        map.insert("method".into(), json!(self.method));
+        if let Some(secret_hash) = &self.secret_hash {
+            map.insert("secretHash".into(), json!(secret_hash));
+        }
+        map.insert("created".into(), json!(self.created));
+        map.insert("expires".into(), json!(self.expires));
+        Value::Object(map)
+    }
+}
+
+pub(crate) fn valid_spent_refresh_hashes(value: &Value, current_refresh_hash: &str) -> bool {
+    let Some(items) = value.as_array() else { return false; };
+    if items.len() > PUBLIC_ROTATION_MAX {
+        return false;
+    }
+    items.iter().all(|item| {
+        item.as_str()
+            .is_some_and(|hash| token_shape(hash) && !equal(hash, current_refresh_hash))
+    })
+}
+
+pub(crate) fn valid_grant_rotation(grant: &Value, is_public: bool) -> bool {
+    let Some(obj) = grant.as_object() else { return false; };
+    let Some(refresh_hash) = obj.get("refreshHash").and_then(Value::as_str) else {
+        return false;
+    };
+    if !token_shape(refresh_hash) {
+        return false;
+    }
+    if is_public {
+        obj.get("spentRefreshHashes")
+            .is_some_and(|value| valid_spent_refresh_hashes(value, refresh_hash))
+    } else {
+        !obj.contains_key("spentRefreshHashes")
     }
 }
 

@@ -352,6 +352,19 @@ Use audience `missions` for its local OAuth commands. Verify `agent_bridge_statu
 
 The unauthenticated `agent-bridge start` / `serve` mission HTTP listener is local-only and is not the upstream for this Web connection guide. Local MCP clients can continue using it without a tunnel.
 
+### Connect a local MCP client (Claude Code, Codex)
+
+1. Open the 10-minute enrollment window. In the desktop app under **Approvals** → **Web connections**, click **Allow new (10 min)**, or run `agent-bridge oauth enroll <private-oauth-state> <https-workstation-origin> workstation`.
+2. Add the server and start authentication in your client:
+   - Claude Code: run `claude mcp add --transport http agent-bridge <https-workstation-origin>/mcp`, then run `/mcp` in a session to authenticate.
+   - Codex: run `codex mcp add agent-bridge --url <https-workstation-origin>/mcp`, then run `codex mcp login agent-bridge`.
+3. The client registers as a public client and opens the authorization page in your browser, which states that local approval is required.
+4. In **Approvals** → **Web connections** (or via `agent-bridge oauth requests` and `agent-bridge oauth approve`), verify `AI client`, the `client_id` (`client_...`), and the callback. Paste the exact callback (the decoded `redirect_uri` parameter from the authorization URL, for example `http://localhost:PORT/callback`), then click **Approve connection**.
+5. Refresh the browser page, which returns to the client's loopback callback.
+6. If the client loses its registration, reopen the enrollment window.
+
+A public client refresh token changes on each use, and reusing an old token revokes access and requires a new approval.
+
 ### 5.6 Other local and read-only modes
 
 The strict four-tool project reader remains available with its own origin and state:
@@ -503,7 +516,7 @@ All flags are optional. Run `agent-bridge ui --open` for a quick diagnostics & q
 
 - **Overview & Quickstart:** live counts and copy-ready CLI commands pre-filled with your local paths.
 - **Missions & Task Rooms:** read-only SQLite v7 inspection (secret context handles are strictly redacted).
-- **OAuth 2.1 Approvals:** open a 10-minute enrollment window or approve individual pending ChatGPT/Gemini requests after pasting the exact callback URI from the client UI.
+- **OAuth 2.1 Approvals:** open a 10-minute enrollment window or approve individual pending OAuth requests (ChatGPT, Gemini, or generic AI clients) after pasting the exact callback URI from the client UI.
 - **Extensions & Skills:** review and approve/refuse queued `desktop_mcp_manage` proposals, inspect outbound OAuth metadata (never secret values), and inspect or roll back documentary skills.
 - **Profiles & Diagnostics:** OS capability matrix, security guard verification, isolated Chrome profiles, and workspace access boundaries.
 

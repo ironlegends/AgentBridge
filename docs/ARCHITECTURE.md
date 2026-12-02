@@ -48,6 +48,14 @@ The root **14-crate Rust workspace** builds the `agent-bridge` CLI and its reusa
 5. **Live Mode Revocation:**
    A mode change takes the profile write lock, revokes any process authority that the new mode removes, then publishes that mode. Any downgrade also closes idle pooled extension sessions before publishing the lower mode. Handlers synchronize admission with the same lock; output waits release it. Failure to confirm cleanup leaves the old mode visible and reports an error. The startup catalog and OAuth scope marker remain unchanged, so an active mode switch preserves existing clients. The direct process provider exists only for workstation startup fully-unlocked plus `--enable-processes`; other entry points preserve their existing provider.
 
+### Any-client OAuth trust boundary
+
+The generic OAuth family uses provider value `client`, `client_id` values prefixed with `client_`, and the display label `AI client`. It accepts three callback forms: canonical `https` URIs (unchanged by URL normalization) without userinfo, query, or fragment outside official ChatGPT and Google hosts; loopback `http` URIs on `127.0.0.1`, `[::1]`, or `localhost` with a port and path; and private-use schemes in reverse-domain format whose components are DNS labels (`com.example.app:/callback`). For loopback callbacks, only the port may change at authorization time (RFC 8252 section 7.3), and the exact URI remains bound to the authorization code. All other callback forms are refused, and a single registration cannot mix provider families.
+
+Public clients (`token_endpoint_auth_method` set to `none`) are permitted only in this generic family and carry no client secret. Each refresh rotates the refresh token. Reusing an already consumed refresh token revokes the grant and its access tokens. Each grant allows at most 1024 rotations. Confidential clients keep their existing behavior.
+
+A public client is attributed in audit records and enters the authenticated quota only after proving possession of an authorization code with PKCE or a current refresh token. This family never receives the read adapter reserved for ChatGPT. Dynamic registration remains gated by the 10-minute local enrollment window. Local owner approval of each exact request, PKCE `S256`, exact `resource` and `mcp` scope checks, `iss` responses per RFC 9207, and existing rate and state limits remain unchanged.
+
 ---
 
 ## 3. Native Platform Boundaries

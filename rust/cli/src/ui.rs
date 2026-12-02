@@ -995,7 +995,7 @@ async fn handle_oauth_list(State(state): State<Arc<UiState>>, headers: HeaderMap
                     json!({
                         "id": req.id,
                         "client_id": req.client_id,
-                        "provider": if req.client_id.starts_with("chatgpt_") { "chatgpt" } else { "gemini" },
+                        "provider": req.provider.name(),
                         "redirect_uri": req.redirect_uri,
                         "resource": req.resource,
                         "scope": req.scope,
