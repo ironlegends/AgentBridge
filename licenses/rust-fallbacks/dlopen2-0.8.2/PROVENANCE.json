@@ -1,0 +1,17 @@
+{
+  "crate_sha256": "5e2c5bd4158e66d1e215c49b837e11d62f3267b30c92f1d171c4d3105e3dc4d4",
+  "license": "MIT",
+  "package": "dlopen2@0.8.2",
+  "registry": "registry+https://github.com/rust-lang/crates.io-index",
+  "source_path": "dlopen2",
+  "source_revision": "cc80e4a0a90d499b677fdf7743699b4b3a43a989",
+  "upstream_notices": [
+    {
+      "file": "LICENSE",
+      "git_blob": "d38093a7a564c64ad15e459f2e0a1f86a443c8b3",
+      "repository": "OpenByteDev/dlopen2",
+      "revision": "cc80e4a0a90d499b677fdf7743699b4b3a43a989",
+      "sha256": "39fa265207450e77c62e90c5594a06c085b655d8374c7ced4bf7894b6bd95dd2"
+    }
+  ]
+}

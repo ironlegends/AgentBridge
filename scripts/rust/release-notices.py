@@ -32,7 +32,7 @@ REFERENCED_NOTICES = {
 # modifications of Cargo's cache. The manifest digest binds exact packages,
 # source archives, provenance, license bytes and native SDK identities.
 PINNED_NOTICE_ROOT = "licenses/rust-fallbacks"
-PINNED_NOTICE_MANIFEST_SHA256 = "48c5cf00252cdf66eb7f58419ac2022809ebb8fd22c3b48ade1ec972d01e9221"
+PINNED_NOTICE_MANIFEST_SHA256 = "d0430b8c545f162d4e9bf241c1286ee7cddf4b7da27e5ed79eab1f40cfc23bb1"
 CRATES_IO_SOURCE = "registry+https://github.com/rust-lang/crates.io-index"
 
 

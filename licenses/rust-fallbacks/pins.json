@@ -11,6 +11,43 @@
     "source_path": "alloc-stdlib",
     "source_revision": "0a81fd6928ea3b33c8cd484aa4575d50ffb98012"
   },
+  "dlopen2@0.8.2": {
+    "crate_sha256": "5e2c5bd4158e66d1e215c49b837e11d62f3267b30c92f1d171c4d3105e3dc4d4",
+    "license": "MIT",
+    "native_files": {},
+    "notices": {
+      "LICENSE": "39fa265207450e77c62e90c5594a06c085b655d8374c7ced4bf7894b6bd95dd2",
+      "PROVENANCE.json": "7dd651886f11e2ea1d523e504ef7167079fbdce9c894396f223df41a85b2b29e"
+    },
+    "registry": "registry+https://github.com/rust-lang/crates.io-index",
+    "source_path": "dlopen2",
+    "source_revision": "cc80e4a0a90d499b677fdf7743699b4b3a43a989"
+  },
+  "dlopen2_derive@0.4.3": {
+    "crate_sha256": "0fbbb781877580993a8707ec48672673ec7b81eeba04cfd2310bd28c08e47c8f",
+    "license": "MIT",
+    "native_files": {},
+    "notices": {
+      "LICENSE": "39fa265207450e77c62e90c5594a06c085b655d8374c7ced4bf7894b6bd95dd2",
+      "PROVENANCE.json": "b5ac6f4b5b83a622dc5924071b1b7aa85b921972f2b22dd110154daef519a240"
+    },
+    "registry": "registry+https://github.com/rust-lang/crates.io-index",
+    "source_path": "dlopen2-derive",
+    "source_revision": "cc80e4a0a90d499b677fdf7743699b4b3a43a989"
+  },
+  "libappindicator-sys@0.9.0": {
+    "crate_sha256": "6e9ec52138abedcc58dc17a7c6c0c00a2bdb4f3427c7f63fa97fd0d859155caf",
+    "license": "Apache-2.0 OR MIT",
+    "native_files": {},
+    "notices": {
+      "LICENSE-APACHE": "a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2",
+      "LICENSE-MIT": "eb227437252b2a7a9c1fc342c93ade1f3d7ce38cc6dd754f613db07d53ceff0b",
+      "PROVENANCE.json": "6386275053cae190dfd300904d03939b48c6c7c26cbb5a9dedbd1a4c43040c53"
+    },
+    "registry": "registry+https://github.com/rust-lang/crates.io-index",
+    "source_path": "sys",
+    "source_revision": "eafd1e3682a1247f595410266091e9684021cb6f"
+  },
   "selectors@0.38.0": {
     "crate_sha256": "8adfa1c298912827b8a28b223b3b874357397ae706e6190acd9bf28cee99114d",
     "license": "MPL-2.0",

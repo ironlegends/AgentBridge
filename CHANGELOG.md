@@ -4,13 +4,31 @@ User-visible changes are grouped by version and dated using the UTC publication 
 
 ## [Unreleased]
 
+## [2.5.0] - Pending publication
+
+Qualification is pending for the final candidate. The intended graphical packages are Windows x64, macOS Apple Silicon and Linux x64; each requires independent native qualification.
+
 ### Added
 
-- OAuth for any MCP client (Claude Code, Codex CLI, Cursor, VS Code, web connectors) through a generic client family, with public clients and refresh token rotation; enrollment window, local owner approval and PKCE unchanged.
+- **Scheduled missions and approved code reviews:** Recurring missions and scheduled read-only source reviews, with operator approval and a durable local emergency stop. Selected Codex reviews require an operator-pinned, OpenAI-signed Windows executable and a compatible read-only handshake; the optional CLI is not required for gateway startup. Unresolved review intents are retained rather than automatically replayed.
+- **Desktop Git changes and checkpoints:** Inspect redacted diffs, create private-ref checkpoints, restore confirmed files, and use profile-gated stage, commit, fast-forward push and `gh` pull request actions.
+- **Optional Telegram integration (Windows native desktop):** When configured and explicitly enabled locally for the session, authorized private chats can request status, emergency stop and selected schedule/loop reductions. The channel starts disabled after every service restart and cannot grant access or start or resume work.
+- **Generic OAuth MCP clients:** Connect compatible clients (Claude Code, Codex CLI, Cursor, VS Code, web connectors) through the generic `AI client` family, including public clients.
+- **Managed Windows activation:** Activation, update, launch and rollback from signed local archives, with explicit local consent and SQLite schema checks.
+
+### Changed
+
+- Declare output schemas for all 22 foreground `stdio` tools.
+- Update the Windows browser bundle pins to Node.js 26.14.0 LTS, playwright-core 1.65.2 and Chromium 159.0.8154.6 (Playwright revision 1255).
+- Pin the Windows x64 WPF helper and its matching test fixture to self-contained .NET 10.0.15 LTS. The separate WinApp derivative retains NativeAOT/runtime 10.0.13.
 
 ### Security
 
+- **OAuth:** Retain the local enrollment and consent boundary and PKCE `S256`, with rotating refresh tokens for generic public clients.
+- **Git:** Require a current physical repository binding and restricted repository configuration. GitHub HTTPS can reuse an explicitly SHA-256-approved external GitHub CLI login; PR confirmation covers the mutable remote branch, not an immutable remote commit.
 - The desktop dependency graph now uses cookie 0.18.3, the upstream fix for GHSA-8wcq-xq25-7fhm: private cookie nonces could repeat in processes that fork. The Windows x64 build does not fork.
+
+[Release notes](docs/RELEASE-v2.5.0.md)
 
 ## [2.4.1] - 2026-11-28
 
