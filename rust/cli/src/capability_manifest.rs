@@ -67,9 +67,22 @@ pub(crate) struct AttemptSelection {
     pub base_commit: String,
 }
 
+pub(crate) const ORIGINAL_CATALOGUE_SHA256: &str = "7603bc547b696a3c45e4cd3f5b0b98bbf0f51c9cad66bc31f5a75ae5259c349c";
+pub(crate) const DOCUMENTED_CATALOGUE_SHA256: &str = "6e3900f3fc7d8bf58aa1cf207bbb9139978c3aa002a6aef2927d2835d54a4f81";
+
+impl UnifiedSelection {
+    pub(crate) fn is_standard_unified_46(&self) -> bool {
+        self.catalogue.is_unified()
+            && self.focused_mission_id.is_none()
+            && !self.mission_handoff
+            && self.attempt_maintenance.is_none()
+            && !self.read_batches
+    }
+}
+
 fn is_false(value: &bool) -> bool { !*value }
 
-fn strict_hash(hash: &str) -> bool {
+pub(crate) fn strict_hash(hash: &str) -> bool {
     hash.len() == 64 && hash.bytes().all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
 }
 fn desktop_guid(guid: &str) -> bool {
@@ -80,12 +93,20 @@ fn desktop_guid(guid: &str) -> bool {
 pub(crate) fn decode_selection(bytes: &[u8]) -> Result<UnifiedSelection, RuntimeError> {
     if bytes.len() > 128 * 1024 { return Err("Unified selection exceeds its private setting limit".into()); }
     let selected: UnifiedSelection = serde_json::from_slice(bytes)?;
-    if selected.version != 1 || selected.policy_version != 1
-        || !strict_hash(&selected.catalogue_sha256)
-        || !strict_hash(&selected.browser.manifest_sha256)
-        || !strict_hash(&selected.windows.manifest_sha256)
-        || !strict_hash(&selected.agent_desktop.manifest_sha256)
-    { return Err("Unsupported unified version or malformed resource/catalogue digest".into()); }
+    if selected.version != 1 { return Err("Unsupported unified version: expected 1".into()); }
+    if selected.policy_version != 1 { return Err("Unsupported unified policy_version: expected 1".into()); }
+    if !strict_hash(&selected.catalogue_sha256) {
+        return Err("Malformed catalogue_sha256: expected 64 lowercase hex characters".into());
+    }
+    if !strict_hash(&selected.browser.manifest_sha256) {
+        return Err("Malformed browser.manifest_sha256: expected 64 lowercase hex characters".into());
+    }
+    if !strict_hash(&selected.windows.manifest_sha256) {
+        return Err("Malformed windows.manifest_sha256: expected 64 lowercase hex characters".into());
+    }
+    if !strict_hash(&selected.agent_desktop.manifest_sha256) {
+        return Err("Malformed agent_desktop.manifest_sha256: expected 64 lowercase hex characters".into());
+    }
     match (selected.catalogue, selected.focused_mission_id.as_deref()) {
         (CatalogueSelection::MissionFocus, Some(id))
             if cfg!(windows) && agent_bridge_missions::valid_id("mis", id)
@@ -207,37 +228,17 @@ impl QualifiedManifest {
         Ok(())
     }
     pub(crate) fn browser_config(&self)->crate::browser_owned::BrowserConfig {
-        crate::browser_owned::BrowserConfig {
-            bundle_root:self.selection.browser.bundle_root.clone(),
-            manifest_sha256:self.selection.browser.manifest_sha256.clone(),
-            #[cfg(windows)]
-            state_root:self.selection.browser.state_root.clone(),
-        }
+        browser_config(&self.selection)
     }
     pub(crate) fn windows_config(&self)->crate::windows_tools::WindowsToolsConfig {
-        crate::windows_tools::WindowsToolsConfig {
-            bundle_root:self.selection.windows.bundle_root.clone(),
-            manifest_sha256:self.selection.windows.manifest_sha256.clone(),
-            state_root:self.selection.windows.state_root.clone(),
-        }
+        windows_config(&self.selection)
     }
     pub(crate) fn desktop_config(&self)->crate::agent_desktop::AgentDesktopConfig {
-        crate::agent_desktop::AgentDesktopConfig {
-            bundle_root:self.selection.agent_desktop.bundle_root.clone(),
-            manifest_sha256:self.selection.agent_desktop.manifest_sha256.clone(),
-            state_root:self.selection.agent_desktop.state_root.clone(),
-            desktops:self.selection.agent_desktop.desktops.iter().map(|binding|
-                crate::agent_desktop::DesktopBinding {
-                    desktop_id:binding.desktop_id.clone(),desktop_number:binding.desktop_number,
-                }).collect(),
-        }
+        desktop_config(&self.selection)
     }
     pub(crate) fn preflight_providers(&self)->Result<(),RuntimeError> {
         self.verify()?;
-        crate::browser_owned::validate_bundle(&self.browser_config())?;
-        crate::windows_tools::validate_bundle(&self.windows_config())?;
-        crate::agent_desktop::validate_bundle(&self.desktop_config())?;
-        Ok(())
+        verify_resource_seals(&self.selection)
     }
     pub(crate) fn file_config(&self)->agent_bridge_desktop::unified::UnifiedFileConfig {
         use agent_bridge_desktop::unified::{FileScope,UnifiedFileConfig};
@@ -401,6 +402,62 @@ pub(crate) fn selected_tool_names(handoff: bool) -> impl Iterator<Item = &'stati
     COMPLETE_TOOL_NAMES.iter().copied().filter(move |name| handoff || *name != "agent_bridge_mission_handoff")
 }
 
+fn browser_config(selection: &UnifiedSelection) -> crate::browser_owned::BrowserConfig {
+    crate::browser_owned::BrowserConfig {
+        bundle_root: selection.browser.bundle_root.clone(),
+        manifest_sha256: selection.browser.manifest_sha256.clone(),
+        #[cfg(windows)]
+        state_root: selection.browser.state_root.clone(),
+    }
+}
+fn windows_config(selection: &UnifiedSelection) -> crate::windows_tools::WindowsToolsConfig {
+    crate::windows_tools::WindowsToolsConfig {
+        bundle_root: selection.windows.bundle_root.clone(),
+        manifest_sha256: selection.windows.manifest_sha256.clone(),
+        state_root: selection.windows.state_root.clone(),
+    }
+}
+fn desktop_config(selection: &UnifiedSelection) -> crate::agent_desktop::AgentDesktopConfig {
+    crate::agent_desktop::AgentDesktopConfig {
+        bundle_root: selection.agent_desktop.bundle_root.clone(),
+        manifest_sha256: selection.agent_desktop.manifest_sha256.clone(),
+        state_root: selection.agent_desktop.state_root.clone(),
+        desktops: selection.agent_desktop.desktops.iter().map(|binding|
+            crate::agent_desktop::DesktopBinding {
+                desktop_id: binding.desktop_id.clone(),
+                desktop_number: binding.desktop_number,
+            }).collect(),
+    }
+}
+pub(crate) fn collect_resource_seal_errors(selection: &UnifiedSelection) -> Vec<String> {
+    let mut errors = Vec::new();
+    if let Err(error) = crate::browser_owned::validate_bundle(&browser_config(selection)) {
+        errors.push(format!("browser bundle: {error}"));
+    }
+    if let Err(error) = crate::windows_tools::validate_bundle(&windows_config(selection)) {
+        errors.push(format!("windows bundle: {error}"));
+    }
+    if let Err(error) = crate::agent_desktop::validate_bundle(&desktop_config(selection)) {
+        errors.push(format!("agent_desktop bundle: {error}"));
+    }
+    errors
+}
+pub(crate) fn verify_resource_seals(selection: &UnifiedSelection) -> Result<(), RuntimeError> {
+    crate::browser_owned::validate_bundle(&browser_config(selection))?;
+    crate::windows_tools::validate_bundle(&windows_config(selection))?;
+    crate::agent_desktop::validate_bundle(&desktop_config(selection))?;
+    Ok(())
+}
+
+pub(crate) struct PhysicalSelectionIds {
+    pub workspace: Option<Value>,
+    pub protected_roots: Vec<Value>,
+    pub private_root: Value,
+    pub bundles: Vec<Value>,
+    pub provider_states: Vec<Value>,
+    pub allowed_roots: Vec<Value>,
+}
+
 fn path_key(path:&Path)->String {
     let value=path.to_string_lossy().trim_end_matches(['\\','/']).to_owned();
     if cfg!(windows) {value.replace('/',"\\").to_ascii_lowercase()} else {value}
@@ -413,63 +470,120 @@ fn physical_directory(path:&Path)->Result<(PathBuf,Value),RuntimeError> {
     let identity=crate::gemini::scope_directory(path)?;
     Ok((std::fs::canonicalize(path)?,identity))
 }
+pub(crate) fn check_physical_selection(
+    workspace: Option<&Path>,
+    protected_roots: &[PathBuf],
+    selection: &UnifiedSelection,
+) -> Result<PhysicalSelectionIds, RuntimeError> {
+    let (workspace_path, workspace_id) = match workspace {
+        Some(ws) => {
+            let (path, id) = physical_directory(ws).map_err(|e| format!("workspace: {e}"))?;
+            (Some(path), Some(id))
+        }
+        None => (None, None),
+    };
+    let mut protected = Vec::new();
+    let mut protected_ids = Vec::new();
+    for root in protected_roots {
+        let (path, identity) = physical_directory(root).map_err(|e| format!("protected root: {e}"))?;
+        protected.push(path);
+        protected_ids.push(identity);
+    }
+    let (private, private_id) = physical_directory(&selection.private_root)
+        .map_err(|e| format!("private_root: {e}"))?;
+    if workspace_path.as_ref().is_some_and(|ws| within(&private, ws) || within(ws, &private)) {
+        return Err("private_root overlaps workspace".into());
+    }
+    if protected.iter().any(|root| within(&private, root) || within(root, &private)) {
+        return Err("private_root overlaps a protected root".into());
+    }
+    let bundles = [
+        ("browser", &selection.browser.bundle_root),
+        ("windows", &selection.windows.bundle_root),
+        ("agent_desktop", &selection.agent_desktop.bundle_root),
+    ];
+    let states = [
+        ("browser", &selection.browser.state_root),
+        ("windows", &selection.windows.state_root),
+        ("agent_desktop", &selection.agent_desktop.state_root),
+    ];
+    let mut bundle_paths = Vec::new();
+    let mut bundle_ids = Vec::new();
+    for (name, bundle) in bundles {
+        let (path, identity) = physical_directory(bundle)
+            .map_err(|e| format!("{name}.bundle_root: {e}"))?;
+        if workspace_path.as_ref().is_some_and(|ws| within(&path, ws) || within(ws, &path)) {
+            return Err(format!("{name}.bundle_root overlaps workspace").into());
+        }
+        if protected.iter().any(|root| within(&path, root) || within(root, &path)) {
+            return Err(format!("{name}.bundle_root overlaps a protected root").into());
+        }
+        bundle_paths.push(path);
+        bundle_ids.push(identity);
+    }
+    let mut state_paths: Vec<PathBuf> = Vec::new();
+    let mut state_ids = Vec::new();
+    for (name, state) in states {
+        let (path, identity) = physical_directory(state)
+            .map_err(|e| format!("{name}.state_root: {e}"))?;
+        if !within(&path, &private) || path_key(&path) == path_key(&private) {
+            return Err(format!("{name}.state_root must be a strict physical child of private_root").into());
+        }
+        if bundle_paths.iter().any(|bundle| within(&path, bundle) || within(bundle, &path)) {
+            return Err(format!("{name}.state_root overlaps a bundle_root").into());
+        }
+        if state_paths.iter().any(|other| within(&path, other) || within(other, &path)) {
+            return Err(format!("{name}.state_root overlaps another provider state_root").into());
+        }
+        state_paths.push(path);
+        state_ids.push(identity);
+    }
+    let mut root_ids = Vec::new();
+    if let FileScopeSelection::AllowedRoots { roots } = &selection.file_scope {
+        let mut seen = std::collections::BTreeSet::new();
+        for (index, root) in roots.iter().enumerate() {
+            let (path, identity) = physical_directory(root)
+                .map_err(|e| format!("file_scope.roots[{index}]: {e}"))?;
+            if within(&path, &private) {
+                return Err(format!("file_scope.roots[{index}] is inside private_root").into());
+            }
+            if protected.iter().any(|excluded| within(&path, excluded)) {
+                return Err(format!("file_scope.roots[{index}] is inside a protected root").into());
+            }
+            if bundle_paths.iter().any(|bundle| within(&path, bundle)) {
+                return Err(format!("file_scope.roots[{index}] is inside a bundle_root").into());
+            }
+            if !seen.insert(path_key(&path)) {
+                return Err(format!("file_scope.roots[{index}] duplicates another allowed root").into());
+            }
+            root_ids.push(identity);
+        }
+    }
+    Ok(PhysicalSelectionIds {
+        workspace: workspace_id,
+        protected_roots: protected_ids,
+        private_root: private_id,
+        bundles: bundle_ids,
+        provider_states: state_ids,
+        allowed_roots: root_ids,
+    })
+}
 fn physical_authority(context:&ManifestContext,selection:&UnifiedSelection,
     commands:&crate::command_catalogue::CommandCatalogueSnapshot,
     database:&crate::database_binding::DatabaseBinding)
     ->Result<Value,RuntimeError>
 {
-    let (workspace,workspace_id)=physical_directory(&context.workspace)?;
-    let mut protected=Vec::new(); let mut protected_ids=Vec::new();
-    for root in &context.protected_roots {
-        let (path,identity)=physical_directory(root)?;
-        protected.push(path); protected_ids.push(identity);
-    }
-    let (private,private_id)=physical_directory(&selection.private_root)?;
-    if within(&private,&workspace)||within(&workspace,&private)
-        || protected.iter().any(|root|within(&private,root)||within(root,&private))
-    {return Err("Unified private automation root must be disjoint from workspace and existing private authority".into());}
-    let bundles=[&selection.browser.bundle_root,&selection.windows.bundle_root,
-        &selection.agent_desktop.bundle_root];
-    let states=[&selection.browser.state_root,&selection.windows.state_root,
-        &selection.agent_desktop.state_root];
-    let mut bundle_paths=Vec::new(); let mut bundle_ids=Vec::new();
-    for bundle in bundles {
-        let (path,identity)=physical_directory(bundle)?;
-        if within(&path,&workspace)||within(&workspace,&path)
-            || protected.iter().any(|root|within(&path,root)||within(root,&path))
-        {return Err("Unified executable bundles overlap an existing authority root".into());}
-        bundle_paths.push(path);bundle_ids.push(identity);
-    }
-    let mut state_paths:Vec<PathBuf>=Vec::new(); let mut state_ids=Vec::new();
-    for state in states {
-        let (path,identity)=physical_directory(state)?;
-        if !within(&path,&private)||path_key(&path)==path_key(&private)
-            || bundle_paths.iter().any(|bundle|within(&path,bundle)||within(bundle,&path))
-            || state_paths.iter().any(|other|within(&path,other)||within(other,&path))
-        {return Err("Unified provider state must be separate physical children of the common private root".into());}
-        state_paths.push(path);state_ids.push(identity);
-    }
-    let mut root_ids=Vec::new();
-    if let FileScopeSelection::AllowedRoots{roots}=&selection.file_scope {
-        let mut seen=std::collections::BTreeSet::new();
-        for root in roots {
-            let (path,identity)=physical_directory(root)?;
-            if within(&path,&private)||protected.iter().any(|excluded|within(&path,excluded))
-                || bundle_paths.iter().any(|bundle|within(&path,bundle))
-                || !seen.insert(path_key(&path))
-            {return Err("An allowed file root is private, duplicated or an executable bundle".into());}
-            root_ids.push(identity);
-        }
-    }
+    let physical = check_physical_selection(Some(&context.workspace), &context.protected_roots, selection)?;
+    let workspace_id = physical.workspace.ok_or("Missing physical workspace identity")?;
     let origins=std::env::var("AGENT_BRIDGE_SKILL_ALLOWED_HTTPS_ORIGINS").unwrap_or_default()
         .split(',').map(str::trim).filter(|part|!part.is_empty()).map(str::to_owned).collect::<Vec<_>>();
     Ok(serde_json::json!({
         "purpose":"agent-bridge.unified-v1.exact-authority","policy_version":1,
         "catalogue_sha256":selection.catalogue_sha256,
         "selection":selection,"legacy_physical_authority":context.legacy_authority,
-        "physical_workspace":workspace_id,"physical_protected_roots":protected_ids,
-        "physical_private_root":private_id,"physical_bundles":bundle_ids,
-        "physical_provider_states":state_ids,"physical_allowed_roots":root_ids,
+        "physical_workspace":workspace_id,"physical_protected_roots":physical.protected_roots,
+        "physical_private_root":physical.private_root,"physical_bundles":physical.bundles,
+        "physical_provider_states":physical.provider_states,"physical_allowed_roots":physical.allowed_roots,
         "physical_database":database.authority(),
         "fixed_commands_sha256":commands.digest(),"skill_allowed_https_origins":origins,
     }))

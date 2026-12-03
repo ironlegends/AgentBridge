@@ -2,9 +2,9 @@
 
 **Turn web-based AI assistants into local agents with Claude Code and Codex-like capabilities.**
 
-[![Release](https://img.shields.io/github/v/release/ironlegends/AgentBridge)](https://github.com/ironlegends/AgentBridge/releases/tag/v2.5.0)
+[![Release](https://img.shields.io/github/v/release/ironlegends/AgentBridge)](https://github.com/ironlegends/AgentBridge/releases/latest)
 [![License](https://img.shields.io/badge/license-Apache%202.0-blue)](LICENSE)
-[![Platforms](https://img.shields.io/badge/platforms-Windows%20x64%20%7C%20macOS%20arm64%20%7C%20Linux%20x64-blue)](docs/RELEASE-v2.5.0.md)
+[![Platforms](https://img.shields.io/badge/platforms-Windows%20x64%20%7C%20macOS%20arm64%20%7C%20Linux%20x64-blue)](#platform-support)
 [![Glama MCP server](https://glama.ai/mcp/servers/ironlegends/AgentBridge/badges/score.svg)](https://glama.ai/mcp/servers/ironlegends/AgentBridge)
 
 Agent Bridge turns ChatGPT Web, Gemini Web, and other compatible AI chats into local coding and automation agents. Keep using the chat you already know while your AI works directly on your computer.
@@ -48,20 +48,20 @@ Ask your assistant to summarize the README. If the workspace allows the read, Ag
 
 | Client | Connection | Availability |
 |---|---|---|
-| ChatGPT Web | Secure MCP Tunnel and authenticated OAuth 2.1 HTTPS route | `v2.5.0`, `v2.4.0`, and `main` |
-| Gemini Web | Authenticated HTTPS / OAuth 2.1 route | `v2.5.0`, `v2.4.0`, and `main` |
-| Other compatible OAuth MCP clients (e.g., Claude Code, Codex CLI, Cursor, VS Code, web connectors) | Generic OAuth 2.1 `AI client` family (public clients, PKCE `S256`, rotating refresh tokens, local consent) | `v2.5.0` and `main` (protocol-compatible; not all external clients tested) |
-| Local MCP harnesses (Claude Code, Codex CLI, Cursor, custom tools) | Local MCP over `stdio` (22 foreground workspace tools; declared output schemas in `v2.5.0`) or loopback HTTP | `v2.5.0`, `v2.4.0`, Glama `v2.4.1` (read-only `stdio`), and `main` |
+| ChatGPT Web | Secure MCP Tunnel and authenticated OAuth 2.1 HTTPS route | `v2.6.0`, `v2.5.0`, `v2.4.0`, and `main` |
+| Gemini Web | Authenticated HTTPS / OAuth 2.1 route | `v2.6.0`, `v2.5.0`, `v2.4.0`, and `main` |
+| Other compatible OAuth MCP clients (e.g., Claude Code, Codex CLI, Cursor, VS Code, web connectors) | Generic OAuth 2.1 `AI client` family (public clients, PKCE `S256`, rotating refresh tokens, local consent) | `v2.6.0`, `v2.5.0`, and `main` (protocol-compatible; not all external clients tested) |
+| Local MCP harnesses (Claude Code, Codex CLI, Cursor, custom tools) | Local MCP over `stdio` (22 foreground workspace tools; declared output schemas since `v2.5.0`) or loopback HTTP | `v2.6.0`, `v2.5.0`, `v2.4.0`, Glama `v2.4.1` (read-only `stdio`), and `main` |
 
 ## Getting started
 
-1. Download the published [`v2.5.0` release](https://github.com/ironlegends/AgentBridge/releases/tag/v2.5.0) package for your platform: [Windows x64 portable ZIP](https://github.com/ironlegends/AgentBridge/releases/download/v2.5.0/agent-bridge-2.5.0-windows-x64-3dc9ec521a21.zip), [macOS Apple Silicon (ARM64) ZIP](https://github.com/ironlegends/AgentBridge/releases/download/v2.5.0/agent-bridge-desktop-2.5.0-aarch64-apple-darwin-3dc9ec521a21.zip), or [Linux x64 (Ubuntu 24.04) `.deb`](https://github.com/ironlegends/AgentBridge/releases/download/v2.5.0/agent-bridge-desktop-2.5.0-x86_64-unknown-linux-gnu-3dc9ec521a21.deb). See [Platform support](#platform-support) for signing and qualification tradeoffs.
-2. Verify [`SHA256SUMS`](https://github.com/ironlegends/AgentBridge/releases/download/v2.5.0/SHA256SUMS) against [`SHA256SUMS.sig`](https://github.com/ironlegends/AgentBridge/releases/download/v2.5.0/SHA256SUMS.sig) using a trusted copy of [`licenses/agent-bridge-release-public.pem`](licenses/agent-bridge-release-public.pem), check the archive SHA-256, and extract or install the application.
+1. Download the [latest GitHub release](https://github.com/ironlegends/AgentBridge/releases/latest) package for your platform: Windows 10/11 x64 portable desktop ZIP, macOS Apple Silicon (ARM64) desktop ZIP, or Linux x64 (Ubuntu 24.04) `.deb` package. See [Platform support](#platform-support) for signing and qualification tradeoffs.
+2. Verify `SHA256SUMS` against `SHA256SUMS.sig` from the [latest GitHub release](https://github.com/ironlegends/AgentBridge/releases/latest) using a trusted copy of [`licenses/agent-bridge-release-public.pem`](licenses/agent-bridge-release-public.pem), check the archive SHA-256, and extract or install the application.
 3. Follow the setup guide to configure your workspace, permissions, and connection.
 4. Connect your AI chat through MCP and approve its access locally.
 5. Start using your web chat as a local agent.
 
-See the [Quick Start Guide](docs/QUICKSTART.md) for the portable release setup, managed Windows activation and rollback in `v2.5.0`, Secure MCP Tunnel for ChatGPT Web, authenticated HTTPS for Gemini Web, and local or generic OAuth MCP client setup. Your AI plan must support custom MCP integrations.
+See the [Quick Start Guide](docs/QUICKSTART.md) for the portable release setup, managed Windows activation and rollback in `v2.5.0`, Secure MCP Tunnel for ChatGPT Web, authenticated HTTPS for Gemini Web, and local or generic OAuth MCP client setup. Your AI plan must support custom MCP integrations. To generate or check `<settings-dir>/unified-v1.json` for the unified 46-tool workstation without starting it, use `agent-bridge manifest generate` and `agent-bridge manifest check` ([Permissions and Security](docs/WORKSTATION-MODES.md#unified-capability-explicit-os-user-file-scope)).
 
 ## Your computer, your permissions
 
@@ -76,22 +76,23 @@ Permissions are controlled locally and cannot be escalated through MCP. Fully Un
 
 ## Platform support
 
-| Platform | Published `v2.5.0` package | Qualification and signing tradeoffs |
+| Platform | Release package ([latest GitHub release](https://github.com/ironlegends/AgentBridge/releases/latest)) | Qualification and signing tradeoffs |
 |---|---|---|
-| Windows 10/11 x64 | [agent-bridge-2.5.0-windows-x64-3dc9ec521a21.zip](https://github.com/ironlegends/AgentBridge/releases/download/v2.5.0/agent-bridge-2.5.0-windows-x64-3dc9ec521a21.zip) (portable desktop, WebView2) | Detached P-256 checksum signature (`SHA256SUMS.sig`), no Authenticode signature, no automatic updater; native Windows CI was cancelled during the workspace test suite (packaged CLI `2.5.0` version and read-only document lookup verified locally). Historical `v2.4.0` remains available. |
-| macOS Apple Silicon (ARM64) | [agent-bridge-desktop-2.5.0-aarch64-apple-darwin-3dc9ec521a21.zip](https://github.com/ironlegends/AgentBridge/releases/download/v2.5.0/agent-bridge-desktop-2.5.0-aarch64-apple-darwin-3dc9ec521a21.zip) | Native macOS GUI package qualification and CI passed; ad-hoc signed, unnotarized (no Apple notarization); covered by `SHA256SUMS.sig`. |
-| Linux x64 (Ubuntu 24.04) | [agent-bridge-desktop-2.5.0-x86_64-unknown-linux-gnu-3dc9ec521a21.deb](https://github.com/ironlegends/AgentBridge/releases/download/v2.5.0/agent-bridge-desktop-2.5.0-x86_64-unknown-linux-gnu-3dc9ec521a21.deb) (Glama read-only `stdio` image remains at `v2.4.1`) | Native Ubuntu 24.04 GUI package qualification and CI passed; covered by `SHA256SUMS.sig`. |
+| Windows 10/11 x64 | Portable desktop ZIP (WebView2) | Detached P-256 checksum signature (`SHA256SUMS.sig`), no Authenticode signature, and no automatic updater. Check the signed GitHub release for build and qualification receipts. Historical `v2.5.0` and `v2.4.0` releases remain available. |
+| macOS Apple Silicon (ARM64) | Desktop ZIP | Ad-hoc signed, unnotarized (no Apple notarization), and covered by `SHA256SUMS.sig`. Check the signed GitHub release for native qualification receipts. |
+| Linux x64 (Ubuntu 24.04) | Debian `.deb` package (Glama read-only `stdio` image remains at `v2.4.1`) | Covered by `SHA256SUMS.sig`. Check the signed GitHub release for native qualification receipts. |
 
-Shipping graphical packages for macOS and Linux does not establish native UX, action, or feature parity with Windows; Windows-specific Codex review integration and managed Windows activation remain Windows-only. See the [Public Release Scope](docs/PUBLIC-RELEASE-SCOPE.md), [Unix Platform Parity](docs/UNIX-PARITY.md), and [v2.5.0 Release Notes](docs/RELEASE-v2.5.0.md).
+Shipping graphical packages for macOS and Linux does not establish native UX, action, or feature parity with Windows; Windows-specific Codex review integration and managed Windows activation remain Windows-only. See the [Public Release Scope](docs/PUBLIC-RELEASE-SCOPE.md), [Unix Platform Parity](docs/UNIX-PARITY.md), and [v2.6.0 Release Notes](docs/RELEASE-v2.6.0.md).
 
-Built with Rust and Tauri v2 (WebView2 on Windows), Agent Bridge offers a native desktop app and a headless CLI (build from source). The default Windows unified catalogue exposes 46 MCP tools (plus opt-in handoff, attempt, and documentary read-batch tools), alongside five specialized views, the 22-tool foreground `stdio` catalogue, and the 10-tool Mission Focus catalogue. The core runtime does not require a separately installed Node.js, Python, or Electron runtime; the qualified Windows browser bundle includes its own pinned dependencies. `v2.5.0` pins Node.js 26.14.0 LTS, playwright-core 1.65.2 and Chromium 159.0.8154.6 (Playwright revision 1255) for the browser bundle. The `v2.5.0` Windows x64 WPF helper and its matching test fixture pin self-contained .NET 10.0.15 LTS; the separate WinApp derivative retains NativeAOT/runtime 10.0.13 as recorded in its build provenance.
+Built with Rust and Tauri v2 (WebView2 on Windows), Agent Bridge offers a native desktop app and a headless CLI (build from source). The default Windows unified catalogue exposes 46 MCP tools (plus opt-in handoff, attempt, and documentary read-batch tools), alongside five specialized views, the 22-tool foreground `stdio` catalogue, and the 10-tool Mission Focus catalogue. The core runtime does not require a separately installed Node.js, Python, or Electron runtime; the qualified Windows browser bundle includes its own pinned dependencies. The current Windows bundle pins Node.js 26.14.0 LTS, playwright-core 1.65.2, and Chromium 159.0.8154.6 (Playwright revision 1255) for the browser bundle, and pins the Windows x64 WPF helper and matching test fixture to self-contained .NET 10.0.15 LTS while the separate WinApp derivative retains NativeAOT/runtime 10.0.13 as recorded in its build provenance.
 
-Published `v2.5.0` releases use the detached P-256 signature [`SHA256SUMS.sig`](https://github.com/ironlegends/AgentBridge/releases/download/v2.5.0/SHA256SUMS.sig) over [`SHA256SUMS`](https://github.com/ironlegends/AgentBridge/releases/download/v2.5.0/SHA256SUMS) (`licenses/agent-bridge-release-public.pem`), covering all five downloads: the three platform packages above plus [`agent-bridge-2.5.0-rust-src.zip`](https://github.com/ironlegends/AgentBridge/releases/download/v2.5.0/agent-bridge-2.5.0-rust-src.zip) and [`agent-bridge-mpl-source-companion.zip`](https://github.com/ironlegends/AgentBridge/releases/download/v2.5.0/agent-bridge-mpl-source-companion.zip). Windows executables have no Authenticode signature and no automatic updater, and the macOS app uses an ad-hoc signature without Apple notarization. Some desktop automation features remain experimental, and restricted Low-IL processes are unsupported.
+Release downloads use the detached P-256 signature `SHA256SUMS.sig` over `SHA256SUMS` ([`licenses/agent-bridge-release-public.pem`](licenses/agent-bridge-release-public.pem)) on the [latest GitHub release](https://github.com/ironlegends/AgentBridge/releases/latest), covering all five release assets: the three platform packages above plus the Rust source archive and the MPL source companion. Windows executables have no Authenticode signature and no automatic updater, and the macOS app uses an ad-hoc signature without Apple notarization. Some desktop automation features remain experimental, and restricted Low-IL processes are unsupported.
 
 ### Releases
 
 | Track | Scope | Notes |
 |---|---|---|
+| Release `v2.6.0` | [Release Notes (v2.6.0)](docs/RELEASE-v2.6.0.md) · [GitHub Release](https://github.com/ironlegends/AgentBridge/releases/tag/v2.6.0) · [Changelog](CHANGELOG.md) | Targets Windows x64 portable ZIP, macOS Apple Silicon (ARM64) ZIP, and Linux x64 (Ubuntu 24.04) `.deb` GUI downloads; see the signed GitHub release for published assets, checksums, and platform qualification evidence. Adds `agent-bridge manifest generate` and `agent-bridge manifest check` (`#7`), adds opt-in documentary project read batches (`desktop_read_batch`, up to 8 bounded reads; default 46-tool catalogue unchanged; manifest seal migration and fresh OAuth consent required only if enabled), retires the optional remote desktop controller, and adds public Ruff/ty CI checks on Python packaging and CI scripts. |
 | Published `v2.5.0` | [Release Notes (v2.5.0)](docs/RELEASE-v2.5.0.md) · [GitHub Release](https://github.com/ironlegends/AgentBridge/releases/tag/v2.5.0) · [Changelog](CHANGELOG.md) | Published 2026-12-02 for Windows x64, macOS ARM64, and Linux x64 (Ubuntu 24.04) with detached `SHA256SUMS.sig`, Rust source archive, and MPL source companion. Adds scheduled missions, operator-approved code reviews (optional Codex review on Windows), desktop Git checkpoints, generic OAuth 2.1 clients, managed Windows x64 signed-package activation/update/rollback (`scripts/windows/install-release.ps1`, PowerShell 7.2+, explicit local consent and SQLite schema check), and declared output schemas on all 22 foreground `stdio` tools. Default Windows workstation exposes 46 tools; foreground `stdio` exposes 22. |
 | Glama `v2.4.1` (MCP directory only) | [Glama Patch Notes (v2.4.1)](docs/RELEASE-v2.4.1.md) | Glama-only patch aligning the read-only MCP server image version with its verified source revision; same tools and SQLite schema 8 as `v2.4.0`; no new Windows desktop archive. |
 | Historical desktop `v2.4.0` | [Release Notes (v2.4.0)](docs/RELEASE-v2.4.0.md) | Prior signed Windows x64 portable desktop release; Mission Focus (10 initial tools for an operator-selected mission with short-lived tickets), signed mission actor contexts with restart continuity and key recovery, mission/subtask cancellation, CLI request audit summaries, and SQLite schema 8. |
@@ -109,6 +110,7 @@ Git checkpoints and confirmed workspace restore are available in the desktop **C
 - [Unix Platform Parity](docs/UNIX-PARITY.md)
 - [MCP Modernization](docs/MCP-MODERNIZATION.md)
 - [Public Release Scope](docs/PUBLIC-RELEASE-SCOPE.md)
+- [Release Notes (v2.6.0)](docs/RELEASE-v2.6.0.md)
 - [Release Notes (v2.5.0)](docs/RELEASE-v2.5.0.md)
 - [Release Notes (v2.4.0)](docs/RELEASE-v2.4.0.md)
 - [Glama Patch Notes (v2.4.1)](docs/RELEASE-v2.4.1.md)
