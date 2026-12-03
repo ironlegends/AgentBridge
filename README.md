@@ -51,7 +51,7 @@ Ask your assistant to summarize the README. If the workspace allows the read, Ag
 | ChatGPT Web | Secure MCP Tunnel and authenticated OAuth 2.1 HTTPS route | `v2.6.0`, `v2.5.0`, `v2.4.0`, and `main` |
 | Gemini Web | Authenticated HTTPS / OAuth 2.1 route | `v2.6.0`, `v2.5.0`, `v2.4.0`, and `main` |
 | Other compatible OAuth MCP clients (e.g., Claude Code, Codex CLI, Cursor, VS Code, web connectors) | Generic OAuth 2.1 `AI client` family (public clients, PKCE `S256`, rotating refresh tokens, local consent) | `v2.6.0`, `v2.5.0`, and `main` (protocol-compatible; not all external clients tested) |
-| Local MCP harnesses (Claude Code, Codex CLI, Cursor, custom tools) | Local MCP over `stdio` (22 foreground workspace tools; declared output schemas since `v2.5.0`) or loopback HTTP | `v2.6.0`, `v2.5.0`, `v2.4.0`, Glama `v2.4.1` (read-only `stdio`), and `main` |
+| Local MCP harnesses (Claude Code, Codex CLI, Cursor, custom tools) | Local MCP over `stdio` (22 foreground workspace tools; declared output schemas since `v2.5.0`) or loopback HTTP | `v2.6.0`, `v2.5.0`, `v2.4.0`, Glama (read-only `stdio`), and `main` |
 
 ## Getting started
 
@@ -80,7 +80,7 @@ Permissions are controlled locally and cannot be escalated through MCP. Fully Un
 |---|---|---|
 | Windows 10/11 x64 | Portable desktop ZIP (WebView2) | Detached P-256 checksum signature (`SHA256SUMS.sig`), no Authenticode signature, and no automatic updater. Check the signed GitHub release for build and qualification receipts. Historical `v2.5.0` and `v2.4.0` releases remain available. |
 | macOS Apple Silicon (ARM64) | Desktop ZIP | Ad-hoc signed, unnotarized (no Apple notarization), and covered by `SHA256SUMS.sig`. Check the signed GitHub release for native qualification receipts. |
-| Linux x64 (Ubuntu 24.04) | Debian `.deb` package (Glama read-only `stdio` image remains at `v2.4.1`) | Covered by `SHA256SUMS.sig`. Check the signed GitHub release for native qualification receipts. |
+| Linux x64 (Ubuntu 24.04) | Debian `.deb` package (Glama also publishes a read-only `stdio` image) | Covered by `SHA256SUMS.sig`. Check the signed GitHub release for native qualification receipts. |
 
 Shipping graphical packages for macOS and Linux does not establish native UX, action, or feature parity with Windows; Windows-specific Codex review integration and managed Windows activation remain Windows-only. See the [Public Release Scope](docs/PUBLIC-RELEASE-SCOPE.md), [Unix Platform Parity](docs/UNIX-PARITY.md), and [v2.6.0 Release Notes](docs/RELEASE-v2.6.0.md).
 
@@ -102,6 +102,7 @@ Git checkpoints and confirmed workspace restore are available in the desktop **C
 ## Documentation
 
 - [Quick Start](docs/QUICKSTART.md)
+- [Web Worker Dispatch (Codex Coordination)](docs/WEB-DISPATCH.md)
 - [Desktop Application](docs/UNIFIED-DESKTOP.md)
 - [MCP Tools](docs/TOOLS.md)
 - [Permissions and Security](docs/WORKSTATION-MODES.md)

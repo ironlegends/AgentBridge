@@ -176,6 +176,11 @@ VENDORED_GLIB_EXACT = {
     "app/src-tauri/patches/glib-0.18.5/src/variant_iter.rs",
 }
 REVIEWED_RELEASE_INPUTS = {*REVIEWED_RELEASE_INPUTS, *VENDORED_GLIB_EXACT}
+WEB_DISPATCH_SKILL_FILES = {
+    "skills/agent-bridge-web-dispatch/SKILL.md",
+    "skills/agent-bridge-web-dispatch/dispatch.js",
+    "skills/agent-bridge-web-dispatch/gemini.mjs",
+}
 EXACT = {*REVIEWED_RELEASE_INPUTS, "Cargo.toml", "Cargo.lock", "LICENSE", "NOTICE", "README.md", "CHANGELOG.md", "CONTRIBUTING.md", "SECURITY.md", "contracts/mission-tools-v1.json",
          "contracts/stdio-workspace-tool-docs.json", "contracts/workstation-tool-docs.json",
          "contracts/task-room-v1.json",
@@ -209,7 +214,7 @@ def is_allowed(path: str) -> bool:
             return False
         if parts[-1] in DESKTOP_PRIVATE_FILES:
             return False
-    if path in EXACT:
+    if path in EXACT or path in WEB_DISPATCH_SKILL_FILES:
         return True
     if path.startswith("workers/browser-playwright/tests/") and path.endswith((".mjs", ".py")):
         return True
