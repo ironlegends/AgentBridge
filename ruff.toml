@@ -1,0 +1,5 @@
+target-version = "py313"
+
+[lint]
+# Start with correctness; do not rewrite existing release scripts for style.
+select = ["E9", "F63", "F7", "F82"]

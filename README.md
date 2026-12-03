@@ -115,7 +115,7 @@ Git checkpoints and confirmed workspace restore are available in the desktop **C
 - [Changelog](CHANGELOG.md)
 - [Release Notices](docs/RELEASE-NOTICES.md)
 - [Security Policy](SECURITY.md)
-- [Contributing](CONTRIBUTING.md)
+- [Contributing](CONTRIBUTING.md) — includes development-only Ruff and Ty checks ([ruff.toml](ruff.toml), [scripts/rust/requirements-dev.txt](scripts/rust/requirements-dev.txt), [scripts/rust/ty-baseline.json](scripts/rust/ty-baseline.json)) for Python packaging and CI scripts; never runtime or installer dependencies.
 
 ## License
 
