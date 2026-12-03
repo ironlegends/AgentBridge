@@ -204,3 +204,52 @@ export async function coordinatorReadReceipt(callTool, {
     return { kind: "reconcile", subtask };
   return { kind: "observed", subtask };
 }
+
+/**
+ * Assign at most once, then poll read-only receipts for a matching worker.
+ * Never retries assignment after an idle, uncertain, or timed-out outcome.
+ */
+export async function coordinatorAssignAndWait(callTool, {
+  actor, mission_id, subtask_id, assignee_context_id,
+  max_attempts = 30, interval_ms = 2000,
+}) {
+  if (!Number.isSafeInteger(max_attempts) || max_attempts < 1 || max_attempts > 300 ||
+      !Number.isSafeInteger(interval_ms) || interval_ms < 0 || interval_ms > 30_000) {
+    throw new Error("Invalid poll options.");
+  }
+  const target = { actor, mission_id, subtask_id, assignee_context_id };
+  const assignment = await coordinatorAssign(callTool, target);
+  let last = null;
+  for (let attempts = 1; attempts <= max_attempts; attempts++) {
+    let receipt;
+    try {
+      receipt = await coordinatorReadReceipt(callTool, target);
+    } catch {
+      return {
+        kind: "reconcile", assignment, attempts,
+        subtask: last?.subtask ?? null, receipt: last,
+      };
+    }
+    if (receipt.kind !== "observed") {
+      return {
+        kind: "reconcile", assignment, attempts,
+        subtask: receipt.subtask, receipt,
+      };
+    }
+    const { subtask } = receipt;
+    if (["completed", "blocked", "cancelled"].includes(subtask.status)) {
+      return { kind: subtask.status, assignment, attempts, subtask, receipt };
+    }
+    if (subtask.status !== "pending" && subtask.status !== "in_progress") {
+      return { kind: "reconcile", assignment, attempts, subtask, receipt };
+    }
+    last = receipt;
+    if (attempts < max_attempts && interval_ms > 0) {
+      await new Promise(resolve => setTimeout(resolve, interval_ms));
+    }
+  }
+  return {
+    kind: "timeout", assignment, attempts: max_attempts,
+    subtask: last.subtask, receipt: last,
+  };
+}

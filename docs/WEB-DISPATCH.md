@@ -57,6 +57,16 @@ const result = await coordinatorReadReceipt(ownerCall, assignment);
 
 Only a fresh `execute` result starts work. On `reconcile`, inspect the stored subtask and any external effect before resuming. On `idle`, the host can end the turn. A host may notify an attached worker after assignment or call pickup when the worker next becomes active.
 
+To assign at most once and poll read-only receipts with a bounded wait on the coordinator:
+
+```js
+import { coordinatorAssignAndWait } from "./skills/agent-bridge-web-dispatch/portable.mjs";
+
+const outcome = await coordinatorAssignAndWait(ownerCall, {
+  ...assignment, max_attempts: 30, interval_ms: 2000,
+});
+```
+
 ## Notify an existing web conversation
 
 Agent Bridge keeps its **46-tool unified MCP catalogue**, OAuth 2.1 grants, and SQLite schema unchanged, with no resident daemon or new tools.
@@ -73,10 +83,11 @@ Agent Bridge keeps its **46-tool unified MCP catalogue**, OAuth 2.1 grants, and 
 2. **Atomic claim (`agent_bridge_mission_subtask_assign`):** Calls `{ mission_id, actor_context_handle, subtask_id, assignee_context_id, if_revision, idempotency_key }`.
    - Only `replayed === false` sends once. `replayed === true` polls readback only (`polled_replayed_assignment`).
    - **Honest limitation:** If transport fails or crashes after assignment commits (`send_failed_or_uncertain`), retries see an existing assignment and only poll; inspect the target thread to reconcile manually.
-3. **Transport (send once, no arbitrary goal text):**
-   - Prompts carry only the stable marker (`ab-dispatch:v1:<missionId>:<subtaskId>:<assigneeContextId>`), IDs, and instructions for the worker to read its goal via `agent_bridge_mission_subtask_list`. `actor_context_handle` is passed only in Agent Bridge MCP calls and redacted from errors.
-   - **ChatGPT Web:** Calls `tools.mcp__codex_app__send_message_to_thread({ threadId, prompt })` prefixed with `@Agent Bridge Workstation [$agent-bridge](app://<operatorConnector>)`.
-   - **Gemini Web:** Gemini uses the dedicated `iab` tab selected by `tabId` and `threadUrl`, and the transport writes a separate checkpoint recording `submitted`, `not_sent`, or `uncertain`. Acceptance is read from the assigned subtask, not inferred from the transport checkpoint.
+3. **Transport (compatibility `single` default, or opt-in `mode: "two_stage"`):**
+   - Prompts carry only stable stage markers (`ab-dispatch:v1:...` in `single`; `ab-dispatch:v2:start:...` and `ab-dispatch:v2:work:...` in `two_stage`), IDs, observed revisions/short operation keys (`ab56-start:...`, `ab56-finish:...`), and instructions for the worker to read its goal via `agent_bridge_mission_subtask_list`. `actor_context_handle` is passed only in Agent Bridge MCP calls and redacted from errors; the coordinator never calls `subtask_update` on the worker's behalf.
+   - **Two-stage receipt gate (`mode: "two_stage"`):** Stage 1 requests ONLY `in_progress` with the assigned revision and operation key. Stage 2 is sent only after authentic server readback confirms `in_progress` for `assigneeContextId` at a newer revision, and stops cleanly on timeout, ambiguity, cancellation, owner release, assignee change, or rival mutation without resending.
+   - **ChatGPT Web:** Calls `tools.mcp__codex_app__send_message_to_thread({ threadId, prompt })` prefixed with `@Agent Bridge Workstation [$agent-bridge](app://<operatorConnector>)`. Returned transport error objects or rate-limit plain text are classified as `uncertain` (`send_failed_or_uncertain`).
+   - **Gemini Web:** Uses `iab` (default) or explicit operator-selected `browserId: "chrome"` on an already-claimed exact `tabId` and `threadUrl` with Neon High verified (never creates or claims a personal tab implicitly). In `chrome`, `gemini.mjs` selects the genuine connector chip via the tested native keyboard sequence (`@`, wait `menuitem`, `Agent Bridge`, `Enter`, verify chip, single-line body, verify body+marker, `Enter`) and waits boundedly for an active stop button (`"Interrompre la réponse"`, `"Arrêter ..."`, `"Stop ..."`) while refusing user drafts. In opt-in `two_stage` + `chrome`, `gemini.restoreNeonHigh: true` reselects High effort only when an idle, already-selected exact `4 Neon` conversation drops to lower effort (never switching model families; legacy default still refuses `wrong_model`), and `dispatch.js` passes `timeout_ms` to `mcp__node_repl__js` to cover idle/restore waits beyond the 30s default. Acceptance is read from the assigned subtask, not inferred from transport checkpoints.
 4. **Server receipt readback (`agent_bridge_mission_subtask_list`):**
    - Chat replies are never receipts. Readback reports `pending_unacknowledged`, `server_in_progress`, `server_completed`, `server_blocked_assigned`, `server_blocked_unassigned`, `server_cancelled`, or `server_changed`.
    - `MissionSubtask` has no `updated_by` / actor provenance field; server authorization rules enforce who may trigger each transition, and readback reports only stored fields.

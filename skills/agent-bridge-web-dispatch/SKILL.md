@@ -25,6 +25,8 @@ Start each invocation below with `const dispatch = eval(load("agentBridgeDispatc
 
 ## Invocation
 
+Existing single-prompt dispatch (`mode: "single"`, default when omitted) is preserved for compatibility.
+
 ### ChatGPT Web (`mcp__codex_app__send_message_to_thread`)
 
 ```js
@@ -39,15 +41,17 @@ const result = await dispatch(
       threadId: "<thread-id>",
       connectorId: "<operatorConnector>",
     },
-    // optional: ifRevision, idempotencyKey, pollAttempts (default 4), pollIntervalMs (default 2000)
+    // optional: mode ("single" | "two_stage"), ifRevision, idempotencyKey, pollAttempts (default 4), pollIntervalMs (default 2000)
   },
   tools,
 );
 ```
 
-Sends `{ threadId, prompt }` prefixed with `@Agent Bridge Workstation [$agent-bridge](app://<operatorConnector>)`.
+Sends `{ threadId, prompt }` prefixed with `@Agent Bridge Workstation [$agent-bridge](app://<operatorConnector>)`. Returned transport error objects or plain-text rate-limit/error responses are treated as `uncertain` (`send_failed_or_uncertain`) rather than `submitted`.
 
 ### Gemini Web (`mcp__node_repl__js` + `gemini.mjs`)
+
+`browserId` defaults to `"iab"`. Operators may explicitly pass `browserId: "chrome"` to use an already-claimed Chrome tab matching the exact `tabId` and conversation `threadUrl` (`https://gemini.google.com/app/...` or `https://gemini.google.com/u/<n>/app/...`) with **Neon High** verified. Never creates or claims a personal tab implicitly.
 
 ```js
 const result = await dispatch(
@@ -61,7 +65,7 @@ const result = await dispatch(
       tabId: "<existing-tab-id>",
       threadUrl: "https://gemini.google.com/app/...",
       modulePath: "C:/path/to/skills/agent-bridge-web-dispatch/gemini.mjs",
-      browserId: "iab",
+      browserId: "iab", // or explicit "chrome"
       browserClientPath: "C:/.../plugins/.../browser/.../scripts/browser-client.mjs", // needed only if the browser runtime is not initialized
     },
   },
@@ -69,21 +73,58 @@ const result = await dispatch(
 );
 ```
 
-Gemini uses the dedicated `iab` tab selected by `tabId` and `threadUrl`, and the transport writes a separate checkpoint recording `submitted`, `not_sent`, or `uncertain`. Acceptance is read from the assigned subtask, not inferred from the transport checkpoint.
+In `"chrome"` mode, `gemini.mjs` selects the genuine connector chip via the native keyboard sequence on an empty composer (`ax.typeText(idx, '@')` -> wait `menuitem` -> `ax.typeText(null, 'Agent Bridge')` -> wait exact `Agent Bridge Workstation` `menuitem` -> `pressKey(null, 'Enter')` -> verify chip -> `ax.typeText(null, singleLineMessage)` -> verify chip + body + marker -> `pressKey(null, 'Enter')`), while refusing active user drafts (`draft_present`) and waiting boundedly when a stop button (`"Interrompre la réponse"`, `"Arrêter ..."`, `"Stop ..."`) is active (`responseIdleTimeoutMs`, default `0` for `single` / Stage 1 and `45000` for `two_stage` Stage 2). When `responseIdleTimeoutMs > 0` or `restoreNeonHigh: true`, `dispatch.js` passes `timeout_ms` to `mcp__node_repl__js` so the 30s default Node tool timeout is not exceeded.
+
+### Opt-in Two-Stage Receipt-Gated Dispatch (`mode: "two_stage"`)
+
+Pass `mode: "two_stage"` on a single host invocation to gate work execution on an authentic server `in_progress` receipt before asking the worker to read the goal and report a terminal state. In `two_stage` + `"chrome"`, you may also opt into `gemini.restoreNeonHigh: true` to restore **Neon High** effort if Gemini resets an already-selected idle **4 Neon** conversation to lower effort (never switches model families; legacy default still refuses `wrong_model`):
+
+```js
+const result = await dispatch(
+  {
+    actorContextHandle: coordinatorHandle,
+    missionId: "mis_...",
+    subtaskId: "sub_...",
+    assigneeContextId: "ctx_...",
+    provider: "gemini",
+    mode: "two_stage",
+    pollIntervalMs: 2000,
+    inProgressPollAttempts: 15,
+    completionPollAttempts: 30,
+    gemini: {
+      tabId: "<existing-claimed-chrome-tab-id>",
+      threadUrl: "https://gemini.google.com/app/...",
+      modulePath: "C:/path/to/skills/agent-bridge-web-dispatch/gemini.mjs",
+      browserId: "chrome",
+      responseIdleTimeoutMs: 45000,
+      restoreNeonHigh: true,
+    },
+  },
+  tools,
+);
+```
+
+Stage flow in `two_stage`:
+1. **Assign:** Atomically assigns an unassigned `pending` subtask (`replayed === false`). Existing assignments or replays (`polled_existing_assignment` / `polled_replayed_assignment`) poll only and send zero prompts.
+2. **Stage 1 (`start`):** Sends `[ab-dispatch:v2:start:<subtaskId>:r<rev>]` asking the worker ONLY to call `agent_bridge_mission_subtask_update` with `status: "in_progress"`, `if_revision`, and `idempotency_key: "ab56-start:<subtaskId>:r<rev>"`.
+3. **Receipt Gate:** Polls `agent_bridge_mission_subtask_list` up to `inProgressPollAttempts`. Proceeds to Stage 2 **only** when `status === "in_progress"`, `assignee_context_id === assigneeContextId`, and `revision > assigned.revision`. Any timeout (`timed_out_waiting_in_progress`), send failure/uncertainty, cancellation (`stopped_cancelled`), owner release (`stopped_owner_released`), assignee change (`stopped_assignee_changed`), rival mutation (`stopped_rival_change`), early terminal state (`completed`/`blocked`), or poll error (`receipt_poll_failed`) stops immediately without sending Stage 2.
+4. **Stage 2 (`work`):** Sends `[ab-dispatch:v2:work:<subtaskId>:r<inProgressRev>]` with fresh `if_revision` and `idempotency_key: "ab56-finish:<subtaskId>:r<inProgressRev>"`, instructing the worker to read the goal and report `"completed"` or `"blocked"`.
+5. **Terminal Wait:** Polls up to `completionPollAttempts` until `completed` or `blocked` (same assignee, `revision > inProgressRev`), or stops cleanly on `timed_out_waiting_terminal`, cancellation, owner release, assignee change, rival mutation, or poll error — returning the accurate last state without resending.
 
 ## Invariants & Honest Limitations
 
-- **Handle isolation:** `actor_context_handle` is passed only to authorized Agent Bridge mission calls; never placed in prompts, `node_repl` payloads, or return values, and scrubbed from error strings.
-- **Single atomic claim:** Only a genuine first assignment (`agent_bridge_mission_subtask_assign` returning `replayed === false` on a previously unassigned `pending` subtask) sends once.
+- **Handle isolation:** `actor_context_handle` is passed only to authorized Agent Bridge mission calls; never placed in prompts, `node_repl` payloads, or return values, and scrubbed from error strings. No coordinator impersonation (`subtask_update` is never called by the dispatcher).
+- **Single atomic claim:** Only a genuine first assignment (`agent_bridge_mission_subtask_assign` returning `replayed === false` on a previously unassigned `pending` subtask) sends.
 - **No reassign, no auto-resend:**
   - Already assigned to another context -> refuses (`refused_assigned_to_other`).
   - Already assigned to `assigneeContextId` or `replayed === true` -> polls server readback only (`polled_existing_assignment` / `polled_replayed_assignment`).
-  - **Limitation:** If a crash or transport failure occurs after `subtask_assign` commits (`send_failed_or_uncertain`), retries see the subtask already assigned in `pending` and only poll; the coordinator must inspect the target thread and reconcile manually.
-- **No arbitrary goal in prompt:** Prompts include only `marker` (`ab-dispatch:v1:<missionId>:<subtaskId>:<assigneeContextId>`), IDs, and instructions to fetch the goal via `agent_bridge_mission_subtask_list`.
+  - **Limitation:** If a crash, timeout, rival mutation, or transport failure occurs after `subtask_assign` or Stage 1 commits, retries see an existing assignment and only poll; the coordinator must inspect the target thread and subtask before reconciling manually.
+- **No arbitrary goal in prompt:** Prompts include only stage markers, IDs, observed revision, short operation key, and instructions to fetch the goal via `agent_bridge_mission_subtask_list`.
+- **No new tools or server changes:** Preserves the 46-tool unified MCP catalogue, OAuth grants, SQLite schema, ChatGPT, and generic MCP clients.
 
 ## Server Receipts & Provenance
 
-If the delivery checkpoint cannot be saved, the result includes `checkpointError`. Inspect the existing thread and task before any further delivery.
+If a delivery checkpoint cannot be saved, the result includes `checkpointError`. Inspect the existing thread and task before any further delivery.
 
 Never treat chat output as a receipt. Acceptance comes only from `agent_bridge_mission_subtask_list` (`subtask.status` + `subtask.assignee_context_id` + `subtask.revision`):
 

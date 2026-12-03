@@ -1,22 +1,45 @@
 // SPDX-License-Identifier: Apache-2.0
-// Dedicated internal-browser Gemini Web assignment sender (no Chrome, navigation, or model switch).
+// Dedicated Gemini Web assignment sender for iab (default) or explicit chrome (no navigation, tab creation, or model switch).
 
 const CONNECTOR = 'Agent Bridge Workstation';
-const THREAD_URL_RE = /^https:\/\/gemini\.google\.com\/app\/[A-Za-z0-9_-]+$/;
+const THREAD_URL_RE = /^https:\/\/gemini\.google\.com(?:\/u\/\d+)?\/app\/[A-Za-z0-9_-]+$/;
 const MODEL_RE = /(?:actuellement\s+Neon\s+Élevé|currently\s+Neon\s+High)/i;
+const NEON_PICKER_BTN_RE = /^(?:Ouvrir le sélecteur de mode,\s*actuellement\s+Neon(?:\s+(?:Faible|Bas|Moyen))?|Open mode picker,\s*currently\s+Neon(?:\s+(?:Low|Medium))?)$/i;
+const NEON_RADIO_RE = /\b4\s+Neon\b/i;
+const EFFORT_MENU_RE = /^(?:Niveau de réflexion|Thinking level|Reasoning level)$/i;
+const HIGH_EFFORT_RADIO_RE = /^(?:Élevé(?:\s+Très poussé)?|High(?:\s+.*)?)$/i;
+const RESTORE_WAIT_MS = 3000;
 const COMPOSER_RE = /text entry area \(settable\) Description: (?:Saisissez un prompt pour Gemini|Enter a prompt for Gemini|Enter a prompt here|Ask Gemini)\b/;
 const CHIP_VALUE_RE = /Value:.*Agent Bridge Workstation/;
-const USER_HEADING_RE = /^\s*(?:-\s+)?heading\b.*(?:Vous avez dit|You said)/i;
-const TURN_EXIT_RE = /^\s*(?:-\s+)?(?:heading\b|textbox\b|text entry area\b|navigation\b|contentinfo\b|complementary\b)/i;
+const USER_HEADING_RE = /^\s*(?:-\s+)?['"]?heading\b.*(?:Vous avez dit|You said)/i;
+const TURN_EXIT_RE = /^\s*(?:-\s+)?['"]?(?:heading\b|textbox\b|text entry area\b|navigation\b|contentinfo\b|complementary\b)/i;
 const BLOCKING_BTN_RE = /^(?:se connecter|sign in|toujours autoriser|always allow|autoriser une fois|allow once|autoriser cet outil|allow this tool)$/i;
+const STOP_BTN_RE = /^(?:interrompre la réponse|arrêter la réponse|arrêter la génération|arrêter|stop response|stop generating|stop)$/i;
 const POST_ENTER_ATTEMPTS = 6;
 const POST_ENTER_POLL_MS = 300;
+const MENU_POLL_ATTEMPTS = 27;
+const MENU_POLL_MS = 150;
+const IDLE_POLL_MS = 1000;
+const MAX_IDLE_WAIT_MS = 180000;
+const MAX_IDLE_ATTEMPTS = 180;
 
 const outcome = (status, reasonCode, extra = {}) => ({
   status, ok: status === 'submitted', uncertain: status === 'uncertain',
   sendBoundaryCrossed: status === 'uncertain' || (status === 'submitted' && !extra.deduped),
   reasonCode, ...extra,
 });
+
+const defaultSleep = (ms) => (ms > 0 ? new Promise((r) => setTimeout(r, ms)) : Promise.resolve());
+const normalizeWs = (s) => String(s || '').replace(/\u00a0/g, ' ').replace(/\s+/g, ' ').trim();
+
+async function pollUntil(fn, attempts, delayMs, sleepFn) {
+  for (let i = 0; i < attempts; i += 1) {
+    if (i > 0 && delayMs > 0) await sleepFn(delayMs);
+    const res = await fn(i);
+    if (res) return res;
+  }
+  return null;
+}
 
 async function matchesUrl(tab, threadUrl) {
   try {
@@ -35,21 +58,113 @@ async function readComposer(tab) {
   } catch { return null; }
 }
 
-async function hasRoleButton(tab, name, activeOnly = false) {
+async function hasRoleElement(tab, role, name, activeOnly = false) {
   try {
-    const btn = tab.playwright.getByRole('button', { name });
-    if (typeof btn?.count === 'function') {
-      const count = await btn.count();
+    const opts = typeof name === 'string' ? { name, exact: true } : name !== undefined ? { name } : undefined;
+    const loc = opts ? tab.playwright.getByRole(role, opts) : tab.playwright.getByRole(role);
+    if (typeof loc?.count === 'function') {
+      const count = await loc.count();
       if (!activeOnly) return count > 0;
       for (let i = 0; i < count; i++) {
-        const item = btn.nth(i);
-        if (await item.isVisible() && await item.isEnabled()) return true;
+        const item = loc.nth(i);
+        const visible = await item.isVisible();
+        const enabled = typeof item.isEnabled === 'function' ? await item.isEnabled() : true;
+        if (visible && enabled) return true;
       }
       return false;
     }
     if (activeOnly) return null;
-    if (typeof btn?.isVisible === 'function') return Boolean(await btn.isVisible());
+    if (typeof loc?.isVisible === 'function') return Boolean(await loc.isVisible());
   } catch {}
+  return null;
+}
+
+function composerHasBodyAndMarker(line, expectedBody, marker) {
+  const m = typeof line === 'string' ? line.match(/\bValue:(.*)$/) : null;
+  const val = normalizeWs(m ? m[1] : '');
+  const normBody = normalizeWs(expectedBody);
+  return Boolean(val && normBody && val.includes(marker) && val.includes(normBody));
+}
+
+async function waitVisible(loc, timeoutMs, sleepFn) {
+  if (!loc) return null;
+  const target = typeof loc.first === 'function' ? loc.first() : loc;
+  if (typeof target?.waitFor === 'function') {
+    try {
+      await target.waitFor({ state: 'visible', timeout: timeoutMs });
+      return target;
+    } catch { return null; }
+  }
+  const attempts = Math.max(1, Math.ceil(timeoutMs / 150));
+  return pollUntil(async () => {
+    try {
+      if (typeof loc.count === 'function') {
+        const count = await loc.count();
+        for (let i = 0; i < count; i++) {
+          const item = loc.nth(i);
+          if (await item.isVisible()) return item;
+        }
+        return null;
+      }
+      if (typeof target?.isVisible === 'function' && (await target.isVisible())) return target;
+    } catch {}
+    return null;
+  }, attempts, 150, sleepFn);
+}
+
+async function isRadioChecked(loc) {
+  if (typeof loc?.isChecked === 'function') {
+    try { return Boolean(await loc.isChecked()); } catch {}
+  }
+  if (typeof loc?.getAttribute === 'function') {
+    try { return (await loc.getAttribute('aria-checked')) === 'true'; } catch {}
+  }
+  return false;
+}
+
+async function isControlEnabled(loc) {
+  try {
+    if (typeof loc?.isEnabled === 'function' && !(await loc.isEnabled())) return false;
+    if (typeof loc?.getAttribute === 'function' && (await loc.getAttribute('aria-disabled')) === 'true') return false;
+    return true;
+  } catch { return false; }
+}
+
+async function restoreNeonHighEffort(tab, sleepFn) {
+  const pickerBtn = await waitVisible(tab.playwright.getByRole('button', { name: NEON_PICKER_BTN_RE }), 1500, sleepFn);
+  if (!pickerBtn || !(await isControlEnabled(pickerBtn))) return 'wrong_model';
+  try { await pickerBtn.click(); } catch { return 'neon_high_unavailable'; }
+
+  const closePicker = async () => { try { await tab.ax.pressKey(null, 'Escape'); } catch {} };
+
+  const neonRadio = await waitVisible(tab.playwright.getByRole('menuitemradio', { name: NEON_RADIO_RE }), RESTORE_WAIT_MS, sleepFn);
+  if (!neonRadio || !(await isRadioChecked(neonRadio))) {
+    await closePicker();
+    return 'wrong_model';
+  }
+
+  const effortMenu = await waitVisible(tab.playwright.getByRole('menuitem', { name: EFFORT_MENU_RE }), RESTORE_WAIT_MS, sleepFn);
+  if (!effortMenu || !(await isControlEnabled(effortMenu))) {
+    await closePicker();
+    return 'neon_high_unavailable';
+  }
+  try { await effortMenu.click(); } catch {
+    await closePicker();
+    return 'neon_high_unavailable';
+  }
+
+  const highRadio = await waitVisible(tab.playwright.getByRole('menuitemradio', { name: HIGH_EFFORT_RADIO_RE }), RESTORE_WAIT_MS, sleepFn);
+  if (!highRadio || !(await isControlEnabled(highRadio))) {
+    await closePicker();
+    return 'neon_high_unavailable';
+  }
+  try { await highRadio.click(); } catch {
+    await closePicker();
+    return 'neon_high_unavailable';
+  }
+
+  const verified = await waitVisible(tab.playwright.getByRole('button', { name: MODEL_RE }), RESTORE_WAIT_MS, sleepFn);
+  if (!verified) return 'neon_high_unverified';
   return null;
 }
 
@@ -77,47 +192,160 @@ async function hasUserTurnWithMarker(tab, marker) {
 }
 
 export async function sendGeminiAssignment(input) {
-  const { tab, threadUrl, marker, message } = input && typeof input === 'object' ? input : {};
+  const cfg = input && typeof input === 'object' ? input : {};
+  const { tab, threadUrl, marker, message } = cfg;
+  const browserId = cfg.browserId === undefined ? 'iab' : cfg.browserId;
+  if (browserId !== 'iab' && browserId !== 'chrome') return outcome('not_sent', 'invalid_browser_id');
+
   const hasUrl = typeof tab?.url === 'function' || typeof tab?.url === 'string' || typeof tab?.playwright?.url === 'function';
-  if (!tab?.ax?.get || !tab?.ax?.paste || !tab?.ax?.pressKey || !tab?.playwright?.getByRole || !hasUrl) return outcome('not_sent', 'invalid_tab');
+  const hasModeInput = browserId === 'chrome' ? typeof tab?.ax?.typeText === 'function' : typeof tab?.ax?.paste === 'function';
+  if (!tab?.ax?.get || !hasModeInput || !tab?.ax?.pressKey || !tab?.playwright?.getByRole || !hasUrl) {
+    return outcome('not_sent', 'invalid_tab');
+  }
   if (typeof threadUrl !== 'string' || !THREAD_URL_RE.test(threadUrl)) return outcome('not_sent', 'invalid_thread_url');
   if (typeof marker !== 'string' || !marker.trim() || marker !== marker.trim()) return outcome('not_sent', 'invalid_marker');
   const cleaned = typeof message === 'string' ? message.replace(/^\s*@Agent Bridge Workstation[\s,:;-]*/i, '').trim() : '';
   if (!cleaned) return outcome('not_sent', 'invalid_message');
+
+  const waitForIdleMs = cfg.waitForIdleMs === undefined ? 0 : cfg.waitForIdleMs;
+  if (!Number.isSafeInteger(waitForIdleMs) || waitForIdleMs < 0 || waitForIdleMs > MAX_IDLE_WAIT_MS) {
+    return outcome('not_sent', 'invalid_wait_for_idle_ms');
+  }
+  const restoreNeonHigh = cfg.restoreNeonHigh === undefined ? false : cfg.restoreNeonHigh;
+  if (typeof restoreNeonHigh !== 'boolean' || (restoreNeonHigh && browserId !== 'chrome')) {
+    return outcome('not_sent', 'invalid_restore_neon_high');
+  }
+  const sleepFn = typeof cfg.sleep === 'function' ? cfg.sleep : defaultSleep;
+  const nowFn = typeof cfg.now === 'function' ? cfg.now : () => Date.now();
   const body = cleaned.includes(marker) ? cleaned : `${marker}\n${cleaned}`;
 
   if (!(await matchesUrl(tab, threadUrl))) return outcome('not_sent', 'url_mismatch');
   if (await hasUserTurnWithMarker(tab, marker)) return outcome('submitted', 'deduped', { deduped: true });
 
-  const initial = await readComposer(tab);
-  if (!initial) return outcome('not_sent', 'ax_unavailable');
-  const permission = await hasRoleButton(tab, BLOCKING_BTN_RE, true);
-  if (permission === null) return outcome('not_sent', 'permission_state_unavailable');
-  if (permission) return outcome('not_sent', 'permission_required');
-  if (initial.idx === null) return outcome('not_sent', 'composer_missing');
-  if (!/Value:\s*$/.test(initial.line)) return outcome('not_sent', 'draft_present');
-  const modelOk = await hasRoleButton(tab, MODEL_RE);
-  if (modelOk === false || (modelOk === null && !MODEL_RE.test(initial.ax))) return outcome('not_sent', 'wrong_model');
+  const idleDeadline = nowFn() + waitForIdleMs;
+  let initial = null;
+  for (let attempt = 0; attempt < MAX_IDLE_ATTEMPTS; attempt += 1) {
+    if (attempt > 0) {
+      if (!(await matchesUrl(tab, threadUrl))) return outcome('not_sent', 'url_mismatch');
+      if (await hasUserTurnWithMarker(tab, marker)) return outcome('submitted', 'deduped', { deduped: true });
+    }
+    initial = await readComposer(tab);
+    if (!initial) return outcome('not_sent', 'ax_unavailable');
 
-  try { await tab.ax.paste(initial.idx, '@'); } catch { return outcome('not_sent', 'mention_trigger_failed'); }
-  try { await tab.playwright.getByRole('menuitem', { name: CONNECTOR, exact: true }).click(); } catch { return outcome('not_sent', 'connector_menu_missing'); }
+    const permission = await hasRoleElement(tab, 'button', BLOCKING_BTN_RE, true);
+    if (permission === null) return outcome('not_sent', 'permission_state_unavailable');
+    if (permission) return outcome('not_sent', 'permission_required');
+    if (initial.idx !== null && !/Value:\s*$/.test(initial.line)) return outcome('not_sent', 'draft_present');
 
-  if (!(await matchesUrl(tab, threadUrl))) return outcome('not_sent', 'url_mismatch');
-  const chip = await readComposer(tab);
-  if (!chip || chip.idx === null || !CHIP_VALUE_RE.test(chip.line)) return outcome('not_sent', 'connector_not_selected');
+    const stopActive = await hasRoleElement(tab, 'button', STOP_BTN_RE, true);
+    if (stopActive === null) return outcome('not_sent', 'stop_state_unavailable');
 
-  try { await tab.ax.paste(chip.idx, body); } catch { return outcome('not_sent', 'paste_failed'); }
-
-  if (!(await matchesUrl(tab, threadUrl))) return outcome('not_sent', 'url_mismatch');
-  const ready = await readComposer(tab);
-  if (!ready || ready.idx === null || !CHIP_VALUE_RE.test(ready.line)) return outcome('not_sent', 'connector_not_selected');
-
-  try { await tab.ax.pressKey(ready.idx, 'Enter'); } catch { return outcome('uncertain', 'enter_failed'); }
-
-  for (let i = 0; i < POST_ENTER_ATTEMPTS; i += 1) {
-    if (i > 0) await new Promise((r) => setTimeout(r, POST_ENTER_POLL_MS));
-    if (!(await matchesUrl(tab, threadUrl))) return outcome('uncertain', 'url_changed_after_enter');
-    if (await hasUserTurnWithMarker(tab, marker)) return outcome('submitted', 'sent', { deduped: false });
+    const canWaitMore = waitForIdleMs > 0 && nowFn() < idleDeadline && attempt + 1 < MAX_IDLE_ATTEMPTS;
+    if (stopActive) {
+      if (canWaitMore) {
+        await sleepFn(Math.min(IDLE_POLL_MS, Math.max(0, idleDeadline - nowFn())));
+        continue;
+      }
+      return outcome('not_sent', 'response_in_progress');
+    }
+    if (initial.idx === null) {
+      if (canWaitMore) {
+        await sleepFn(Math.min(IDLE_POLL_MS, Math.max(0, idleDeadline - nowFn())));
+        continue;
+      }
+      return outcome('not_sent', 'composer_missing');
+    }
+    break;
   }
+
+  let modelRestored = false;
+  const modelOk = await hasRoleElement(tab, 'button', MODEL_RE);
+  if (modelOk === false || (modelOk === null && !MODEL_RE.test(initial.ax))) {
+    if (!restoreNeonHigh) return outcome('not_sent', 'wrong_model');
+    const restoreErr = await restoreNeonHighEffort(tab, sleepFn);
+    if (restoreErr) return outcome('not_sent', restoreErr);
+    if (!(await matchesUrl(tab, threadUrl))) return outcome('not_sent', 'url_mismatch');
+    const permAfter = await hasRoleElement(tab, 'button', BLOCKING_BTN_RE, true);
+    if (permAfter === null) return outcome('not_sent', 'permission_state_unavailable');
+    if (permAfter) return outcome('not_sent', 'permission_required');
+    const stopAfter = await hasRoleElement(tab, 'button', STOP_BTN_RE, true);
+    if (stopAfter === null) return outcome('not_sent', 'stop_state_unavailable');
+    if (stopAfter) return outcome('not_sent', 'response_in_progress');
+    initial = await readComposer(tab);
+    if (!initial) return outcome('not_sent', 'ax_unavailable');
+    if (initial.idx === null) return outcome('not_sent', 'composer_missing');
+    if (!/Value:\s*$/.test(initial.line)) return outcome('not_sent', 'draft_present');
+    modelRestored = true;
+  }
+
+  const waitMenu = (name) => pollUntil(async () => {
+    const active = await hasRoleElement(tab, 'menuitem', name, true);
+    return active === true || (active === null && (await hasRoleElement(tab, 'menuitem', name, false)) === true);
+  }, MENU_POLL_ATTEMPTS, MENU_POLL_MS, sleepFn);
+
+  if (browserId === 'chrome') {
+    try { await tab.ax.typeText(initial.idx, '@'); } catch { return outcome('not_sent', 'mention_trigger_failed'); }
+    if (!(await waitMenu(undefined))) return outcome('not_sent', 'connector_menu_missing');
+
+    if (!(await matchesUrl(tab, threadUrl))) return outcome('not_sent', 'url_mismatch');
+    try { await tab.ax.typeText(null, 'Agent Bridge'); } catch { return outcome('not_sent', 'connector_filter_failed'); }
+    if (!(await waitMenu(CONNECTOR))) return outcome('not_sent', 'connector_menu_missing');
+
+    try { await tab.ax.pressKey(null, 'Enter'); } catch { return outcome('not_sent', 'connector_select_failed'); }
+
+    const chipRes = await pollUntil(async () => {
+      if (!(await matchesUrl(tab, threadUrl))) return { err: 'url_mismatch' };
+      const chip = await readComposer(tab);
+      return chip && chip.idx !== null && CHIP_VALUE_RE.test(chip.line) ? { ok: true } : null;
+    }, 6, 250, sleepFn);
+    if (!chipRes) return outcome('not_sent', 'connector_not_selected');
+    if (chipRes.err) return outcome('not_sent', chipRes.err);
+
+    const singleLineBody = body.replace(/\r?\n+/g, ' ').replace(/\s+/g, ' ').trim();
+    try { await tab.ax.typeText(null, singleLineBody); } catch { return outcome('not_sent', 'type_failed'); }
+
+    let lastReady = null;
+    const bodyRes = await pollUntil(async () => {
+      if (!(await matchesUrl(tab, threadUrl))) return { err: 'url_mismatch' };
+      lastReady = await readComposer(tab);
+      if (lastReady && lastReady.idx !== null && CHIP_VALUE_RE.test(lastReady.line) && composerHasBodyAndMarker(lastReady.line, singleLineBody, marker)) {
+        return { ok: true };
+      }
+      return null;
+    }, 4, 150, sleepFn);
+    if (bodyRes?.err) return outcome('not_sent', bodyRes.err);
+    if (!bodyRes) {
+      if (!lastReady || lastReady.idx === null || !CHIP_VALUE_RE.test(lastReady.line)) return outcome('not_sent', 'connector_not_selected');
+      return outcome('not_sent', 'message_not_verified');
+    }
+
+    const stopBeforeEnter = await hasRoleElement(tab, 'button', STOP_BTN_RE, true);
+    if (stopBeforeEnter === true) return outcome('not_sent', 'response_in_progress');
+    if (stopBeforeEnter === null) return outcome('not_sent', 'stop_state_unavailable');
+
+    try { await tab.ax.pressKey(null, 'Enter'); } catch { return outcome('uncertain', 'enter_failed'); }
+  } else {
+    try { await tab.ax.paste(initial.idx, '@'); } catch { return outcome('not_sent', 'mention_trigger_failed'); }
+    try { await tab.playwright.getByRole('menuitem', { name: CONNECTOR, exact: true }).click(); } catch { return outcome('not_sent', 'connector_menu_missing'); }
+
+    if (!(await matchesUrl(tab, threadUrl))) return outcome('not_sent', 'url_mismatch');
+    const chip = await readComposer(tab);
+    if (!chip || chip.idx === null || !CHIP_VALUE_RE.test(chip.line)) return outcome('not_sent', 'connector_not_selected');
+
+    try { await tab.ax.paste(chip.idx, body); } catch { return outcome('not_sent', 'paste_failed'); }
+
+    if (!(await matchesUrl(tab, threadUrl))) return outcome('not_sent', 'url_mismatch');
+    const ready = await readComposer(tab);
+    if (!ready || ready.idx === null || !CHIP_VALUE_RE.test(ready.line)) return outcome('not_sent', 'connector_not_selected');
+
+    try { await tab.ax.pressKey(ready.idx, 'Enter'); } catch { return outcome('uncertain', 'enter_failed'); }
+  }
+
+  const sentRes = await pollUntil(async () => {
+    if (!(await matchesUrl(tab, threadUrl))) return { err: 'url_changed_after_enter' };
+    return (await hasUserTurnWithMarker(tab, marker)) ? { ok: true } : null;
+  }, POST_ENTER_ATTEMPTS, POST_ENTER_POLL_MS, sleepFn);
+  if (sentRes?.err) return outcome('uncertain', sentRes.err);
+  if (sentRes) return outcome('submitted', 'sent', { deduped: false, ...(modelRestored ? { modelRestored: true } : {}) });
   return outcome('uncertain', 'unconfirmed_after_enter');
 }

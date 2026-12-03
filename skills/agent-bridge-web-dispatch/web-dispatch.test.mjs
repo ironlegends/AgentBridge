@@ -1,0 +1,318 @@
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import path from "node:path";
+import { test } from "node:test";
+import { fileURLToPath, pathToFileURL } from "node:url";
+
+const DIR = path.dirname(fileURLToPath(import.meta.url));
+const loadDispatch = () => (0, eval)(readFileSync(path.join(DIR, "dispatch.js"), "utf8"));
+const { sendGeminiAssignment } = await import(pathToFileURL(path.join(DIR, "gemini.mjs")).href);
+
+const MIS = "mis_11111111111111111111111111111111";
+const SUB = "sub_22222222222222222222222222222222";
+const CTX = "ctx_bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+const RIVAL = "ctx_cccccccccccccccccccccccccccccccc";
+const HANDLE = "ctx_secret_owner_handle_9999";
+const URL = "https://gemini.google.com/app/thread12345";
+
+function makeTab({ snapshotLines, stopCount = 0 }) {
+  let value = "", menu = false, stops = stopCount;
+  const loc = (cnt) => ({ count: async () => cnt(), nth: () => ({ isVisible: async () => cnt() > 0, isEnabled: async () => cnt() > 0 }) });
+  return {
+    url: async () => URL,
+    ax: {
+      get: async () => `12 button "currently Neon High"\n42 text entry area (settable) Description: Enter a prompt for Gemini Value:${value ? ` ${value}` : ""}`,
+      typeText: async (idx, txt) => { if (idx === 42 && txt === "@") menu = true; else if (idx === null && txt !== "Agent Bridge") value += txt; },
+      pressKey: async (_idx, key) => { if (key !== "Enter") return; if (menu) { menu = false; value = "Agent Bridge Workstation "; } else value = ""; },
+    },
+    playwright: {
+      getByRole: (role, opts = {}) => {
+        if (role === "menuitem") return loc(() => (menu && (!opts.name || opts.name === "Agent Bridge Workstation") ? 1 : 0));
+        if (role === "button" && opts.name instanceof RegExp) {
+          if (opts.name.test("Interrompre la réponse")) {
+            const active = stops > 0;
+            if (active) stops -= 1;
+            return loc(() => (active ? 1 : 0));
+          }
+          if (opts.name.test("currently Neon High")) return loc(() => 1);
+        }
+        return loc(() => 0);
+      },
+      domSnapshot: async () => snapshotLines.join("\n"),
+    },
+  };
+}
+
+function makeStore() {
+  let rev = 1, task = { subtask_id: SUB, mission_id: MIS, status: "pending", revision: 1, assignee_context_id: null, updated_at: "2026-12-03T04:00:00Z" };
+  const checkpoints = [];
+  const json = (o) => ({ isError: false, content: [{ type: "text", text: JSON.stringify(o) }] });
+  return {
+    checkpoints,
+    mutate: (p) => { task = { ...task, ...p, revision: p.revision ?? task.revision + 1 }; },
+    tools: {
+      mcp__codex_apps__agent_bridge_agent_bridge_mission_subtask_list: async () => json({ subtasks: [{ ...task }] }),
+      mcp__codex_apps__agent_bridge_agent_bridge_mission_subtask_assign: async ({ assignee_context_id }) => {
+        rev += 1; task = { ...task, assignee_context_id, status: "pending", revision: rev }; return json({ subtask: { ...task }, replayed: false });
+      },
+      mcp__codex_apps__agent_bridge_agent_bridge_mission_observe: async () => json({ mission_id: MIS, revision: 10 }),
+      mcp__codex_apps__agent_bridge_agent_bridge_mission_checkpoint: async ({ summary }) => {
+        checkpoints.push(JSON.parse(summary));
+        return json({ mission_id: MIS, revision: 11 });
+      },
+    },
+  };
+}
+
+test("YAML-quoted user heading confirms marker while Gemini heading alone does not", async () => {
+  const marker = `ab-dispatch:v2:start:${SUB}:r2`;
+  const okRes = await sendGeminiAssignment({
+    tab: makeTab({ snapshotLines: [`  - 'heading "Vous avez dit @Agent Bridge Workstation [${marker}] ..." [level=5]'`] }),
+    threadUrl: URL, marker, message: `[${marker}] Stage 1`, browserId: "chrome", sleep: async () => {},
+  });
+  assert.equal(okRes.status, "submitted");
+
+  const badRes = await sendGeminiAssignment({
+    tab: makeTab({ snapshotLines: ["  - 'heading \"Gemini a dit\" [level=5]'", `  - paragraph ${marker}`] }),
+    threadUrl: URL, marker, message: `[${marker}] Stage 1`, browserId: "chrome", sleep: async () => {},
+  });
+  assert.equal(badRes.status, "uncertain");
+  assert.equal(badRes.reasonCode, "unconfirmed_after_enter");
+});
+
+test("French stop button Interrompre la réponse waits boundedly or refuses", async () => {
+  const marker = `ab-dispatch:v2:work:${SUB}:r3`;
+  const cleared = await sendGeminiAssignment({
+    tab: makeTab({ snapshotLines: [`  - 'heading "Vous avez dit [${marker}]" [level=5]'`], stopCount: 1 }),
+    threadUrl: URL, marker, message: `[${marker}] Work`, browserId: "chrome",
+    waitForIdleMs: 5000, now: (() => { let t = 0; return () => (t += 500); })(), sleep: async () => {},
+  });
+  assert.equal(cleared.status, "submitted");
+
+  const blocked = await sendGeminiAssignment({
+    tab: makeTab({ snapshotLines: [], stopCount: 5 }),
+    threadUrl: URL, marker, message: `[${marker}] Work`, browserId: "chrome",
+    waitForIdleMs: 1000, now: (() => { let t = 0; return () => (t += 600); })(), sleep: async () => {},
+  });
+  assert.equal(blocked.status, "not_sent");
+  assert.equal(blocked.reasonCode, "response_in_progress");
+});
+
+test("ChatGPT error objects, detail throttles, unknown/mismatched replies, and rate-limit plain text return uncertain and block Stage 2", async () => {
+  for (const payload of [{ detail: "Too many requests" }, { error: "rate_limited" }, { threadId: "other" }, {}, "Rate limit exceeded, try again later"]) {
+    const store = makeStore();
+    let sends = 0;
+    const res = await loadDispatch()({
+      actorContextHandle: HANDLE, missionId: MIS, subtaskId: SUB, assigneeContextId: CTX,
+      provider: "chatgpt", mode: "two_stage", chatgpt: { threadId: "t1", connectorId: "c1" },
+      pollIntervalMs: 0, inProgressPollAttempts: 2,
+    }, {
+      ...store.tools,
+      mcp__codex_app__send_message_to_thread: async () => {
+        sends += 1;
+        return { isError: false, content: [{ type: "text", text: typeof payload === "string" ? payload : JSON.stringify(payload) }] };
+      },
+    });
+    assert.equal(res.ok, false);
+    assert.equal(res.outcome, "send_failed_or_uncertain");
+    assert.equal(res.deliveryStatus, "uncertain");
+    assert.equal(sends, 1);
+    assert.equal(store.checkpoints[0]?.delivery_state, "uncertain");
+  }
+});
+
+test("two_stage uses concise op keys without handle leakage and stops on timeout or changed assignee", async () => {
+  const store = makeStore(), prompts = [];
+  const res = await loadDispatch()({
+    actorContextHandle: HANDLE, missionId: MIS, subtaskId: SUB, assigneeContextId: CTX,
+    provider: "chatgpt", mode: "two_stage", chatgpt: { threadId: "t2", connectorId: "c2" },
+    pollIntervalMs: 0, inProgressPollAttempts: 2, completionPollAttempts: 2,
+  }, {
+    ...store.tools,
+    mcp__codex_app__send_message_to_thread: async ({ prompt }) => {
+      prompts.push(prompt);
+      if (prompts.length === 1) store.mutate({ status: "in_progress" });
+      else store.mutate({ status: "completed", summary: "ok" });
+      return { isError: false, content: [{ type: "text", text: JSON.stringify({ ok: true }) }] };
+    },
+  });
+  assert.equal(res.ok, true);
+  assert.equal(res.stages.start.operationKey, `ab56-start:${SUB}:r2`);
+  assert.equal(res.stages.work.operationKey, `ab56-finish:${SUB}:r3`);
+  assert.equal(prompts.some((p) => p.includes(HANDLE)), false);
+
+  const sto = makeStore();
+  let sCount = 0;
+  const toRes = await loadDispatch()({
+    actorContextHandle: HANDLE, missionId: MIS, subtaskId: SUB, assigneeContextId: CTX,
+    provider: "chatgpt", mode: "two_stage", chatgpt: { threadId: "t3", connectorId: "c3" },
+    pollIntervalMs: 0, inProgressPollAttempts: 2,
+  }, { ...sto.tools, mcp__codex_app__send_message_to_thread: async () => (++sCount, { isError: false, content: [{ type: "text", text: JSON.stringify({ threadId: "t3" }) }] }) });
+  assert.equal(toRes.outcome, "timed_out_waiting_in_progress");
+  assert.equal(sCount, 1);
+
+  const swa = makeStore();
+  let aCount = 0;
+  const waRes = await loadDispatch()({
+    actorContextHandle: HANDLE, missionId: MIS, subtaskId: SUB, assigneeContextId: CTX,
+    provider: "chatgpt", mode: "two_stage", chatgpt: { threadId: "t4", connectorId: "c4" },
+    pollIntervalMs: 0, inProgressPollAttempts: 2,
+  }, {
+    ...swa.tools,
+    mcp__codex_app__send_message_to_thread: async () => (++aCount, swa.mutate({ status: "in_progress", assignee_context_id: RIVAL }), { isError: false, content: [{ type: "text", text: JSON.stringify({ threadId: "t4" }) }] }),
+  });
+  assert.equal(waRes.outcome, "stopped_assignee_changed");
+  assert.equal(aCount, 1);
+});
+
+function makeNeonPickerTab({
+  pickerLabel = "Ouvrir le sélecteur de mode, actuellement Neon",
+  neonChecked = true,
+  highEnabled = true,
+  snapshotLines = [],
+} = {}) {
+  let currentLabel = pickerLabel, pickerOpen = false, effortOpen = false, highVisible = false, value = "", menu = false, sent = false;
+  const events = [];
+  const makeLoc = (matchFn, opts = {}) => {
+    const self = {
+      first: () => self,
+      count: async () => (matchFn() ? 1 : 0),
+      nth: () => self,
+      isVisible: async () => matchFn(),
+      isEnabled: async () => {
+        if (opts.requireVisibleFirst && !highVisible) throw new Error("isEnabled_before_waitFor_visible");
+        return opts.isEnabled ? opts.isEnabled() : true;
+      },
+      isChecked: async () => (opts.isChecked ? opts.isChecked() : false),
+      waitFor: async ({ state }) => {
+        if (state === "visible" && opts.onWaitVisible) opts.onWaitVisible();
+        if (!matchFn()) throw new Error("waitFor_timeout");
+      },
+      click: async () => { if (opts.onClick) opts.onClick(); },
+    };
+    return self;
+  };
+  return {
+    events,
+    tab: {
+      url: async () => URL,
+      ax: {
+        get: async () => `12 button "${currentLabel}"\n42 text entry area (settable) Description: Enter a prompt for Gemini Value:${value ? ` ${value}` : ""}`,
+        typeText: async (idx, txt) => { if (idx === 42 && txt === "@") menu = true; else if (idx === null && txt !== "Agent Bridge") value += txt; },
+        pressKey: async (_idx, key) => {
+          if (key === "Escape") { pickerOpen = false; effortOpen = false; events.push("escape"); return; }
+          if (key !== "Enter") return;
+          if (menu) { menu = false; value = "Agent Bridge Workstation "; } else { value = ""; sent = true; }
+        },
+      },
+      playwright: {
+        getByRole: (role, opts = {}) => {
+          const name = opts.name;
+          if (role === "button" && name instanceof RegExp) {
+            return makeLoc(() => name.test(currentLabel), {
+              onClick: () => { pickerOpen = true; events.push("open_picker"); },
+            });
+          }
+          if (role === "menuitemradio" && name instanceof RegExp) {
+            if (name.test("Sélectionné Analyse plus approfondie 4 Neon")) {
+              return makeLoc(() => pickerOpen, { isChecked: () => neonChecked });
+            }
+            if (name.test("Élevé Très poussé")) {
+              return makeLoc(() => highVisible, {
+                requireVisibleFirst: true,
+                onWaitVisible: () => { if (effortOpen) highVisible = true; events.push("wait_high_visible"); },
+                isEnabled: () => highEnabled,
+                onClick: () => {
+                  events.push("click_high");
+                  pickerOpen = false; effortOpen = false;
+                  currentLabel = "Ouvrir le sélecteur de mode, actuellement Neon Élevé";
+                },
+              });
+            }
+          }
+          if (role === "menuitem") {
+            if (name instanceof RegExp && name.test("Niveau de réflexion")) {
+              return makeLoc(() => pickerOpen, { onClick: () => { effortOpen = true; events.push("open_effort"); } });
+            }
+            return makeLoc(() => menu && (!name || name === "Agent Bridge Workstation"));
+          }
+          return makeLoc(() => false);
+        },
+        domSnapshot: async () => (sent ? snapshotLines.join("\n") : ""),
+      },
+    },
+  };
+}
+
+test("opt-in restoreNeonHigh recovers lower Neon effort in Chrome while legacy default and non-Neon refuse", async () => {
+  const marker = `ab-dispatch:v2:work:${SUB}:r3`;
+  const restored = makeNeonPickerTab({ snapshotLines: [`  - 'heading "Vous avez dit [${marker}]" [level=5]'`] });
+  const ok = await sendGeminiAssignment({
+    tab: restored.tab, threadUrl: URL, marker, message: `[${marker}] Stage 2`,
+    browserId: "chrome", restoreNeonHigh: true, sleep: async () => {},
+  });
+  assert.equal(ok.status, "submitted");
+  assert.equal(ok.modelRestored, true);
+  assert.deepEqual(restored.events, ["open_picker", "open_effort", "wait_high_visible", "click_high"]);
+
+  const legacy = makeNeonPickerTab();
+  const legRes = await sendGeminiAssignment({
+    tab: legacy.tab, threadUrl: URL, marker, message: `[${marker}] Stage 2`, browserId: "chrome", sleep: async () => {},
+  });
+  assert.equal(legRes.reasonCode, "wrong_model");
+  assert.deepEqual(legacy.events, []);
+
+  for (const cfg of [{ pickerLabel: "Ouvrir le sélecteur de mode, actuellement Rapide" }, { neonChecked: false }]) {
+    const wrong = makeNeonPickerTab(cfg);
+    const wRes = await sendGeminiAssignment({
+      tab: wrong.tab, threadUrl: URL, marker, message: `[${marker}] Stage 2`,
+      browserId: "chrome", restoreNeonHigh: true, sleep: async () => {},
+    });
+    assert.equal(wRes.reasonCode, "wrong_model");
+  }
+
+  const disabled = makeNeonPickerTab({ highEnabled: false });
+  const disRes = await sendGeminiAssignment({
+    tab: disabled.tab, threadUrl: URL, marker, message: `[${marker}] Stage 2`,
+    browserId: "chrome", restoreNeonHigh: true, sleep: async () => {},
+  });
+  assert.equal(disRes.reasonCode, "neon_high_unavailable");
+  assert.ok(disabled.events.includes("escape"));
+});
+
+test("dispatch.js restricts restoreNeonHigh to two_stage chrome and sizes node_repl timeout_ms", async () => {
+  const dispatch = loadDispatch();
+  const baseStore = makeStore();
+  await assert.rejects(
+    () => dispatch({
+      actorContextHandle: HANDLE, missionId: MIS, subtaskId: SUB, assigneeContextId: CTX,
+      provider: "gemini", mode: "single",
+      gemini: { tabId: "t1", threadUrl: URL, modulePath: path.join(DIR, "gemini.mjs"), browserId: "chrome", restoreNeonHigh: true },
+    }, { ...baseStore.tools, mcp__node_repl__js: async () => ({}) }),
+    /invalid_restoreNeonHigh/,
+  );
+
+  const replCalls = [];
+  const store = makeStore();
+  const res = await dispatch({
+    actorContextHandle: HANDLE, missionId: MIS, subtaskId: SUB, assigneeContextId: CTX,
+    provider: "gemini", mode: "two_stage", pollIntervalMs: 0, inProgressPollAttempts: 2, completionPollAttempts: 2,
+    gemini: {
+      tabId: "t1", threadUrl: URL, modulePath: path.join(DIR, "gemini.mjs"),
+      browserId: "chrome", responseIdleTimeoutMs: 45000, restoreNeonHigh: true,
+    },
+  }, {
+    ...store.tools,
+    mcp__node_repl__js: async (args) => {
+      replCalls.push(args);
+      if (replCalls.length === 1) store.mutate({ status: "in_progress" });
+      else store.mutate({ status: "completed", summary: "ok" });
+      return { isError: false, content: [{ type: "text", text: JSON.stringify({ ok: true, result: { status: "submitted", ok: true } }) }] };
+    },
+  });
+  assert.equal(res.ok, true);
+  assert.equal(replCalls.length, 2);
+  assert.match(replCalls[0].code, /"restoreNeonHigh":true/);
+  assert.ok(replCalls[0].timeout_ms >= 75000);
+  assert.ok(replCalls[1].timeout_ms >= 75000);
+});
