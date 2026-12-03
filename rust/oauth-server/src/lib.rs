@@ -196,6 +196,17 @@ impl OAuthServer {
         self.authorize_mcp_at(authorization,now_ms()?)
     }
 
+    /// Charge one explicitly admitted item of an authenticated read batch.
+    /// The outer HTTP request is charged normally as well. Recheck the exact
+    /// bearer and its capability before using the existing private limiter.
+    pub fn admit_mcp_read_item(&mut self, authorization: Option<&str>, expected: &AuthorizedIdentity) -> Result<()> {
+        let now = now_ms()?;
+        if self.authorize_mcp_at(authorization, now)? != *expected {
+            return Err(OAuthError::bad("invalid_token", 401));
+        }
+        self.count_request(true, now)
+    }
+
     fn authorize_mcp_at(&self,authorization:Option<&str>,now:i64)->Result<AuthorizedIdentity>{
         self.ensure_healthy()?;
         let bearer=authorization.and_then(|s|s.strip_prefix("Bearer "))
