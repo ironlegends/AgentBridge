@@ -1,11 +1,11 @@
 ---
 name: agent-bridge-web-dispatch
-description: Dispatch an existing unassigned pending Agent Bridge subtask to an already-open ChatGPT Web or Gemini Web worker thread from Codex functions.exec and poll the server receipt without adding tools, daemons, or schema changes.
+description: Assign and receive mission subtasks from an active MCP client. Optionally notify a filed ChatGPT Web or Gemini Web thread from Codex and read the worker's durable receipt.
 ---
 
 # Agent Bridge Web Dispatch
 
-Minimal coordinator slice: **assignment -> transport -> readback**. No daemon, no new MCP tools, no schema/OAuth changes.
+For a web, CLI, IDE, or custom MCP host, use the [portable coordinator and worker example](../../docs/WEB-DISPATCH.md#use-the-portable-module). Its only dependency is the client's existing MCP connection. The Codex-specific examples below also send a prompt to an existing web conversation.
 
 ## Load in `functions.exec`
 

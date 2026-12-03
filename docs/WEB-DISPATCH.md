@@ -14,6 +14,43 @@ The coordinator and worker may use different software. Give each its own actor a
 
 Two independent generic clients exercised these calls on the 2.6.0 binary. Two successive stdio clients read a fixture README and returned its contents. Two simultaneous clients on one loopback HTTP gateway read its status. Both runs returned a matching revision-4 completion and suppressed a duplicate assignment. These runs exercise the common MCP contract. Product-specific results are recorded separately in [issue #56](https://github.com/ironlegends/AgentBridge/issues/56).
 
+### Use the portable module
+
+JavaScript hosts can import [`portable.mjs`](../skills/agent-bridge-web-dispatch/portable.mjs). Each host supplies its own authenticated MCP client's `callTool` and its own actor. The coordinator knows the worker's public context ID. Other languages can make the tool calls in the table directly.
+
+```js
+import {
+  coordinatorAssign, coordinatorReadReceipt, workerJoin, workerPickup, workerFinish,
+} from "./skills/agent-bridge-web-dispatch/portable.mjs";
+
+// On the worker, once invited to the mission.
+const workerCall = request => workerClient.callTool(request);
+const workerMission = { actor: workerActor, mission_id };
+await workerJoin(workerCall, workerMission);
+
+// On the coordinator, after the worker has joined.
+const ownerCall = request => ownerClient.callTool(request);
+const assignment = { actor: ownerActor, mission_id, subtask_id, assignee_context_id };
+await coordinatorAssign(ownerCall, assignment);
+
+// On the worker's next turn. This task asks for the gateway version.
+const pickup = await workerPickup(workerCall, workerMission);
+if (pickup.kind === "execute") {
+  const status = await workerCall({ name: "agent_bridge_status", arguments: {} });
+  if (status.isError) throw new Error("Gateway status unavailable");
+  const data = status.structuredContent ?? JSON.parse(status.content[0].text);
+  await workerFinish(workerCall, {
+    ...workerMission, subtask: pickup.receipt.subtask,
+    status: "completed", summary: `Gateway version ${data.version}`,
+  });
+}
+
+// On the coordinator. Read the stored result after the worker reports.
+const result = await coordinatorReadReceipt(ownerCall, assignment);
+```
+
+Only a fresh `execute` result starts work. On `reconcile`, inspect the stored subtask and any external effect before resuming. On `idle`, the host can end the turn. A host may notify an attached worker after assignment or call pickup when the worker next becomes active.
+
 ## Notify an existing web conversation
 
 Agent Bridge keeps its **46-tool unified MCP catalogue**, OAuth 2.1 grants, and SQLite schema unchanged, with no resident daemon or new tools.
@@ -40,4 +77,4 @@ Agent Bridge keeps its **46-tool unified MCP catalogue**, OAuth 2.1 grants, and 
 
 ## Client Boundary
 
-`dispatch.js` integrates Codex `functions.exec` (`mcp__codex_apps__agent_bridge_agent_bridge_mission_subtask_*`, `mcp__codex_app__send_message_to_thread`, `mcp__node_repl__js`). Raw MCP clients (Claude Code, Codex CLI, Cursor, custom OAuth clients) share the exact same Mission MCP tools and must supply their own thread delivery transport.
+`dispatch.js` integrates the Codex host's ChatGPT and Gemini message transports. Other active MCP clients can use the portable module or call the mission tools directly. To wake an idle thread, the host must provide a notification transport for that client.
