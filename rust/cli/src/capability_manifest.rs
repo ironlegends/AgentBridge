@@ -70,6 +70,16 @@ pub(crate) struct AttemptSelection {
 pub(crate) const ORIGINAL_CATALOGUE_SHA256: &str = "7603bc547b696a3c45e4cd3f5b0b98bbf0f51c9cad66bc31f5a75ae5259c349c";
 pub(crate) const DOCUMENTED_CATALOGUE_SHA256: &str = "6e3900f3fc7d8bf58aa1cf207bbb9139978c3aa002a6aef2927d2835d54a4f81";
 
+impl UnifiedSelection {
+    pub(crate) fn is_standard_unified_46(&self) -> bool {
+        self.catalogue.is_unified()
+            && self.focused_mission_id.is_none()
+            && !self.mission_handoff
+            && self.attempt_maintenance.is_none()
+            && !self.read_batches
+    }
+}
+
 fn is_false(value: &bool) -> bool { !*value }
 
 pub(crate) fn strict_hash(hash: &str) -> bool {

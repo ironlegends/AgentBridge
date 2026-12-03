@@ -19,7 +19,7 @@ const MAX_RELEASE_MANIFEST_BYTES: u64 = 4 * 1024 * 1024;
 const MAX_PROTECTED_ROOTS: usize = 16;
 
 pub(crate) const USAGE: &str = "\
-agent-bridge manifest generate <private-settings-directory> --release <extracted-release-directory> --private-root <private-automation-directory> --file-scope <workspace|allowed-roots|os-user> [--allowed-root <directory>]... [--project <absolute-project-directory>] [--protected-root <directory>]... [--edition <original|documented> | --catalogue-sha256 <64-hex>]
+agent-bridge manifest generate <private-settings-directory> --release <extracted-release-directory> --private-root <private-automation-directory> --file-scope <workspace|allowed-roots|os-user> [--allowed-root <directory>]... [--project <absolute-project-directory>] [--protected-root <directory>]... [--edition <original|documented>]
 agent-bridge manifest check <private-settings-directory> [--project <absolute-project-directory>] [--protected-root <directory>]... [--release <extracted-release-directory>]";
 
 #[derive(Deserialize)]
@@ -130,7 +130,6 @@ fn generate(settings_dir: &Path, options: &[OsString]) -> Result<(), RuntimeErro
     let mut project: Option<PathBuf> = None;
     let mut protected_roots: Vec<PathBuf> = Vec::new();
     let mut edition: Option<String> = None;
-    let mut custom_catalogue: Option<String> = None;
 
     let mut iter = options.iter();
     while let Some(flag_os) = iter.next() {
@@ -160,19 +159,12 @@ fn generate(settings_dir: &Path, options: &[OsString]) -> Result<(), RuntimeErro
                 }
                 protected_roots.push(PathBuf::from(next_flag_value(&mut iter, flag)?));
             }
-            "--edition" if edition.is_none() && custom_catalogue.is_none() => {
+            "--edition" if edition.is_none() => {
                 let value = next_flag_str(&mut iter, flag)?;
                 match value {
                     "original" | "documented" => edition = Some(value.to_owned()),
                     _ => return Err("Unsupported --edition (expected original or documented)".into()),
                 }
-            }
-            "--catalogue-sha256" if custom_catalogue.is_none() && edition.is_none() => {
-                let value = next_flag_str(&mut iter, flag)?;
-                if !strict_hash(value) {
-                    return Err("Malformed --catalogue-sha256: expected 64 lowercase hex characters".into());
-                }
-                custom_catalogue = Some(value.to_owned());
             }
             _ => return Err(USAGE.into()),
         }
@@ -211,10 +203,9 @@ fn generate(settings_dir: &Path, options: &[OsString]) -> Result<(), RuntimeErro
         _ => return Err("Invalid --file-scope (expected workspace, allowed-roots, or os-user)".into()),
     };
 
-    let catalogue_sha256 = match (edition.as_deref(), custom_catalogue) {
-        (_, Some(hash)) => hash,
-        (Some("documented"), None) => DOCUMENTED_CATALOGUE_SHA256.to_owned(),
-        _ => ORIGINAL_CATALOGUE_SHA256.to_owned(),
+    let (edition_name, catalogue_sha256) = match edition.as_deref() {
+        Some("documented") => ("documented", DOCUMENTED_CATALOGUE_SHA256),
+        _ => ("original", ORIGINAL_CATALOGUE_SHA256),
     };
 
     let settings_dir = verify_private_dir(settings_dir)
@@ -239,7 +230,7 @@ fn generate(settings_dir: &Path, options: &[OsString]) -> Result<(), RuntimeErro
     let selection = UnifiedSelection {
         version: 1,
         policy_version: 1,
-        catalogue_sha256: catalogue_sha256.clone(),
+        catalogue_sha256: catalogue_sha256.to_owned(),
         catalogue: CatalogueSelection::Unified,
         focused_mission_id: None,
         private_root,
@@ -291,6 +282,7 @@ fn generate(settings_dir: &Path, options: &[OsString]) -> Result<(), RuntimeErro
             "status": "generated",
             "manifest": manifest_target,
             "catalogue_sha256": catalogue_sha256,
+            "catalogue_edition": edition_name,
             "file_scope": selection.file_scope,
             "browser_manifest_sha256": release.browser_sha256,
             "native_manifest_sha256": release.native_sha256,
@@ -298,6 +290,31 @@ fn generate(settings_dir: &Path, options: &[OsString]) -> Result<(), RuntimeErro
         })
     );
     Ok(())
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum CatalogueCheck {
+    Verified(&'static str),
+    PartialCustom,
+}
+
+fn check_catalogue_seal(selection: &UnifiedSelection) -> Result<CatalogueCheck, String> {
+    let standard_edition = match selection.catalogue_sha256.as_str() {
+        ORIGINAL_CATALOGUE_SHA256 => Some("original"),
+        DOCUMENTED_CATALOGUE_SHA256 => Some("documented"),
+        _ => None,
+    };
+    match (selection.is_standard_unified_46(), standard_edition) {
+        (true, Some(edition)) => Ok(CatalogueCheck::Verified(edition)),
+        (true, None) => Err(
+            "catalogue_sha256 does not match the standard 46-tool original or documented seal; startup verify_catalogue enforces exact runtime digests".into(),
+        ),
+        (false, Some(edition)) => Err(format!(
+            "standard 46-tool {edition} catalogue_sha256 does not match non-default selection (catalogue={})",
+            selection.catalogue.name()
+        )),
+        (false, None) => Ok(CatalogueCheck::PartialCustom),
+    }
 }
 
 fn check(settings_dir: &Path, options: &[OsString]) -> Result<(), RuntimeError> {
@@ -333,6 +350,13 @@ fn check(settings_dir: &Path, options: &[OsString]) -> Result<(), RuntimeError> 
     all_protected.extend(protected_roots);
 
     let mut violations = Vec::new();
+    let catalogue_check = match check_catalogue_seal(&selection) {
+        Ok(check) => Some(check),
+        Err(error) => {
+            violations.push(format!("catalogue: {error}"));
+            None
+        }
+    };
     if let Err(error) = check_physical_selection(project.as_deref(), &all_protected, &selection) {
         violations.push(format!("disjointness: {error}"));
     }
@@ -359,20 +383,21 @@ fn check(settings_dir: &Path, options: &[OsString]) -> Result<(), RuntimeError> 
         return Err(violations.join("; ").into());
     }
 
-    let catalogue_edition = match selection.catalogue_sha256.as_str() {
-        ORIGINAL_CATALOGUE_SHA256 => "original",
-        DOCUMENTED_CATALOGUE_SHA256 => "documented",
-        _ => "custom",
+    let (status, catalogue_edition, catalogue_verification) = match catalogue_check {
+        Some(CatalogueCheck::Verified(edition)) => ("ok", edition, "verified"),
+        Some(CatalogueCheck::PartialCustom) => ("partial", "custom", "unverified-offline"),
+        None => unreachable!("catalogue check failure returned early"),
     };
 
     println!(
         "{}",
         serde_json::json!({
-            "status": "ok",
+            "status": status,
             "manifest": settings_dir.join("unified-v1.json"),
             "catalogue": selection.catalogue.name(),
             "catalogue_sha256": selection.catalogue_sha256,
             "catalogue_edition": catalogue_edition,
+            "catalogue_verification": catalogue_verification,
             "file_scope": selection.file_scope,
             "workspace_checked": project.is_some(),
             "protected_roots_checked": all_protected.len(),
@@ -384,4 +409,113 @@ fn check(settings_dir: &Path, options: &[OsString]) -> Result<(), RuntimeError> 
         })
     );
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::capability_manifest::AttemptSelection;
+
+    fn sample_selection() -> UnifiedSelection {
+        let bundle = |state: &str| BundleSelection {
+            bundle_root: PathBuf::from("C:/qualified/bundle"),
+            manifest_sha256: "b".repeat(64),
+            state_root: PathBuf::from(format!("C:/qualified/private/{state}")),
+        };
+        UnifiedSelection {
+            version: 1,
+            policy_version: 1,
+            catalogue_sha256: ORIGINAL_CATALOGUE_SHA256.to_owned(),
+            catalogue: CatalogueSelection::Unified,
+            focused_mission_id: None,
+            private_root: PathBuf::from("C:/qualified/private"),
+            file_scope: FileScopeSelection::Workspace {},
+            allow_import: false,
+            mission_handoff: false,
+            attempt_maintenance: None,
+            read_batches: false,
+            browser: bundle("browser"),
+            windows: bundle("windows"),
+            agent_desktop: DesktopSelection {
+                bundle_root: PathBuf::from("C:/qualified/bundle"),
+                manifest_sha256: "b".repeat(64),
+                state_root: PathBuf::from("C:/qualified/private/desktops"),
+                desktops: Vec::new(),
+            },
+        }
+    }
+
+    #[test]
+    fn check_catalogue_seal_validates_standard_and_partial_custom_selections() {
+        let original = sample_selection();
+        assert_eq!(
+            check_catalogue_seal(&original),
+            Ok(CatalogueCheck::Verified("original"))
+        );
+
+        let mut documented = sample_selection();
+        documented.catalogue_sha256 = DOCUMENTED_CATALOGUE_SHA256.to_owned();
+        assert_eq!(
+            check_catalogue_seal(&documented),
+            Ok(CatalogueCheck::Verified("documented"))
+        );
+
+        for arbitrary in ["0".repeat(64), "a".repeat(64)] {
+            let mut bad = sample_selection();
+            bad.catalogue_sha256 = arbitrary;
+            assert!(check_catalogue_seal(&bad).is_err());
+        }
+
+        let mut narrowed = sample_selection();
+        narrowed.catalogue = CatalogueSelection::Core;
+        assert!(check_catalogue_seal(&narrowed).is_err());
+
+        let mut handoff = sample_selection();
+        handoff.mission_handoff = true;
+        handoff.catalogue_sha256 = DOCUMENTED_CATALOGUE_SHA256.to_owned();
+        assert!(check_catalogue_seal(&handoff).is_err());
+
+        let mut batches = sample_selection();
+        batches.read_batches = true;
+        assert!(check_catalogue_seal(&batches).is_err());
+
+        let mut attempt = sample_selection();
+        attempt.mission_handoff = true;
+        attempt.attempt_maintenance = Some(AttemptSelection {
+            mission_id: format!("mis_{}", "1".repeat(32)),
+            subtask_id: format!("sub_{}", "2".repeat(32)),
+            base_commit: "a".repeat(40),
+        });
+        assert!(check_catalogue_seal(&attempt).is_err());
+
+        for mut custom in [narrowed, handoff, batches] {
+            custom.catalogue_sha256 = "c".repeat(64);
+            assert_eq!(
+                check_catalogue_seal(&custom),
+                Ok(CatalogueCheck::PartialCustom)
+            );
+        }
+    }
+
+    #[test]
+    fn generate_rejects_arbitrary_catalogue_sha256_override() {
+        let args: Vec<OsString> = [
+            "generate",
+            "C:/qualified/settings",
+            "--release",
+            "C:/qualified/release",
+            "--private-root",
+            "C:/qualified/private",
+            "--file-scope",
+            "workspace",
+            "--catalogue-sha256",
+            &"a".repeat(64),
+        ]
+        .into_iter()
+        .map(OsString::from)
+        .collect();
+        let err = run(&args).unwrap_err().to_string();
+        assert!(err.contains("agent-bridge manifest generate"));
+        assert!(!err.contains("--catalogue-sha256"));
+    }
 }
