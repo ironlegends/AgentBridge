@@ -209,19 +209,24 @@ async function restoreNeonHighEffort(tab, sleepFn) {
   return null;
 }
 
+function parseUserTurnLines(snap) {
+  const lines = [];
+  let inTurn = false;
+  for (const line of snap.split(/\r?\n/)) {
+    if (USER_HEADING_RE.test(line)) inTurn = true;
+    else if (inTurn && TURN_EXIT_RE.test(line)) inTurn = false;
+    if (inTurn) lines.push(line);
+  }
+  return lines;
+}
+
 async function hasUserTurnWithMarker(tab, marker) {
   const token = makeMarkerTokenRe(marker);
   if (typeof tab.playwright.domSnapshot === 'function') {
     try {
       const snap = await tab.playwright.domSnapshot();
       if (typeof snap === 'string') {
-        let inTurn = false;
-        for (const line of snap.split(/\r?\n/)) {
-          if (USER_HEADING_RE.test(line)) inTurn = true;
-          else if (inTurn && TURN_EXIT_RE.test(line)) inTurn = false;
-          if (inTurn && token.test(line)) return true;
-        }
-        return false;
+        return parseUserTurnLines(snap).some((line) => token.test(line));
       }
     } catch {}
   }
@@ -229,6 +234,29 @@ async function hasUserTurnWithMarker(tab, marker) {
     const loc = tab.playwright.locator?.('user-query')?.filter?.({ hasText: token });
     return Boolean(loc && typeof loc.count === 'function' && (await loc.count()) > 0);
   } catch { return false; }
+}
+
+async function readRecoveryUserTurns(tab) {
+  if (typeof tab.playwright.domSnapshot === 'function') {
+    try {
+      const snap = await tab.playwright.domSnapshot();
+      if (typeof snap !== 'string' || !snap.trim()) return null;
+      return parseUserTurnLines(snap);
+    } catch { return null; }
+  }
+  if (tab.playwright.domSnapshot !== undefined) return null;
+  try {
+    const loc = tab.playwright.locator?.('user-query');
+    const readAll = typeof loc?.allInnerTexts === 'function'
+      ? () => loc.allInnerTexts()
+      : typeof loc?.allTextContents === 'function'
+        ? () => loc.allTextContents()
+        : null;
+    if (!readAll) return null;
+    const texts = await readAll();
+    if (!Array.isArray(texts) || !texts.every((t) => typeof t === 'string' && Boolean(t.trim()))) return null;
+    return texts;
+  } catch { return null; }
 }
 
 export async function sendGeminiAssignment(input) {
@@ -457,17 +485,21 @@ export async function verifyGeminiRecoveryThread(input) {
   const { tab, threadUrl, startMarker, workMarker, expectedThreadHash } = input && typeof input === 'object' ? input : {};
   const threadHash = hashGeminiThreadUrl(threadUrl);
   const validMarker = (m) => typeof m === 'string' && Boolean(m.trim()) && m === m.trim();
-  if (!tab?.playwright || !threadHash || !validMarker(startMarker) || (workMarker !== undefined && !validMarker(workMarker))) {
+  if (!tab?.playwright || !threadHash || !validMarker(startMarker) || (workMarker !== undefined && (!validMarker(workMarker) || workMarker === startMarker))) {
     return { ok: false, reasonCode: 'invalid_input' };
   }
   if (typeof expectedThreadHash !== 'string' || !/^[0-9a-f]{64}$/.test(expectedThreadHash) || threadHash !== expectedThreadHash) {
     return { ok: false, reasonCode: 'thread_mismatch' };
   }
   if (!(await matchesUrl(tab, threadUrl))) return { ok: false, reasonCode: 'url_mismatch' };
-  if (workMarker && (await hasUserTurnWithMarker(tab, workMarker))) {
+  const userTurns = await readRecoveryUserTurns(tab);
+  if (!userTurns) return { ok: false, reasonCode: 'user_turns_unavailable' };
+  const workToken = workMarker ? makeMarkerTokenRe(workMarker) : null;
+  if (workToken && userTurns.some((line) => workToken.test(line))) {
     return { ok: false, reasonCode: 'work_already_in_thread' };
   }
-  if (!(await hasUserTurnWithMarker(tab, startMarker))) {
+  const startToken = makeMarkerTokenRe(startMarker);
+  if (!userTurns.some((line) => startToken.test(line))) {
     return { ok: false, reasonCode: 'start_marker_missing' };
   }
   const uiModelEvidence = await observeGeminiModelEvidence({ tab, threadUrl, marker: startMarker });

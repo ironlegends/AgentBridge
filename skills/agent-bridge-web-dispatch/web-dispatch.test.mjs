@@ -636,6 +636,14 @@ test("verifyGeminiRecoveryThread binds canonical thread ID via SHA-256 and rejec
   assert.equal((await verifyGeminiRecoveryThread({ tab: makeTab({ snapshotLines: lines, url: `${URL}x` }), threadUrl: URL, startMarker, workMarker, expectedThreadHash: sent.threadHash })).reasonCode, "url_mismatch");
   assert.equal((await verifyGeminiRecoveryThread({ tab: makeTab({ snapshotLines: ["  - 'heading \"Gemini a dit\" [level=5]'", `  - paragraph ${startMarker}`] }), threadUrl: URL, startMarker, workMarker, expectedThreadHash: sent.threadHash })).reasonCode, "start_marker_missing");
   assert.equal((await verifyGeminiRecoveryThread({ tab: makeTab({ snapshotLines: [...lines, `  - 'heading "Vous avez dit [${workMarker}]" [level=5]'`] }), threadUrl: URL, startMarker, workMarker, expectedThreadHash: sent.threadHash })).reasonCode, "work_already_in_thread");
+  let reads = 0;
+  const flakyTab = makeTab({ snapshotLines: lines });
+  flakyTab.playwright.domSnapshot = async () => {
+    if (++reads === 1) throw new Error("snapshot_failed");
+    return lines.join("\n");
+  };
+  const flaky = await verifyGeminiRecoveryThread({ tab: flakyTab, threadUrl: URL, startMarker, workMarker, expectedThreadHash: sent.threadHash });
+  assert.deepEqual({ ok: flaky.ok, reasonCode: flaky.reasonCode, reads }, { ok: false, reasonCode: "user_turns_unavailable", reads: 1 });
 });
 
 test("recoverWorkStage resumes once across reopened tab after timeout while normal replay stays poll-only", async () => {
@@ -656,7 +664,10 @@ test("recoverWorkStage resumes once across reopened tab after timeout while norm
   const resumed = await dispatch({ ...base, recoverWorkStage: true, gemini: { tabId: "tab-reopened", threadUrl: URL, modulePath: path.join(DIR, "gemini.mjs"), browserId: "chrome", responseIdleTimeoutMs: 0 } }, tools);
   assert.deepEqual({ ok: resumed.ok, outcome: resumed.outcome, recovered: resumed.recovered, sent: resumed.sent, rev: resumed.subtask.revision }, { ok: true, outcome: "completed", recovered: true, sent: true, rev: 4 });
   assert.equal(sent.filter((m) => m.includes("ab-dispatch:v2:work:")).length, 1);
-  for (const cp of store.rawCheckpoints) assert.equal(new RegExp(`${URL}|gemini\\.google\\.com|tab-orig|tab-reopened|${HANDLE}`).test(cp.summary), false);
+  assert.ok(sent.every((m) => /^Agent Bridge Workstation  \S/.test(m)));
+  for (const cp of store.rawCheckpoints) {
+    for (const forbidden of [URL, "gemini.google.com", "tab-orig", "tab-reopened", HANDLE]) assert.equal(cp.summary.includes(forbidden), false);
+  }
   assert.equal((await dispatch({ ...base, recoverWorkStage: true, gemini: { tabId: "tab-reopened", threadUrl: URL, modulePath: path.join(DIR, "gemini.mjs"), browserId: "chrome", responseIdleTimeoutMs: 0 } }, tools)).outcome, "refused_recovery_ineligible");
 });
 
