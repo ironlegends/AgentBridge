@@ -177,6 +177,19 @@ pub(crate) fn unified_router(
     }
     let original = handlers.clone();
     for tool in &catalogue {
+        if tool.name == "agent_bridge_mission_list"
+            && tool.input_schema.pointer("/properties/view").is_none()
+        {
+            let name = tool.name.clone();
+            let guard = original.clone();
+            handlers.register(name.clone(), move |arguments| {
+                if tool_docs::uses_invitations_option(&name, &arguments) {
+                    return Err(ToolDispatchError::invalid_params("Mission invitations view requires a catalogue that advertises it."));
+                }
+                guard.call(&name, arguments)
+            });
+            continue;
+        }
         let cancellation_advertised = match tool.name.as_str() {
             "agent_bridge_mission_complete" => tool.input_schema.pointer("/properties/outcome").is_some(),
             "agent_bridge_mission_subtask_update" => tool.input_schema["properties"]["status"]["enum"]

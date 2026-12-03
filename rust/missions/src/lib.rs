@@ -34,9 +34,9 @@ pub use store::{
 
 use crate::mission::{
     attach_mission, checkpoint_mission, create_mission, get_mission, grant_mission,
-    list_missions, observe_mission, recent_checkpoints, set_orchestrator,
+    list_invitations, list_missions, observe_mission, recent_checkpoints, set_orchestrator,
     transfer_mission, transition_mission, CreateMissionRequest, HandoffRequest,
-    MissionFilter, TransitionMissionRequest,
+    InvitationFilter, MissionFilter, TransitionMissionRequest,
 };
 use crate::store::{invalid, new_id, require_text};
 use crate::subtask::{
@@ -224,11 +224,30 @@ fn dispatch_core(
     let result = match method {
         "Mission.Create" => to_value(create_mission(conn, actor, decode::<CreateMissionRequest>(payload)?)?),
         "Mission.Get" => to_value(get_mission(conn, actor, required(payload, "mission_id")?)?),
-        "Mission.List" => {
-            let filter = if payload.is_object() { decode::<MissionFilter>(payload)? }
-                         else { MissionFilter::default() };
-            to_value(list_missions(conn, actor, filter)?)
-        }
+        "Mission.List" => match payload.get("view").map(Value::as_str) {
+            None | Some(Some("attached")) => {
+                if payload.get("cursor").is_some() {
+                    return Err(invalid("Pagination cursor is only supported for view=invitations."));
+                }
+                let filter = if payload.is_object() { decode::<MissionFilter>(payload)? }
+                             else { MissionFilter::default() };
+                to_value(list_missions(conn, actor, filter)?)
+            }
+            Some(Some("invitations")) => {
+                if payload.get("status").is_some() {
+                    return Err(invalid("Status filter is not supported for view=invitations."));
+                }
+                let cursor = match payload.get("cursor") {
+                    None => None,
+                    Some(value) => Some(value.as_str()
+                        .ok_or_else(|| invalid("Invitation cursor must be a mission ID string."))?
+                        .to_owned()),
+                };
+                let limit = maybe_int(payload, "limit", 20)?;
+                to_value(list_invitations(conn, actor, InvitationFilter { limit, cursor })?)
+            }
+            _ => Err(invalid("Mission list view must be attached or invitations.")),
+        },
         "Mission.Observe" => to_value(observe_mission(
             conn, actor, required(payload, "mission_id")?
         )?),
@@ -303,7 +322,7 @@ fn tool_contract(name: &str) -> Result<(&'static str, &'static [&'static str])> 
         "agent_bridge_mission_get" => ("Mission.Get",
             &["actor_context_handle","mission_id"]),
         "agent_bridge_mission_list" => ("Mission.List",
-            &["actor_context_handle","limit"]),
+            &["actor_context_handle","limit","view","cursor"]),
         "agent_bridge_mission_observe" => ("Mission.Observe",
             &["actor_context_handle","mission_id"]),
         "agent_bridge_mission_grant" => ("Mission.Grant",

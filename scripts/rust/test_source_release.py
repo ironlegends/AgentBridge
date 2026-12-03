@@ -247,6 +247,25 @@ class DesktopSourceArchiveTests(unittest.TestCase):
             self.write(required_path, data)
             self.git("add", "--", required_path)
 
+    def test_web_dispatch_skill_allowlist_is_exact(self):
+        included = {path: b"skill fixture\n" for path in sorted(SOURCE.WEB_DISPATCH_SKILL_FILES)}
+        excluded = (
+            "skills/agent-bridge-web-dispatch/scripts/dispatch-host.mjs",
+            "skills/agent-bridge-web-dispatch/extra.js",
+            "skills/agent-bridge-web-dispatch/.env",
+            "skills/other-skill/SKILL.md",
+        )
+        for name, content in included.items():
+            self.write(name, content)
+        for name in excluded:
+            self.write(name, b"excluded skill fixture\n")
+        self.git("add", "--all")
+        entries = self.entries(self.archive("web-dispatch-skill.zip"))
+        for name, content in included.items():
+            self.assertEqual(entries.get(name), content)
+        for name in excluded:
+            self.assertNotIn(name, entries)
+
     def test_desktop_archive_bytes_are_deterministic(self):
         first = self.archive("first.zip").read_bytes()
         second = self.archive("second.zip").read_bytes()

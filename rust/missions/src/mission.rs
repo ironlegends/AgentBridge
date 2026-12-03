@@ -197,6 +197,67 @@ pub(crate) fn observe_mission_snapshot(
     ).optional()?.ok_or_else(|| denied("Context is not authorized to observe this mission."))
 }
 
+#[derive(Debug, Clone, Deserialize)]
+pub struct InvitationFilter {
+    #[serde(default = "default_invitation_limit")]
+    pub limit: i64,
+    #[serde(default)]
+    pub cursor: Option<String>,
+}
+fn default_invitation_limit() -> i64 { 20 }
+impl Default for InvitationFilter {
+    fn default() -> Self { Self { limit: default_invitation_limit(), cursor: None } }
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct InvitationPage {
+    pub invitations: Vec<MissionObservation>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub next_cursor: Option<String>,
+}
+
+pub fn list_invitations(
+    conn: &Connection, actor_handle: &str, filter: InvitationFilter
+) -> Result<InvitationPage> {
+    verify_schema(conn)?;
+    if !(1..=100).contains(&filter.limit) {
+        return Err(invalid("Invitation list limit must be 1-100."));
+    }
+    if let Some(ref cursor) = filter.cursor {
+        require_id("mis", cursor)?;
+    }
+    let hash = require_context(conn, actor_handle)?;
+    let mut statement = conn.prepare(
+        "SELECT m.mission_id,m.current_revision,owner_context.context_id,caller.role,caller.state \
+         FROM mission_memberships caller \
+         JOIN missions m ON m.mission_id=caller.mission_id \
+         JOIN mission_memberships owner ON owner.mission_id=m.mission_id \
+             AND owner.role='owner' AND owner.state='attached' \
+         JOIN agent_contexts owner_context ON owner_context.handle_hash=owner.context_hash \
+         WHERE caller.context_hash=?1 AND caller.state='invited' \
+           AND (?2 IS NULL OR m.mission_id>?2) \
+         ORDER BY m.mission_id ASC LIMIT ?3"
+    )?;
+    let mut rows = statement.query(params![hash, filter.cursor.as_deref(), filter.limit + 1])?;
+    let mut invitations: Vec<MissionObservation> = Vec::new();
+    while let Some(row) = rows.next()? {
+        if invitations.len() == filter.limit as usize {
+            return Ok(InvitationPage {
+                next_cursor: invitations.last().map(|item| item.mission_id.clone()),
+                invitations,
+            });
+        }
+        invitations.push(MissionObservation {
+            mission_id: row.get(0)?,
+            revision: row.get(1)?,
+            owner_context_id: row.get(2)?,
+            caller_role: row.get(3)?,
+            caller_state: row.get(4)?,
+        });
+    }
+    Ok(InvitationPage { invitations, next_cursor: None })
+}
+
 #[derive(Clone, Deserialize)]
 pub struct HandoffRequest {
     pub mission_id: String,

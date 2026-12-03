@@ -189,6 +189,8 @@ agent-bridge manifest generate /path/to/private/settings \
 
 `generate` reads `release-manifest.json` from `--release`, verifies the bundle resource seals and directory disjointness, and creates `<settings-dir>/unified-v1.json` exclusively; it refuses to overwrite an existing manifest or mutate installed settings. Omit `--edition` (or pass `--edition original`) for the original 46-tool seal (`7603bc547b696a3c45e4cd3f5b0b98bbf0f51c9cad66bc31f5a75ae5259c349c`, compatible across 2.x releases), or pass `--edition documented` for the 2.3.0+ documented 46-tool edition (`6e3900f3fc7d8bf58aa1cf207bbb9139978c3aa002a6aef2927d2835d54a4f81`, with documented parameters and MCP annotations).
 
+On builds that list `invitations` in the manifest command's usage, `--edition invitations` selects the documented 46 tools plus the [invitation view](WEB-DISPATCH.md#find-an-invitation) on the existing mission-list tool. Its seal is `29006b360dc887521c61073e4612c7a76338181c44875b06d31d3dbbed57c4f1`. Switching an existing workstation to this edition changes its OAuth catalogue binding and requires fresh consent. Keeping the existing edition preserves its binding.
+
 Validate an existing `<settings-dir>/unified-v1.json` without starting a workstation:
 
 ```sh

@@ -1,7 +1,7 @@
 use crate::capability_manifest::{
     check_physical_selection, collect_resource_seal_errors, decode_selection, strict_hash,
     verify_resource_seals, BundleSelection, DesktopSelection, FileScopeSelection, UnifiedSelection,
-    DOCUMENTED_CATALOGUE_SHA256, ORIGINAL_CATALOGUE_SHA256,
+    DOCUMENTED_CATALOGUE_SHA256, INVITATIONS_CATALOGUE_SHA256, ORIGINAL_CATALOGUE_SHA256,
 };
 use crate::catalogue_selection::CatalogueSelection;
 use crate::runtime::RuntimeError;
@@ -19,7 +19,7 @@ const MAX_RELEASE_MANIFEST_BYTES: u64 = 4 * 1024 * 1024;
 const MAX_PROTECTED_ROOTS: usize = 16;
 
 pub(crate) const USAGE: &str = "\
-agent-bridge manifest generate <private-settings-directory> --release <extracted-release-directory> --private-root <private-automation-directory> --file-scope <workspace|allowed-roots|os-user> [--allowed-root <directory>]... [--project <absolute-project-directory>] [--protected-root <directory>]... [--edition <original|documented>]
+agent-bridge manifest generate <private-settings-directory> --release <extracted-release-directory> --private-root <private-automation-directory> --file-scope <workspace|allowed-roots|os-user> [--allowed-root <directory>]... [--project <absolute-project-directory>] [--protected-root <directory>]... [--edition <original|documented|invitations>]
 agent-bridge manifest check <private-settings-directory> [--project <absolute-project-directory>] [--protected-root <directory>]... [--release <extracted-release-directory>]";
 
 #[derive(Deserialize)]
@@ -162,8 +162,8 @@ fn generate(settings_dir: &Path, options: &[OsString]) -> Result<(), RuntimeErro
             "--edition" if edition.is_none() => {
                 let value = next_flag_str(&mut iter, flag)?;
                 match value {
-                    "original" | "documented" => edition = Some(value.to_owned()),
-                    _ => return Err("Unsupported --edition (expected original or documented)".into()),
+                    "original" | "documented" | "invitations" => edition = Some(value.to_owned()),
+                    _ => return Err("Unsupported --edition (expected original, documented, or invitations)".into()),
                 }
             }
             _ => return Err(USAGE.into()),
@@ -205,6 +205,7 @@ fn generate(settings_dir: &Path, options: &[OsString]) -> Result<(), RuntimeErro
 
     let (edition_name, catalogue_sha256) = match edition.as_deref() {
         Some("documented") => ("documented", DOCUMENTED_CATALOGUE_SHA256),
+        Some("invitations") => ("invitations", INVITATIONS_CATALOGUE_SHA256),
         _ => ("original", ORIGINAL_CATALOGUE_SHA256),
     };
 
@@ -302,12 +303,13 @@ fn check_catalogue_seal(selection: &UnifiedSelection) -> Result<CatalogueCheck, 
     let standard_edition = match selection.catalogue_sha256.as_str() {
         ORIGINAL_CATALOGUE_SHA256 => Some("original"),
         DOCUMENTED_CATALOGUE_SHA256 => Some("documented"),
+        INVITATIONS_CATALOGUE_SHA256 => Some("invitations"),
         _ => None,
     };
     match (selection.is_standard_unified_46(), standard_edition) {
         (true, Some(edition)) => Ok(CatalogueCheck::Verified(edition)),
         (true, None) => Err(
-            "catalogue_sha256 does not match the standard 46-tool original or documented seal; startup verify_catalogue enforces exact runtime digests".into(),
+            "catalogue_sha256 does not match the standard 46-tool original, documented, or invitations seal; startup verify_catalogue enforces exact runtime digests".into(),
         ),
         (false, Some(edition)) => Err(format!(
             "standard 46-tool {edition} catalogue_sha256 does not match non-default selection (catalogue={})",
@@ -459,6 +461,12 @@ mod tests {
             check_catalogue_seal(&documented),
             Ok(CatalogueCheck::Verified("documented"))
         );
+
+        let mut invitations = sample_selection();
+        invitations.catalogue_sha256 = INVITATIONS_CATALOGUE_SHA256.to_owned();
+        assert_eq!(check_catalogue_seal(&invitations), Ok(CatalogueCheck::Verified("invitations")));
+        invitations.read_batches = true;
+        assert!(check_catalogue_seal(&invitations).is_err());
 
         for arbitrary in ["0".repeat(64), "a".repeat(64)] {
             let mut bad = sample_selection();

@@ -223,13 +223,20 @@ fn integration_real_specialized_catalogues_preserve_schemas_and_profile_gates() 
 #[test]
 fn integration_documented_unified_catalogue_preserves_operator_seal() {
     let mut bench = bench(false, false, |_, _| {});
-    bench.selected["catalogue_sha256"] = json!("6e3900f3fc7d8bf58aa1cf207bbb9139978c3aa002a6aef2927d2835d54a4f81");
-    let attached = attach(&bench);
-    let tools = attached.runtime.router.published_tools().into_iter().cloned().collect::<Vec<_>>();
-    attached.manifest.verify_catalogue(&tools).unwrap();
-    assert_eq!(tools.len(), 46);
-    assert!(tools.iter().all(|tool| tool.annotations.is_some()));
-    shutdown(attached, &bench.db);
+    for (seal, invitations) in [
+        (crate::capability_manifest::DOCUMENTED_CATALOGUE_SHA256, false),
+        (crate::capability_manifest::INVITATIONS_CATALOGUE_SHA256, true),
+    ] {
+        bench.selected["catalogue_sha256"] = json!(seal);
+        let attached = attach(&bench);
+        let tools = attached.runtime.router.published_tools().into_iter().cloned().collect::<Vec<_>>();
+        attached.manifest.verify_catalogue(&tools).unwrap();
+        assert_eq!(tools.len(), 46);
+        assert!(tools.iter().all(|tool| tool.annotations.is_some()));
+        let list = tools.iter().find(|tool| tool.name == "agent_bridge_mission_list").unwrap();
+        assert_eq!(list.input_schema.pointer("/properties/view").is_some(), invitations);
+        shutdown(attached, &bench.db);
+    }
 }
 
 #[cfg(windows)]

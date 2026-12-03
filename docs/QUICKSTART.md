@@ -352,6 +352,8 @@ Use audience `missions` for its local OAuth commands. Verify `agent_bridge_statu
 
 The unauthenticated `agent-bridge start` / `serve` mission HTTP listener is local-only and is not the upstream for this Web connection guide. Local MCP clients can continue using it without a tunnel.
 
+For coordinating existing Mission subtasks with already-filed ChatGPT Web or Gemini Web worker threads from a trusted local Codex session (without changing the 46-tool catalogue, OAuth, or SQLite schema), see [Web Worker Dispatch (Codex Coordination)](WEB-DISPATCH.md) and [`skills/agent-bridge-web-dispatch/SKILL.md`](../skills/agent-bridge-web-dispatch/SKILL.md).
+
 ### Connect a local MCP client (Claude Code, Codex)
 
 1. Open the 10-minute enrollment window. In the desktop app under **Approvals** → **Web connections**, click **Allow new (10 min)**, or run `agent-bridge oauth enroll <private-oauth-state> <https-workstation-origin> workstation`.

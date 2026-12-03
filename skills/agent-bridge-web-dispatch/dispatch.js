@@ -1,0 +1,453 @@
+(async function (input, tools) {
+  "use strict";
+  const cfg = input || {};
+  const handle = typeof cfg.getActorContextHandle === "function" ? cfg.getActorContextHandle() : cfg.actorContextHandle;
+  const redact = (v) => (handle && typeof v === "string" ? v.split(handle).join("[redacted]") : String(v ?? ""));
+  const reqStr = (v, k) => { if (typeof v !== "string" || !v.trim()) throw new Error(`invalid_${k}`); return v.trim(); };
+  const optInt = (v, d, lo, hi, k) => {
+    if (v === undefined) return d;
+    if (!Number.isSafeInteger(v) || v < lo || v > hi) throw new Error(`invalid_${k}`);
+    return v;
+  };
+  if (typeof handle !== "string" || !handle.trim()) throw new Error("missing_actor_context_handle");
+
+  const missionId = reqStr(cfg.missionId, "missionId");
+  const subtaskId = reqStr(cfg.subtaskId, "subtaskId");
+  const assigneeContextId = reqStr(cfg.assigneeContextId, "assigneeContextId");
+  const provider = reqStr(cfg.provider, "provider");
+  if (provider !== "chatgpt" && provider !== "gemini") throw new Error("invalid_provider");
+  const mode = cfg.mode === undefined ? "single" : reqStr(cfg.mode, "mode");
+  if (mode !== "single" && mode !== "two_stage") throw new Error("invalid_mode");
+
+  const ifRevision = cfg.ifRevision === undefined ? undefined : optInt(cfg.ifRevision, 0, 1, Number.MAX_SAFE_INTEGER, "ifRevision");
+  const pollAttempts = optInt(cfg.pollAttempts, 4, 0, 20, "pollAttempts");
+  const pollIntervalMs = optInt(cfg.pollIntervalMs, 2000, 0, 30000, "pollIntervalMs");
+  const inProgressPollAttempts = optInt(cfg.inProgressPollAttempts, 15, 1, 120, "inProgressPollAttempts");
+  const completionPollAttempts = optInt(cfg.completionPollAttempts, 30, 1, 300, "completionPollAttempts");
+
+  const listTool = tools?.mcp__codex_apps__agent_bridge_agent_bridge_mission_subtask_list;
+  const assignTool = tools?.mcp__codex_apps__agent_bridge_agent_bridge_mission_subtask_assign;
+  if (typeof listTool !== "function" || typeof assignTool !== "function") throw new Error("missing_subtask_mcp_tools");
+
+  let chatgptCfg = null, geminiCfg = null, sendTool = null, replTool = null;
+  if (provider === "chatgpt") {
+    sendTool = tools?.mcp__codex_app__send_message_to_thread;
+    if (typeof sendTool !== "function") throw new Error("missing_chatgpt_send_tool");
+    const threadId = reqStr(cfg.chatgpt?.threadId ?? cfg.threadId, "threadId");
+    const connectorId = reqStr(cfg.chatgpt?.connectorId ?? cfg.connectorId, "connectorId");
+    if (/[\s[\]()]/.test(connectorId)) throw new Error("invalid_connectorId");
+    chatgptCfg = { threadId, connectorId };
+  } else {
+    replTool = tools?.mcp__node_repl__js;
+    if (typeof replTool !== "function") throw new Error("missing_node_repl_js_tool");
+    const isLocalAbsFile = (p) => {
+      if (typeof p !== "string" || !p || /[\x00-\x1f\x7f]/.test(p)) return false;
+      if (!/^(?:[a-zA-Z]:[\\/]|\/(?!\/))/.test(p)) return false;
+      if (/[\\/]$/.test(p)) return false;
+      if (/(?:^|[\\/])\.\.?(?:[\\/]|$)/.test(p)) return false;
+      return true;
+    };
+    const g = cfg.gemini || {};
+    const tabId = reqStr(g.tabId ?? cfg.tabId, "tabId");
+    const threadUrl = reqStr(g.threadUrl ?? cfg.threadUrl, "threadUrl");
+    if (!/^https:\/\/gemini\.google\.com(?:\/u\/\d+)?\/app\/[A-Za-z0-9_-]+$/.test(threadUrl)) throw new Error("invalid_threadUrl");
+    const modulePath = reqStr(g.modulePath ?? cfg.modulePath, "modulePath");
+    if (!isLocalAbsFile(modulePath) || !modulePath.endsWith("gemini.mjs")) throw new Error("invalid_modulePath");
+    const rawBrowserId = g.browserId !== undefined ? g.browserId : cfg.browserId;
+    const browserId = rawBrowserId === undefined ? "iab" : reqStr(rawBrowserId, "browserId");
+    if (browserId !== "iab" && browserId !== "chrome") throw new Error("invalid_browserId");
+    const bcp = g.browserClientPath ?? cfg.browserClientPath ?? null;
+    if (bcp !== null && (typeof bcp !== "string" || !isLocalAbsFile(bcp.trim()))) throw new Error("invalid_browserClientPath");
+    const rawIdleTimeout = g.responseIdleTimeoutMs !== undefined ? g.responseIdleTimeoutMs : cfg.responseIdleTimeoutMs;
+    const responseIdleTimeoutMs = rawIdleTimeout === undefined
+      ? undefined
+      : optInt(rawIdleTimeout, 0, 0, 180000, "responseIdleTimeoutMs");
+    const rawRequestedModel = g.requestedModel !== undefined ? g.requestedModel : cfg.requestedModel;
+    const requestedModel = rawRequestedModel === undefined ? "neon_high" : rawRequestedModel;
+    if (requestedModel !== "neon_high" && requestedModel !== "hydrogen_high") throw new Error("invalid_requestedModel");
+    const rawRestore = g.restoreNeonHigh !== undefined ? g.restoreNeonHigh : cfg.restoreNeonHigh;
+    if (rawRestore !== undefined && typeof rawRestore !== "boolean") throw new Error("invalid_restoreNeonHigh");
+    const restoreNeonHigh = Boolean(rawRestore);
+    if (restoreNeonHigh && (mode !== "two_stage" || browserId !== "chrome" || requestedModel !== "neon_high")) throw new Error("invalid_restoreNeonHigh");
+    geminiCfg = { tabId, threadUrl, modulePath, browserId, browserClientPath: bcp?.trim() || null, responseIdleTimeoutMs, requestedModel, restoreNeonHigh };
+  }
+
+  const CHATGPT_ERR_RE = /\b(?:rate[- ]?limit|too many requests|429|usage limit|quota exceeded|temporarily unavailable|try again later|failed to send|unable to send)\b|^\s*error\b/i;
+  const GEMINI_REQUESTED_MODEL_LABELS = { neon_high: "Gemini Neon High", hydrogen_high: "Gemini Hydrogen High" };
+  const geminiRequestedModelLabel = geminiCfg ? GEMINI_REQUESTED_MODEL_LABELS[geminiCfg.requestedModel] : null;
+  const unknownUiEvidence = () => ({
+    substitution: "unknown", demandNotice: false, subsequentSelector: "unknown", turnMatched: false, isLastTurn: false,
+  });
+  const sanitizeUiEvidence = (e) => (!e || typeof e !== "object" || Array.isArray(e) ? unknownUiEvidence() : {
+    substitution: e.substitution === "explicit_fallback_banner" ? "explicit_fallback_banner" : "unknown",
+    demandNotice: Boolean(e.demandNotice),
+    subsequentSelector: /^(?:neon_high|neon_other_effort|hydrogen_high|hydrogen_other|other_mode|unknown)$/.test(e.subsequentSelector) ? e.subsequentSelector : "unknown",
+    turnMatched: Boolean(e.turnMatched),
+    isLastTurn: Boolean(e.isLastTurn),
+  });
+
+  const callMcp = async (fn, args, label, parseJson) => {
+    const res = await fn(args);
+    const raw = typeof res?.content?.[0]?.text === "string" ? res.content[0].text : null;
+    if (res?.isError) throw new Error(`${label}:${redact(raw || "tool_error")}`);
+    if (parseJson) {
+      if (raw !== null) return JSON.parse(raw);
+      if (res && typeof res.structuredContent === "object" && res.structuredContent !== null) return res.structuredContent;
+      throw new Error(`${label}:missing_json_content`);
+    }
+    if (raw === null) return { text: "" };
+    const t = raw.trim();
+    try { return JSON.parse(t); } catch {
+      try { return JSON.parse(t.split(/\r?\n/).pop() || ""); } catch { return { text: raw }; }
+    }
+  };
+
+  const classify = (s) => {
+    if (!s) return "missing";
+    if (s.status === "pending" && s.assignee_context_id === assigneeContextId) return "pending_unacknowledged";
+    if (s.status === "in_progress" && s.assignee_context_id === assigneeContextId) return "server_in_progress";
+    if (s.status === "completed" && s.assignee_context_id === assigneeContextId) return "server_completed";
+    if (s.status === "blocked") {
+      if (s.assignee_context_id === assigneeContextId) return "server_blocked_assigned";
+      return s.assignee_context_id ? "server_changed" : "server_blocked_unassigned";
+    }
+    if (s.status === "cancelled") return "server_cancelled";
+    return "server_changed";
+  };
+  const summarize = (s) => (!s ? null : {
+    subtask_id: s.subtask_id, mission_id: s.mission_id, status: s.status, revision: s.revision,
+    assignee_context_id: s.assignee_context_id ?? null, summary: s.summary ?? null,
+    release_reason: s.release_reason ?? null, updated_at: s.updated_at,
+  });
+  const reply = (ok, outcome, extra) => ({
+    ok, outcome, sent: false, assigned: false, replayed: false, provider, marker: null,
+    receiptState: classify(extra?.subtask), ...extra, subtask: summarize(extra?.subtask), transport: extra?.transport ?? null,
+  });
+
+  const readSubtask = async () => {
+    const page = await callMcp(listTool, { mission_id: missionId, actor_context_handle: handle, subtask_id: subtaskId }, "subtask_list", true);
+    return Array.isArray(page?.subtasks) ? page.subtasks.find((s) => s && s.subtask_id === subtaskId) || null : null;
+  };
+  const sleep = (ms) => (ms > 0 && typeof setTimeout === "function" ? new Promise((r) => setTimeout(r, ms)) : Promise.resolve());
+  const pollReceipt = async (initial, delayFirst) => {
+    let latest = initial;
+    for (let i = 0; i < pollAttempts; i++) {
+      if (i > 0 || delayFirst) await sleep(pollIntervalMs);
+      latest = await readSubtask();
+      if (!latest || latest.status !== "pending" || latest.assignee_context_id !== assigneeContextId) break;
+    }
+    return latest;
+  };
+
+  const runGeminiModuleRepl = async (payload, callLines, timeoutMs, label) => {
+    const code = `await (async () => {\n` +
+      `  const cfg = ${JSON.stringify(payload)};\n` +
+      `  const { pathToFileURL } = await import("node:url");\n` +
+      `  const norm = (u) => String(u || "").split("#")[0].replace(/\\/+$/, "");\n` +
+      `  let ag = typeof agent !== "undefined" ? agent : null;\n` +
+      `  if (!ag) { if (!cfg.browserClientPath) throw new Error("missing_browser_client_path"); const { setupBrowserRuntime } = await import(pathToFileURL(cfg.browserClientPath).href); ag = await setupBrowserRuntime(); }\n` +
+      `  const br = await ag.browsers.get(cfg.browserId);\n` +
+      `  if (!br) throw new Error(\`gemini_\${cfg.browserId}_browser_unavailable\`);\n` +
+      `  const meta = (await br.tabs.list()).find((t) => t && t.id === cfg.tabId);\n` +
+      `  if (!meta) throw new Error("gemini_tab_not_found");\n` +
+      `  if (norm(meta.url) !== norm(cfg.threadUrl)) throw new Error("gemini_tab_url_mismatch");\n` +
+      `  const tab = await br.tabs.get(meta.id);\n` +
+      `  const mod = await import(pathToFileURL(cfg.modulePath).href);\n` +
+      `  ${callLines}\n` +
+      `  nodeRepl.write(JSON.stringify({ ok: true, browserId: cfg.browserId, tabId: meta.id, url: meta.url || cfg.threadUrl, result: result ?? null }));\n` +
+      `})();`;
+    const replArgs = timeoutMs ? { code, timeout_ms: timeoutMs } : { code };
+    return callMcp(replTool, replArgs, label, false);
+  };
+
+  const observeGeminiTurn = async (marker) => {
+    if (provider !== "gemini") return null;
+    try {
+      const payload = {
+        tabId: geminiCfg.tabId, threadUrl: geminiCfg.threadUrl, modulePath: geminiCfg.modulePath,
+        browserId: geminiCfg.browserId, browserClientPath: geminiCfg.browserClientPath, marker,
+      };
+      const callLines = `const result = typeof mod.observeGeminiModelEvidence === "function"` +
+        ` ? await mod.observeGeminiModelEvidence({ tab, threadUrl: cfg.threadUrl, marker: cfg.marker }) : null;`;
+      const res = await runGeminiModuleRepl(payload, callLines, 15000, "gemini_observe_model");
+      return sanitizeUiEvidence(res?.result);
+    } catch {
+      return unknownUiEvidence();
+    }
+  };
+
+  const deliverPrompt = async (marker, body, waitForIdleMs = 0) => {
+    let transport = null, sendErr = null;
+    try {
+      if (provider === "chatgpt") {
+        const prompt = `@Agent Bridge Workstation [$agent-bridge](app://${chatgptCfg.connectorId})\n${body}`;
+        transport = await callMcp(sendTool, { threadId: chatgptCfg.threadId, prompt }, "chatgpt_send", false);
+      } else {
+        const payload = {
+          tabId: geminiCfg.tabId, threadUrl: geminiCfg.threadUrl, modulePath: geminiCfg.modulePath,
+          browserId: geminiCfg.browserId, browserClientPath: geminiCfg.browserClientPath,
+          marker, message: body, waitForIdleMs, requestedModel: geminiCfg.requestedModel, restoreNeonHigh: geminiCfg.restoreNeonHigh,
+        };
+        const callLines = `if (typeof mod.sendGeminiAssignment !== "function") throw new Error("gemini_module_missing_entrypoint");\n` +
+          `  const result = await mod.sendGeminiAssignment({ tab, threadUrl: cfg.threadUrl, marker: cfg.marker, message: cfg.message, browserId: cfg.browserId, waitForIdleMs: cfg.waitForIdleMs, requestedModel: cfg.requestedModel, restoreNeonHigh: cfg.restoreNeonHigh });`;
+        const replTimeoutMs = waitForIdleMs > 0 || geminiCfg.restoreNeonHigh
+          ? Math.min(240000, waitForIdleMs + (geminiCfg.restoreNeonHigh ? 40000 : 30000))
+          : 0;
+        transport = await runGeminiModuleRepl(payload, callLines, replTimeoutMs, "gemini_send");
+      }
+    } catch (err) {
+      sendErr = err;
+    }
+
+    let deliveryStatus = "submitted", failureError = null;
+    if (sendErr) {
+      deliveryStatus = "uncertain";
+      failureError = redact(sendErr?.message || String(sendErr));
+    } else if (provider === "chatgpt") {
+      const t = transport;
+      const isObj = Boolean(t && typeof t === "object" && !Array.isArray(t));
+      const textMsg = isObj ? (typeof t.text === "string" ? t.text : (typeof t.message === "string" ? t.message : "")) : "";
+      const hasErr = !isObj || t.ok === false || Boolean(t.error) || Boolean(t.detail) || t.isError === true ||
+        t.status === "error" || t.status === "failed" || t.status === "rate_limited" ||
+        (typeof t.code === "string" && /err|fail|limit|denied|429/i.test(t.code)) ||
+        Boolean(textMsg && CHATGPT_ERR_RE.test(textMsg));
+      const replyThread = isObj ? (t.threadId ?? t.thread_id) : undefined;
+      const threadMismatch = replyThread !== undefined && replyThread !== chatgptCfg.threadId;
+      const nativeOk = !hasErr && replyThread === chatgptCfg.threadId;
+      const legacyOk = !hasErr && replyThread === undefined && (
+        t.ok === true || t.accepted === true || t.sent === true || t.submitted === true ||
+        (typeof t.status === "string" && /^(?:ok|sent|submitted|accepted|queued)$/i.test(t.status))
+      );
+      if (!nativeOk && !legacyOk) {
+        deliveryStatus = "uncertain";
+        const errDetail = threadMismatch
+          ? "chatgpt_thread_mismatch"
+          : (isObj && ((typeof t.error === "string" ? t.error : t.error?.message || (t.error ? JSON.stringify(t.error) : "")) ||
+            (typeof t.detail === "string" ? t.detail : (t.detail ? JSON.stringify(t.detail) : "")) ||
+            t.message || textMsg || t.status || t.code)) || "unexpected_chatgpt_response";
+        failureError = redact(String(errDetail));
+      }
+    } else {
+      const gRes = transport?.result;
+      const gStatus = gRes && typeof gRes === "object" && !Array.isArray(gRes) ? gRes.status : null;
+      if (gStatus !== "submitted" || gRes.ok === false) {
+        deliveryStatus = gStatus === "not_sent" ? "not_sent" : "uncertain";
+        const errDetail = gRes && typeof gRes === "object"
+          ? (gRes.reasonCode || gRes.reason || gRes.error || (deliveryStatus === "not_sent" ? "not_sent" : "unexpected_gemini_response"))
+          : "unexpected_gemini_response";
+        failureError = redact(String(errDetail));
+      }
+    }
+    return { transport, sendErr, deliveryStatus, failureError };
+  };
+
+  const recordCheckpoint = async (summaryObj) => {
+    try {
+      const observeTool = tools?.mcp__codex_apps__agent_bridge_agent_bridge_mission_observe;
+      const checkpointTool = tools?.mcp__codex_apps__agent_bridge_agent_bridge_mission_checkpoint;
+      if (typeof observeTool !== "function" || typeof checkpointTool !== "function") throw new Error("missing_mission_checkpoint_tools");
+      const obs = await callMcp(observeTool, { mission_id: missionId, actor_context_handle: handle }, "mission_observe", true);
+      const ifRev = obs?.revision;
+      if (!Number.isSafeInteger(ifRev) || ifRev < 1) throw new Error("invalid_observed_revision");
+      await callMcp(checkpointTool, {
+        mission_id: missionId, actor_context_handle: handle, if_revision: ifRev, summary: JSON.stringify(summaryObj),
+      }, "mission_checkpoint", true);
+      return null;
+    } catch (cpErr) {
+      return redact(cpErr?.message || String(cpErr));
+    }
+  };
+
+  const waitReceipt = async (waitFor, baselineRevision, maxAttempts, initialSubtask, delayMs = pollIntervalMs) => {
+    const expectedTerminalRev = waitFor === "in_progress" ? baselineRevision + 2 : baselineRevision + 1;
+    let latest = initialSubtask ?? null;
+    for (let i = 0; i < maxAttempts; i++) {
+      if (delayMs > 0) await sleep(delayMs);
+      let s;
+      try { s = await readSubtask(); } catch (err) {
+        return { state: "receipt_poll_failed", subtask: latest, error: redact(err?.message || String(err)) };
+      }
+      latest = s;
+      if (!s) return { state: "subtask_missing", subtask: null };
+      if (s.status === "cancelled") return { state: "stopped_cancelled", subtask: s };
+      if (s.status === "blocked") {
+        if (s.assignee_context_id === assigneeContextId) {
+          return { state: s.revision === expectedTerminalRev ? "blocked" : "stopped_rival_change", subtask: s };
+        }
+        return { state: s.assignee_context_id ? "stopped_assignee_changed" : "stopped_owner_released", subtask: s };
+      }
+      if (s.status === "completed") {
+        if (s.assignee_context_id !== assigneeContextId) return { state: "stopped_assignee_changed", subtask: s };
+        return { state: s.revision === expectedTerminalRev ? "completed" : "stopped_rival_change", subtask: s };
+      }
+      if (s.assignee_context_id !== assigneeContextId) return { state: "stopped_assignee_changed", subtask: s };
+      if (waitFor === "in_progress") {
+        if (s.status === "in_progress") return { state: s.revision === baselineRevision + 1 ? "in_progress" : "stopped_rival_change", subtask: s };
+        if (s.status === "pending" && s.revision === baselineRevision) continue;
+        return { state: "stopped_rival_change", subtask: s };
+      }
+      if (s.status === "in_progress" && s.revision === baselineRevision) continue;
+      return { state: "stopped_rival_change", subtask: s };
+    }
+    return { state: "timeout", subtask: latest };
+  };
+
+  const current = await readSubtask();
+  if (!current) return reply(false, "not_found", { subtask: null });
+  const currentAssignee = current.assignee_context_id ?? null;
+  if (currentAssignee && currentAssignee !== assigneeContextId) return reply(false, "refused_assigned_to_other", { subtask: current });
+  const legacyMarker = `ab-dispatch:v1:${missionId}:${subtaskId}:${assigneeContextId}`;
+  if (currentAssignee === assigneeContextId) {
+    return reply(true, "polled_existing_assignment", {
+      assigned: true, marker: legacyMarker, ...(mode === "two_stage" ? { mode } : {}), subtask: await pollReceipt(current, false),
+    });
+  }
+  if (current.status !== "pending") return reply(false, "refused_not_unassigned_pending", { subtask: current });
+  if (ifRevision !== undefined && current.revision !== ifRevision) return reply(false, "revision_mismatch", { subtask: current });
+
+  const idempotencyKey = typeof cfg.idempotencyKey === "string" && cfg.idempotencyKey.trim()
+    ? cfg.idempotencyKey.trim()
+    : `ab-web-dispatch:v1:${missionId}:${subtaskId}:r${current.revision}:${assigneeContextId}`;
+  const assignRes = await callMcp(assignTool, {
+    mission_id: missionId, actor_context_handle: handle, subtask_id: subtaskId,
+    assignee_context_id: assigneeContextId, if_revision: current.revision, idempotency_key: idempotencyKey,
+  }, "subtask_assign", true);
+
+  const assigned = assignRes?.subtask;
+  if (!assigned || assigned.subtask_id !== subtaskId || assigned.assignee_context_id !== assigneeContextId) {
+    throw new Error("subtask_assign:invalid_response_subtask");
+  }
+  if (assignRes.replayed !== false) {
+    return reply(true, "polled_replayed_assignment", {
+      assigned: true, replayed: true, marker: legacyMarker, ...(mode === "two_stage" ? { mode } : {}), subtask: await pollReceipt(assigned, false),
+    });
+  }
+  if (assigned.status !== "pending" || !Number.isSafeInteger(assigned.revision) || assigned.revision <= current.revision) {
+    throw new Error("subtask_assign:invalid_response_subtask");
+  }
+
+  if (mode === "single") {
+    const body = [
+      `Dispatch marker: ${legacyMarker}`, `Mission: ${missionId}`, `Subtask: ${subtaskId}`,
+      `Assigned revision: ${assigned.revision}`, `Assignee context: ${assigneeContextId}`,
+      `Read your assigned goal via agent_bridge_mission_subtask_list (mission_id=${missionId}, subtask_id=${subtaskId}), then report in_progress, blocked, or completed via agent_bridge_mission_subtask_update.`,
+    ].join("\n");
+    const delivery = await deliverPrompt(legacyMarker, body, geminiCfg?.responseIdleTimeoutMs ?? 0);
+    const checkpointError = await recordCheckpoint({ provider, marker: legacyMarker, delivery_state: delivery.deliveryStatus });
+    if (delivery.deliveryStatus !== "submitted") {
+      const failureOutcome = delivery.deliveryStatus === "not_sent" ? "blocked_before_send" : "send_failed_or_uncertain";
+      return reply(false, failureOutcome, {
+        ...(delivery.sendErr ? {} : { sent: false, transport: delivery.transport }),
+        deliveryStatus: delivery.deliveryStatus, assigned: true, marker: legacyMarker,
+        subtask: assigned, error: delivery.failureError, checkpointError,
+      });
+    }
+    return reply(true, "dispatched", {
+      sent: true, deliveryStatus: delivery.deliveryStatus, assigned: true, marker: legacyMarker,
+      subtask: await pollReceipt(assigned, true), transport: delivery.transport, checkpointError,
+    });
+  }
+
+  const isGemini = provider === "gemini";
+  let startEv = isGemini ? unknownUiEvidence() : null;
+  let workEv = isGemini ? unknownUiEvidence() : null;
+  const finishTwoStage = async (ok, outcome, opts) => {
+    let cpErr = opts.checkpointError ?? null;
+    if (isGemini) {
+      const finalCpErr = await recordCheckpoint({
+        provider, mode: "two_stage", phase: "final", outcome,
+        model_requested: geminiRequestedModelLabel,
+        ui_model_evidence: { start: startEv, work: workEv },
+        subtask: {
+          subtask_id: subtaskId,
+          receipt_state: classify(opts.subtask),
+          status: opts.subtask?.status ?? null,
+          revision: Number.isSafeInteger(opts.subtask?.revision) ? opts.subtask.revision : null,
+        },
+      });
+      cpErr = finalCpErr || cpErr;
+    }
+    return reply(ok, outcome, {
+      mode: "two_stage", stage: opts.stage, assigned: true, sent: opts.sent, marker: opts.marker,
+      deliveryStatus: opts.deliveryStatus, terminal: Boolean(opts.terminal), timedOut: Boolean(opts.timedOut),
+      subtask: opts.subtask, transport: opts.transport ?? null,
+      stages: { start: opts.startStage, work: opts.workStage ?? null },
+      ...(isGemini ? { modelRequested: geminiRequestedModelLabel, uiModelEvidence: { start: startEv, work: workEv } } : {}),
+      ...(opts.error ? { error: opts.error } : {}),
+      ...(cpErr ? { checkpointError: cpErr } : {}),
+    });
+  };
+
+  const startMarker = `ab-dispatch:v2:start:${subtaskId}:r${assigned.revision}`;
+  const startOpKey = `ab56-start:${subtaskId}:r${assigned.revision}`;
+  const startBody = isGemini
+    ? `Poste local : passe ${subtaskId} (${missionId}) en in_progress via agent_bridge_mission_subtask_update (if_revision ${assigned.revision}, idempotency_key "${startOpKey}", contexte ${assigneeContextId}), puis arrête-toi. [${startMarker}]`
+    : `Appelle agent_bridge_mission_subtask_update pour commencer ${subtaskId} de ${missionId}, status in_progress, if_revision ${assigned.revision}, idempotency_key "${startOpKey}". Utilise ton contexte ${assigneeContextId} déjà rattaché. Arrête-toi après cet appel. [${startMarker}]`;
+  const startDelivery = await deliverPrompt(startMarker, startBody, geminiCfg?.responseIdleTimeoutMs ?? 0);
+  const startCpErr = await recordCheckpoint({ provider, mode: "two_stage", stage: "start", marker: startMarker, delivery_state: startDelivery.deliveryStatus });
+  const startStage = {
+    marker: startMarker, operationKey: startOpKey, sent: startDelivery.deliveryStatus === "submitted",
+    deliveryStatus: startDelivery.deliveryStatus, transport: startDelivery.sendErr ? null : startDelivery.transport, checkpointError: startCpErr,
+  };
+  if (!startStage.sent) {
+    if (isGemini) startStage.uiModelEvidence = startEv;
+    return finishTwoStage(false, startDelivery.deliveryStatus === "not_sent" ? "blocked_before_send" : "send_failed_or_uncertain", {
+      stage: "start", sent: false, marker: startMarker, deliveryStatus: startDelivery.deliveryStatus,
+      subtask: assigned, transport: startStage.transport, startStage, error: startDelivery.failureError, checkpointError: startCpErr,
+    });
+  }
+
+  let gate = await waitReceipt("in_progress", assigned.revision, inProgressPollAttempts, assigned);
+  if (isGemini) {
+    startEv = await observeGeminiTurn(startMarker);
+    startStage.uiModelEvidence = startEv;
+    if (gate.state === "in_progress") {
+      gate = await waitReceipt("in_progress", assigned.revision, 1, gate.subtask, 0);
+    }
+  }
+  if (gate.state !== "in_progress") {
+    const isTerminal = gate.state === "completed" || gate.state === "blocked";
+    const timedOut = gate.state === "timeout";
+    return finishTwoStage(isTerminal, timedOut ? "timed_out_waiting_in_progress" : gate.state, {
+      stage: "start", sent: true, marker: startMarker, deliveryStatus: startDelivery.deliveryStatus,
+      terminal: isTerminal, timedOut, subtask: gate.subtask, transport: startStage.transport, startStage,
+      error: gate.error, checkpointError: startCpErr,
+    });
+  }
+
+  const inProgress = gate.subtask;
+  const workMarker = `ab-dispatch:v2:work:${subtaskId}:r${inProgress.revision}`;
+  const workOpKey = `ab56-finish:${subtaskId}:r${inProgress.revision}`;
+  const workBody = isGemini
+    ? `Poste local : lis ${subtaskId} (${missionId}) via agent_bridge_mission_subtask_list, exécute-la, puis enregistre completed ou blocked avec summary via agent_bridge_mission_subtask_update (if_revision ${inProgress.revision}, idempotency_key "${workOpKey}", contexte ${assigneeContextId}). [${workMarker}]`
+    : `Lis ta tâche ${subtaskId} de ${missionId} via agent_bridge_mission_subtask_list, exécute sa demande, puis appelle agent_bridge_mission_subtask_update avec status completed ou blocked, if_revision ${inProgress.revision}, idempotency_key "${workOpKey}" et summary (contexte ${assigneeContextId}). [${workMarker}]`;
+  const workDelivery = await deliverPrompt(workMarker, workBody, geminiCfg ? (geminiCfg.responseIdleTimeoutMs ?? 45000) : 0);
+  const workCpErr = await recordCheckpoint({ provider, mode: "two_stage", stage: "work", marker: workMarker, delivery_state: workDelivery.deliveryStatus });
+  const cpErr = workCpErr || startCpErr;
+  const workStage = {
+    marker: workMarker, operationKey: workOpKey, sent: workDelivery.deliveryStatus === "submitted",
+    deliveryStatus: workDelivery.deliveryStatus, transport: workDelivery.sendErr ? null : workDelivery.transport, checkpointError: workCpErr,
+  };
+  if (!workStage.sent) {
+    let latest = inProgress;
+    try { latest = (await readSubtask()) ?? inProgress; } catch {}
+    if (isGemini) workStage.uiModelEvidence = workEv;
+    return finishTwoStage(false, workDelivery.deliveryStatus === "not_sent" ? "blocked_before_work_send" : "work_send_failed_or_uncertain", {
+      stage: "work", sent: true, marker: workMarker, deliveryStatus: workDelivery.deliveryStatus,
+      subtask: latest, transport: workStage.transport, startStage, workStage, error: workDelivery.failureError, checkpointError: cpErr,
+    });
+  }
+
+  const term = await waitReceipt("terminal", inProgress.revision, completionPollAttempts, inProgress);
+  if (isGemini) {
+    workEv = await observeGeminiTurn(workMarker);
+    workStage.uiModelEvidence = workEv;
+  }
+  const ok = term.state === "completed" || term.state === "blocked";
+  const timedOut = term.state === "timeout";
+  return finishTwoStage(ok, timedOut ? "timed_out_waiting_terminal" : term.state, {
+    stage: "work", sent: true, marker: workMarker, deliveryStatus: workDelivery.deliveryStatus,
+    terminal: ok, timedOut, subtask: term.subtask, transport: workStage.transport, startStage, workStage,
+    error: term.error, checkpointError: cpErr,
+  });
+})

@@ -56,3 +56,10 @@ The product version is set only in `rust/cli/Cargo.toml` and `app/src-tauri/Carg
 5. Change repository visibility or publish distribution assets only after the stable support scope and privacy review both pass. Publication of code does not imply every development feature is stable.
 
 The exact candidate receipt must record source commit, binary and resource hashes, OS/architecture, commands and real outcomes. Never present an explicit refusal, filtered-out test, historical green result, or fixture-only result as evidence of an unsupported product feature.
+
+## Publish the matching README on Glama
+
+1. Resolve the published tag with `git rev-parse <tag>^{commit}`. Open the root `README.md` at that SHA on GitHub and record its permalink.
+2. In [Glama Repository](https://glama.ai/mcp/servers/ironlegends/AgentBridge/admin/repository), confirm the public repository root and use **Sync Server**. Check the published Glama release's build SHA against the tag.
+3. Open the [public listing](https://glama.ai/mcp/servers/ironlegends/AgentBridge) in a fresh tab. Compare the release row, platform packages, message-flow diagram, and latest feature paragraph against the tagged README. Follow the architecture and release-notes links. The listing's short description is edited separately under **Admin > Listing**.
+4. Record the tag, SHA, listing URL, README comparison, and foreground tool count. The read-only image currently advertises 22 tools. If the build matches but the rendered README lags, retry the repository sync and record the outstanding difference.
