@@ -70,7 +70,6 @@ pub(crate) mod owned_children;
 pub(crate) mod provider_owner;
 mod runtime;
 mod session_profile;
-mod telegram;
 mod terminal;
 mod ui;
 mod window_inspection;

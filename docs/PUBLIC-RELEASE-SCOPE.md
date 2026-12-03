@@ -17,7 +17,6 @@ The initial supported distribution is Windows x86-64, running as a standard inte
 | Native capture, Agent Desktop and visible input | Experimental until exact packaged resources, consent and observable effects are qualified. Unsupported operations must explicitly refuse. |
 | Scheduled missions and operator-approved code reviews | Qualify approval, durable emergency stop, restart recovery and unresolved review intent handling; the selected Codex review path requires a pinned, signed Windows executable and compatible read-only handshake. |
 | Desktop Git checkpoints | Qualify current physical repository binding, profile restrictions, redacted diffs, confirmed restore and publication confirmation. |
-| Optional Telegram integration | Qualify the configured Windows reduction-only channel, local session consent, restart-disabled state and selected target binding; no new authority. |
 | Linux/macOS and updater distribution | Independently qualify each advertised target, including native graphical startup and cleanup for the intended Unix packages; unsupported platforms/features are not release blockers for a Windows-only distribution. |
 
 ## Versioning
@@ -32,7 +31,7 @@ Agent Bridge follows Semantic Versioning 2.0.0. The public API is the documented
 | `2.3.x` | Prior stable feature release and compatible fixes. |
 | `2.4.0` | Mission Focus, signed actor recovery, cancellation, and request audit summaries. |
 | `2.4.N` | Backward-compatible fixes only. |
-| `2.5.0` | Scheduled missions, approved reviews, desktop Git checkpoints, optional Telegram controls and generic OAuth clients; three intended graphical targets, qualification pending. |
+| `2.5.0` | Scheduled missions, approved reviews, desktop Git checkpoints and generic OAuth clients; three intended graphical targets, qualification pending. |
 | `3.0.0` | Removals or changes that break the 2.x public API. |
 
 A 2.x minor release adds or deprecates; it does not remove. A deprecated option keeps working and prints a notice on stderr until the next major release. The browser Learn reader options are deprecated in 2.1.0 and reserved for removal in 3.0.0.

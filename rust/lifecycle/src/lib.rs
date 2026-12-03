@@ -453,7 +453,7 @@ fn open_operator_settings_directory(root: &Path) -> Result<cap_std::fs::Dir> {
 }
 
 pub fn read_operator_setting(root: &Path, name: &str) -> Result<Vec<u8>> {
-    if !matches!(name, "extensions.json" | "commands.json" | "unified-v1.json" | "agents.json" | "schedules.json" | "schedules.state.json" | "telegram-control.dpapi") {
+    if !matches!(name, "extensions.json" | "commands.json" | "unified-v1.json" | "agents.json" | "schedules.json" | "schedules.state.json") {
         return Err(LifecycleError::Invalid("unknown operator setting"));
     }
     read_operator_setting_file(root, name)
@@ -475,42 +475,6 @@ fn read_operator_setting_file(root: &Path, name: &str) -> Result<Vec<u8>> {
     file.take(128 * 1024 + 1).read_to_end(&mut bytes)?;
     if bytes.len() > 128 * 1024 { return Err(LifecycleError::Invalid("settings file exceeds limit")); }
     Ok(bytes)
-}
-
-/// Telegram's credential, replay cursor and redacted receipts use a distinct
-/// fixed-name owner-private DPAPI record, never a general settings writer.
-#[cfg(windows)]
-pub fn write_telegram_ciphertext(root: &Path, bytes: &[u8]) -> Result<()> {
-    use cap_fs_ext::{FollowSymlinks, OpenOptionsFollowExt};
-    use cap_std::fs::OpenOptions as RelativeOptions;
-    const NAME: &str = "telegram-control.dpapi";
-    if bytes.is_empty() || bytes.len() > 16 * 1024 {
-        return Err(LifecycleError::Invalid("telegram vault size"));
-    }
-    let dir = open_operator_settings_directory(root)?;
-    let mut existing = RelativeOptions::new();
-    existing.read(true).follow(FollowSymlinks::No);
-    match dir.open_with(NAME, &existing) {
-        Ok(file) => platform::verify_private_handle(&file.into_std(), false)?,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {},
-        Err(e) => return Err(e.into()),
-    }
-    let stage = format!(".{NAME}.pending.{}", random_id()?);
-    let mut options = RelativeOptions::new();
-    options.write(true).create_new(true).follow(FollowSymlinks::No);
-    let result = (|| {
-        let mut file = dir.open_with(&stage, &options)?.into_std();
-        platform::verify_private_handle(&file, false)?;
-        file.write_all(bytes)?;
-        file.sync_all()?;
-        drop(file);
-        dir.rename(&stage, &dir, NAME)?;
-        let saved = dir.open_with(NAME, &existing)?.into_std();
-        platform::verify_private_handle(&saved, false)?;
-        Ok::<(), LifecycleError>(())
-    })();
-    if result.is_err() { let _ = dir.remove_file(&stage); }
-    result
 }
 
 /// Persists only runtime-owned state files under an already private settings root.

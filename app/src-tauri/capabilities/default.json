@@ -79,8 +79,6 @@
     "allow-get-session-history",
     "allow-get-automation-snapshot",
     "allow-run-automation-action",
-    "allow-get-telegram-status",
-    "allow-telegram-action",
     "allow-get-git-overview",
     "allow-get-git-diff",
     "allow-create-git-checkpoint",

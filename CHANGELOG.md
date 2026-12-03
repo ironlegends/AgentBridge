@@ -12,7 +12,6 @@ Qualification is pending for the final candidate. The intended graphical package
 
 - **Scheduled missions and approved code reviews:** Recurring missions and scheduled read-only source reviews, with operator approval and a durable local emergency stop. Selected Codex reviews require an operator-pinned, OpenAI-signed Windows executable and a compatible read-only handshake; the optional CLI is not required for gateway startup. Unresolved review intents are retained rather than automatically replayed.
 - **Desktop Git changes and checkpoints:** Inspect redacted diffs, create private-ref checkpoints, restore confirmed files, and use profile-gated stage, commit, fast-forward push and `gh` pull request actions.
-- **Optional Telegram integration (Windows native desktop):** When configured and explicitly enabled locally for the session, authorized private chats can request status, emergency stop and selected schedule/loop reductions. The channel starts disabled after every service restart and cannot grant access or start or resume work.
 - **Generic OAuth MCP clients:** Connect compatible clients (Claude Code, Codex CLI, Cursor, VS Code, web connectors) through the generic `AI client` family, including public clients.
 - **Managed Windows activation:** Activation, update, launch and rollback from signed local archives, with explicit local consent and SQLite schema checks.
 

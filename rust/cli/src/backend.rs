@@ -218,7 +218,7 @@ pub struct ShutdownReport { pub clean: bool }
 pub struct OperatorReply { pub status: u16, pub body: Value }
 #[derive(Clone, Copy)]
 pub enum OperatorRead {
-    Overview, Profile, Missions, OAuth, Extensions, Skills, Diagnostics, Sessions, Automation, Telegram,
+    Overview, Profile, Missions, OAuth, Extensions, Skills, Diagnostics, Sessions, Automation,
     SessionHistory { boot: u128, session: u128 },
     GitOverview,
 }
@@ -237,7 +237,7 @@ pub enum OperatorWrite {
     SetProfile, OAuthEnroll, OAuthApprove, ExtensionsDecide, ExtensionsTest, ExtensionsReload, SkillsAction, CopyHandoff,
     GitDiff, GitCheckpointCreate, GitRestorePreview, GitRestoreApply,
     GitStage, GitCommit, GitPush, GitOpenPr,
-    AutomationAction, LocalAgents, Telegram,
+    AutomationAction, LocalAgents,
 }
 
 // Only the generation's attached LocalAgentManager implements this in
@@ -307,12 +307,10 @@ impl OperatorShared {
 #[derive(Clone)]
 pub struct OperatorControl {
     shared: Arc<OperatorShared>,
-    telegram: Option<Arc<crate::telegram::Controller>>,
 }
 impl OperatorControl {
     pub async fn get(&self, operation: OperatorRead) -> Result<OperatorReply, BackendError> {
         let shared = Arc::clone(&self.shared);
-        let telegram = self.telegram.clone();
         // The async guard protects the adapter. Each real blocking worker
         // additionally owns an effect permit that outlives executor loss.
         tokio::spawn(async move {
@@ -321,48 +319,18 @@ impl OperatorControl {
                 return Err("Workstation operator generation is stopping or stopped".into());
             }
             let operator = guard.as_ref().ok_or("Workstation operator is unavailable")?;
-            if matches!(operation, OperatorRead::Telegram) {
-                return Ok(OperatorReply {
-                    status: 200,
-                    body: telegram_view(telegram).await?,
-                });
-            }
             operator.get(operation).await
         }).await.map_err(|_| -> BackendError { "Native operator task failed".into() })?
     }
 
     pub async fn post(&self, operation: OperatorWrite, body: Value) -> Result<OperatorReply, BackendError> {
         let shared = Arc::clone(&self.shared);
-        let telegram = self.telegram.clone();
         tokio::spawn(async move {
             let guard = shared.state.read().await;
             if !shared.accepting.load(Ordering::Acquire) {
                 return Err("Workstation operator generation is stopping or stopped".into());
             }
             let operator = guard.as_ref().ok_or("Workstation operator is unavailable")?;
-            // Only the existing native operator IPC can select a Telegram
-            // action. No HTTP, OAuth, mission or MCP router receives it.
-            if matches!(operation, OperatorWrite::Telegram) {
-                let error = |code| OperatorReply { status: 400, body: serde_json::json!({ "error": code }) };
-                if !body.as_object().is_some_and(|fields| fields.len() <= 5 && fields.iter().all(|(key, value)|
-                    key.len() <= 32 && (value.is_boolean() || value.as_str().is_some_and(|s| s.len() <= 512))))
-                {
-                    return Ok(error("TELEGRAM_ACTION_INVALID"));
-                }
-                let action: crate::telegram::Action = match serde_json::from_value(body) {
-                    Ok(value) => value,
-                    Err(_) => return Ok(error("TELEGRAM_ACTION_INVALID")),
-                };
-                let Some(controller) = telegram else {
-                    return Ok(OperatorReply { status: 503, body: crate::telegram::Controller::unavailable() });
-                };
-                let outcome = tokio::task::spawn_blocking(move || controller.action(action)).await
-                    .map_err(|_| "TELEGRAM_WORKER_FAILED")?;
-                return Ok(match outcome {
-                    Ok(view) => OperatorReply { status: 200, body: view },
-                    Err(code) => error(code),
-                });
-            }
             operator.post(operation, body).await
         }).await.map_err(|_| -> BackendError { "Native operator task failed".into() })?
     }
@@ -378,17 +346,8 @@ impl OperatorControl {
     }
 }
 
-async fn telegram_view(controller: Option<Arc<crate::telegram::Controller>>) -> Result<Value, BackendError> {
-    match controller {
-        Some(controller) => Ok(tokio::task::spawn_blocking(move || controller.status()).await
-            .map_err(|_| "TELEGRAM_STATUS_UNAVAILABLE")?.map_err(|_| "TELEGRAM_STATUS_UNAVAILABLE")?),
-        None => Ok(crate::telegram::Controller::unavailable()),
-    }
-}
-
-/// Shared by native operator shutdown, server exit and the consented
-/// reduction-only mobile channel. Never admits new work or releases ownership
-/// before the existing drain/join path confirms cleanup.
+/// Shared by native operator shutdown and server exit. Never admits new work
+/// or releases ownership before the existing drain/join path confirms cleanup.
 fn request_generation_shutdown(shared: &OperatorShared, shutdown: &watch::Sender<bool>) {
     shared.accepting.store(false, Ordering::Release);
     shared.stop_scheduler();
@@ -397,174 +356,10 @@ fn request_generation_shutdown(shared: &OperatorShared, shutdown: &watch::Sender
     shutdown.send_replace(true);
 }
 
-struct TelegramReduction {
-    shared: std::sync::Weak<OperatorShared>,
-    shutdown: watch::Sender<bool>,
-}
-impl crate::telegram::Reduction for TelegramReduction {
-    fn active(&self) -> bool {
-        self.shared.upgrade().is_some_and(|shared| shared.active())
-    }
-    fn emergency_stop(&self) -> bool {
-        let Some(shared) = self.shared.upgrade().filter(|s| s.active()) else { return false; };
-        // Keep the exact generation alive until its emergency intent has
-        // been handed to the existing owned cleanup path. No new dispatcher.
-        let Ok(_permit) = shared.effects.begin() else { return false; };
-        if !shared.active() { return false; }
-        let automation = shared.automation.as_ref().and_then(std::sync::Weak::upgrade);
-        if let Some(automation) = &automation { automation.request_emergency_shutdown(); }
-        request_generation_shutdown(&shared, &self.shutdown);
-        // Shutdown has already been signalled; a busy Core is left to the
-        // retained owner instead of delaying the shutdown request.
-        if let Some(automation) = &automation { automation.try_persist_emergency_shutdown(); }
-        true // shutdown requested, not durable stop or Job cleanup confirmed
-    }
-    fn targets(&self) -> Vec<(agent_bridge_extensions::telegram::Target, String)> {
-        use agent_bridge_extensions::telegram::Target;
-        let Some(shared) = self.shared.upgrade().filter(|s| s.active())
-            else { return Vec::new(); };
-        // Present currently owned runs first so a long schedule catalogue
-        // cannot crowd them out of the existing bounded native choices.
-        let mut targets: Vec<_> = shared.local_agent_reduction_targets().into_iter()
-            .map(|(id, label)| (Target::Agent(id), label)).collect();
-        if let Some(automation) = shared.automation.as_ref().and_then(std::sync::Weak::upgrade) {
-            targets.extend(automation.reduction_targets());
-        }
-        targets.truncate(64);
-        if shared.active() { targets } else { Vec::new() }
-    }
-    fn reduce(&self, target: &agent_bridge_extensions::telegram::Target) -> crate::telegram::Reduced {
-        use agent_bridge_extensions::telegram::Target;
-        use crate::telegram::Reduced;
-        use crate::local_agents::RunReduction;
-        let Some(shared) = self.shared.upgrade().filter(|s| s.active())
-            else { return Reduced::Refused; };
-        match target {
-            Target::Agent(id) => match shared.stop_local_agent_run(id) {
-                RunReduction::StopRequested => Reduced::StopRequested,
-                RunReduction::Refused => Reduced::Refused,
-                RunReduction::Unconfirmed => Reduced::Unconfirmed,
-            },
-            Target::Schedule(id) => shared.automation.as_ref().and_then(std::sync::Weak::upgrade)
-                .map_or(Reduced::Refused, |automation| automation.pause_selected_schedule(id)),
-            Target::Loop(id) => shared.automation.as_ref().and_then(std::sync::Weak::upgrade)
-                .map_or(Reduced::Refused, |automation| automation.stop_selected_loop(id)),
-        }
-    }
-}
-
-#[cfg(test)]
-#[test]
-fn telegram_emergency_uses_owned_generation_shutdown_and_retains_admitted_work() {
-    use crate::telegram::Reduction;
-    let effects = crate::operation_admission::OperationAdmission::default();
-    let admitted = effects.begin().unwrap();
-    let shared = Arc::new(OperatorShared {
-        accepting: AtomicBool::new(true),
-        effects: effects.clone(),
-        oauth_owner: crate::extensions::UiOAuthOwner::default(),
-        automation: None,
-        agents: None,
-        state: Arc::new(RwLock::new(None)),
-    });
-    let (shutdown, received) = watch::channel(false);
-    let reduction = TelegramReduction { shared: Arc::downgrade(&shared), shutdown };
-    assert!(reduction.active());
-    assert!(reduction.targets().is_empty());
-    assert_eq!(
-        reduction.reduce(&agent_bridge_extensions::telegram::Target::Schedule("absent".into())),
-        crate::telegram::Reduced::Refused
-    );
-    assert_eq!(
-        reduction.reduce(&agent_bridge_extensions::telegram::Target::Agent("a".repeat(32))),
-        crate::telegram::Reduced::Refused
-    );
-    assert!(reduction.emergency_stop());
-    assert!(!reduction.active());
-    assert!(reduction.targets().is_empty());
-    assert_eq!(
-        reduction.reduce(&agent_bridge_extensions::telegram::Target::Agent("a".repeat(32))),
-        crate::telegram::Reduced::Refused
-    );
-    assert!(*received.borrow());
-    assert!(effects.begin().is_err());
-    assert!(!effects.is_drained(), "shutdown request must not claim existing work is finished");
-    drop(admitted);
-    assert!(effects.is_drained());
-    drop(shared);
-    assert!(!reduction.emergency_stop(), "a stale generation cannot target a replacement");
-}
-
-#[cfg(test)]
-#[test]
-fn telegram_agent_targets_and_stop_are_bound_to_the_owned_generation() {
-    use agent_bridge_extensions::telegram::Target;
-    use crate::local_agents::RunReduction;
-    use crate::telegram::{Reduced, Reduction};
-
-    // Exercise the actual native Telegram adapter without starting a child
-    // or a bot. The fixture models exact currently owned run IDs, not names.
-    struct Runs(std::sync::Mutex<Vec<(String, bool)>>);
-    impl OwnedAgentReduction for Runs {
-        fn reduction_targets(&self) -> Vec<(String, String)> {
-            self.0.lock().unwrap().iter()
-                .map(|(id, _)| (id.clone(), "Owned agent fixture".into())).collect()
-        }
-
-        fn stop_selected_run(&self, id: &str) -> RunReduction {
-            let mut runs = self.0.lock().unwrap();
-            let Some(index) = runs.iter().position(|(owned, _)| owned == id)
-                else { return RunReduction::Refused; };
-            let (_, confirmed_request) = runs.remove(index);
-            if confirmed_request { RunReduction::StopRequested } else { RunReduction::Unconfirmed }
-        }
-    }
-
-    let first = "a".repeat(32);
-    let second = "b".repeat(32);
-    let third = "c".repeat(32);
-    let runs: Arc<dyn OwnedAgentReduction> = Arc::new(Runs(std::sync::Mutex::new(vec![
-        (first.clone(), true), (second.clone(), false), (third.clone(), true),
-    ])));
-    let effects = crate::operation_admission::OperationAdmission::default();
-    let shared = Arc::new(OperatorShared {
-        accepting: AtomicBool::new(true),
-        effects: effects.clone(),
-        oauth_owner: crate::extensions::UiOAuthOwner::default(),
-        automation: None,
-        agents: Some(Arc::downgrade(&runs)),
-        state: Arc::new(RwLock::new(None)),
-    });
-    let (shutdown, _) = watch::channel(false);
-    let reduction = TelegramReduction { shared: Arc::downgrade(&shared), shutdown };
-    let selected = |id: &str| Target::Agent(id.to_owned());
-    let choices = |ids: &[&str]| ids.iter()
-        .map(|id| (selected(id), "Owned agent fixture".to_owned())).collect::<Vec<_>>();
-
-    assert!(reduction.targets() == choices(&[&first, &second, &third]));
-    assert_eq!(reduction.reduce(&selected("unknown")), Reduced::Refused);
-    assert_eq!(reduction.reduce(&selected(&first)), Reduced::StopRequested);
-    assert_eq!(reduction.reduce(&selected(&first)), Reduced::Refused);
-    assert!(reduction.targets() == choices(&[&second, &third]));
-    assert_eq!(reduction.reduce(&selected(&second)), Reduced::Unconfirmed);
-    assert!(reduction.targets() == choices(&[&third]));
-
-    // Closing admission fences even a still-live manager. Dropping the
-    // generation cannot cause the old reduction to find any other owner.
-    effects.close();
-    assert!(reduction.targets().is_empty());
-    assert_eq!(reduction.reduce(&selected(&third)), Reduced::Refused);
-    assert_eq!(runs.reduction_targets(), vec![(third.clone(), "Owned agent fixture".into())]);
-    drop(shared);
-    assert!(!reduction.active());
-    assert_eq!(reduction.reduce(&selected(&third)), Reduced::Refused);
-}
-
 #[cfg(test)]
 #[tokio::test]
 async fn native_agent_status_and_sessions_share_the_attached_manager() {
     use crate::session_profile::ProfileControl;
-    use crate::telegram::Reduction;
     use serde_json::json;
 
     let root = crate::test_state_base().join(format!("agent-reduction-{}",
@@ -606,21 +401,13 @@ async fn native_agent_status_and_sessions_share_the_attached_manager() {
             .map(|manager| -> std::sync::Weak<dyn OwnedAgentReduction> { manager }),
         state: Arc::new(RwLock::new(Some(native))),
     });
-    let operator = OperatorControl { shared: shared.clone(), telegram: None };
-    let (shutdown, _) = watch::channel(false);
-    let reduction = TelegramReduction { shared: Arc::downgrade(&shared), shutdown };
+    let operator = OperatorControl { shared: shared.clone() };
     let status = operator.post(OperatorWrite::LocalAgents, json!({"action":"status"})).await.unwrap();
     assert_eq!(status.status, 200);
     assert_eq!(status.body["available"], true);
     let sessions = operator.get(OperatorRead::Sessions).await.unwrap();
     assert_eq!(sessions.status, 200);
     assert_eq!(sessions.body["local_agents"], status.body);
-    assert!(reduction.targets().is_empty(), "a configured manager is not an owned run");
-    assert_eq!(reduction.reduce(&agent_bridge_extensions::telegram::Target::Agent("a".repeat(32))),
-        crate::telegram::Reduced::Refused);
-    let denied = operator.post(OperatorWrite::Telegram, json!({"action":"status"})).await.unwrap();
-    assert_eq!(denied.status, 400, "Telegram configuration is not native agent dispatch");
-    assert_eq!(denied.body["error"], "TELEGRAM_ACTION_INVALID");
 }
 
 struct StopOnServerExit {
@@ -839,14 +626,7 @@ async fn start_owned_workstation(
         state: Arc::new(RwLock::new(Some(native))),
     });
     let (shutdown, received) = watch::channel(false);
-    let reduction = Arc::new(TelegramReduction {
-        shared: Arc::downgrade(&shared),
-        shutdown: shutdown.clone(),
-    });
-    let telegram = owner.ui_config.settings_dir.as_deref().and_then(|settings| {
-        crate::telegram::Controller::open(settings, owner.effects.clone(), reduction)
-    });
-    let operator = OperatorControl { shared: Arc::clone(&shared), telegram };
+    let operator = OperatorControl { shared: Arc::clone(&shared) };
     let on_exit = StopOnServerExit { shared, shutdown: shutdown.clone() };
     let service = owner.service.clone();
     // No await after spawning: cancellation cannot detach a ready runtime

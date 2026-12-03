@@ -2330,7 +2330,6 @@ impl NativeOperator {
                 ))).await
             }
             OperatorRead::Automation => handle_automation_get(state, headers).await,
-            OperatorRead::Telegram => unreachable!("native-only operation handled in OperatorControl"),
             OperatorRead::GitOverview => handle_git_overview(state, headers).await,
         };
         let mut reply = self.reply(response).await?;
@@ -2387,7 +2386,6 @@ impl NativeOperator {
             OperatorWrite::SkillsAction => handle_skills_action(state, headers, body).await,
             OperatorWrite::CopyHandoff => handle_copy_handoff(state, headers, body).await,
             OperatorWrite::AutomationAction => handle_automation_action(state, headers, body).await,
-            OperatorWrite::Telegram => unreachable!("native-only operation handled in OperatorControl"),
             OperatorWrite::GitDiff => handle_git_diff(state, headers, body).await,
             OperatorWrite::GitCheckpointCreate => handle_git_checkpoint_create(state, headers, body).await,
             OperatorWrite::GitRestorePreview => handle_git_restore_preview(state, headers, body).await,

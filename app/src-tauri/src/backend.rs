@@ -36,7 +36,6 @@ fn operator_read(runtime: &AppRuntime, operation: OperatorRead) -> Result<Value,
             return runtime.operator.client()?.session_history(boot, session);
         }
         OperatorRead::Automation => "/api/automation",
-        OperatorRead::Telegram => return Err("Telegram controls require the owned native workstation.".into()),
         OperatorRead::GitOverview => "/api/git/overview",
     };
     runtime.operator.client()?.get(path)
@@ -56,7 +55,6 @@ fn operator_write(runtime: &AppRuntime, operation: OperatorWrite, payload: Value
         OperatorWrite::CopyHandoff => "/api/missions/handoff",
         OperatorWrite::AutomationAction => "/api/automation/action",
         OperatorWrite::LocalAgents => return Err("Local agent actions require native workstation IPC.".into()),
-        OperatorWrite::Telegram => return Err("Telegram controls require the owned native workstation.".into()),
         OperatorWrite::GitDiff => "/api/git/diff",
         OperatorWrite::GitCheckpointCreate => "/api/git/checkpoints",
         OperatorWrite::GitRestorePreview => "/api/git/restore/preview",
@@ -1236,38 +1234,6 @@ pub fn run_automation_action(
     )?;
     snap["available"] = json!(true);
     Ok(snap)
-}
-
-pub fn get_telegram_status(runtime: &AppRuntime) -> Result<Value, String> {
-    if !runtime.native_config.is_configured() {
-        return Ok(json!({ "available": false, "enabled": false, "reason": "Native workstation required" }));
-    }
-    runtime.native_config.require()?;
-    let view = runtime.native_runtime.snapshot();
-    if !view.running || !view.owned {
-        return Ok(json!({ "available": false, "enabled": false, "reason": "Start the native workstation first" }));
-    }
-    let generation = view.descriptor.as_ref().ok_or("Native generation unavailable")?.generation;
-    let mut result = view.read(OperatorRead::Telegram)?;
-    runtime.native_runtime.revalidate_view(&view)?;
-    result["generation"] = json!(generation);
-    Ok(result)
-}
-
-pub fn telegram_action(runtime: &AppRuntime, generation: u64, payload: Value) -> Result<Value, String> {
-    runtime.native_config.require()?;
-    if runtime.native_runtime.is_closing() {
-        return Err("Native workstation is stopping".into());
-    }
-    let view = runtime.native_runtime.snapshot();
-    if !view.running || !view.owned || view.descriptor.as_ref().map(|d| d.generation) != Some(generation) {
-        return Err("Telegram settings changed with the service; refresh Settings.".into());
-    }
-    runtime.native_runtime.revalidate_view(&view)?;
-    let mut result = view.write(OperatorWrite::Telegram, payload)?;
-    runtime.native_runtime.revalidate_view(&view)?;
-    result["generation"] = json!(generation);
-    Ok(result)
 }
 
 pub fn get_diagnostics(runtime: &AppRuntime) -> Result<Value, String> {
