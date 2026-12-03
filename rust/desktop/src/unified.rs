@@ -83,6 +83,63 @@ impl UnifiedFiles {
             admission:RwLock::new(true), pending_uploads:Mutex::new(Vec::new()) })
     }
 
+    /// Use exactly the existing Web project-reader policy, never the
+    /// broader unified OS-user path resolver. No provider call occurs here.
+    pub fn project_read_allowed(name: &str, args: &Value) -> bool {
+        web_project_request_allowed(name, args)
+    }
+
+    /// Reuse the owned project directory and private exclusions. The
+    /// temporary read-only facade cannot issue reusable write observations.
+    /// Busy providers fail closed rather than wait behind another operation.
+    pub fn project_read_item(
+        &self,
+        name: &str,
+        args: &Value,
+        deadline: Instant,
+        cancelled: Arc<std::sync::atomic::AtomicBool>,
+    ) -> Value {
+        let read = || -> Result<Value> {
+            let check = || -> Result<()> {
+                if Instant::now() >= deadline || cancelled.load(std::sync::atomic::Ordering::Acquire) {
+                    return Err(DesktopError::new("READ_LIMIT", "Project read unavailable"));
+                }
+                Ok(())
+            };
+            if !Self::project_read_allowed(name, args) {
+                return Err(DesktopError::new("PROJECT_READ_DENIED", "Project read request refused"));
+            }
+            check()?;
+            let admission = self.admission.try_read()
+                .map_err(|_| DesktopError::new("PROVIDER_BUSY", "Project read unavailable"))?;
+            if !*admission {
+                return Err(DesktopError::new("PROVIDER_CLOSED", "Project read unavailable"));
+            }
+            let _operation = self.file_operations.try_lock()
+                .map_err(|_| DesktopError::new("PROVIDER_BUSY", "Project read unavailable"))?;
+            self.workspace.verify()?;
+            self.protected.check_absolute(&self.workspace.path)?;
+            self.protected.check_directory(&self.workspace.directory)?;
+            let mut reader = DesktopFiles::from_qualified_root(
+                DesktopConfig::new(&self.workspace.path).with_web_project_read_policy(),
+                self.workspace.directory.try_clone()?,
+            );
+            reader.protected = Some(Arc::clone(&self.protected));
+            reader.read_boundary = Some(ReadBoundary { deadline, cancelled: Arc::clone(&cancelled) });
+            check()?;
+            let result = reader.dispatch(name, args);
+            check()?;
+            // Keep the physical workspace witness valid even if the name
+            // was replaced while the operation held the original handle.
+            self.workspace.verify()?;
+            Ok(result)
+        };
+        match read() {
+            Ok(result) => result,
+            Err(_) => error_envelope(DesktopError::new("PROJECT_READ_UNAVAILABLE", "Project read unavailable")),
+        }
+    }
+
     pub fn tool_catalog(&self) -> Vec<ToolSpec> {
         let mut catalog = self.template.tool_catalog();
         for tool in &mut catalog {

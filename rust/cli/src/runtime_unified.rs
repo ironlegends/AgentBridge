@@ -46,6 +46,9 @@ pub(crate) fn unified_router(
         });
         catalogue.push(ToolDefinition::new(name,Some(spec.description.into()),spec.input_schema));
     }
+    if manifest.selection.read_batches {
+        crate::read_batches::attach(Arc::clone(&files), profile.clone(), &mut catalogue, &mut handlers);
+    }
     crate::unified_core::attach(Arc::clone(&database),root,manifest.commands(),profile.clone(),
         manifest.selection.allow_import,manifest.selection.mission_handoff,&mut catalogue,&mut handlers)?;
 

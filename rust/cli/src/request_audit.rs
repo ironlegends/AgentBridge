@@ -495,6 +495,7 @@ enum Completion {
     Pending,
     Http(StatusCode),
     Stdio,
+    InternalRead,
     Silent,
 }
 
@@ -504,7 +505,10 @@ pub(crate) struct RequestDetails(Option<Arc<Mutex<Option<Record>>>>);
 
 impl RequestObservation {
     pub(crate) fn new(audit: Option<Arc<RequestAudit>>) -> Self {
-        let started = Instant::now();
+        Self::new_at(audit, Instant::now())
+    }
+
+    fn new_at(audit: Option<Arc<RequestAudit>>, started: Instant) -> Self {
         if let Some(audit) = &audit {
             audit.begin();
         }
@@ -547,6 +551,21 @@ impl RequestObservation {
 
     pub(crate) fn complete_stdio(mut self) {
         self.completion = Completion::Stdio;
+    }
+
+    /// The same redacted request record, for a fixed internal read rather
+    /// than a second HTTP request. No fabricated status or input frame.
+    pub(crate) fn batch_read(audit: Arc<RequestAudit>, name: &'static str, started: Instant) -> Self {
+        let observation = Self::new_at(Some(audit), started);
+        observation.details.update(|record| {
+            record.method = "tools/call";
+            record.tool_name = Some(audit_tool_name(Some(name)));
+        });
+        observation
+    }
+
+    pub(crate) fn complete_internal_read(mut self) {
+        self.completion = Completion::InternalRead;
     }
 
     pub(crate) fn discard_silent(mut self) {
@@ -691,6 +710,7 @@ impl Drop for RequestObservation {
                     status.is_success()
                 }
                 Completion::Stdio => record.provider == Some("local"),
+                Completion::InternalRead => record.provider.is_some(),
                 Completion::Silent => {
                     audit.finish_silent();
                     return;

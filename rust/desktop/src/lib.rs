@@ -179,6 +179,7 @@ pub struct DesktopFiles {
     artifacts: Mutex<artifacts::ArtifactStore>,
     web_project_read: bool,
     protected: Option<std::sync::Arc<path_policy::ProtectedPaths>>,
+    read_boundary: Option<ReadBoundary>,
 }
 
 impl DesktopFiles {
@@ -227,6 +228,7 @@ impl DesktopFiles {
             artifacts: Mutex::new(artifacts::ArtifactStore::new()),
             protected: None,
             web_project_read: config.web_project_read,
+            read_boundary: None,
         }
     }
 
@@ -508,6 +510,15 @@ impl DesktopFiles {
         Ok(metadata_json(&display_parts(&parts), &metadata))
     }
 
+    fn read_walk_budget(&self, duration: Duration) -> WalkBudget {
+        let mut budget = WalkBudget::new(duration);
+        if let Some(boundary) = &self.read_boundary {
+            budget.deadline = budget.deadline.min(boundary.deadline);
+            budget.cancelled = Some(std::sync::Arc::clone(&boundary.cancelled));
+        }
+        budget
+    }
+
     fn list(&self, v: &Value) -> Result<Value> {
         let a = object(v, &["path", "depth"])?;
         let path = required_string(a, "path", MAX_PATH_BYTES)?;
@@ -515,7 +526,7 @@ impl DesktopFiles {
             1, if self.web_project_read { 1 } else { MAX_LIST_DEPTH as i64 })? as usize;
         let parts = relative_parts(path, true)?;
         let dir = self.open_dir_parts(&parts)?;
-        let mut budget = WalkBudget::new(Duration::from_secs(10));
+        let mut budget = self.read_walk_budget(Duration::from_secs(10));
         let mut entries = Vec::new();
         walk_listing(&dir, &display_parts(&parts), 1, depth, &mut budget, &mut entries,
             self.web_project_read, self.protected.as_deref().map(|p| (p, self.workspace.as_path())))?;
@@ -562,7 +573,7 @@ impl DesktopFiles {
         };
         let parts = relative_parts(path, true)?;
         let root = self.open_dir_parts(&parts)?;
-        let mut budget = WalkBudget::new(Duration::from_millis(timeout_ms as u64));
+        let mut budget = self.read_walk_budget(Duration::from_millis(timeout_ms as u64));
         let mut queue = VecDeque::from([(root, display_parts(&parts), 0usize)]);
         let mut matches = Vec::new();
 
@@ -1133,8 +1144,14 @@ fn metadata_json(path: &str, metadata: &Metadata) -> Value {
     })
 }
 
+struct ReadBoundary {
+    deadline: Instant,
+    cancelled: std::sync::Arc<std::sync::atomic::AtomicBool>,
+}
+
 struct WalkBudget {
     deadline: Instant,
+    cancelled: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
     scanned: usize,
     bytes: usize,
     skipped_unsafe: usize,
@@ -1146,6 +1163,7 @@ impl WalkBudget {
     fn new(duration: Duration) -> Self {
         Self {
             deadline: Instant::now() + duration,
+            cancelled: None,
             scanned: 0,
             bytes: 0,
             skipped_unsafe: 0,
@@ -1164,7 +1182,9 @@ impl WalkBudget {
     }
 
     fn check_time(&mut self) -> bool {
-        if Instant::now() >= self.deadline {
+        if Instant::now() >= self.deadline
+            || self.cancelled.as_ref().is_some_and(|flag| flag.load(std::sync::atomic::Ordering::Acquire))
+        {
             self.truncated = true;
             self.timed_out = true;
             false
@@ -1181,7 +1201,7 @@ fn bounded_names(
     let mut names = Vec::new();
     for entry in dir.entries()? {
         if web_read {
-            if Instant::now() >= budget.deadline {
+            if !budget.check_time() {
                 return Err(DesktopError::new("READ_LIMIT", "Project read unavailable"));
             }
         } else if !budget.charge_entry() {

@@ -204,6 +204,8 @@ pub(crate) struct DispatchAdmission<'a> {
 }
 
 impl DispatchAdmission<'_> {
+    pub(crate) fn is_admitted(&self) -> bool { self.admitted.is_some() }
+
     pub(crate) fn finish(self, delivered: bool) -> (Option<String>, Option<ActivityAttribution>) {
         let Self { request, admitted } = self;
         if delivered {
@@ -345,6 +347,24 @@ impl ClientSessions {
         }
         let tracked_git = if tool.is_some() { git_tool_args } else { None };
         (response, DispatchAdmission { request, admitted: Some((links, tool, tracked_git)) })
+    }
+
+    /// Internal fixed read whose result passed the same response-admission
+    /// boundary as an ordinary call. A refusal only looks up an existing
+    /// session; it cannot establish one or create mission attribution.
+    pub(crate) fn observe_batch_read(
+        &self,
+        client: Client,
+        router: &crate::runtime::Router,
+        name: &'static str,
+        started: Instant,
+        accepted: bool,
+    ) -> Option<String> {
+        let request = self.begin(client, started);
+        let admitted = (accepted && crate::read_batches::is_fixed_read(name)
+            && router.has_published_tool(name))
+            .then(|| (Links::default(), Some(name.to_owned()), None));
+        DispatchAdmission { request, admitted }.finish(true).0
     }
 
     /// Accepted reply from a pinned provider's private stdio protocol.

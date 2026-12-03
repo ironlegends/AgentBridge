@@ -19,6 +19,8 @@ The unified catalogue contains 46 tools with the default options. Setting `missi
 
 For the unified workstation, `mission_handoff: true` adds `agent_bridge_mission_handoff` (47 tools). Selecting `attempt_maintenance` as well adds `agent_bridge_mission_attempt` (48 tools). Both options are disabled by default. The operator binds a mission ID, subtask ID and base commit in the local manifest. Authorized members can claim the check, report progress and request independent review. Verification reads the Git revision of that approved worktree. Each changed selection requires its own catalogue fingerprint and fresh OAuth consent.
 
+Setting `read_batches: true` optionally adds `desktop_read_batch` (disabled by default; requires the `unified` or `code` catalogue). It executes up to 8 ordered, bounded, project-relative read steps (`read_file`, `file_info`, `list_directory`, `find_files`) under the Web project-read policy with per-step OAuth authorization, quota accounting, revocation checks, stripped write-observation fields, and redacted internal audit records, and requires its own manifest seal and fresh OAuth consent.
+
 
 Agent Bridge exposes **16 Mission & Subtask tools**, **27 Workstation tools**, **1 pinned project command** and **2 historical utilities** over MCP `2026-07-28` and the legacy `initialize` versions `2024-11-05` through `2025-11-25`. The unified 2.x workstation publishes all 46 under one sealed catalogue digest. Modern discovery and catalog listings include `ttlMs: 300000`, `cacheScope: "private"`, and the `io.github.ironlegends/catalogRevision` metadata key.
 
