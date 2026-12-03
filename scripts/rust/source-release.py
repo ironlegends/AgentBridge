@@ -180,6 +180,7 @@ WEB_DISPATCH_SKILL_FILES = {
     "skills/agent-bridge-web-dispatch/SKILL.md",
     "skills/agent-bridge-web-dispatch/dispatch.js",
     "skills/agent-bridge-web-dispatch/gemini.mjs",
+    "skills/agent-bridge-web-dispatch/portable.mjs",
 }
 EXACT = {*REVIEWED_RELEASE_INPUTS, "Cargo.toml", "Cargo.lock", "LICENSE", "NOTICE", "README.md", "CHANGELOG.md", "CONTRIBUTING.md", "SECURITY.md", "contracts/mission-tools-v1.json",
          "contracts/stdio-workspace-tool-docs.json", "contracts/workstation-tool-docs.json",
