@@ -1,4 +1,20 @@
-# Web Worker Dispatch (Codex Coordination)
+# Worker handoff across MCP clients
+
+## Handoff from any active MCP client
+
+The coordinator and worker may use different software. Give each its own actor and connect both to the same Agent Bridge mission store. For simultaneous clients, connect both to a single running gateway. Independent `stdio` processes each own their boot and cannot concurrently open the same SQLite database.
+
+| Who | MCP call | Evidence |
+| --- | --- | --- |
+| Coordinator | `agent_bridge_mission_grant` with the worker's public context ID | The worker is invited. Share the public mission ID with the worker on 2.6.0. |
+| Worker | `agent_bridge_mission_observe`, then `agent_bridge_mission_attach` with the observed revision | The worker is attached. |
+| Coordinator | `agent_bridge_mission_subtask_create`, then `agent_bridge_mission_subtask_assign` with the subtask revision | The pending task names the worker. Reuse the assignment's idempotency key for an identical retry. |
+| Worker | Page `agent_bridge_mission_subtask_list` using `next_after_created_revision`. Select its own pending task and call `agent_bridge_mission_subtask_update` with `in_progress`. | A successful fresh transition claims the task. Reconcile an existing in-progress task before repeating any work. |
+| Worker and coordinator | The worker performs the task and updates it to `completed` with a summary and current revision. The coordinator calls `agent_bridge_mission_subtask_list` with the subtask ID. | The coordinator sees the stored assignee, final status, summary, and revision. |
+
+Two independent generic clients exercised these calls on the 2.6.0 binary. Two successive stdio clients read a fixture README and returned its contents. Two simultaneous clients on one loopback HTTP gateway read its status. Both runs returned a matching revision-4 completion and suppressed a duplicate assignment. These runs exercise the common MCP contract. Product-specific results are recorded separately in [issue #56](https://github.com/ironlegends/AgentBridge/issues/56).
+
+## Notify an existing web conversation
 
 Agent Bridge keeps its **46-tool unified MCP catalogue**, OAuth 2.1 grants, and SQLite schema unchanged, with no resident daemon or new tools.
 
