@@ -3,7 +3,7 @@
 
 const CONNECTOR = 'Agent Bridge Workstation';
 const THREAD_URL_RE = /^https:\/\/gemini\.google\.com(?:\/u\/\d+)?\/app\/[A-Za-z0-9_-]+$/;
-const MODEL_RE = /(?:actuellement\s+Neon\s+Élevé|currently\s+Neon\s+High)/i;
+const MODEL_RE = /(?:actuellement\s+Neon\s+[EÉ]lev[eé]|currently\s+Neon\s+High)(?=$|[\s,"'])/i;
 const NEON_PICKER_BTN_RE = /^(?:Ouvrir le sélecteur de mode,\s*actuellement\s+Neon(?:\s+(?:Faible|Bas|Moyen))?|Open mode picker,\s*currently\s+Neon(?:\s+(?:Low|Medium))?)$/i;
 const NEON_RADIO_RE = /\b4\s+Neon\b/i;
 const EFFORT_MENU_RE = /^(?:Niveau de réflexion|Thinking level|Reasoning level)$/i;
@@ -15,9 +15,11 @@ const USER_HEADING_RE = /^\s*(?:-\s+)?['"]?heading\b.*(?:Vous avez dit|You said)
 const TURN_EXIT_RE = /^\s*(?:-\s+)?['"]?(?:heading\b|textbox\b|text entry area\b|navigation\b|contentinfo\b|complementary\b)/i;
 const DIFF_MODEL_BANNER_RE = /(?:Un autre mod[eè]le a [eé]t[eé] utilis[eé] pour cette r[eé]ponse(?:\.\s*Cela n['’]a pas [eé]t[eé] comptabilis[eé] dans votre limite\.?)?|(?:A different|Another) model was used for this response(?:\.\s*(?:This|It) (?:didn['’]t|did not|was not) count(?:ed)? toward your limit\.?)?)/i;
 const DEMAND_BANNER_RE = /(?:Pro est actuellement tr[eè]s demand[eé]|Pro is currently in high demand|Pro is experiencing high demand)/i;
-const HYDROGEN_HIGH_RE = /(?:actuellement\s+Hydrogen\s+[EÉ]lev[eé]|currently\s+Hydrogen\s+High)(?:$|\s)/i;
-const HYDROGEN_ANY_RE = /(?:actuellement\s+Hydrogen|currently\s+Hydrogen)(?:$|\s)/i;
+const HYDROGEN_HIGH_RE = /(?:actuellement\s+Hydrogen\s+[EÉ]lev[eé]|currently\s+Hydrogen\s+High)(?=$|[\s,"'])/i;
+const HYDROGEN_ANY_RE = /(?:actuellement\s+Hydrogen|currently\s+Hydrogen)(?=$|[\s,"'])/i;
 const ANY_PICKER_BTN_RE = /(?:Ouvrir le s[eé]lecteur de mode,\s*actuellement|Open mode picker,\s*currently)/i;
+const AX_PICKER_LINE_RE = /^\s*\d+\s+(?:pop\s+up\s+)?button\b/i;
+const AX_INACTIVE_RE = /\([^)]*\b(?:hidden|invisible|disabled|unavailable|offscreen)\b[^)]*\)/i;
 const BLOCKING_BTN_RE = /^(?:se connecter|sign in|toujours autoriser|always allow|autoriser une fois|allow once|autoriser cet outil|allow this tool)$/i;
 const STOP_BTN_RE = /^(?:interrompre la réponse|arrêter la réponse|arrêter la génération|arrêter|stop response|stop generating|stop)$/i;
 const POST_ENTER_ATTEMPTS = 6;
@@ -79,6 +81,11 @@ async function readComposer(tab) {
     const m = line?.match(/(?:^|\s)(\d+) text entry area/);
     return { ax, line, idx: m ? Number(m[1]) : null };
   } catch { return null; }
+}
+
+function hasAxPickerModel(ax, expectedModelRe) {
+  if (typeof ax !== 'string' || !ax) return false;
+  return ax.split(/\r?\n/).some((line) => AX_PICKER_LINE_RE.test(line) && !AX_INACTIVE_RE.test(line) && ANY_PICKER_BTN_RE.test(line) && expectedModelRe.test(line));
 }
 
 async function hasRoleElement(tab, role, name, activeOnly = false) {
@@ -233,8 +240,12 @@ export async function sendGeminiAssignment(input) {
   if (!Number.isSafeInteger(waitForIdleMs) || waitForIdleMs < 0 || waitForIdleMs > MAX_IDLE_WAIT_MS) {
     return outcome('not_sent', 'invalid_wait_for_idle_ms');
   }
+  const requestedModel = cfg.requestedModel === undefined ? 'neon_high' : cfg.requestedModel;
+  if (requestedModel !== 'neon_high' && requestedModel !== 'hydrogen_high') {
+    return outcome('not_sent', 'invalid_requested_model');
+  }
   const restoreNeonHigh = cfg.restoreNeonHigh === undefined ? false : cfg.restoreNeonHigh;
-  if (typeof restoreNeonHigh !== 'boolean' || (restoreNeonHigh && browserId !== 'chrome')) {
+  if (typeof restoreNeonHigh !== 'boolean' || (restoreNeonHigh && (browserId !== 'chrome' || requestedModel !== 'neon_high'))) {
     return outcome('not_sent', 'invalid_restore_neon_high');
   }
   const sleepFn = typeof cfg.sleep === 'function' ? cfg.sleep : defaultSleep;
@@ -280,10 +291,11 @@ export async function sendGeminiAssignment(input) {
     break;
   }
 
+  const expectedModelRe = requestedModel === 'hydrogen_high' ? HYDROGEN_HIGH_RE : MODEL_RE;
   let modelRestored = false;
-  const modelOk = await hasRoleElement(tab, 'button', MODEL_RE);
-  if (modelOk === false || (modelOk === null && !MODEL_RE.test(initial.ax))) {
-    if (!restoreNeonHigh) return outcome('not_sent', 'wrong_model');
+  const modelOk = await hasRoleElement(tab, 'button', expectedModelRe, true);
+  if (modelOk === false || (modelOk === null && !hasAxPickerModel(initial.ax, expectedModelRe))) {
+    if (!restoreNeonHigh || requestedModel !== 'neon_high') return outcome('not_sent', 'wrong_model');
     const restoreErr = await restoreNeonHighEffort(tab, sleepFn);
     if (restoreErr) return outcome('not_sent', restoreErr);
     if (!(await matchesUrl(tab, threadUrl))) return outcome('not_sent', 'url_mismatch');

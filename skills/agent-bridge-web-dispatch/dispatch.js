@@ -62,15 +62,19 @@
     const responseIdleTimeoutMs = rawIdleTimeout === undefined
       ? undefined
       : optInt(rawIdleTimeout, 0, 0, 180000, "responseIdleTimeoutMs");
+    const rawRequestedModel = g.requestedModel !== undefined ? g.requestedModel : cfg.requestedModel;
+    const requestedModel = rawRequestedModel === undefined ? "neon_high" : rawRequestedModel;
+    if (requestedModel !== "neon_high" && requestedModel !== "hydrogen_high") throw new Error("invalid_requestedModel");
     const rawRestore = g.restoreNeonHigh !== undefined ? g.restoreNeonHigh : cfg.restoreNeonHigh;
     if (rawRestore !== undefined && typeof rawRestore !== "boolean") throw new Error("invalid_restoreNeonHigh");
     const restoreNeonHigh = Boolean(rawRestore);
-    if (restoreNeonHigh && (mode !== "two_stage" || browserId !== "chrome")) throw new Error("invalid_restoreNeonHigh");
-    geminiCfg = { tabId, threadUrl, modulePath, browserId, browserClientPath: bcp?.trim() || null, responseIdleTimeoutMs, restoreNeonHigh };
+    if (restoreNeonHigh && (mode !== "two_stage" || browserId !== "chrome" || requestedModel !== "neon_high")) throw new Error("invalid_restoreNeonHigh");
+    geminiCfg = { tabId, threadUrl, modulePath, browserId, browserClientPath: bcp?.trim() || null, responseIdleTimeoutMs, requestedModel, restoreNeonHigh };
   }
 
   const CHATGPT_ERR_RE = /\b(?:rate[- ]?limit|too many requests|429|usage limit|quota exceeded|temporarily unavailable|try again later|failed to send|unable to send)\b|^\s*error\b/i;
-  const GEMINI_REQUESTED_MODEL = "Gemini Neon High";
+  const GEMINI_REQUESTED_MODEL_LABELS = { neon_high: "Gemini Neon High", hydrogen_high: "Gemini Hydrogen High" };
+  const geminiRequestedModelLabel = geminiCfg ? GEMINI_REQUESTED_MODEL_LABELS[geminiCfg.requestedModel] : null;
   const unknownUiEvidence = () => ({
     substitution: "unknown", demandNotice: false, subsequentSelector: "unknown", turnMatched: false, isLastTurn: false,
   });
@@ -182,10 +186,10 @@
         const payload = {
           tabId: geminiCfg.tabId, threadUrl: geminiCfg.threadUrl, modulePath: geminiCfg.modulePath,
           browserId: geminiCfg.browserId, browserClientPath: geminiCfg.browserClientPath,
-          marker, message: body, waitForIdleMs, restoreNeonHigh: geminiCfg.restoreNeonHigh,
+          marker, message: body, waitForIdleMs, requestedModel: geminiCfg.requestedModel, restoreNeonHigh: geminiCfg.restoreNeonHigh,
         };
         const callLines = `if (typeof mod.sendGeminiAssignment !== "function") throw new Error("gemini_module_missing_entrypoint");\n` +
-          `  const result = await mod.sendGeminiAssignment({ tab, threadUrl: cfg.threadUrl, marker: cfg.marker, message: cfg.message, browserId: cfg.browserId, waitForIdleMs: cfg.waitForIdleMs, restoreNeonHigh: cfg.restoreNeonHigh });`;
+          `  const result = await mod.sendGeminiAssignment({ tab, threadUrl: cfg.threadUrl, marker: cfg.marker, message: cfg.message, browserId: cfg.browserId, waitForIdleMs: cfg.waitForIdleMs, requestedModel: cfg.requestedModel, restoreNeonHigh: cfg.restoreNeonHigh });`;
         const replTimeoutMs = waitForIdleMs > 0 || geminiCfg.restoreNeonHigh
           ? Math.min(240000, waitForIdleMs + (geminiCfg.restoreNeonHigh ? 40000 : 30000))
           : 0;
@@ -352,7 +356,7 @@
     if (isGemini) {
       const finalCpErr = await recordCheckpoint({
         provider, mode: "two_stage", phase: "final", outcome,
-        model_requested: GEMINI_REQUESTED_MODEL,
+        model_requested: geminiRequestedModelLabel,
         ui_model_evidence: { start: startEv, work: workEv },
         subtask: {
           subtask_id: subtaskId,
@@ -368,7 +372,7 @@
       deliveryStatus: opts.deliveryStatus, terminal: Boolean(opts.terminal), timedOut: Boolean(opts.timedOut),
       subtask: opts.subtask, transport: opts.transport ?? null,
       stages: { start: opts.startStage, work: opts.workStage ?? null },
-      ...(isGemini ? { modelRequested: GEMINI_REQUESTED_MODEL, uiModelEvidence: { start: startEv, work: workEv } } : {}),
+      ...(isGemini ? { modelRequested: geminiRequestedModelLabel, uiModelEvidence: { start: startEv, work: workEv } } : {}),
       ...(opts.error ? { error: opts.error } : {}),
       ...(cpErr ? { checkpointError: cpErr } : {}),
     });

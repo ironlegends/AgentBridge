@@ -172,6 +172,8 @@ function makeNeonPickerTab({
   neonChecked = true,
   highEnabled = true,
   snapshotLines = [],
+  axPickerLine = null,
+  failModelRole = false,
 } = {}) {
   let currentLabel = pickerLabel, pickerOpen = false, effortOpen = false, highVisible = false, value = "", menu = false, sent = false;
   const events = [];
@@ -199,7 +201,7 @@ function makeNeonPickerTab({
     tab: {
       url: async () => URL,
       ax: {
-        get: async () => `12 button "${currentLabel}"\n42 text entry area (settable) Description: Enter a prompt for Gemini Value:${value ? ` ${value}` : ""}`,
+        get: async () => `${axPickerLine ?? `12 button "${currentLabel}"`}\n42 text entry area (settable) Description: Enter a prompt for Gemini Value:${value ? ` ${value}` : ""}`,
         typeText: async (idx, txt) => { if (idx === 42 && txt === "@") menu = true; else if (idx === null && txt !== "Agent Bridge") value += txt; },
         pressKey: async (_idx, key) => {
           if (key === "Escape") { pickerOpen = false; effortOpen = false; events.push("escape"); return; }
@@ -211,6 +213,7 @@ function makeNeonPickerTab({
         getByRole: (role, opts = {}) => {
           const name = opts.name;
           if (role === "button" && name instanceof RegExp) {
+            if (failModelRole && !name.test("Se connecter") && !name.test("Interrompre la réponse")) throw new Error("role_unavailable");
             return makeLoc(() => name.test(currentLabel), {
               onClick: () => { pickerOpen = true; events.push("open_picker"); },
             });
@@ -282,42 +285,103 @@ test("opt-in restoreNeonHigh recovers lower Neon effort in Chrome while legacy d
   assert.ok(disabled.events.includes("escape"));
 });
 
-test("dispatch.js restricts restoreNeonHigh to two_stage chrome and sizes node_repl timeout_ms", async () => {
-  const dispatch = loadDispatch();
-  const baseStore = makeStore();
-  await assert.rejects(
-    () => dispatch({
-      actorContextHandle: HANDLE, missionId: MIS, subtaskId: SUB, assigneeContextId: CTX,
-      provider: "gemini", mode: "single",
-      gemini: { tabId: "t1", threadUrl: URL, modulePath: path.join(DIR, "gemini.mjs"), browserId: "chrome", restoreNeonHigh: true },
-    }, { ...baseStore.tools, mcp__node_repl__js: async () => ({}) }),
-    /invalid_restoreNeonHigh/,
-  );
+test("requestedModel hydrogen_high verifies genuine picker control (role or AX) and refuses mismatches", async () => {
+  const marker = `ab-dispatch:v2:work:${SUB}:r3`;
+  for (const cfg of [
+    { pickerLabel: "Ouvrir le sélecteur de mode, actuellement Hydrogen Élevé" },
+    { failModelRole: true, axPickerLine: "193 pop up button (collapsed) Description: Ouvrir le sélecteur de mode, actuellement Hydrogen Élevé, Secondary Actions: Expand" },
+  ]) {
+    const okTab = makeNeonPickerTab({ ...cfg, snapshotLines: [`  - 'heading "Vous avez dit [${marker}]" [level=5]'`] });
+    const ok = await sendGeminiAssignment({
+      tab: okTab.tab, threadUrl: URL, marker, message: `[${marker}] Work`,
+      browserId: "chrome", requestedModel: "hydrogen_high", sleep: async () => {},
+    });
+    assert.deepEqual({ status: ok.status, reasonCode: ok.reasonCode, deduped: ok.deduped, crossed: ok.sendBoundaryCrossed }, { status: "submitted", reasonCode: "sent", deduped: false, crossed: true });
+    assert.deepEqual(okTab.events, []);
+  }
 
-  const sendCalls = [], events = [];
-  const store = makeStore();
-  const res = await dispatch({
-    actorContextHandle: HANDLE, missionId: MIS, subtaskId: SUB, assigneeContextId: CTX,
-    provider: "gemini", mode: "two_stage", pollIntervalMs: 0, inProgressPollAttempts: 2, completionPollAttempts: 2,
-    gemini: {
-      tabId: "t1", threadUrl: URL, modulePath: path.join(DIR, "gemini.mjs"),
-      browserId: "chrome", responseIdleTimeoutMs: 45000, restoreNeonHigh: true,
-    },
-  }, {
-    ...store.tools,
-    mcp__node_repl__js: async (args) => {
-      if (args.code.includes("observeGeminiModelEvidence")) {
-        const isWork = args.code.includes("ab-dispatch:v2:work:");
-        events.push(isWork ? "observe:work" : "observe:start");
-        return { isError: false, content: [{ type: "text", text: JSON.stringify({ ok: true, result: { substitution: "unknown", demandNotice: false, subsequentSelector: "neon_high", turnMatched: true, isLastTurn: true } }) }] };
-      }
-      sendCalls.push(args);
-      events.push(`send:${sendCalls.length}`);
-      if (sendCalls.length === 1) store.mutate({ status: "in_progress" });
-      else store.mutate({ status: "completed", summary: "ok" });
-      return { isError: false, content: [{ type: "text", text: JSON.stringify({ ok: true, result: { status: "submitted", ok: true } }) }] };
-    },
+  for (const [cfg, requestedModel] of [
+    [{ pickerLabel: "Ouvrir le sélecteur de mode, actuellement Neon Élevé" }, "hydrogen_high"],
+    [{ pickerLabel: "Ouvrir le sélecteur de mode, actuellement Hydrogen Élevé" }, undefined],
+    [{ pickerLabel: "Ouvrir le sélecteur de mode, actuellement Hydrogen" }, "hydrogen_high"],
+    [{ failModelRole: true, axPickerLine: '205 static text "193 pop up button (collapsed) Description: Ouvrir le sélecteur de mode, actuellement Hydrogen Élevé, Secondary Actions: Expand"' }, "hydrogen_high"],
+    [{ failModelRole: true, axPickerLine: '205 static text "193 pop up button (collapsed) Description: Ouvrir le sélecteur de mode, actuellement Neon Élevé, Secondary Actions: Expand"' }, undefined],
+  ]) {
+    const wrong = makeNeonPickerTab(cfg);
+    const res = await sendGeminiAssignment({
+      tab: wrong.tab, threadUrl: URL, marker, message: `[${marker}] Work`,
+      browserId: "chrome", ...(requestedModel ? { requestedModel } : {}), sleep: async () => {},
+    });
+    assert.equal(res.status, "not_sent");
+    assert.equal(res.reasonCode, "wrong_model");
+    assert.deepEqual(wrong.events, []);
+  }
+
+  const badCombo = await sendGeminiAssignment({
+    tab: makeNeonPickerTab({ pickerLabel: "Ouvrir le sélecteur de mode, actuellement Hydrogen Élevé" }).tab,
+    threadUrl: URL, marker, message: `[${marker}] Work`,
+    browserId: "chrome", requestedModel: "hydrogen_high", restoreNeonHigh: true, sleep: async () => {},
   });
+  assert.equal(badCombo.status, "not_sent");
+  assert.equal(badCombo.reasonCode, "invalid_restore_neon_high");
+
+  const badModel = await sendGeminiAssignment({
+    tab: makeNeonPickerTab().tab, threadUrl: URL, marker, message: `[${marker}] Work`,
+    browserId: "chrome", requestedModel: "fast", sleep: async () => {},
+  });
+  assert.equal(badModel.status, "not_sent");
+  assert.equal(badModel.reasonCode, "invalid_requested_model");
+});
+
+test("dispatch.js restricts restoreNeonHigh to two_stage chrome, sizes timeout_ms, and propagates requestedModel", async () => {
+  const dispatch = loadDispatch();
+  for (const [mode, geminiExtra, errRe] of [
+    ["single", { restoreNeonHigh: true }, /invalid_restoreNeonHigh/],
+    ["two_stage", { requestedModel: "hydrogen_high", restoreNeonHigh: true }, /invalid_restoreNeonHigh/],
+    ["two_stage", { requestedModel: "fast" }, /invalid_requestedModel/],
+  ]) {
+    const baseStore = makeStore();
+    let badAssigns = 0;
+    await assert.rejects(
+      () => dispatch({
+        actorContextHandle: HANDLE, missionId: MIS, subtaskId: SUB, assigneeContextId: CTX,
+        provider: "gemini", mode,
+        gemini: { tabId: "t1", threadUrl: URL, modulePath: path.join(DIR, "gemini.mjs"), browserId: "chrome", ...geminiExtra },
+      }, {
+        ...baseStore.tools,
+        mcp__codex_apps__agent_bridge_agent_bridge_mission_subtask_assign: async (a) => (++badAssigns, baseStore.tools.mcp__codex_apps__agent_bridge_agent_bridge_mission_subtask_assign(a)),
+        mcp__node_repl__js: async () => ({}),
+      }),
+      errRe,
+    );
+    assert.equal(badAssigns, 0);
+  }
+
+  const runTwoStage = async (geminiExtra, selector) => {
+    const sendCalls = [], events = [], store = makeStore();
+    const res = await dispatch({
+      actorContextHandle: HANDLE, missionId: MIS, subtaskId: SUB, assigneeContextId: CTX,
+      provider: "gemini", mode: "two_stage", pollIntervalMs: 0, inProgressPollAttempts: 2, completionPollAttempts: 2,
+      gemini: { tabId: "t1", threadUrl: URL, modulePath: path.join(DIR, "gemini.mjs"), browserId: "chrome", ...geminiExtra },
+    }, {
+      ...store.tools,
+      mcp__node_repl__js: async (args) => {
+        if (args.code.includes("observeGeminiModelEvidence")) {
+          const isWork = args.code.includes("ab-dispatch:v2:work:");
+          events.push(isWork ? "observe:work" : "observe:start");
+          return { isError: false, content: [{ type: "text", text: JSON.stringify({ ok: true, result: { substitution: "unknown", demandNotice: false, subsequentSelector: selector, turnMatched: true, isLastTurn: true } }) }] };
+        }
+        sendCalls.push(args);
+        events.push(`send:${sendCalls.length}`);
+        if (sendCalls.length === 1) store.mutate({ status: "in_progress" });
+        else store.mutate({ status: "completed", summary: "ok" });
+        return { isError: false, content: [{ type: "text", text: JSON.stringify({ ok: true, result: { status: "submitted", ok: true } }) }] };
+      },
+    });
+    return { res, sendCalls, events, store };
+  };
+
+  const { res, sendCalls, events, store } = await runTwoStage({ responseIdleTimeoutMs: 45000, restoreNeonHigh: true }, "neon_high");
   assert.equal(res.ok, true);
   assert.deepEqual(events, ["send:1", "observe:start", "send:2", "observe:work"]);
   assert.match(sendCalls[0].code, /"restoreNeonHigh":true/);
@@ -336,6 +400,15 @@ test("dispatch.js restricts restoreNeonHigh to two_stage chrome and sizes node_r
     ui_model_evidence: res.uiModelEvidence,
     subtask: { subtask_id: SUB, receipt_state: "server_completed", status: "completed", revision: 4 },
   });
+
+  const { res: hRes, sendCalls: hCalls, store: hStore } = await runTwoStage({ requestedModel: "hydrogen_high" }, "hydrogen_high");
+  assert.equal(hRes.ok, true);
+  assert.match(hCalls[0].code, /"requestedModel":"hydrogen_high"/);
+  assert.match(hCalls[1].code, /requestedModel:\s*cfg\.requestedModel/);
+  assert.equal(hRes.modelRequested, "Gemini Hydrogen High");
+  assert.equal(hRes.uiModelEvidence.work.subsequentSelector, "hydrogen_high");
+  assert.equal(hRes.receiptState, "server_completed");
+  assert.equal(hStore.checkpoints[2].model_requested, "Gemini Hydrogen High");
 });
 
 test("two_stage enforces exact revision increments (rejects release/reassign rev2->rev5 with 0 stage-2 sends)", async () => {

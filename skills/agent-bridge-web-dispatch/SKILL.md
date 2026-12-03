@@ -51,7 +51,7 @@ Sends `{ threadId, prompt }` prefixed with `@Agent Bridge Workstation [$agent-br
 
 ### Gemini Web (`mcp__node_repl__js` + `gemini.mjs`)
 
-`browserId` defaults to `"iab"`. Operators may explicitly pass `browserId: "chrome"` to use an already-claimed Chrome tab matching the exact `tabId` and conversation `threadUrl` (`https://gemini.google.com/app/...` or `https://gemini.google.com/u/<n>/app/...`) with **Neon High** verified. Never creates or claims a personal tab implicitly.
+`browserId` defaults to `"iab"`. Operators may explicitly pass `browserId: "chrome"` to use an already-claimed Chrome tab matching the exact `tabId` and conversation `threadUrl` (`https://gemini.google.com/app/...` or `https://gemini.google.com/u/<n>/app/...`) with the requested model verified (`gemini.requestedModel`: `"neon_high"` default, or opt-in `"hydrogen_high"` for authentic on-demand Hydrogen High threads; verifies selected family and High effort before sending). Never creates or claims a personal tab implicitly, and never switches model families.
 
 ```js
 const result = await dispatch(
@@ -66,6 +66,7 @@ const result = await dispatch(
       threadUrl: "https://gemini.google.com/app/...",
       modulePath: "C:/path/to/skills/agent-bridge-web-dispatch/gemini.mjs",
       browserId: "iab", // or explicit "chrome"
+      // requestedModel: "neon_high", // optional: "neon_high" (default) or "hydrogen_high"
       browserClientPath: "C:/.../plugins/.../browser/.../scripts/browser-client.mjs", // needed only if the browser runtime is not initialized
     },
   },
@@ -77,7 +78,7 @@ In `"chrome"` mode, `gemini.mjs` selects the genuine connector chip via the nati
 
 ### Opt-in Two-Stage Receipt-Gated Dispatch (`mode: "two_stage"`)
 
-Pass `mode: "two_stage"` on a single host invocation to gate work execution on an authentic server `in_progress` receipt before asking the worker to read the goal and report a terminal state. In `two_stage` + `"chrome"`, you may also opt into `gemini.restoreNeonHigh: true` to restore **Neon High** effort if Gemini resets an already-selected idle **4 Neon** conversation to lower effort (never switches model families; legacy default still refuses `wrong_model`):
+Pass `mode: "two_stage"` on a single host invocation to gate work execution on an authentic server `in_progress` receipt before asking the worker to read the goal and report a terminal state. In `two_stage` + `"chrome"`, you may also opt into `gemini.restoreNeonHigh: true` (Neon-only; rejected before assignment if combined with `requestedModel: "hydrogen_high"`) to restore **Neon High** effort if Gemini resets an already-selected idle **4 Neon** conversation to lower effort (never switches model families; legacy default still refuses `wrong_model`):
 
 ```js
 const result = await dispatch(
@@ -136,7 +137,7 @@ Never treat chat output as a receipt. Acceptance comes only from `agent_bridge_m
 
 For Gemini `two_stage`, immediate delivery checkpoints (`stage: "start"` / `"work"`) are preserved unchanged, and one final compact `agent_bridge_mission_checkpoint` (`phase: "final"`) plus the dispatch result record three facts separately using fixed normalized attributes only (never conversation text, account data, or an invisible serving model):
 
-- `modelRequested` / `model_requested`: `"Gemini Neon High"`.
+- `modelRequested` / `model_requested`: `"Gemini Neon High"` (default `neon_high`) or `"Gemini Hydrogen High"` (opt-in `hydrogen_high`).
 - `uiModelEvidence` / `ui_model_evidence`: `{ start, work }` scoped to each unique `.conversation-container` matching the stage marker in `:scope > user-query`, inspecting only visible fixed provider text in `:scope > model-response-disclaimers` outside `model-response-content` (`unknown` when markup is absent or unidentifiable). `substitution` is `"explicit_fallback_banner"` **only** when an explicit different-model sentence appears (`"Un autre modèle a été utilisé pour cette réponse..."`); `demandNotice` (`"Pro est actuellement très demandé"`) and `subsequentSelector` (recorded only when the matched turn is still the last turn) never confirm substitution on their own.
 - `receiptState` and `subtask` (`subtask_id`, `receipt_state`, `status`, `revision`): durable workstation subtask receipt from `agent_bridge_mission_subtask_list`. Prior-turn banners, chat prose, history, model attribution, timeouts, and plain submission never count as authenticated completion.
 
