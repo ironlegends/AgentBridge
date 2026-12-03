@@ -35,17 +35,25 @@
   } else {
     replTool = tools?.mcp__node_repl__js;
     if (typeof replTool !== "function") throw new Error("missing_node_repl_js_tool");
+    const isLocalAbsFile = (p) => {
+      if (typeof p !== "string" || !p || /[\x00-\x1f\x7f]/.test(p)) return false;
+      if (!/^(?:[a-zA-Z]:[\\/]|\/(?!\/))/.test(p)) return false;
+      if (/[\\/]$/.test(p)) return false;
+      if (/(?:^|[\\/])\.\.?(?:[\\/]|$)/.test(p)) return false;
+      return true;
+    };
     const g = cfg.gemini || {};
     const tabId = reqStr(g.tabId ?? cfg.tabId, "tabId");
     const threadUrl = reqStr(g.threadUrl ?? cfg.threadUrl, "threadUrl");
-    if (!threadUrl.startsWith("https://gemini.google.com/")) throw new Error("invalid_threadUrl");
+    if (!/^https:\/\/gemini\.google\.com\/[^\s?#]+$/.test(threadUrl)) throw new Error("invalid_threadUrl");
     const modulePath = reqStr(g.modulePath ?? cfg.modulePath, "modulePath");
-    if (!modulePath.endsWith("gemini.mjs") || modulePath.includes("\0")) throw new Error("invalid_modulePath");
-    const browserId = g.browserId === undefined ? "iab" : reqStr(g.browserId, "browserId");
-    if (browserId !== "iab" && browserId !== "dot") throw new Error("invalid_browserId");
+    if (!isLocalAbsFile(modulePath) || !modulePath.endsWith("gemini.mjs")) throw new Error("invalid_modulePath");
+    const rawBrowserId = g.browserId !== undefined ? g.browserId : cfg.browserId;
+    const browserId = rawBrowserId === undefined ? "iab" : reqStr(rawBrowserId, "browserId");
+    if (browserId !== "iab") throw new Error("invalid_browserId");
     const bcp = g.browserClientPath ?? cfg.browserClientPath ?? null;
-    if (bcp !== null && (typeof bcp !== "string" || !bcp.trim() || bcp.includes("\0"))) throw new Error("invalid_browserClientPath");
-    geminiCfg = { tabId, threadUrl, modulePath, browserId, browserClientPath: bcp?.trim() || null };
+    if (bcp !== null && (typeof bcp !== "string" || !isLocalAbsFile(bcp.trim()))) throw new Error("invalid_browserClientPath");
+    geminiCfg = { tabId, threadUrl, modulePath, browserId: "iab", browserClientPath: bcp?.trim() || null };
   }
 
   const callMcp = async (fn, args, label, parseJson) => {
@@ -138,36 +146,64 @@
       const prompt = `@Agent Bridge Workstation [$agent-bridge](app://${chatgptCfg.connectorId})\n${body}`;
       transport = await callMcp(sendTool, { threadId: chatgptCfg.threadId, prompt }, "chatgpt_send", false);
     } else {
-      const payload = { ...geminiCfg, marker, prompt: body, missionId, subtaskId, assignedRevision: assigned.revision, assigneeContextId };
+      const payload = { tabId: geminiCfg.tabId, threadUrl: geminiCfg.threadUrl, modulePath: geminiCfg.modulePath, browserClientPath: geminiCfg.browserClientPath, marker, message: body };
       const code = `await (async () => {\n` +
         `  const cfg = ${JSON.stringify(payload)};\n` +
         `  const { pathToFileURL } = await import("node:url");\n` +
         `  const norm = (u) => String(u || "").split("#")[0].replace(/\\/+$/, "");\n` +
-        `  let br = typeof browser !== "undefined" ? browser : (cfg.browserId === "iab" && typeof iab !== "undefined" ? iab : (cfg.browserId === "dot" && typeof dot !== "undefined" ? dot : null));\n` +
+        `  let br = typeof iab !== "undefined" ? iab : null;\n` +
         `  if (!br) {\n` +
         `    let ag = typeof agent !== "undefined" ? agent : null;\n` +
         `    if (!ag) { if (!cfg.browserClientPath) throw new Error("missing_browser_client_path"); const { setupBrowserRuntime } = await import(pathToFileURL(cfg.browserClientPath).href); ag = await setupBrowserRuntime(); }\n` +
-        `    br = await ag.browsers.get(cfg.browserId);\n` +
+        `    br = await ag.browsers.get("iab");\n` +
         `  }\n` +
+        `  if (!br) throw new Error("gemini_iab_browser_unavailable");\n` +
         `  const meta = (await br.tabs.list()).find((t) => t && t.id === cfg.tabId);\n` +
         `  if (!meta) throw new Error("gemini_tab_not_found");\n` +
         `  if (norm(meta.url) !== norm(cfg.threadUrl)) throw new Error("gemini_tab_url_mismatch");\n` +
         `  const tab = await br.tabs.get(meta.id);\n` +
-        `  const visibleDom = await tab.dom_cua.get_visible_dom();\n` +
         `  const mod = await import(pathToFileURL(cfg.modulePath).href);\n` +
-        `  const fn = mod.sendGeminiAssignment || mod.deliver || mod.send || mod.default;\n` +
-        `  if (typeof fn !== "function") throw new Error("gemini_module_missing_entrypoint");\n` +
-        `  const result = await fn({ browser: br, tab, tabId: meta.id, url: meta.url || cfg.threadUrl, threadUrl: cfg.threadUrl, visibleDom, prompt: cfg.prompt, message: cfg.prompt, marker: cfg.marker, missionId: cfg.missionId, subtaskId: cfg.subtaskId, assignedRevision: cfg.assignedRevision, assigneeContextId: cfg.assigneeContextId });\n` +
+        `  if (typeof mod.sendGeminiAssignment !== "function") throw new Error("gemini_module_missing_entrypoint");\n` +
+        `  const result = await mod.sendGeminiAssignment({ tab, threadUrl: cfg.threadUrl, marker: cfg.marker, message: cfg.message });\n` +
         `  nodeRepl.write(JSON.stringify({ ok: true, tabId: meta.id, url: meta.url || cfg.threadUrl, result: result ?? null }));\n` +
         `})();`;
       transport = await callMcp(replTool, { code }, "gemini_send", false);
     }
   } catch (err) {
-    return reply(false, "send_failed_or_uncertain", { assigned: true, marker, subtask: assigned, error: redact(err?.message || String(err)) });
+    return reply(false, "send_failed_or_uncertain", {
+      ...(provider === "gemini" ? { deliveryStatus: "uncertain" } : {}),
+      assigned: true,
+      marker,
+      subtask: assigned,
+      error: redact(err?.message || String(err)),
+    });
   }
-  if (provider === "gemini" && transport?.result?.ok === false) {
-    const out = transport.result.status === "not_sent" ? "blocked_before_send" : "send_failed_or_uncertain";
-    return reply(false, out, { assigned: true, marker, subtask: assigned, transport, error: String(transport.result.reasonCode || transport.result.status || "gemini_send_failed") });
+  if (provider === "gemini") {
+    const gRes = transport?.result;
+    const gStatus = gRes && typeof gRes === "object" && !Array.isArray(gRes) ? gRes.status : null;
+    if (gStatus !== "submitted" || gRes.ok === false) {
+      const deliveryStatus = gStatus === "not_sent" ? "not_sent" : "uncertain";
+      const out = deliveryStatus === "not_sent" ? "blocked_before_send" : "send_failed_or_uncertain";
+      const errDetail = gRes && typeof gRes === "object"
+        ? (gRes.reasonCode || gRes.reason || gRes.error || (deliveryStatus === "not_sent" ? "not_sent" : "unexpected_gemini_response"))
+        : "unexpected_gemini_response";
+      return reply(false, out, {
+        sent: false,
+        deliveryStatus,
+        assigned: true,
+        marker,
+        subtask: assigned,
+        transport,
+        error: redact(String(errDetail)),
+      });
+    }
   }
-  return reply(true, "dispatched", { sent: true, assigned: true, marker, subtask: await pollReceipt(assigned, true), transport });
+  return reply(true, "dispatched", {
+    sent: true,
+    ...(provider === "gemini" ? { deliveryStatus: "submitted" } : {}),
+    assigned: true,
+    marker,
+    subtask: await pollReceipt(assigned, true),
+    transport,
+  });
 })
