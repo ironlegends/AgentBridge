@@ -33,6 +33,23 @@ cargo test --locked --manifest-path app/src-tauri/Cargo.toml
 node --test app/tests/live-profile.test.cjs
 ```
 
+Python development checks use Python 3.13 and pinned Ruff/Ty versions in
+`scripts/rust/requirements-dev.txt`. From the repository root, install
+them into an isolated virtual environment and run:
+
+```sh
+python -m pip install -r scripts/rust/requirements-dev.txt
+ruff check .
+ty check --python-version 3.13 --python-platform linux --baseline scripts/rust/ty-baseline.json scripts/rust
+```
+
+The initial Ruff gate checks correctness (E9/F63/F7/F82); style rules and
+whole-tree formatting are intentionally deferred to avoid unrelated source
+changes. Use `ruff format --check` on formatted files. Ty's preview
+baseline tracks existing diagnostics in the packaging/release/CI scripts;
+do not automatically regenerate it to hide new diagnostics. These tools
+are development-only, never runtime or installer dependencies.
+
 Run the Python script tests from `scripts/rust`:
 
 ```sh

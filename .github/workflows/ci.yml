@@ -315,6 +315,18 @@ jobs:
           CI_HEAD_SHA: ${{ github.sha }}
         run: python3 scripts/rust/ci_scope.py
 
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.13"
+
+      - name: Install Python development checks
+        run: python -m pip install -r scripts/rust/requirements-dev.txt
+
+      - name: Verify Python script quality
+        run: |
+          ruff check .
+          ty check --python-version 3.13 --python-platform linux --baseline scripts/rust/ty-baseline.json scripts/rust
+
       - name: Verify native desktop frontend state transitions
         run: node --test app/tests/live-profile.test.cjs
 

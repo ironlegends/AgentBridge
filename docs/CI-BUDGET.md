@@ -1,7 +1,7 @@
 # CI budget policy
 
 Every push to main and every PR revision checks frontend transitions, repository
-hygiene, the comment ratchet, Python tests and deterministic source archives.
+hygiene, the comment ratchet, Python lint and type checks (Ruff/Ty), Python tests and deterministic source archives.
 Draft PRs and documentation or CI-policy-only changes stop there. Ready code
 PRs and code changes pushed to main also compile all Rust workspace tests and
 run the portable non-CLI crates on Ubuntu. Unknown Git change boundaries select
