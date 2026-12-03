@@ -258,11 +258,11 @@
     }
   };
 
-  const waitReceipt = async (waitFor, baselineRevision, maxAttempts, initialSubtask) => {
+  const waitReceipt = async (waitFor, baselineRevision, maxAttempts, initialSubtask, delayMs = pollIntervalMs) => {
     const expectedTerminalRev = waitFor === "in_progress" ? baselineRevision + 2 : baselineRevision + 1;
     let latest = initialSubtask ?? null;
     for (let i = 0; i < maxAttempts; i++) {
-      await sleep(pollIntervalMs);
+      if (delayMs > 0) await sleep(delayMs);
       let s;
       try { s = await readSubtask(); } catch (err) {
         return { state: "receipt_poll_failed", subtask: latest, error: redact(err?.message || String(err)) };
@@ -397,10 +397,13 @@
     });
   }
 
-  const gate = await waitReceipt("in_progress", assigned.revision, inProgressPollAttempts, assigned);
+  let gate = await waitReceipt("in_progress", assigned.revision, inProgressPollAttempts, assigned);
   if (isGemini) {
     startEv = await observeGeminiTurn(startMarker);
     startStage.uiModelEvidence = startEv;
+    if (gate.state === "in_progress") {
+      gate = await waitReceipt("in_progress", assigned.revision, 1, gate.subtask, 0);
+    }
   }
   if (gate.state !== "in_progress") {
     const isTerminal = gate.state === "completed" || gate.state === "blocked";

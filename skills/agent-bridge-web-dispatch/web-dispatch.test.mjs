@@ -21,7 +21,7 @@ function makeTab({ snapshotLines, stopCount = 0 }) {
   return {
     url: async () => URL,
     ax: {
-      get: async () => `12 button "currently Neon High"\n42 text entry area (settable) Description: Enter a prompt for Gemini Value:${value ? ` ${value}` : ""}`,
+      get: async () => `12 button "Open mode picker, currently Neon High"\n42 text entry area (settable) Description: Enter a prompt for Gemini Value:${value ? ` ${value}` : ""}`,
       typeText: async (idx, txt) => { if (idx === 42 && txt === "@") menu = true; else if (idx === null && txt !== "Agent Bridge") value += txt; },
       pressKey: async (_idx, key) => { if (key !== "Enter") return; if (menu) { menu = false; value = "Agent Bridge Workstation "; } else value = ""; },
     },
@@ -34,7 +34,7 @@ function makeTab({ snapshotLines, stopCount = 0 }) {
             if (active) stops -= 1;
             return loc(() => (active ? 1 : 0));
           }
-          if (opts.name.test("currently Neon High")) return loc(() => 1);
+          if (opts.name.test("Open mode picker, currently Neon High")) return loc(() => 1);
         }
         return loc(() => 0);
       },
@@ -304,6 +304,10 @@ test("requestedModel hydrogen_high verifies genuine picker control (role or AX) 
     [{ pickerLabel: "Ouvrir le sélecteur de mode, actuellement Neon Élevé" }, "hydrogen_high"],
     [{ pickerLabel: "Ouvrir le sélecteur de mode, actuellement Hydrogen Élevé" }, undefined],
     [{ pickerLabel: "Ouvrir le sélecteur de mode, actuellement Hydrogen" }, "hydrogen_high"],
+    [{ pickerLabel: "currently Hydrogen High" }, "hydrogen_high"],
+    [{ pickerLabel: "Copy: Ouvrir le sélecteur de mode, actuellement Hydrogen Élevé" }, "hydrogen_high"],
+    [{ pickerLabel: "currently Neon High" }, undefined],
+    [{ failModelRole: true, axPickerLine: '88 button "currently Hydrogen High"' }, "hydrogen_high"],
     [{ failModelRole: true, axPickerLine: '205 static text "193 pop up button (collapsed) Description: Ouvrir le sélecteur de mode, actuellement Hydrogen Élevé, Secondary Actions: Expand"' }, "hydrogen_high"],
     [{ failModelRole: true, axPickerLine: '205 static text "193 pop up button (collapsed) Description: Ouvrir le sélecteur de mode, actuellement Neon Élevé, Secondary Actions: Expand"' }, undefined],
   ]) {
@@ -357,7 +361,7 @@ test("dispatch.js restricts restoreNeonHigh to two_stage chrome, sizes timeout_m
     assert.equal(badAssigns, 0);
   }
 
-  const runTwoStage = async (geminiExtra, selector) => {
+  const runTwoStage = async (geminiExtra, selector, onObserveStart = null) => {
     const sendCalls = [], events = [], store = makeStore();
     const res = await dispatch({
       actorContextHandle: HANDLE, missionId: MIS, subtaskId: SUB, assigneeContextId: CTX,
@@ -369,6 +373,7 @@ test("dispatch.js restricts restoreNeonHigh to two_stage chrome, sizes timeout_m
         if (args.code.includes("observeGeminiModelEvidence")) {
           const isWork = args.code.includes("ab-dispatch:v2:work:");
           events.push(isWork ? "observe:work" : "observe:start");
+          if (!isWork && onObserveStart) onObserveStart(store);
           return { isError: false, content: [{ type: "text", text: JSON.stringify({ ok: true, result: { substitution: "unknown", demandNotice: false, subsequentSelector: selector, turnMatched: true, isLastTurn: true } }) }] };
         }
         sendCalls.push(args);
@@ -409,6 +414,20 @@ test("dispatch.js restricts restoreNeonHigh to two_stage chrome, sizes timeout_m
   assert.equal(hRes.uiModelEvidence.work.subsequentSelector, "hydrogen_high");
   assert.equal(hRes.receiptState, "server_completed");
   assert.equal(hStore.checkpoints[2].model_requested, "Gemini Hydrogen High");
+
+  const { res: relRes, sendCalls: relCalls, events: relEvents, store: relStore } = await runTwoStage(
+    { requestedModel: "hydrogen_high" },
+    "hydrogen_high",
+    (st) => st.mutate({ status: "blocked", assignee_context_id: null }),
+  );
+  assert.equal(relRes.ok, false);
+  assert.equal(relRes.outcome, "stopped_owner_released");
+  assert.equal(relRes.receiptState, "server_blocked_unassigned");
+  assert.equal(relCalls.length, 1);
+  assert.deepEqual(relEvents, ["send:1", "observe:start"]);
+  assert.equal(relRes.stages.work, null);
+  assert.equal(relStore.checkpoints.at(-1).outcome, "stopped_owner_released");
+  assert.equal(relStore.checkpoints.at(-1).model_requested, "Gemini Hydrogen High");
 });
 
 test("two_stage enforces exact revision increments (rejects release/reassign rev2->rev5 with 0 stage-2 sends)", async () => {
