@@ -70,6 +70,17 @@
   }
 
   const CHATGPT_ERR_RE = /\b(?:rate[- ]?limit|too many requests|429|usage limit|quota exceeded|temporarily unavailable|try again later|failed to send|unable to send)\b|^\s*error\b/i;
+  const GEMINI_REQUESTED_MODEL = "Gemini Neon High";
+  const unknownUiEvidence = () => ({
+    substitution: "unknown", demandNotice: false, subsequentSelector: "unknown", turnMatched: false, isLastTurn: false,
+  });
+  const sanitizeUiEvidence = (e) => (!e || typeof e !== "object" || Array.isArray(e) ? unknownUiEvidence() : {
+    substitution: e.substitution === "explicit_fallback_banner" ? "explicit_fallback_banner" : "unknown",
+    demandNotice: Boolean(e.demandNotice),
+    subsequentSelector: /^(?:neon_high|neon_other_effort|hydrogen_high|hydrogen_other|other_mode|unknown)$/.test(e.subsequentSelector) ? e.subsequentSelector : "unknown",
+    turnMatched: Boolean(e.turnMatched),
+    isLastTurn: Boolean(e.isLastTurn),
+  });
 
   const callMcp = async (fn, args, label, parseJson) => {
     const res = await fn(args);
@@ -124,6 +135,43 @@
     return latest;
   };
 
+  const runGeminiModuleRepl = async (payload, callLines, timeoutMs, label) => {
+    const code = `await (async () => {\n` +
+      `  const cfg = ${JSON.stringify(payload)};\n` +
+      `  const { pathToFileURL } = await import("node:url");\n` +
+      `  const norm = (u) => String(u || "").split("#")[0].replace(/\\/+$/, "");\n` +
+      `  let ag = typeof agent !== "undefined" ? agent : null;\n` +
+      `  if (!ag) { if (!cfg.browserClientPath) throw new Error("missing_browser_client_path"); const { setupBrowserRuntime } = await import(pathToFileURL(cfg.browserClientPath).href); ag = await setupBrowserRuntime(); }\n` +
+      `  const br = await ag.browsers.get(cfg.browserId);\n` +
+      `  if (!br) throw new Error(\`gemini_\${cfg.browserId}_browser_unavailable\`);\n` +
+      `  const meta = (await br.tabs.list()).find((t) => t && t.id === cfg.tabId);\n` +
+      `  if (!meta) throw new Error("gemini_tab_not_found");\n` +
+      `  if (norm(meta.url) !== norm(cfg.threadUrl)) throw new Error("gemini_tab_url_mismatch");\n` +
+      `  const tab = await br.tabs.get(meta.id);\n` +
+      `  const mod = await import(pathToFileURL(cfg.modulePath).href);\n` +
+      `  ${callLines}\n` +
+      `  nodeRepl.write(JSON.stringify({ ok: true, browserId: cfg.browserId, tabId: meta.id, url: meta.url || cfg.threadUrl, result: result ?? null }));\n` +
+      `})();`;
+    const replArgs = timeoutMs ? { code, timeout_ms: timeoutMs } : { code };
+    return callMcp(replTool, replArgs, label, false);
+  };
+
+  const observeGeminiTurn = async (marker) => {
+    if (provider !== "gemini") return null;
+    try {
+      const payload = {
+        tabId: geminiCfg.tabId, threadUrl: geminiCfg.threadUrl, modulePath: geminiCfg.modulePath,
+        browserId: geminiCfg.browserId, browserClientPath: geminiCfg.browserClientPath, marker,
+      };
+      const callLines = `const result = typeof mod.observeGeminiModelEvidence === "function"` +
+        ` ? await mod.observeGeminiModelEvidence({ tab, threadUrl: cfg.threadUrl, marker: cfg.marker }) : null;`;
+      const res = await runGeminiModuleRepl(payload, callLines, 15000, "gemini_observe_model");
+      return sanitizeUiEvidence(res?.result);
+    } catch {
+      return unknownUiEvidence();
+    }
+  };
+
   const deliverPrompt = async (marker, body, waitForIdleMs = 0) => {
     let transport = null, sendErr = null;
     try {
@@ -136,26 +184,12 @@
           browserId: geminiCfg.browserId, browserClientPath: geminiCfg.browserClientPath,
           marker, message: body, waitForIdleMs, restoreNeonHigh: geminiCfg.restoreNeonHigh,
         };
-        const code = `await (async () => {\n` +
-          `  const cfg = ${JSON.stringify(payload)};\n` +
-          `  const { pathToFileURL } = await import("node:url");\n` +
-          `  const norm = (u) => String(u || "").split("#")[0].replace(/\\/+$/, "");\n` +
-          `  let ag = typeof agent !== "undefined" ? agent : null;\n` +
-          `  if (!ag) { if (!cfg.browserClientPath) throw new Error("missing_browser_client_path"); const { setupBrowserRuntime } = await import(pathToFileURL(cfg.browserClientPath).href); ag = await setupBrowserRuntime(); }\n` +
-          `  const br = await ag.browsers.get(cfg.browserId);\n` +
-          `  if (!br) throw new Error(\`gemini_\${cfg.browserId}_browser_unavailable\`);\n` +
-          `  const meta = (await br.tabs.list()).find((t) => t && t.id === cfg.tabId);\n` +
-          `  if (!meta) throw new Error("gemini_tab_not_found");\n` +
-          `  if (norm(meta.url) !== norm(cfg.threadUrl)) throw new Error("gemini_tab_url_mismatch");\n` +
-          `  const tab = await br.tabs.get(meta.id);\n` +
-          `  const mod = await import(pathToFileURL(cfg.modulePath).href);\n` +
-          `  if (typeof mod.sendGeminiAssignment !== "function") throw new Error("gemini_module_missing_entrypoint");\n` +
-          `  const result = await mod.sendGeminiAssignment({ tab, threadUrl: cfg.threadUrl, marker: cfg.marker, message: cfg.message, browserId: cfg.browserId, waitForIdleMs: cfg.waitForIdleMs, restoreNeonHigh: cfg.restoreNeonHigh });\n` +
-          `  nodeRepl.write(JSON.stringify({ ok: true, browserId: cfg.browserId, tabId: meta.id, url: meta.url || cfg.threadUrl, result: result ?? null }));\n` +
-          `})();`;
-        const replTimeoutMs = Math.min(240000, waitForIdleMs + (geminiCfg.restoreNeonHigh ? 40000 : 30000));
-        const replArgs = waitForIdleMs > 0 || geminiCfg.restoreNeonHigh ? { code, timeout_ms: replTimeoutMs } : { code };
-        transport = await callMcp(replTool, replArgs, "gemini_send", false);
+        const callLines = `if (typeof mod.sendGeminiAssignment !== "function") throw new Error("gemini_module_missing_entrypoint");\n` +
+          `  const result = await mod.sendGeminiAssignment({ tab, threadUrl: cfg.threadUrl, marker: cfg.marker, message: cfg.message, browserId: cfg.browserId, waitForIdleMs: cfg.waitForIdleMs, restoreNeonHigh: cfg.restoreNeonHigh });`;
+        const replTimeoutMs = waitForIdleMs > 0 || geminiCfg.restoreNeonHigh
+          ? Math.min(240000, waitForIdleMs + (geminiCfg.restoreNeonHigh ? 40000 : 30000))
+          : 0;
+        transport = await runGeminiModuleRepl(payload, callLines, replTimeoutMs, "gemini_send");
       }
     } catch (err) {
       sendErr = err;
@@ -310,18 +344,41 @@
     });
   }
 
-  const stageReply = (ok, outcome, opts) => reply(ok, outcome, {
-    mode: "two_stage", stage: opts.stage, assigned: true, sent: opts.sent, marker: opts.marker,
-    deliveryStatus: opts.deliveryStatus, terminal: Boolean(opts.terminal), timedOut: Boolean(opts.timedOut),
-    subtask: opts.subtask, transport: opts.transport ?? null,
-    stages: { start: opts.startStage, work: opts.workStage ?? null },
-    ...(opts.error ? { error: opts.error } : {}),
-    ...(opts.checkpointError ? { checkpointError: opts.checkpointError } : {}),
-  });
+  const isGemini = provider === "gemini";
+  let startEv = isGemini ? unknownUiEvidence() : null;
+  let workEv = isGemini ? unknownUiEvidence() : null;
+  const finishTwoStage = async (ok, outcome, opts) => {
+    let cpErr = opts.checkpointError ?? null;
+    if (isGemini) {
+      const finalCpErr = await recordCheckpoint({
+        provider, mode: "two_stage", phase: "final", outcome,
+        model_requested: GEMINI_REQUESTED_MODEL,
+        ui_model_evidence: { start: startEv, work: workEv },
+        subtask: {
+          subtask_id: subtaskId,
+          receipt_state: classify(opts.subtask),
+          status: opts.subtask?.status ?? null,
+          revision: Number.isSafeInteger(opts.subtask?.revision) ? opts.subtask.revision : null,
+        },
+      });
+      cpErr = finalCpErr || cpErr;
+    }
+    return reply(ok, outcome, {
+      mode: "two_stage", stage: opts.stage, assigned: true, sent: opts.sent, marker: opts.marker,
+      deliveryStatus: opts.deliveryStatus, terminal: Boolean(opts.terminal), timedOut: Boolean(opts.timedOut),
+      subtask: opts.subtask, transport: opts.transport ?? null,
+      stages: { start: opts.startStage, work: opts.workStage ?? null },
+      ...(isGemini ? { modelRequested: GEMINI_REQUESTED_MODEL, uiModelEvidence: { start: startEv, work: workEv } } : {}),
+      ...(opts.error ? { error: opts.error } : {}),
+      ...(cpErr ? { checkpointError: cpErr } : {}),
+    });
+  };
 
   const startMarker = `ab-dispatch:v2:start:${subtaskId}:r${assigned.revision}`;
   const startOpKey = `ab56-start:${subtaskId}:r${assigned.revision}`;
-  const startBody = `Appelle agent_bridge_mission_subtask_update pour commencer ${subtaskId} de ${missionId}, status in_progress, if_revision ${assigned.revision}, idempotency_key "${startOpKey}". Utilise ton contexte ${assigneeContextId} déjà rattaché. Arrête-toi après cet appel. [${startMarker}]`;
+  const startBody = isGemini
+    ? `Poste local : passe ${subtaskId} (${missionId}) en in_progress via agent_bridge_mission_subtask_update (if_revision ${assigned.revision}, idempotency_key "${startOpKey}", contexte ${assigneeContextId}), puis arrête-toi. [${startMarker}]`
+    : `Appelle agent_bridge_mission_subtask_update pour commencer ${subtaskId} de ${missionId}, status in_progress, if_revision ${assigned.revision}, idempotency_key "${startOpKey}". Utilise ton contexte ${assigneeContextId} déjà rattaché. Arrête-toi après cet appel. [${startMarker}]`;
   const startDelivery = await deliverPrompt(startMarker, startBody, geminiCfg?.responseIdleTimeoutMs ?? 0);
   const startCpErr = await recordCheckpoint({ provider, mode: "two_stage", stage: "start", marker: startMarker, delivery_state: startDelivery.deliveryStatus });
   const startStage = {
@@ -329,17 +386,22 @@
     deliveryStatus: startDelivery.deliveryStatus, transport: startDelivery.sendErr ? null : startDelivery.transport, checkpointError: startCpErr,
   };
   if (!startStage.sent) {
-    return stageReply(false, startDelivery.deliveryStatus === "not_sent" ? "blocked_before_send" : "send_failed_or_uncertain", {
+    if (isGemini) startStage.uiModelEvidence = startEv;
+    return finishTwoStage(false, startDelivery.deliveryStatus === "not_sent" ? "blocked_before_send" : "send_failed_or_uncertain", {
       stage: "start", sent: false, marker: startMarker, deliveryStatus: startDelivery.deliveryStatus,
       subtask: assigned, transport: startStage.transport, startStage, error: startDelivery.failureError, checkpointError: startCpErr,
     });
   }
 
   const gate = await waitReceipt("in_progress", assigned.revision, inProgressPollAttempts, assigned);
+  if (isGemini) {
+    startEv = await observeGeminiTurn(startMarker);
+    startStage.uiModelEvidence = startEv;
+  }
   if (gate.state !== "in_progress") {
     const isTerminal = gate.state === "completed" || gate.state === "blocked";
     const timedOut = gate.state === "timeout";
-    return stageReply(isTerminal, timedOut ? "timed_out_waiting_in_progress" : gate.state, {
+    return finishTwoStage(isTerminal, timedOut ? "timed_out_waiting_in_progress" : gate.state, {
       stage: "start", sent: true, marker: startMarker, deliveryStatus: startDelivery.deliveryStatus,
       terminal: isTerminal, timedOut, subtask: gate.subtask, transport: startStage.transport, startStage,
       error: gate.error, checkpointError: startCpErr,
@@ -349,7 +411,9 @@
   const inProgress = gate.subtask;
   const workMarker = `ab-dispatch:v2:work:${subtaskId}:r${inProgress.revision}`;
   const workOpKey = `ab56-finish:${subtaskId}:r${inProgress.revision}`;
-  const workBody = `Lis ta tâche ${subtaskId} de ${missionId} via agent_bridge_mission_subtask_list, exécute sa demande, puis appelle agent_bridge_mission_subtask_update avec status completed ou blocked, if_revision ${inProgress.revision}, idempotency_key "${workOpKey}" et summary (contexte ${assigneeContextId}). [${workMarker}]`;
+  const workBody = isGemini
+    ? `Poste local : lis ${subtaskId} (${missionId}) via agent_bridge_mission_subtask_list, exécute-la, puis enregistre completed ou blocked avec summary via agent_bridge_mission_subtask_update (if_revision ${inProgress.revision}, idempotency_key "${workOpKey}", contexte ${assigneeContextId}). [${workMarker}]`
+    : `Lis ta tâche ${subtaskId} de ${missionId} via agent_bridge_mission_subtask_list, exécute sa demande, puis appelle agent_bridge_mission_subtask_update avec status completed ou blocked, if_revision ${inProgress.revision}, idempotency_key "${workOpKey}" et summary (contexte ${assigneeContextId}). [${workMarker}]`;
   const workDelivery = await deliverPrompt(workMarker, workBody, geminiCfg ? (geminiCfg.responseIdleTimeoutMs ?? 45000) : 0);
   const workCpErr = await recordCheckpoint({ provider, mode: "two_stage", stage: "work", marker: workMarker, delivery_state: workDelivery.deliveryStatus });
   const cpErr = workCpErr || startCpErr;
@@ -360,16 +424,21 @@
   if (!workStage.sent) {
     let latest = inProgress;
     try { latest = (await readSubtask()) ?? inProgress; } catch {}
-    return stageReply(false, workDelivery.deliveryStatus === "not_sent" ? "blocked_before_work_send" : "work_send_failed_or_uncertain", {
+    if (isGemini) workStage.uiModelEvidence = workEv;
+    return finishTwoStage(false, workDelivery.deliveryStatus === "not_sent" ? "blocked_before_work_send" : "work_send_failed_or_uncertain", {
       stage: "work", sent: true, marker: workMarker, deliveryStatus: workDelivery.deliveryStatus,
       subtask: latest, transport: workStage.transport, startStage, workStage, error: workDelivery.failureError, checkpointError: cpErr,
     });
   }
 
   const term = await waitReceipt("terminal", inProgress.revision, completionPollAttempts, inProgress);
+  if (isGemini) {
+    workEv = await observeGeminiTurn(workMarker);
+    workStage.uiModelEvidence = workEv;
+  }
   const ok = term.state === "completed" || term.state === "blocked";
   const timedOut = term.state === "timeout";
-  return stageReply(ok, timedOut ? "timed_out_waiting_terminal" : term.state, {
+  return finishTwoStage(ok, timedOut ? "timed_out_waiting_terminal" : term.state, {
     stage: "work", sent: true, marker: workMarker, deliveryStatus: workDelivery.deliveryStatus,
     terminal: ok, timedOut, subtask: term.subtask, transport: workStage.transport, startStage, workStage,
     error: term.error, checkpointError: cpErr,

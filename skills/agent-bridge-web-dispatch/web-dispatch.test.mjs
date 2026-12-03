@@ -6,7 +6,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 
 const DIR = path.dirname(fileURLToPath(import.meta.url));
 const loadDispatch = () => (0, eval)(readFileSync(path.join(DIR, "dispatch.js"), "utf8"));
-const { sendGeminiAssignment } = await import(pathToFileURL(path.join(DIR, "gemini.mjs")).href);
+const { sendGeminiAssignment, observeGeminiModelEvidence } = await import(pathToFileURL(path.join(DIR, "gemini.mjs")).href);
 
 const MIS = "mis_11111111111111111111111111111111";
 const SUB = "sub_22222222222222222222222222222222";
@@ -294,7 +294,7 @@ test("dispatch.js restricts restoreNeonHigh to two_stage chrome and sizes node_r
     /invalid_restoreNeonHigh/,
   );
 
-  const replCalls = [];
+  const sendCalls = [], events = [];
   const store = makeStore();
   const res = await dispatch({
     actorContextHandle: HANDLE, missionId: MIS, subtaskId: SUB, assigneeContextId: CTX,
@@ -306,17 +306,36 @@ test("dispatch.js restricts restoreNeonHigh to two_stage chrome and sizes node_r
   }, {
     ...store.tools,
     mcp__node_repl__js: async (args) => {
-      replCalls.push(args);
-      if (replCalls.length === 1) store.mutate({ status: "in_progress" });
+      if (args.code.includes("observeGeminiModelEvidence")) {
+        const isWork = args.code.includes("ab-dispatch:v2:work:");
+        events.push(isWork ? "observe:work" : "observe:start");
+        return { isError: false, content: [{ type: "text", text: JSON.stringify({ ok: true, result: { substitution: "unknown", demandNotice: false, subsequentSelector: "neon_high", turnMatched: true, isLastTurn: true } }) }] };
+      }
+      sendCalls.push(args);
+      events.push(`send:${sendCalls.length}`);
+      if (sendCalls.length === 1) store.mutate({ status: "in_progress" });
       else store.mutate({ status: "completed", summary: "ok" });
       return { isError: false, content: [{ type: "text", text: JSON.stringify({ ok: true, result: { status: "submitted", ok: true } }) }] };
     },
   });
   assert.equal(res.ok, true);
-  assert.equal(replCalls.length, 2);
-  assert.match(replCalls[0].code, /"restoreNeonHigh":true/);
-  assert.ok(replCalls[0].timeout_ms >= 75000);
-  assert.ok(replCalls[1].timeout_ms >= 75000);
+  assert.deepEqual(events, ["send:1", "observe:start", "send:2", "observe:work"]);
+  assert.match(sendCalls[0].code, /"restoreNeonHigh":true/);
+  assert.ok(sendCalls[0].timeout_ms >= 75000);
+  assert.ok(sendCalls[1].timeout_ms >= 75000);
+  assert.equal(res.modelRequested, "Gemini Neon High");
+  assert.equal(res.uiModelEvidence.work.substitution, "unknown");
+  assert.equal(res.uiModelEvidence.work.subsequentSelector, "neon_high");
+  assert.equal(res.receiptState, "server_completed");
+  assert.equal(store.checkpoints.length, 3);
+  assert.equal(store.checkpoints[0].stage, "start");
+  assert.equal(store.checkpoints[1].stage, "work");
+  assert.deepEqual(store.checkpoints[2], {
+    provider: "gemini", mode: "two_stage", phase: "final", outcome: "completed",
+    model_requested: "Gemini Neon High",
+    ui_model_evidence: res.uiModelEvidence,
+    subtask: { subtask_id: SUB, receipt_state: "server_completed", status: "completed", revision: 4 },
+  });
 });
 
 test("two_stage enforces exact revision increments (rejects release/reassign rev2->rev5 with 0 stage-2 sends)", async () => {
@@ -393,4 +412,99 @@ test("two_stage enforces exact revision increments (rejects release/reassign rev
   assert.equal(r4.ok, false);
   assert.equal(r4.outcome, "stopped_rival_change");
   assert.equal(sends4, 1);
+});
+
+test("model evidence inspects turn disclaimers only (isolates prior turn, prose, demand-only, non-last, and timeout)", async () => {
+  const m1 = `ab-dispatch:v2:work:${SUB}:r3`;
+  const mPrev = `ab-dispatch:v2:start:${SUB}:r2`;
+  const mNext = `ab-dispatch:v2:work:${SUB}:r9`;
+  const listLoc = (items, mapItem = (v) => v) => ({
+    count: async () => items.length,
+    nth: (i) => mapItem(items[i]),
+    first: () => mapItem(items[0]),
+  });
+  const textNode = (text, visible = true) => ({ isVisible: async () => visible, innerText: async () => text });
+  const mkDomTab = (turns, pickerLabel = "Ouvrir le sélecteur de mode, actuellement Neon Élevé") => ({
+    url: async () => URL,
+    playwright: {
+      getByRole: (role, opts = {}) => {
+        const hit = role === "button" && opts.name instanceof RegExp && opts.name.test(pickerLabel);
+        return { count: async () => (hit ? 1 : 0) };
+      },
+      locator: (sel) => (sel === ".conversation-container" ? listLoc(turns, (t) => ({
+        locator: (sub) => {
+          if (sub === ":scope > user-query") return listLoc(t.query ? [t.query] : [], (q) => textNode(q));
+          if (sub === ":scope > model-response-disclaimers") return listLoc(t.disclaimers ?? [], (d) => textNode(d.text, d.visible !== false));
+          return listLoc([]);
+        },
+      })) : listLoc([])),
+    },
+  });
+
+  // Prior turn fallback + prose-only on target turn -> unknown
+  const priorAndProse = await observeGeminiModelEvidence({
+    tab: mkDomTab([
+      { query: `[${mPrev}]`, disclaimers: [{ text: "Un autre modèle a été utilisé pour cette réponse. Cela n'a pas été comptabilisé dans votre limite." }] },
+      { query: `[${m1}]`, prose: "Pro est actuellement très demandé. Un autre modèle a été utilisé pour cette réponse.", disclaimers: [{ text: "" }] },
+    ]),
+    threadUrl: URL, marker: m1,
+  });
+  assert.deepEqual(priorAndProse, { substitution: "unknown", demandNotice: false, subsequentSelector: "neon_high", turnMatched: true, isLastTurn: true });
+
+  // Demand-only + Hydrogen Élevé picker -> demandNotice true, substitution still unknown
+  const demandOnly = await observeGeminiModelEvidence({
+    tab: mkDomTab(
+      [{ query: `[${m1}]`, disclaimers: [{ text: "Pro est actuellement très demandé" }] }],
+      "Ouvrir le sélecteur de mode, actuellement Hydrogen Élevé",
+    ),
+    threadUrl: URL, marker: m1,
+  });
+  assert.deepEqual(demandOnly, { substitution: "unknown", demandNotice: true, subsequentSelector: "hydrogen_high", turnMatched: true, isLastTurn: true });
+
+  // Explicit different-model sentence confirms substitution; hidden/later-turn/missing-disclaimer stay unknown
+  const explicitSub = await observeGeminiModelEvidence({
+    tab: mkDomTab(
+      [{ query: `[${m1}]`, disclaimers: [{ text: "Un autre modèle a été utilisé pour cette réponse. Cela n'a pas été comptabilisé dans votre limite." }] }],
+      "Ouvrir le sélecteur de mode, actuellement Hydrogen Élevé",
+    ),
+    threadUrl: URL, marker: m1,
+  });
+  assert.deepEqual(explicitSub, { substitution: "explicit_fallback_banner", demandNotice: false, subsequentSelector: "hydrogen_high", turnMatched: true, isLastTurn: true });
+
+  const nonLast = await observeGeminiModelEvidence({
+    tab: mkDomTab([
+      { query: `[${m1}]`, disclaimers: [{ text: "Pro est actuellement très demandé" }] },
+      { query: `[${mNext}]`, disclaimers: [{ text: "Un autre modèle a été utilisé pour cette réponse." }] },
+    ], "Ouvrir le sélecteur de mode, actuellement Hydrogen Élevé"),
+    threadUrl: URL, marker: m1,
+  });
+  assert.deepEqual(nonLast, { substitution: "unknown", demandNotice: true, subsequentSelector: "unknown", turnMatched: true, isLastTurn: false });
+
+  const noMarkup = await observeGeminiModelEvidence({ tab: mkDomTab([{ query: `[${m1}]` }]), threadUrl: URL, marker: m1 });
+  assert.deepEqual(noMarkup, { substitution: "unknown", demandNotice: false, subsequentSelector: "unknown", turnMatched: false, isLastTurn: false });
+
+  // Timeout with explicit substitution never masquerades as authenticated completion
+  const store = makeStore(), codes = [];
+  const res = await loadDispatch()({
+    actorContextHandle: HANDLE, missionId: MIS, subtaskId: SUB, assigneeContextId: CTX,
+    provider: "gemini", mode: "two_stage", pollIntervalMs: 0, inProgressPollAttempts: 2,
+    gemini: { tabId: "t1", threadUrl: URL, modulePath: path.join(DIR, "gemini.mjs"), browserId: "chrome" },
+  }, {
+    ...store.tools,
+    mcp__node_repl__js: async ({ code }) => {
+      codes.push(code);
+      if (code.includes("observeGeminiModelEvidence")) {
+        return { isError: false, content: [{ type: "text", text: JSON.stringify({ ok: true, result: explicitSub }) }] };
+      }
+      return { isError: false, content: [{ type: "text", text: JSON.stringify({ ok: true, result: { status: "submitted", ok: true } }) }] };
+    },
+  });
+  assert.equal(res.ok, false);
+  assert.equal(res.outcome, "timed_out_waiting_in_progress");
+  assert.equal(res.receiptState, "pending_unacknowledged");
+  assert.equal(res.modelRequested, "Gemini Neon High");
+  assert.equal(res.uiModelEvidence.start.substitution, "explicit_fallback_banner");
+  assert.match(codes[0], /^[\s\S]*Poste local : passe .* \[ab-dispatch:v2:start:/);
+  assert.equal(codes.some((c) => c.includes(HANDLE)), false);
+  assert.equal(store.checkpoints.at(-1).subtask.receipt_state, "pending_unacknowledged");
 });

@@ -13,6 +13,11 @@ const COMPOSER_RE = /text entry area \(settable\) Description: (?:Saisissez un p
 const CHIP_VALUE_RE = /Value:.*Agent Bridge Workstation/;
 const USER_HEADING_RE = /^\s*(?:-\s+)?['"]?heading\b.*(?:Vous avez dit|You said)/i;
 const TURN_EXIT_RE = /^\s*(?:-\s+)?['"]?(?:heading\b|textbox\b|text entry area\b|navigation\b|contentinfo\b|complementary\b)/i;
+const DIFF_MODEL_BANNER_RE = /(?:Un autre mod[eè]le a [eé]t[eé] utilis[eé] pour cette r[eé]ponse(?:\.\s*Cela n['’]a pas [eé]t[eé] comptabilis[eé] dans votre limite\.?)?|(?:A different|Another) model was used for this response(?:\.\s*(?:This|It) (?:didn['’]t|did not|was not) count(?:ed)? toward your limit\.?)?)/i;
+const DEMAND_BANNER_RE = /(?:Pro est actuellement tr[eè]s demand[eé]|Pro is currently in high demand|Pro is experiencing high demand)/i;
+const HYDROGEN_HIGH_RE = /(?:actuellement\s+Hydrogen\s+[EÉ]lev[eé]|currently\s+Hydrogen\s+High)(?:$|\s)/i;
+const HYDROGEN_ANY_RE = /(?:actuellement\s+Hydrogen|currently\s+Hydrogen)(?:$|\s)/i;
+const ANY_PICKER_BTN_RE = /(?:Ouvrir le s[eé]lecteur de mode,\s*actuellement|Open mode picker,\s*currently)/i;
 const BLOCKING_BTN_RE = /^(?:se connecter|sign in|toujours autoriser|always allow|autoriser une fois|allow once|autoriser cet outil|allow this tool)$/i;
 const STOP_BTN_RE = /^(?:interrompre la réponse|arrêter la réponse|arrêter la génération|arrêter|stop response|stop generating|stop)$/i;
 const POST_ENTER_ATTEMPTS = 6;
@@ -31,6 +36,24 @@ const outcome = (status, reasonCode, extra = {}) => ({
 
 const defaultSleep = (ms) => (ms > 0 ? new Promise((r) => setTimeout(r, ms)) : Promise.resolve());
 const normalizeWs = (s) => String(s || '').replace(/\u00a0/g, ' ').replace(/\s+/g, ' ').trim();
+
+function makeMarkerTokenRe(marker) {
+  const escaped = marker.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  return new RegExp(`(?:^|[^A-Za-z0-9_:-])${escaped}(?=$|[^A-Za-z0-9_:-])`);
+}
+
+const unknownModelEvidence = () => ({
+  substitution: 'unknown', demandNotice: false, subsequentSelector: 'unknown', turnMatched: false, isLastTurn: false,
+});
+
+async function observePickerMode(tab) {
+  if ((await hasRoleElement(tab, 'button', HYDROGEN_HIGH_RE)) === true) return 'hydrogen_high';
+  if ((await hasRoleElement(tab, 'button', HYDROGEN_ANY_RE)) === true) return 'hydrogen_other';
+  if ((await hasRoleElement(tab, 'button', MODEL_RE)) === true) return 'neon_high';
+  if ((await hasRoleElement(tab, 'button', NEON_PICKER_BTN_RE)) === true) return 'neon_other_effort';
+  if ((await hasRoleElement(tab, 'button', ANY_PICKER_BTN_RE)) === true) return 'other_mode';
+  return 'unknown';
+}
 
 async function pollUntil(fn, attempts, delayMs, sleepFn) {
   for (let i = 0; i < attempts; i += 1) {
@@ -169,8 +192,7 @@ async function restoreNeonHighEffort(tab, sleepFn) {
 }
 
 async function hasUserTurnWithMarker(tab, marker) {
-  const escaped = marker.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  const token = new RegExp(`(?:^|[^A-Za-z0-9_:-])${escaped}(?=$|[^A-Za-z0-9_:-])`);
+  const token = makeMarkerTokenRe(marker);
   if (typeof tab.playwright.domSnapshot === 'function') {
     try {
       const snap = await tab.playwright.domSnapshot();
@@ -348,4 +370,61 @@ export async function sendGeminiAssignment(input) {
   if (sentRes?.err) return outcome('uncertain', sentRes.err);
   if (sentRes) return outcome('submitted', 'sent', { deduped: false, ...(modelRestored ? { modelRestored: true } : {}) });
   return outcome('uncertain', 'unconfirmed_after_enter');
+}
+
+export async function observeGeminiModelEvidence(input) {
+  const cfg = input && typeof input === 'object' ? input : {};
+  const { tab, threadUrl, marker } = cfg;
+  const hasUrl = typeof tab?.url === 'function' || typeof tab?.url === 'string' || typeof tab?.playwright?.url === 'function';
+  if (!tab?.playwright?.getByRole || !hasUrl) return unknownModelEvidence();
+  if (typeof threadUrl !== 'string' || !THREAD_URL_RE.test(threadUrl)) return unknownModelEvidence();
+  if (typeof marker !== 'string' || !marker.trim() || marker !== marker.trim()) return unknownModelEvidence();
+  if (!(await matchesUrl(tab, threadUrl))) return unknownModelEvidence();
+
+  try {
+    const containers = tab.playwright.locator?.('.conversation-container');
+    const total = containers && typeof containers.count === 'function' ? await containers.count() : 0;
+    if (!Number.isSafeInteger(total) || total < 1) return unknownModelEvidence();
+
+    const token = makeMarkerTokenRe(marker);
+    const matches = [];
+    for (let i = 0; i < total; i += 1) {
+      const turn = containers.nth(i);
+      const uq = turn?.locator?.(':scope > user-query');
+      if (!uq || typeof uq.count !== 'function' || (await uq.count()) !== 1) continue;
+      const uqEl = typeof uq.first === 'function' ? uq.first() : uq;
+      const uqText = typeof uqEl.innerText === 'function' ? await uqEl.innerText() : await uqEl.textContent?.();
+      if (token.test(String(uqText || ''))) matches.push(i);
+    }
+    if (matches.length !== 1) return unknownModelEvidence();
+
+    const idx = matches[0];
+    const turn = containers.nth(idx);
+    const disclaimers = turn?.locator?.(':scope > model-response-disclaimers');
+    const dCount = disclaimers && typeof disclaimers.count === 'function' ? await disclaimers.count() : 0;
+    if (!Number.isSafeInteger(dCount) || dCount < 1) return unknownModelEvidence();
+
+    let substituted = false;
+    let demandNotice = false;
+    for (let j = 0; j < dCount; j += 1) {
+      const el = disclaimers.nth(j);
+      if (typeof el.isVisible === 'function' && !(await el.isVisible())) continue;
+      const raw = typeof el.innerText === 'function' ? await el.innerText() : await el.textContent?.();
+      const txt = normalizeWs(raw).replace(/\u2019/g, "'");
+      if (DIFF_MODEL_BANNER_RE.test(txt)) substituted = true;
+      if (DEMAND_BANNER_RE.test(txt)) demandNotice = true;
+    }
+
+    const isLastTurn = idx === total - 1;
+    const subsequentSelector = isLastTurn ? await observePickerMode(tab) : 'unknown';
+    return {
+      substitution: substituted ? 'explicit_fallback_banner' : 'unknown',
+      demandNotice,
+      subsequentSelector,
+      turnMatched: true,
+      isLastTurn,
+    };
+  } catch {
+    return unknownModelEvidence();
+  }
 }
