@@ -4,9 +4,27 @@ User-visible changes are grouped by version and dated using the UTC publication 
 
 ## [Unreleased]
 
-## [2.5.0] - Pending publication
+## [2.6.0] - Pending publication
 
-Qualification is pending for the final candidate. The intended graphical packages are Windows x64, macOS Apple Silicon and Linux x64; each requires independent native qualification.
+Qualification is pending for the final candidate. Intended graphical packages are Windows x64, macOS Apple Silicon (ARM64), and Linux x64 (Ubuntu 24.04); each requires independent native qualification.
+
+### Added
+
+- **Optional project read batches:** Adds opt-in `desktop_read_batch` (`read_batches: true` on `unified` or `code` catalogues, disabled by default) to execute up to 8 ordered, bounded, project-relative read steps under the Web project-read policy with per-step OAuth authorization, quota accounting, revocation checks, stripped write-observation fields, and redacted audit records. The default 46-tool unified catalogue is unchanged; enabling the option changes the catalogue seal and requires fresh OAuth consent. [#61](https://github.com/ironlegends/AgentBridge/pull/61)
+
+### Changed
+
+- **Public Python CI checks:** Enforces development-only Ruff correctness rules and baseline-tracked `ty` type checks on public packaging and CI scripts in `scripts/rust` under Python 3.13; neither tool is a runtime or installer dependency. [#60](https://github.com/ironlegends/AgentBridge/pull/60)
+
+### Removed
+
+- **Optional remote desktop controller:** Removes the retired optional remote desktop controller and its associated desktop UI, configuration, and backend command paths. [#59](https://github.com/ironlegends/AgentBridge/pull/59)
+
+[Planned release notes](docs/RELEASE-v2.6.0.md) | [Planned release tag](https://github.com/ironlegends/AgentBridge/releases/tag/v2.6.0)
+
+## [2.5.0] - 2026-12-02
+
+Published for Windows x64, macOS Apple Silicon (ARM64), and Linux x64 (Ubuntu 24.04). See the release notes for platform qualification and signing tradeoffs.
 
 ### Added
 
@@ -27,7 +45,7 @@ Qualification is pending for the final candidate. The intended graphical package
 - **Git:** Require a current physical repository binding and restricted repository configuration. GitHub HTTPS can reuse an explicitly SHA-256-approved external GitHub CLI login; PR confirmation covers the mutable remote branch, not an immutable remote commit.
 - The desktop dependency graph now uses cookie 0.18.3, the upstream fix for GHSA-8wcq-xq25-7fhm: private cookie nonces could repeat in processes that fork. The Windows x64 build does not fork.
 
-[Release notes](docs/RELEASE-v2.5.0.md)
+[GitHub release](https://github.com/ironlegends/AgentBridge/releases/tag/v2.5.0) | [Release notes](docs/RELEASE-v2.5.0.md)
 
 ## [2.4.1] - 2026-11-28
 

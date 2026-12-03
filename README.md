@@ -92,6 +92,7 @@ Published `v2.5.0` releases use the detached P-256 signature [`SHA256SUMS.sig`](
 
 | Track | Scope | Notes |
 |---|---|---|
+| Planned `v2.6.0` (pending publication) | [Planned Release Notes (v2.6.0)](docs/RELEASE-v2.6.0.md) · [Planned Tag](https://github.com/ironlegends/AgentBridge/releases/tag/v2.6.0) · [Changelog](CHANGELOG.md) | Planned publication targeting Windows x64 portable ZIP, macOS Apple Silicon (ARM64) ZIP, and Linux x64 (Ubuntu 24.04) `.deb` GUI downloads (qualification pending). Adds opt-in documentary project read batches (`desktop_read_batch`, up to 8 bounded reads; default 46-tool catalogue unchanged; manifest seal migration and fresh OAuth consent required only if enabled), retires the optional remote desktop controller, and adds public Ruff/ty CI checks on Python packaging and CI scripts. |
 | Published `v2.5.0` | [Release Notes (v2.5.0)](docs/RELEASE-v2.5.0.md) · [GitHub Release](https://github.com/ironlegends/AgentBridge/releases/tag/v2.5.0) · [Changelog](CHANGELOG.md) | Published 2026-12-02 for Windows x64, macOS ARM64, and Linux x64 (Ubuntu 24.04) with detached `SHA256SUMS.sig`, Rust source archive, and MPL source companion. Adds scheduled missions, operator-approved code reviews (optional Codex review on Windows), desktop Git checkpoints, generic OAuth 2.1 clients, managed Windows x64 signed-package activation/update/rollback (`scripts/windows/install-release.ps1`, PowerShell 7.2+, explicit local consent and SQLite schema check), and declared output schemas on all 22 foreground `stdio` tools. Default Windows workstation exposes 46 tools; foreground `stdio` exposes 22. |
 | Glama `v2.4.1` (MCP directory only) | [Glama Patch Notes (v2.4.1)](docs/RELEASE-v2.4.1.md) | Glama-only patch aligning the read-only MCP server image version with its verified source revision; same tools and SQLite schema 8 as `v2.4.0`; no new Windows desktop archive. |
 | Historical desktop `v2.4.0` | [Release Notes (v2.4.0)](docs/RELEASE-v2.4.0.md) | Prior signed Windows x64 portable desktop release; Mission Focus (10 initial tools for an operator-selected mission with short-lived tickets), signed mission actor contexts with restart continuity and key recovery, mission/subtask cancellation, CLI request audit summaries, and SQLite schema 8. |
@@ -109,6 +110,7 @@ Git checkpoints and confirmed workspace restore are available in the desktop **C
 - [Unix Platform Parity](docs/UNIX-PARITY.md)
 - [MCP Modernization](docs/MCP-MODERNIZATION.md)
 - [Public Release Scope](docs/PUBLIC-RELEASE-SCOPE.md)
+- [Planned Release Notes (v2.6.0)](docs/RELEASE-v2.6.0.md)
 - [Release Notes (v2.5.0)](docs/RELEASE-v2.5.0.md)
 - [Release Notes (v2.4.0)](docs/RELEASE-v2.4.0.md)
 - [Glama Patch Notes (v2.4.1)](docs/RELEASE-v2.4.1.md)
