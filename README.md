@@ -61,7 +61,7 @@ Ask your assistant to summarize the README. If the workspace allows the read, Ag
 4. Connect your AI chat through MCP and approve its access locally.
 5. Start using your web chat as a local agent.
 
-See the [Quick Start Guide](docs/QUICKSTART.md) for the portable release setup, managed Windows activation and rollback in `v2.5.0`, Secure MCP Tunnel for ChatGPT Web, authenticated HTTPS for Gemini Web, and local or generic OAuth MCP client setup. Your AI plan must support custom MCP integrations.
+See the [Quick Start Guide](docs/QUICKSTART.md) for the portable release setup, managed Windows activation and rollback in `v2.5.0`, Secure MCP Tunnel for ChatGPT Web, authenticated HTTPS for Gemini Web, and local or generic OAuth MCP client setup. Your AI plan must support custom MCP integrations. To generate or check `<settings-dir>/unified-v1.json` for the unified 46-tool workstation without starting it, use `agent-bridge manifest generate` and `agent-bridge manifest check` ([Permissions and Security](docs/WORKSTATION-MODES.md#unified-capability-explicit-os-user-file-scope)).
 
 ## Your computer, your permissions
 

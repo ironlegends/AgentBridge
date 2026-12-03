@@ -170,6 +170,36 @@ Field rules:
 - Bundle roots must not overlap the workspace or any protected root. Point them at the extracted, read-only release directory.
 - `agent_desktop.desktops` is the experimental Agent Desktop pool: up to 16 entries of the form `{"desktop_id": "<Windows virtual desktop GUID>", "desktop_number": <2 or higher>}`, each GUID and number unique. Desktop 1 is never accepted. Leave it empty unless you are qualifying that feature.
 
+#### Generate and check `unified-v1.json` locally
+
+Instead of copying component digests by hand, generate a new `<settings-dir>/unified-v1.json` from an extracted desktop release, an existing private automation root (containing existing `browser`, `windows`, and `desktops` subdirectories), and an explicit `--file-scope` (`workspace`, `allowed-roots` with `--allowed-root <dir>`, or `os-user`):
+
+```sh
+agent-bridge manifest generate /path/to/private/settings \
+  --release /path/to/extracted/AgentBridge/<version> \
+  --private-root /path/to/AgentBridge/private/automation \
+  --file-scope workspace \
+  --project /path/to/your-project \
+  --protected-root /path/to/private/oauth-workstation-unlocked \
+  --protected-root /path/to/private/oauth-missions \
+  --protected-root /path/to/private/lifecycle \
+  --protected-root /path/to/private/database \
+  --edition original
+```
+
+`generate` reads `release-manifest.json` from `--release`, verifies the bundle resource seals and directory disjointness, and creates `<settings-dir>/unified-v1.json` exclusively; it refuses to overwrite an existing manifest or mutate installed settings. Omit `--edition` for the original 46-tool seal, pass `--edition documented` for the documented edition, or pass `--catalogue-sha256 <64-hex>` for another sealed selection.
+
+Validate an existing `<settings-dir>/unified-v1.json` without starting a workstation:
+
+```sh
+agent-bridge manifest check /path/to/private/settings \
+  --project /path/to/your-project \
+  --protected-root /path/to/private/oauth-workstation-unlocked \
+  --release /path/to/extracted/AgentBridge/<version>
+```
+
+`check` runs read-only, validates the manifest schema, digest syntax, physical directory disjointness against `--project` and any `--protected-root` entries (in addition to `<settings-dir>`), and bundle resource seals (and optionally compares component digests against `--release`'s `release-manifest.json`).
+
 The selection is bound into new OAuth grants. When you first enable `--unified-v1`, or change any field later, use a fresh private OAuth state directory and authorize the client again. Grants are bound to the exact capability and are never transplanted.
 
 For a deliberately unlocked workstation, select the startup profile `fully-unlocked` and set `"file_scope": {"kind": "os-user"}`. OS-user scope applies only while Fully Unlocked is active; lower modes revert to the workspace policy. File tools continue to enforce protected authority roots, fresh write observations and filesystem identity checks. Direct programs operate under normal OS-user permissions rather than a restricted Low-IL token.

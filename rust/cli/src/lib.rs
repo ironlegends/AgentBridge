@@ -65,6 +65,7 @@ pub(crate) mod audit_history;
 mod client_sessions;
 mod request_audit;
 mod audit_cli;
+mod manifest_cli;
 mod lifecycle;
 pub(crate) mod local_agents;
 pub(crate) mod owned_children;
@@ -292,6 +293,7 @@ pub fn run_cli(args: &[OsString]) -> Result<(), RuntimeError> {
     if backend::dispatch_private_child(args)?.is_some() { return Ok(()); }
     match args {
         [cmd, options @ ..] if cmd == "audit" => audit_cli::run(options),
+        [cmd, options @ ..] if cmd == "manifest" => manifest_cli::run(options),
         [cmd, action, settings] if cmd == "agents" && action == "init" => {
             agent_bridge_lifecycle::initialize_agent_settings(Path::new(settings))?;
             println!(r#"{{"status":"initialized","launch_available":false}}"#);
@@ -320,7 +322,7 @@ pub fn run_cli(args: &[OsString]) -> Result<(), RuntimeError> {
             Ok(())
         }
         [arg] if arg == "--help" || arg == "-h" => {
-            println!("{USAGE}\n{}", audit_cli::USAGE);
+            println!("{USAGE}\n{}\n{}", audit_cli::USAGE, manifest_cli::USAGE);
             Ok(())
         }
         [cmd, action, dir, provider, mission, task, extra @ ..] if cmd == "web" && action == "open" => {

@@ -1,0 +1,387 @@
+use crate::capability_manifest::{
+    check_physical_selection, collect_resource_seal_errors, decode_selection, strict_hash,
+    verify_resource_seals, BundleSelection, DesktopSelection, FileScopeSelection, UnifiedSelection,
+    DOCUMENTED_CATALOGUE_SHA256, ORIGINAL_CATALOGUE_SHA256,
+};
+use crate::catalogue_selection::CatalogueSelection;
+use crate::runtime::RuntimeError;
+use crate::windows_tools::bundle;
+use agent_bridge_lifecycle::{
+    private_store::verify_private_dir, read_operator_setting, write_new_unified_manifest,
+    LifecycleError,
+};
+use serde::Deserialize;
+use std::ffi::OsString;
+use std::io::{ErrorKind, Read};
+use std::path::{Path, PathBuf};
+
+const MAX_RELEASE_MANIFEST_BYTES: u64 = 4 * 1024 * 1024;
+const MAX_PROTECTED_ROOTS: usize = 16;
+
+pub(crate) const USAGE: &str = "\
+agent-bridge manifest generate <private-settings-directory> --release <extracted-release-directory> --private-root <private-automation-directory> --file-scope <workspace|allowed-roots|os-user> [--allowed-root <directory>]... [--project <absolute-project-directory>] [--protected-root <directory>]... [--edition <original|documented> | --catalogue-sha256 <64-hex>]
+agent-bridge manifest check <private-settings-directory> [--project <absolute-project-directory>] [--protected-root <directory>]... [--release <extracted-release-directory>]";
+
+#[derive(Deserialize)]
+struct ReleaseManifest {
+    schema: u32,
+    application: String,
+    components: ReleaseComponents,
+}
+
+#[derive(Deserialize)]
+struct ReleaseComponents {
+    browser: ReleaseComponent,
+    native: ReleaseComponent,
+}
+
+#[derive(Deserialize)]
+struct ReleaseComponent {
+    path: String,
+    manifest_sha256: String,
+}
+
+struct ReleaseBundles {
+    browser_root: PathBuf,
+    browser_sha256: String,
+    native_root: PathBuf,
+    native_sha256: String,
+}
+
+pub(crate) fn run(options: &[OsString]) -> Result<(), RuntimeError> {
+    match options {
+        [help] if help == "--help" || help == "-h" => {
+            println!("{USAGE}");
+            Ok(())
+        }
+        [action, settings_dir, rest @ ..] if action == "generate" => {
+            generate(Path::new(settings_dir), rest)
+        }
+        [action, settings_dir, rest @ ..] if action == "check" => {
+            check(Path::new(settings_dir), rest)
+        }
+        _ => Err(USAGE.into()),
+    }
+}
+
+fn read_release_manifest(release_dir: &Path) -> Result<ReleaseBundles, RuntimeError> {
+    let release_root = bundle::ordinary(release_dir)
+        .map_err(|e| format!("Invalid --release directory: {e}"))?;
+    let manifest_path = release_root.join("release-manifest.json");
+    let file = bundle::pin(&manifest_path, false)
+        .map_err(|e| format!("Cannot read release-manifest.json: {e}"))?;
+    if file.metadata()?.len() > MAX_RELEASE_MANIFEST_BYTES {
+        return Err("release-manifest.json exceeds 4 MiB limit".into());
+    }
+    let mut bytes = Vec::new();
+    file.take(MAX_RELEASE_MANIFEST_BYTES + 1).read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > MAX_RELEASE_MANIFEST_BYTES {
+        return Err("release-manifest.json exceeds 4 MiB limit".into());
+    }
+    let manifest: ReleaseManifest = serde_json::from_slice(&bytes)
+        .map_err(|e| format!("Invalid release-manifest.json: {e}"))?;
+    if manifest.schema != 1 || manifest.application != "agent-bridge-desktop-app" {
+        return Err("Unsupported release-manifest.json schema or application".into());
+    }
+    if manifest.components.browser.path != "resources/automation/browser"
+        || !strict_hash(&manifest.components.browser.manifest_sha256)
+    {
+        return Err("Invalid components.browser entry in release-manifest.json".into());
+    }
+    if manifest.components.native.path != "resources/automation/native"
+        || !strict_hash(&manifest.components.native.manifest_sha256)
+    {
+        return Err("Invalid components.native entry in release-manifest.json".into());
+    }
+    let browser_root = bundle::ordinary(&release_root.join("resources").join("automation").join("browser"))
+        .map_err(|e| format!("Invalid browser bundle directory in release: {e}"))?;
+    let native_root = bundle::ordinary(&release_root.join("resources").join("automation").join("native"))
+        .map_err(|e| format!("Invalid native bundle directory in release: {e}"))?;
+    Ok(ReleaseBundles {
+        browser_root,
+        browser_sha256: manifest.components.browser.manifest_sha256,
+        native_root,
+        native_sha256: manifest.components.native.manifest_sha256,
+    })
+}
+
+fn next_flag_value<'a>(
+    iter: &mut std::slice::Iter<'a, OsString>,
+    flag: &str,
+) -> Result<&'a OsString, RuntimeError> {
+    iter.next()
+        .ok_or_else(|| format!("Missing value for {flag}. See agent-bridge manifest --help.").into())
+}
+
+fn next_flag_str<'a>(
+    iter: &mut std::slice::Iter<'a, OsString>,
+    flag: &str,
+) -> Result<&'a str, RuntimeError> {
+    next_flag_value(iter, flag)?
+        .to_str()
+        .ok_or_else(|| format!("Invalid UTF-8 value for {flag}").into())
+}
+
+fn generate(settings_dir: &Path, options: &[OsString]) -> Result<(), RuntimeError> {
+    let mut release_dir: Option<PathBuf> = None;
+    let mut private_root: Option<PathBuf> = None;
+    let mut file_scope_kind: Option<String> = None;
+    let mut allowed_roots: Vec<PathBuf> = Vec::new();
+    let mut project: Option<PathBuf> = None;
+    let mut protected_roots: Vec<PathBuf> = Vec::new();
+    let mut edition: Option<String> = None;
+    let mut custom_catalogue: Option<String> = None;
+
+    let mut iter = options.iter();
+    while let Some(flag_os) = iter.next() {
+        let flag = flag_os.to_str().ok_or(USAGE)?;
+        match flag {
+            "--release" if release_dir.is_none() => {
+                release_dir = Some(PathBuf::from(next_flag_value(&mut iter, flag)?));
+            }
+            "--private-root" if private_root.is_none() => {
+                private_root = Some(PathBuf::from(next_flag_value(&mut iter, flag)?));
+            }
+            "--file-scope" if file_scope_kind.is_none() => {
+                file_scope_kind = Some(next_flag_str(&mut iter, flag)?.to_owned());
+            }
+            "--allowed-root" => {
+                if allowed_roots.len() >= 32 {
+                    return Err("At most 32 --allowed-root entries are supported".into());
+                }
+                allowed_roots.push(PathBuf::from(next_flag_value(&mut iter, flag)?));
+            }
+            "--project" if project.is_none() => {
+                project = Some(PathBuf::from(next_flag_value(&mut iter, flag)?));
+            }
+            "--protected-root" => {
+                if protected_roots.len() >= MAX_PROTECTED_ROOTS {
+                    return Err("At most 16 --protected-root entries are supported".into());
+                }
+                protected_roots.push(PathBuf::from(next_flag_value(&mut iter, flag)?));
+            }
+            "--edition" if edition.is_none() && custom_catalogue.is_none() => {
+                let value = next_flag_str(&mut iter, flag)?;
+                match value {
+                    "original" | "documented" => edition = Some(value.to_owned()),
+                    _ => return Err("Unsupported --edition (expected original or documented)".into()),
+                }
+            }
+            "--catalogue-sha256" if custom_catalogue.is_none() && edition.is_none() => {
+                let value = next_flag_str(&mut iter, flag)?;
+                if !strict_hash(value) {
+                    return Err("Malformed --catalogue-sha256: expected 64 lowercase hex characters".into());
+                }
+                custom_catalogue = Some(value.to_owned());
+            }
+            _ => return Err(USAGE.into()),
+        }
+    }
+
+    let release_dir = release_dir.ok_or("Missing required --release <extracted-release-directory>")?;
+    let raw_private_root = private_root.ok_or("Missing required --private-root <private-automation-directory>")?;
+    let scope_kind = file_scope_kind.ok_or("Missing required --file-scope <workspace|allowed-roots|os-user>")?;
+
+    let file_scope = match scope_kind.as_str() {
+        "workspace" => {
+            if !allowed_roots.is_empty() {
+                return Err("--allowed-root requires --file-scope allowed-roots".into());
+            }
+            FileScopeSelection::Workspace {}
+        }
+        "os-user" => {
+            if !allowed_roots.is_empty() {
+                return Err("--allowed-root requires --file-scope allowed-roots".into());
+            }
+            FileScopeSelection::OsUser {}
+        }
+        "allowed-roots" => {
+            if allowed_roots.is_empty() {
+                return Err("--file-scope allowed-roots requires at least one --allowed-root".into());
+            }
+            let mut resolved = Vec::with_capacity(allowed_roots.len());
+            for root in &allowed_roots {
+                resolved.push(
+                    bundle::ordinary(root)
+                        .map_err(|e| format!("Invalid --allowed-root {}: {e}", root.display()))?,
+                );
+            }
+            FileScopeSelection::AllowedRoots { roots: resolved }
+        }
+        _ => return Err("Invalid --file-scope (expected workspace, allowed-roots, or os-user)".into()),
+    };
+
+    let catalogue_sha256 = match (edition.as_deref(), custom_catalogue) {
+        (_, Some(hash)) => hash,
+        (Some("documented"), None) => DOCUMENTED_CATALOGUE_SHA256.to_owned(),
+        _ => ORIGINAL_CATALOGUE_SHA256.to_owned(),
+    };
+
+    let settings_dir = verify_private_dir(settings_dir)
+        .map_err(|e| format!("Invalid private settings directory: {e}"))?;
+    let manifest_target = settings_dir.join("unified-v1.json");
+    match std::fs::symlink_metadata(&manifest_target) {
+        Ok(_) => return Err("Refusing to overwrite existing unified-v1.json".into()),
+        Err(error) if error.kind() == ErrorKind::NotFound => {}
+        Err(error) => return Err(error.into()),
+    }
+
+    let release = read_release_manifest(&release_dir)?;
+    let private_root = bundle::ordinary(&raw_private_root)
+        .map_err(|e| format!("Invalid --private-root: {e}"))?;
+    let browser_state = bundle::ordinary(&private_root.join("browser"))
+        .map_err(|e| format!("Missing or invalid private_root child directory browser: {e}"))?;
+    let windows_state = bundle::ordinary(&private_root.join("windows"))
+        .map_err(|e| format!("Missing or invalid private_root child directory windows: {e}"))?;
+    let desktops_state = bundle::ordinary(&private_root.join("desktops"))
+        .map_err(|e| format!("Missing or invalid private_root child directory desktops: {e}"))?;
+
+    let selection = UnifiedSelection {
+        version: 1,
+        policy_version: 1,
+        catalogue_sha256: catalogue_sha256.clone(),
+        catalogue: CatalogueSelection::Unified,
+        focused_mission_id: None,
+        private_root,
+        file_scope,
+        allow_import: false,
+        mission_handoff: false,
+        attempt_maintenance: None,
+        read_batches: false,
+        browser: BundleSelection {
+            bundle_root: release.browser_root,
+            manifest_sha256: release.browser_sha256.clone(),
+            state_root: browser_state,
+        },
+        windows: BundleSelection {
+            bundle_root: release.native_root.clone(),
+            manifest_sha256: release.native_sha256.clone(),
+            state_root: windows_state,
+        },
+        agent_desktop: DesktopSelection {
+            bundle_root: release.native_root,
+            manifest_sha256: release.native_sha256.clone(),
+            state_root: desktops_state,
+            desktops: Vec::new(),
+        },
+    };
+
+    let mut bytes = serde_json::to_vec_pretty(&selection)?;
+    bytes.push(b'\n');
+    let selection = decode_selection(&bytes)?;
+
+    let mut all_protected = Vec::with_capacity(1 + protected_roots.len());
+    all_protected.push(settings_dir.clone());
+    all_protected.extend(protected_roots);
+    check_physical_selection(project.as_deref(), &all_protected, &selection)?;
+    verify_resource_seals(&selection)?;
+
+    if let Err(error) = write_new_unified_manifest(&settings_dir, &bytes) {
+        return match error {
+            LifecycleError::Io(io_err) if io_err.kind() == ErrorKind::AlreadyExists => {
+                Err("Refusing to overwrite existing unified-v1.json".into())
+            }
+            other => Err(other.into()),
+        };
+    }
+
+    println!(
+        "{}",
+        serde_json::json!({
+            "status": "generated",
+            "manifest": manifest_target,
+            "catalogue_sha256": catalogue_sha256,
+            "file_scope": selection.file_scope,
+            "browser_manifest_sha256": release.browser_sha256,
+            "native_manifest_sha256": release.native_sha256,
+            "workspace_checked": project.is_some(),
+        })
+    );
+    Ok(())
+}
+
+fn check(settings_dir: &Path, options: &[OsString]) -> Result<(), RuntimeError> {
+    let mut project: Option<PathBuf> = None;
+    let mut protected_roots: Vec<PathBuf> = Vec::new();
+    let mut release_dir: Option<PathBuf> = None;
+
+    let mut iter = options.iter();
+    while let Some(flag_os) = iter.next() {
+        let flag = flag_os.to_str().ok_or(USAGE)?;
+        match flag {
+            "--project" if project.is_none() => {
+                project = Some(PathBuf::from(next_flag_value(&mut iter, flag)?));
+            }
+            "--protected-root" => {
+                if protected_roots.len() >= MAX_PROTECTED_ROOTS {
+                    return Err("At most 16 --protected-root entries are supported".into());
+                }
+                protected_roots.push(PathBuf::from(next_flag_value(&mut iter, flag)?));
+            }
+            "--release" if release_dir.is_none() => {
+                release_dir = Some(PathBuf::from(next_flag_value(&mut iter, flag)?));
+            }
+            _ => return Err(USAGE.into()),
+        }
+    }
+
+    let bytes = read_operator_setting(settings_dir, "unified-v1.json")?;
+    let selection = decode_selection(&bytes)?;
+
+    let mut all_protected = Vec::with_capacity(1 + protected_roots.len());
+    all_protected.push(settings_dir.to_path_buf());
+    all_protected.extend(protected_roots);
+
+    let mut violations = Vec::new();
+    if let Err(error) = check_physical_selection(project.as_deref(), &all_protected, &selection) {
+        violations.push(format!("disjointness: {error}"));
+    }
+    for error in collect_resource_seal_errors(&selection) {
+        violations.push(format!("digest: {error}"));
+    }
+    if let Some(release_dir) = &release_dir {
+        match read_release_manifest(release_dir) {
+            Err(error) => violations.push(format!("release-manifest: {error}")),
+            Ok(release) => {
+                if selection.browser.manifest_sha256 != release.browser_sha256 {
+                    violations.push("digest: browser.manifest_sha256 does not match release-manifest.json".into());
+                }
+                if selection.windows.manifest_sha256 != release.native_sha256 {
+                    violations.push("digest: windows.manifest_sha256 does not match release-manifest.json".into());
+                }
+                if selection.agent_desktop.manifest_sha256 != release.native_sha256 {
+                    violations.push("digest: agent_desktop.manifest_sha256 does not match release-manifest.json".into());
+                }
+            }
+        }
+    }
+    if !violations.is_empty() {
+        return Err(violations.join("; ").into());
+    }
+
+    let catalogue_edition = match selection.catalogue_sha256.as_str() {
+        ORIGINAL_CATALOGUE_SHA256 => "original",
+        DOCUMENTED_CATALOGUE_SHA256 => "documented",
+        _ => "custom",
+    };
+
+    println!(
+        "{}",
+        serde_json::json!({
+            "status": "ok",
+            "manifest": settings_dir.join("unified-v1.json"),
+            "catalogue": selection.catalogue.name(),
+            "catalogue_sha256": selection.catalogue_sha256,
+            "catalogue_edition": catalogue_edition,
+            "file_scope": selection.file_scope,
+            "workspace_checked": project.is_some(),
+            "protected_roots_checked": all_protected.len(),
+            "bundles": {
+                "browser": "verified",
+                "windows": "verified",
+                "agent_desktop": "verified",
+            }
+        })
+    );
+    Ok(())
+}

@@ -408,13 +408,12 @@ pub fn operator_review_directories(settings: &Path, name: &str, create: bool) ->
         .collect()
 }
 
-/// Explicit local opt-in. An existing agent catalogue is never overwritten.
-pub fn initialize_agent_settings(path: &Path) -> Result<()> {
+fn create_new_operator_setting(path: &Path, name: &str, bytes: &[u8]) -> Result<()> {
     use cap_fs_ext::{FollowSymlinks, OpenOptionsFollowExt};
     let dir = open_operator_settings_directory(path)?;
     let mut options = cap_std::fs::OpenOptions::new();
     options.read(true).write(true).create_new(true).follow(FollowSymlinks::No);
-    let mut file = dir.open_with("agents.json", &options)?.into_std();
+    let mut file = dir.open_with(name, &options)?.into_std();
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
@@ -422,11 +421,28 @@ pub fn initialize_agent_settings(path: &Path) -> Result<()> {
     }
     // The file is empty until its actual handle has been checked.
     platform::verify_private_handle(&file, false)?;
-    file.write_all(b"{\"version\":1,\"max_concurrent\":1,\"definitions\":[]}\n")?;
+    file.write_all(bytes)?;
     file.sync_all()?;
     drop(file);
-    let _ = read_operator_setting(path, "agents.json")?;
+    let _ = read_operator_setting(path, name)?;
     Ok(())
+}
+
+/// Explicit local opt-in. An existing agent catalogue is never overwritten.
+pub fn initialize_agent_settings(path: &Path) -> Result<()> {
+    create_new_operator_setting(
+        path,
+        "agents.json",
+        b"{\"version\":1,\"max_concurrent\":1,\"definitions\":[]}\n",
+    )
+}
+
+/// Explicit local opt-in. An existing unified manifest is never overwritten.
+pub fn write_new_unified_manifest(path: &Path, bytes: &[u8]) -> Result<()> {
+    if bytes.len() > 128 * 1024 {
+        return Err(LifecycleError::Invalid("settings file exceeds limit"));
+    }
+    create_new_operator_setting(path, "unified-v1.json", bytes)
 }
 
 fn open_operator_settings_directory(root: &Path) -> Result<cap_std::fs::Dir> {
