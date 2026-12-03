@@ -111,7 +111,7 @@
   const currentAssignee = current.assignee_context_id ?? null;
   if (currentAssignee && currentAssignee !== assigneeContextId) return reply(false, "refused_assigned_to_other", { subtask: current });
   if (currentAssignee === assigneeContextId) {
-    const marker = `ab-dispatch:v1:${missionId}:${subtaskId}:r${current.revision}`;
+    const marker = `ab-dispatch:v1:${missionId}:${subtaskId}:${assigneeContextId}`;
     return reply(true, "polled_existing_assignment", { assigned: true, marker, subtask: await pollReceipt(current, false) });
   }
   if (current.status !== "pending") return reply(false, "refused_not_unassigned_pending", { subtask: current });
@@ -129,7 +129,7 @@
   if (!assigned || assigned.subtask_id !== subtaskId || assigned.assignee_context_id !== assigneeContextId) {
     throw new Error("subtask_assign:invalid_response_subtask");
   }
-  const marker = `ab-dispatch:v1:${missionId}:${subtaskId}:r${assigned.revision}`;
+  const marker = `ab-dispatch:v1:${missionId}:${subtaskId}:${assigneeContextId}`;
   if (assignRes.replayed !== false) {
     return reply(true, "polled_replayed_assignment", { assigned: true, replayed: true, marker, subtask: await pollReceipt(assigned, false) });
   }
@@ -141,6 +141,7 @@
   ].join("\n");
 
   let transport = null;
+  let sendErr = null;
   try {
     if (provider === "chatgpt") {
       const prompt = `@Agent Bridge Workstation [$agent-bridge](app://${chatgptCfg.connectorId})\n${body}`;
@@ -151,12 +152,9 @@
         `  const cfg = ${JSON.stringify(payload)};\n` +
         `  const { pathToFileURL } = await import("node:url");\n` +
         `  const norm = (u) => String(u || "").split("#")[0].replace(/\\/+$/, "");\n` +
-        `  let br = typeof iab !== "undefined" ? iab : null;\n` +
-        `  if (!br) {\n` +
-        `    let ag = typeof agent !== "undefined" ? agent : null;\n` +
-        `    if (!ag) { if (!cfg.browserClientPath) throw new Error("missing_browser_client_path"); const { setupBrowserRuntime } = await import(pathToFileURL(cfg.browserClientPath).href); ag = await setupBrowserRuntime(); }\n` +
-        `    br = await ag.browsers.get("iab");\n` +
-        `  }\n` +
+        `  let ag = typeof agent !== "undefined" ? agent : null;\n` +
+        `  if (!ag) { if (!cfg.browserClientPath) throw new Error("missing_browser_client_path"); const { setupBrowserRuntime } = await import(pathToFileURL(cfg.browserClientPath).href); ag = await setupBrowserRuntime(); }\n` +
+        `  const br = await ag.browsers.get("iab");\n` +
         `  if (!br) throw new Error("gemini_iab_browser_unavailable");\n` +
         `  const meta = (await br.tabs.list()).find((t) => t && t.id === cfg.tabId);\n` +
         `  if (!meta) throw new Error("gemini_tab_not_found");\n` +
@@ -170,40 +168,60 @@
       transport = await callMcp(replTool, { code }, "gemini_send", false);
     }
   } catch (err) {
-    return reply(false, "send_failed_or_uncertain", {
-      ...(provider === "gemini" ? { deliveryStatus: "uncertain" } : {}),
-      assigned: true,
-      marker,
-      subtask: assigned,
-      error: redact(err?.message || String(err)),
-    });
+    sendErr = err;
   }
-  if (provider === "gemini") {
+  let deliveryStatus = "submitted";
+  let failureOutcome = null;
+  let failureError = null;
+  if (sendErr) {
+    deliveryStatus = "uncertain";
+    failureOutcome = "send_failed_or_uncertain";
+    failureError = redact(sendErr?.message || String(sendErr));
+  } else if (provider === "gemini") {
     const gRes = transport?.result;
     const gStatus = gRes && typeof gRes === "object" && !Array.isArray(gRes) ? gRes.status : null;
     if (gStatus !== "submitted" || gRes.ok === false) {
-      const deliveryStatus = gStatus === "not_sent" ? "not_sent" : "uncertain";
-      const out = deliveryStatus === "not_sent" ? "blocked_before_send" : "send_failed_or_uncertain";
+      deliveryStatus = gStatus === "not_sent" ? "not_sent" : "uncertain";
+      failureOutcome = deliveryStatus === "not_sent" ? "blocked_before_send" : "send_failed_or_uncertain";
       const errDetail = gRes && typeof gRes === "object"
         ? (gRes.reasonCode || gRes.reason || gRes.error || (deliveryStatus === "not_sent" ? "not_sent" : "unexpected_gemini_response"))
         : "unexpected_gemini_response";
-      return reply(false, out, {
-        sent: false,
-        deliveryStatus,
-        assigned: true,
-        marker,
-        subtask: assigned,
-        transport,
-        error: redact(String(errDetail)),
-      });
+      failureError = redact(String(errDetail));
     }
+  }
+  let checkpointError = null;
+  try {
+    const observeTool = tools?.mcp__codex_apps__agent_bridge_agent_bridge_mission_observe;
+    const checkpointTool = tools?.mcp__codex_apps__agent_bridge_agent_bridge_mission_checkpoint;
+    if (typeof observeTool !== "function" || typeof checkpointTool !== "function") {
+      throw new Error("missing_mission_checkpoint_tools");
+    }
+    const obs = await callMcp(observeTool, { mission_id: missionId, actor_context_handle: handle }, "mission_observe", true);
+    const ifRev = obs?.revision;
+    if (!Number.isSafeInteger(ifRev) || ifRev < 1) throw new Error("invalid_observed_revision");
+    const summary = JSON.stringify({ provider, marker, delivery_state: deliveryStatus });
+    await callMcp(checkpointTool, { mission_id: missionId, actor_context_handle: handle, if_revision: ifRev, summary }, "mission_checkpoint", true);
+  } catch (cpErr) {
+    checkpointError = redact(cpErr?.message || String(cpErr));
+  }
+  if (failureOutcome) {
+    return reply(false, failureOutcome, {
+      ...(sendErr ? {} : { sent: false, transport }),
+      deliveryStatus,
+      assigned: true,
+      marker,
+      subtask: assigned,
+      error: failureError,
+      checkpointError,
+    });
   }
   return reply(true, "dispatched", {
     sent: true,
-    ...(provider === "gemini" ? { deliveryStatus: "submitted" } : {}),
+    deliveryStatus,
     assigned: true,
     marker,
     subtask: await pollReceipt(assigned, true),
     transport,
+    checkpointError,
   });
 })

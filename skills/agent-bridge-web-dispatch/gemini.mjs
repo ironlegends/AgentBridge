@@ -35,16 +35,27 @@ async function readComposer(tab) {
   } catch { return null; }
 }
 
-async function hasRoleButton(tab, name) {
+async function hasRoleButton(tab, name, activeOnly = false) {
   try {
     const btn = tab.playwright.getByRole('button', { name });
-    if (typeof btn?.count === 'function') return (await btn.count()) > 0;
+    if (typeof btn?.count === 'function') {
+      const count = await btn.count();
+      if (!activeOnly) return count > 0;
+      for (let i = 0; i < count; i++) {
+        const item = btn.nth(i);
+        if (await item.isVisible() && await item.isEnabled()) return true;
+      }
+      return false;
+    }
+    if (activeOnly) return null;
     if (typeof btn?.isVisible === 'function') return Boolean(await btn.isVisible());
   } catch {}
   return null;
 }
 
 async function hasUserTurnWithMarker(tab, marker) {
+  const escaped = marker.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const token = new RegExp(`(?:^|[^A-Za-z0-9_:-])${escaped}(?=$|[^A-Za-z0-9_:-])`);
   if (typeof tab.playwright.domSnapshot === 'function') {
     try {
       const snap = await tab.playwright.domSnapshot();
@@ -53,14 +64,14 @@ async function hasUserTurnWithMarker(tab, marker) {
         for (const line of snap.split(/\r?\n/)) {
           if (USER_HEADING_RE.test(line)) inTurn = true;
           else if (inTurn && TURN_EXIT_RE.test(line)) inTurn = false;
-          if (inTurn && line.includes(marker)) return true;
+          if (inTurn && token.test(line)) return true;
         }
         return false;
       }
     } catch {}
   }
   try {
-    const loc = tab.playwright.locator?.('user-query')?.filter?.({ hasText: marker });
+    const loc = tab.playwright.locator?.('user-query')?.filter?.({ hasText: token });
     return Boolean(loc && typeof loc.count === 'function' && (await loc.count()) > 0);
   } catch { return false; }
 }
@@ -80,7 +91,9 @@ export async function sendGeminiAssignment(input) {
 
   const initial = await readComposer(tab);
   if (!initial) return outcome('not_sent', 'ax_unavailable');
-  if (await hasRoleButton(tab, BLOCKING_BTN_RE)) return outcome('not_sent', 'permission_required');
+  const permission = await hasRoleButton(tab, BLOCKING_BTN_RE, true);
+  if (permission === null) return outcome('not_sent', 'permission_state_unavailable');
+  if (permission) return outcome('not_sent', 'permission_required');
   if (initial.idx === null) return outcome('not_sent', 'composer_missing');
   if (!/Value:\s*$/.test(initial.line)) return outcome('not_sent', 'draft_present');
   const modelOk = await hasRoleButton(tab, MODEL_RE);
