@@ -234,22 +234,6 @@ async fn run_automation_action(
 }
 
 #[tauri::command]
-async fn get_telegram_status(runtime: State<'_, Arc<AppRuntime>>) -> Result<Value, String> {
-    let runtime = Arc::clone(runtime.inner());
-    run_backend(move || backend::get_telegram_status(&runtime)).await
-}
-
-#[tauri::command]
-async fn telegram_action(
-    runtime: State<'_, Arc<AppRuntime>>,
-    generation: u64,
-    payload: Value,
-) -> Result<Value, String> {
-    let runtime = Arc::clone(runtime.inner());
-    run_backend(move || backend::telegram_action(&runtime, generation, payload)).await
-}
-
-#[tauri::command]
 async fn get_diagnostics(runtime: State<'_, Arc<AppRuntime>>) -> Result<Value, String> {
     let runtime = Arc::clone(runtime.inner());
     run_backend(move || backend::get_diagnostics(&runtime)).await
@@ -653,8 +637,6 @@ pub fn run() {
             get_session_history,
             get_automation_snapshot,
             run_automation_action,
-            get_telegram_status,
-            telegram_action,
             quit_app,
         ])
         .build(tauri::generate_context!())

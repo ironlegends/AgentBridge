@@ -69,10 +69,6 @@
   let diagnosticsRead = 0;
   let diagnosticsInFlight = 0;
   let diagnosticsMutation = false;
-  let telegramState = null;
-  let telegramRead = 0;
-  let telegramReading = false;
-  let telegramPending = false;
   let changesRead = 0;
   let changesInFlight = 0;
   let changesBusy = false;
@@ -318,126 +314,6 @@
     renderProfileControl();
     renderExtensionControls();
     renderAutomationControls();
-    renderTelegramControls();
-  }
-
-  function clearTelegramDraft() {
-    $("telegramToken").value = "";
-    $("telegramChats").value = "";
-    $("telegramTargets").value = "";
-    $("telegramConsent").checked = false;
-  }
-
-  function currentTelegramGeneration() {
-    return isNative() && state.gateway.live && state.gateway.ownedRunning
-      && Number.isSafeInteger(state.gateway.generation) ? state.gateway.generation : null;
-  }
-
-  function renderTelegramControls() {
-    const generation = currentTelegramGeneration();
-    const data = telegramState;
-    const available = generation !== null && data?.generation === generation && data?.available === true;
-    const blocked = !available || operatorMutationsBlocked() || telegramPending;
-    const enabled = data?.enabled === true;
-    const consent = $("telegramConsent").checked === true;
-    for (const id of ["telegramToken", "telegramChats", "telegramTargets", "telegramConsent"])
-      $(id).disabled = blocked || enabled;
-    $("telegramEnable").disabled = blocked || enabled || !consent ||
-      !$("telegramToken").value || !$("telegramChats").value;
-    $("telegramEnableSaved").disabled = blocked || enabled || !consent ||
-      data?.saved !== true || typeof data?.saved_revision !== "string";
-    $("telegramDisable").disabled = blocked || !enabled;
-    const choices = Array.isArray(data?.target_choices) ? data.target_choices.slice(0, 64) : [];
-    const selected = Array.isArray(data?.selected_targets) ? data.selected_targets.slice(0, 8) : [];
-    $("telegramTargetChoices").textContent = !available ? "No available reduction targets." :
-      enabled ? (selected.length ? "Approved for this session: " + selected.join("; ") : "No targeted reductions approved.") :
-      (choices.length ? "Available exact commands: " + choices.map((choice) => choice.command + " (" + choice.label + ")").join("; ")
-        : "No currently available targets. Leave the field empty for status and emergency shutdown only.");
-    let text = available ? (enabled ? "On for this service session." : "Off.") :
-      "Off. Native workstation and private vault required.";
-    if (available && Number(data.cooldown_seconds || 0) > 0) text += " Cooldown active.";
-    const last = { shutdown_requested: " Emergency shutdown requested; cleanup not confirmed.",
-      shutdown_unavailable: " Emergency shutdown unavailable.", backoff: " Delivery or polling failed.",
-      quota_requires_reenable: " Long quota delay: polling stopped.",
-      vault_or_state_failed: " Private journal failed; polling stopped.",
-      vault_unavailable: " Private vault unavailable.", worker_failed: " Polling stopped.",
-      worker_unavailable: " Polling unavailable." }[data?.last];
-    if (available && last) text += last;
-    $("telegramStatus").textContent = text;
-    // Only closed-category backend audit entries; no token, ID or remote text.
-    const audit = Array.isArray(data?.audit) ? data.audit : [];
-    const entry = audit.at(-1);
-    $("telegramAudit").textContent = available && entry ?
-      "Last recorded decision: " + String(entry.kind).replaceAll("_", " ") + " / " +
-      String(entry.outcome).replaceAll("_", " ") + ". " + audit.length + " recent records." : "";
-  }
-
-  async function loadTelegramStatus() {
-    const generation = currentTelegramGeneration();
-    if (telegramReading || telegramPending || activePage !== "pageSettings") return;
-    if (generation === null) {
-      telegramState = null;
-      renderTelegramControls();
-      return;
-    }
-    const read = ++telegramRead;
-    const epoch = pageEpoch;
-    telegramReading = true;
-    const current = () => read === telegramRead && epoch === pageEpoch &&
-      activePage === "pageSettings" && generation === currentTelegramGeneration();
-    try {
-      const value = await invoke("get_telegram_status");
-      if (current() && value?.generation === generation) telegramState = value;
-      else if (current()) telegramState = { available: false };
-    } catch (_) {
-      if (current()) telegramState = { available: false };
-    } finally {
-      telegramReading = false;
-      renderTelegramControls();
-    }
-  }
-
-  async function runTelegramAction(action) {
-    const generation = currentTelegramGeneration();
-    const data = telegramState;
-    if (telegramPending || operatorMutationsBlocked() || generation === null ||
-        data?.available !== true || data?.generation !== generation) return;
-    let payload;
-    const consent = $("telegramConsent").checked === true;
-    if (action === "telegram_enable" && consent && data.enabled !== true &&
-        $("telegramToken").value && $("telegramChats").value) {
-      payload = { action, token: $("telegramToken").value, chat_ids: $("telegramChats").value, consent: true };
-    } else if (action === "telegram_enable_saved" && consent && data.enabled !== true &&
-        data.saved === true && typeof data.saved_revision === "string") {
-      payload = { action, revision: data.saved_revision, consent: true };
-    } else if (action === "telegram_disable" && data.enabled === true) {
-      payload = { action };
-    } else return;
-    if ((action === "telegram_enable" || action === "telegram_enable_saved") && $("telegramTargets").value)
-      payload.targets = $("telegramTargets").value;
-    const epoch = pageEpoch;
-    telegramRead++;
-    telegramPending = true;
-    clearTelegramDraft();
-    renderTelegramControls();
-    try {
-      const value = await invoke("telegram_action", { generation, payload });
-      if (generation !== currentTelegramGeneration() || epoch !== pageEpoch || activePage !== "pageSettings") return;
-      if (value?.generation !== generation) return;
-      telegramState = value;
-      showToast(value.enabled === true ? "Telegram enabled for this session." : "Telegram is off.");
-    } catch (_) {
-      if (epoch === pageEpoch && generation === currentTelegramGeneration()) {
-        telegramState = null;
-        showToast("Telegram action refused or unavailable. Refresh the status.");
-      }
-    } finally {
-      // Never copy secret input into saved UI settings, status or error text.
-      payload = null;
-      telegramPending = false;
-      renderTelegramControls();
-      if (activePage === "pageSettings") loadTelegramStatus();
-    }
   }
 
   function setInputValue(id, value) {
@@ -550,8 +426,6 @@
             && !refreshInFlight && !extensionPollTimer) {
             await loadApprovalsDrawer(true, true);
           } else if (activePage === "pageSettings" && !diagnosticsInFlight && !diagnosticsMutation) {
-            if ($("telegramSettings").open && !telegramReading && !telegramPending)
-              loadTelegramStatus();
             await loadSettingsDiagnostics();
           } else if (activePage === "pageChanges" && !changesInFlight && !changesBusy && !pendingRestore && !pendingPublication) {
             await loadChangesPage(true);
@@ -564,11 +438,6 @@
   }
 
   function showPage(pageId) {
-    if (pageId !== "pageSettings") {
-      telegramRead++;
-      telegramState = null;
-      clearTelegramDraft();
-    }
     activePage = pageId;
     pageEpoch++;
     missionsRead++;
@@ -642,10 +511,6 @@
       if (activePage === "pageChanges" && !stateError) loadChangesPage();
     }
     if (changedService) {
-      telegramRead++;
-      telegramState = null;
-      clearTelegramDraft();
-      if (activePage === "pageSettings" && $("telegramSettings").open) loadTelegramStatus();
       extensionProbeEpoch++;
       extensionTestResults.clear();
       sessionsRequest = null;
@@ -2683,7 +2548,6 @@
   $("settingsNavBtn").addEventListener("click", () => {
     showPage("pageSettings");
     loadSettingsDiagnostics();
-    if ($("telegramSettings").open) loadTelegramStatus();
   });
   $("changesNavBtn").addEventListener("click", () => {
     showPage("pageChanges");
@@ -2755,17 +2619,6 @@
     $(id).addEventListener("input", () => dirtyInputs.add(id));
     $(id).addEventListener("change", () => dirtyInputs.add(id));
   });
-
-  $("telegramSettings").addEventListener("toggle", () => {
-    if ($("telegramSettings").open) loadTelegramStatus();
-    else { telegramRead++; telegramState = null; clearTelegramDraft(); renderTelegramControls(); }
-  });
-  for (const id of ["telegramToken", "telegramChats", "telegramTargets", "telegramConsent"]) {
-    $(id).addEventListener("input", renderTelegramControls);
-    $(id).addEventListener("change", renderTelegramControls);
-  }
-  for (const [id, action] of [["telegramEnable", "telegram_enable"], ["telegramEnableSaved", "telegram_enable_saved"], ["telegramDisable", "telegram_disable"]])
-    $(id).addEventListener("click", () => runTelegramAction(action));
 
   $("chooseWorkspaceBtn").addEventListener("click", chooseAndSaveWorkspace);
 

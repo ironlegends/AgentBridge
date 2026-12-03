@@ -28,7 +28,7 @@ use serde_json::{json, Value};
 #[cfg(test)]
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{mpsc, Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
@@ -64,8 +64,6 @@ pub(crate) struct RuntimeAutomation {
     profile_generation: Arc<AtomicU64>,
     shutdown_flag: Arc<AtomicBool>,
     activities: Mutex<usize>,
-    // Admitted under the same shutdown gate, but released without taking it.
-    reductions: AtomicUsize,
     drained: Condvar,
     ticker_stop: Mutex<Option<mpsc::Sender<()>>>,
     ticker_panicked: AtomicBool,
@@ -83,16 +81,6 @@ impl Drop for SchedulerActivity<'_> {
     fn drop(&mut self) {
         let mut count = self.0.activities.lock().unwrap_or_else(|p| p.into_inner());
         *count -= 1;
-        self.0.drained.notify_all();
-    }
-}
-
-// A synchronous Telegram reduction must not block on the activity mutex,
-// including when its permit is dropped after a durable pause or a refusal.
-struct ReductionActivity<'a>(&'a RuntimeAutomation);
-impl Drop for ReductionActivity<'_> {
-    fn drop(&mut self) {
-        self.0.reductions.fetch_sub(1, Ordering::AcqRel);
         self.0.drained.notify_all();
     }
 }
@@ -210,7 +198,6 @@ impl RuntimeAutomation {
             profile_generation,
             shutdown_flag,
             activities: Mutex::new(0),
-            reductions: AtomicUsize::new(0),
             drained: Condvar::new(),
             ticker_stop: Mutex::new(None),
             ticker_panicked: AtomicBool::new(false),
@@ -296,25 +283,6 @@ impl RuntimeAutomation {
         Some(SchedulerActivity(self))
     }
 
-    fn try_admit_reduction(&self) -> Result<ReductionActivity<'_>, crate::telegram::Reduced> {
-        use crate::telegram::Reduced;
-        let _gate = self.activities.try_lock().map_err(|_| Reduced::Unconfirmed)?;
-        if self.shutdown_flag.load(Ordering::Acquire) {
-            return Err(Reduced::Refused);
-        }
-        let mut current = self.reductions.load(Ordering::Acquire);
-        loop {
-            let next = current.checked_add(1).ok_or(Reduced::Unconfirmed)?;
-            match self.reductions.compare_exchange_weak(
-                current, next, Ordering::AcqRel, Ordering::Acquire,
-            ) {
-                Ok(_) => break,
-                Err(observed) => current = observed,
-            }
-        }
-        Ok(ReductionActivity(self))
-    }
-
     /// The generation's synchronous shutdown request only signals here.
     /// Its effect gate fences final native effects separately; never wait
     /// on review qualification, the manager, or Core on this path.
@@ -338,9 +306,10 @@ impl RuntimeAutomation {
         self.signal_shutdown();
     }
 
-    /// Telegram's emergency command still requests full generation shutdown.
+    /// Emergency shutdown requests full generation shutdown.
     /// Additionally latch review admission immediately. Contention is not
     /// a durable receipt: the same generation's cleanup must persist it.
+    #[allow(dead_code)]
     pub(crate) fn request_emergency_shutdown(&self) {
         self.review_authority.latch_emergency_shutdown();
         self.signal_shutdown();
@@ -349,6 +318,7 @@ impl RuntimeAutomation {
     /// Compatibility hook for the generation shutdown caller. Even a
     /// successful Core try_lock cannot make SQLite I/O nonblocking. Leave
     /// persistence to confirm_terminal_state, which retains the cleanup owner.
+    #[allow(dead_code)]
     pub(crate) fn try_persist_emergency_shutdown(&self) {
         if self.review_authority.emergency_shutdown_requested() {
             self.signal_shutdown();
@@ -359,23 +329,14 @@ impl RuntimeAutomation {
         let deadline = Instant::now() + SHUTDOWN_WAIT;
         let mut count = self.activities.lock().map_err(|_| "AUTOMATION_CLEANUP_PENDING")?;
         loop {
-            let reductions = self.reductions.load(Ordering::Acquire);
-            if *count == 0 && reductions == 0 {
+            if *count == 0 {
                 return Ok(());
             }
             let remaining = deadline.saturating_duration_since(Instant::now());
             if remaining.is_zero() {
                 return Err("AUTOMATION_CLEANUP_PENDING".into());
             }
-            // ReductionActivity notifies without the mutex. Recheck within a
-            // short bounded interval only while such a permit is outstanding,
-            // so a notification racing the wait cannot delay cleanup by 30s.
-            let wait = if reductions != 0 {
-                remaining.min(Duration::from_millis(20))
-            } else {
-                remaining
-            };
-            let (next, _) = self.drained.wait_timeout(count, wait)
+            let (next, _) = self.drained.wait_timeout(count, remaining)
                 .map_err(|_| "AUTOMATION_CLEANUP_PENDING")?;
             count = next;
         }
@@ -406,76 +367,6 @@ impl RuntimeAutomation {
             self.terminal_write_pending.store(false, Ordering::Release);
         }
         Ok(())
-    }
-
-    /// Only native operator code sees these bounded selectors, not mission
-    /// data. A busy manager offers no choices rather than a stale snapshot.
-    pub(crate) fn reduction_targets(&self) -> Vec<(agent_bridge_extensions::telegram::Target, String)> {
-        use agent_bridge_extensions::telegram::Target;
-        if !self.configured || self.shutdown_flag.load(Ordering::Acquire) {
-            return Vec::new();
-        }
-        let Ok(sched) = self.scheduler.try_lock() else {
-            return Vec::new();
-        };
-        let Ok(loops) = self.active_loops.try_lock() else {
-            return Vec::new();
-        };
-        let mut targets = Vec::new();
-        for (id, (schedule, _)) in loops
-            .iter()
-            .filter(|(_, (_, cancel))| !cancel.load(Ordering::Acquire))
-            .take(64)
-        {
-            targets.push((
-                Target::Loop(id.clone()),
-                format!("Schedule {schedule}: active loop"),
-            ));
-        }
-        for id in sched
-            .registered_schedule_ids()
-            .take(64usize.saturating_sub(targets.len()))
-        {
-            targets.push((Target::Schedule(id.into()), "Registered schedule".into()));
-        }
-        targets
-    }
-
-    pub(crate) fn pause_selected_schedule(&self, id: &str) -> crate::telegram::Reduced {
-        use crate::telegram::Reduced;
-        let _activity = match self.try_admit_reduction() {
-            Ok(activity) => activity,
-            Err(reduced) => return reduced,
-        };
-        if !self.configured {
-            return Reduced::Refused;
-        }
-        let Ok(mut guard) = self.scheduler.try_lock() else {
-            return Reduced::Unconfirmed;
-        };
-        match self.set_schedule_enabled_locked(&mut guard, id, false) {
-            Ok(()) => Reduced::Paused,
-            Err((404, _)) => Reduced::Refused,
-            Err(_) => Reduced::Unconfirmed,
-        }
-    }
-
-    pub(crate) fn stop_selected_loop(&self, id: &str) -> crate::telegram::Reduced {
-        use crate::telegram::Reduced;
-        let _activity = match self.try_admit_reduction() {
-            Ok(activity) => activity,
-            Err(reduced) => return reduced,
-        };
-        let Ok(loops) = self.active_loops.try_lock() else {
-            return Reduced::Unconfirmed;
-        };
-        let Some((_, cancel)) = loops.get(id) else {
-            return Reduced::Refused;
-        };
-        cancel.store(true, Ordering::Release);
-        // Cooperative cancellation only. The actual owned executor still
-        // joins and persists its terminal receipt under its existing guard.
-        Reduced::StopRequested
     }
 
     fn set_schedule_enabled(&self, id: &str, enabled: bool) -> Result<(), (u16, Value)> {
@@ -1320,7 +1211,6 @@ mod tests {
                 .0,
             503
         );
-        assert_eq!(runtime.pause_selected_schedule("repo-hygiene"), crate::telegram::Reduced::Unconfirmed);
         assert_eq!(runtime.snapshot_json()["schedules"][0]["enabled"], true);
         assert_eq!(runtime.snapshot_json()["active_count"], 0);
         owner.shutdown().unwrap();
@@ -1502,170 +1392,6 @@ mod tests {
         assert_eq!(persisted.recent_loops[0].iterations, 1);
         assert_eq!(runtime.tick_due(), 0);
         assert_eq!(calls.load(Ordering::SeqCst), 1);
-    }
-
-    #[test]
-    fn telegram_reduction_pauses_only_selected_schedule_and_stops_exact_loop() {
-        use agent_bridge_extensions::telegram::Target;
-        use crate::telegram::Reduced;
-        let env = Fixture::new("telegram-exact-loops");
-        write_valid_configs(&env.settings);
-        let mut agents: Value =
-            serde_json::from_slice(&fs::read(env.settings.join("agents.json")).unwrap()).unwrap();
-        let mut other = agents["definitions"][0].clone();
-        other["name"] = json!("other");
-        agents["definitions"].as_array_mut().unwrap().push(other);
-        crate::write_private(env.settings.join("agents.json"), agents.to_string());
-        let mut config: Value =
-            serde_json::from_slice(&fs::read(env.settings.join("schedules.json")).unwrap())
-                .unwrap();
-        config["schedules"][0]["loop_limits"]["max_iterations"] = json!(1);
-        let mut second = config["schedules"][0].clone();
-        second["id"] = json!("neighbor");
-        second["definition"] = json!("other");
-        config["schedules"].as_array_mut().unwrap().push(second);
-        crate::write_private(env.settings.join("schedules.json"), config.to_string());
-
-        let (entered_tx, entered_rx) = mpsc::channel();
-        let (a_tx, a_rx) = mpsc::channel();
-        let (b_tx, b_rx) = mpsc::channel();
-        let a_rx = Mutex::new(a_rx);
-        let b_rx = Mutex::new(b_rx);
-        let executor = Arc::new(Scripted(Arc::new(move |request| {
-            entered_tx.send(request.definition_name.clone()).unwrap();
-            let receiver = if request.definition_name == "maint" {
-                &a_rx
-            } else {
-                &b_rx
-            };
-            receiver
-                .lock()
-                .unwrap()
-                .recv_timeout(Duration::from_secs(10))
-                .unwrap();
-            IterationOutcome::NoChange {
-                note_code: "fixture_documentary_iteration",
-            }
-        })));
-        let (runtime, mut owner, _) = RuntimeAutomation::with_clock_and_executor(
-            &env.settings,
-            env.db.clone(),
-            ProfileControl::new(DesktopProfile::FullControl),
-            Arc::new(ManualClock::new(1_700_000_000)),
-            executor,
-            false,
-        )
-        .unwrap();
-        let first = runtime.clone();
-        let second = runtime.clone();
-        let a = std::thread::spawn(move || first.try_execute_schedule("repo-hygiene", None, true));
-        let b = std::thread::spawn(move || second.try_execute_schedule("neighbor", None, true));
-        let entered = [
-            entered_rx.recv_timeout(Duration::from_secs(10)).unwrap(),
-            entered_rx.recv_timeout(Duration::from_secs(10)).unwrap(),
-        ];
-        assert!(entered.contains(&"maint".into()) && entered.contains(&"other".into()));
-        let targets = runtime.reduction_targets();
-        let id_for = |label: &str| {
-            targets
-                .iter()
-                .find_map(|(target, name)| match target {
-                    Target::Loop(id) if name == label => Some(id.clone()),
-                    _ => None,
-                })
-                .unwrap()
-        };
-        let a_id = id_for("Schedule repo-hygiene: active loop");
-        let b_id = id_for("Schedule neighbor: active loop");
-        assert_ne!(a_id, b_id);
-        let state_path = env.settings.join("schedules.state.json");
-        let before = fs::read(&state_path).unwrap();
-
-        // Keep each real mutex held until the result arrives. Release it on
-        // timeout too, so a blocking regression fails without deadlocking the test.
-        fn while_held<T, R: Send>(
-            guard: std::sync::MutexGuard<'_, T>, action: impl FnOnce() -> R + Send,
-        ) -> R {
-            std::thread::scope(|scope| {
-                let (tx, rx) = mpsc::channel();
-                scope.spawn(move || { let _ = tx.send(action()); });
-                let result = rx.recv_timeout(Duration::from_secs(5));
-                drop(guard);
-                result
-            }).expect("reduction waited for a held mutex")
-        }
-
-        assert_eq!(while_held(runtime.scheduler.lock().unwrap(), ||
-            runtime.pause_selected_schedule("repo-hygiene")), Reduced::Unconfirmed);
-        assert_eq!(while_held(runtime.active_loops.lock().unwrap(), ||
-            runtime.stop_selected_loop(&a_id)), Reduced::Unconfirmed);
-        assert_eq!(while_held(runtime.activities.lock().unwrap(), || (
-            runtime.pause_selected_schedule("repo-hygiene"),
-            runtime.stop_selected_loop(&a_id),
-        )), (Reduced::Unconfirmed, Reduced::Unconfirmed));
-        // Even a permit admitted earlier can finish while the activity gate
-        // is now contended; no delayed acknowledgement or leaked activity.
-        let permit = runtime.try_admit_reduction().unwrap();
-        while_held(runtime.activities.lock().unwrap(), move || drop(permit));
-        assert_eq!(runtime.reductions.load(Ordering::Acquire), 0);
-        assert_eq!(fs::read(&state_path).unwrap(), before);
-        assert_eq!(runtime.snapshot_json()["schedules"].as_array().unwrap().iter()
-            .find(|schedule| schedule["id"] == "repo-hygiene").unwrap()["enabled"], true);
-        {
-            let loops = runtime.active_loops.lock().unwrap();
-            assert!(!loops[&a_id].1.load(Ordering::Acquire));
-            assert!(!loops[&b_id].1.load(Ordering::Acquire));
-        }
-
-        assert_eq!(runtime.pause_selected_schedule("absent"), Reduced::Refused);
-        assert_eq!(
-            runtime.stop_selected_loop(&"0".repeat(32)),
-            Reduced::Refused
-        );
-        assert_eq!(fs::read(&state_path).unwrap(), before);
-        assert_eq!(
-            runtime.pause_selected_schedule("repo-hygiene"),
-            Reduced::Paused
-        );
-        let persisted = storage::load_persisted_state(&env.settings).unwrap();
-        assert_eq!(
-            persisted.schedules["repo-hygiene"].enabled_override,
-            Some(false)
-        );
-        assert_ne!(
-            persisted
-                .schedules
-                .get("neighbor")
-                .and_then(|s| s.enabled_override),
-            Some(false)
-        );
-        assert_eq!(runtime.stop_selected_loop(&a_id), Reduced::StopRequested);
-        {
-            let loops = runtime.active_loops.lock().unwrap();
-            assert!(loops[&a_id].1.load(Ordering::Acquire));
-            assert!(!loops[&b_id].1.load(Ordering::Acquire));
-        }
-        assert!(!runtime.review_authority.stopped());
-        a_tx.send(()).unwrap();
-        b_tx.send(()).unwrap();
-        assert_eq!(
-            a.join().unwrap().unwrap().stop_reason,
-            LoopStopReason::EmergencyStop
-        );
-        assert_eq!(
-            b.join().unwrap().unwrap().stop_reason,
-            LoopStopReason::MaxIterations
-        );
-        assert_eq!(runtime.stop_selected_loop(&a_id), Reduced::Refused);
-        assert_eq!(runtime.stop_selected_loop(&b_id), Reduced::Refused);
-        assert!(runtime.active_loops.lock().unwrap().is_empty());
-        assert!(!runtime.shutdown_flag.load(Ordering::Acquire));
-        owner.shutdown().unwrap();
-        assert_eq!(
-            runtime.pause_selected_schedule("neighbor"),
-            Reduced::Refused
-        );
-        assert_eq!(runtime.stop_selected_loop(&b_id), Reduced::Refused);
     }
 
     #[test]
