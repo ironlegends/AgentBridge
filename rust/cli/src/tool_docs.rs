@@ -115,6 +115,29 @@ pub(super) fn uses_cancellation_option(name: &str, arguments: &Map<String, Value
     }
 }
 
+pub(super) fn advertise_invitations(tools: &mut [ToolDefinition]) {
+    if let Some(tool) = tools.iter_mut().find(|tool| tool.name == "agent_bridge_mission_list") {
+        tool.description = Some(
+            "Find missions to which your context is attached, or pass view=\"invitations\" to page pending invitations without exposing mission goals. Defaults to attached missions.".into()
+        );
+        tool.input_schema["properties"]["view"] = json!({
+            "type": "string",
+            "enum": ["attached", "invitations"],
+            "default": "attached",
+            "description": "Use invitations to list pending invitations as safe observation records without exposing mission goals. Omit or use attached for joined missions."
+        });
+        tool.input_schema["properties"]["cursor"] = json!({
+            "type": "string",
+            "pattern": "^mis_[0-9a-f]{32}$",
+            "description": "Pagination cursor for view=invitations. Pass next_cursor from the previous page to continue."
+        });
+    }
+}
+
+pub(super) fn uses_invitations_option(name: &str, arguments: &Map<String, Value>) -> bool {
+    name == "agent_bridge_mission_list" && (arguments.contains_key("view") || arguments.contains_key("cursor"))
+}
+
 pub(super) fn document_stdio_workspace(tools: &mut [ToolDefinition]) -> Result<(), RuntimeError> {
     let mut docs = stdio_docs()?;
     // Existing Workstation OAuth grants bind the original catalogue text.
@@ -167,23 +190,27 @@ fn subtask_schema() -> Value {
     })
 }
 
+fn observation_schema() -> Value {
+    json!({
+        "type": "object",
+        "properties": {
+            "mission_id": {"type":"string","description":"Public ID of the observed mission."},
+            "revision": {"type":"integer","description":"Current mission revision, suitable for accepting an invitation."},
+            "owner_context_id": {"type":"string","description":"Public context ID of the current mission owner."},
+            "caller_role": {"type":"string","description":"The caller's role in the mission."},
+            "caller_state": {"type":"string","description":"The caller's invitation or attachment state."}
+        },
+        "required": ["mission_id","revision","owner_context_id","caller_role","caller_state"]
+    })
+}
+
 pub(super) fn stdio_mission_output_schema(name: &str) -> Option<Value> {
     Some(match name {
         "agent_bridge_mission_create" | "agent_bridge_mission_get"
         | "agent_bridge_mission_grant" | "agent_bridge_mission_attach"
         | "agent_bridge_mission_transfer" | "agent_bridge_mission_checkpoint"
         | "agent_bridge_mission_complete" => mission_schema(),
-        "agent_bridge_mission_observe" => json!({
-            "type": "object",
-            "properties": {
-                "mission_id": {"type":"string","description":"Public ID of the observed mission."},
-                "revision": {"type":"integer","description":"Current mission revision, suitable for accepting an invitation."},
-                "owner_context_id": {"type":"string","description":"Public context ID of the current mission owner."},
-                "caller_role": {"type":"string","description":"The caller's role in the mission."},
-                "caller_state": {"type":"string","description":"The caller's invitation or attachment state."}
-            },
-            "required": ["mission_id","revision","owner_context_id","caller_role","caller_state"]
-        }),
+        "agent_bridge_mission_observe" => observation_schema(),
         "agent_bridge_mission_subtask_create" | "agent_bridge_mission_subtask_assign"
         | "agent_bridge_mission_subtask_update" => json!({
             "type": "object",
@@ -193,7 +220,20 @@ pub(super) fn stdio_mission_output_schema(name: &str) -> Option<Value> {
             },
             "required": ["subtask","replayed"]
         }),
-        "agent_bridge_mission_list" => super::stdio_output::list_schema("missions", mission_schema()),
+        "agent_bridge_mission_list" => json!({
+            "type": "object",
+            "oneOf": [
+                super::stdio_output::list_schema("missions", mission_schema()),
+                {
+                    "type": "object",
+                    "properties": {
+                        "invitations": {"type":"array","items":observation_schema()},
+                        "next_cursor": {"type":"string","description":"Pass as cursor on the next view=invitations call."}
+                    },
+                    "required": ["invitations"]
+                }
+            ]
+        }),
         "agent_bridge_mission_checkpoints" => super::stdio_output::list_schema("checkpoints", json!({
             "type":"object",
             "properties": {
@@ -249,6 +289,12 @@ pub(super) fn select_workstation_docs(
         *tools = documented;
         return Ok(());
     }
+    let mut invitations = documented.clone();
+    advertise_invitations(&mut invitations);
+    if catalogue_digest(&invitations)? == selected_digest {
+        *tools = invitations;
+        return Ok(());
+    }
     #[cfg(windows)]
     {
         crate::actor_proof::advertise(&mut documented);
@@ -260,6 +306,11 @@ pub(super) fn select_workstation_docs(
             return Ok(());
         }
         advertise_cancellation(&mut documented);
+        if catalogue_digest(&documented)? == selected_digest {
+            *tools = documented;
+            return Ok(());
+        }
+        advertise_invitations(&mut documented);
         if catalogue_digest(&documented)? == selected_digest {
             *tools = documented;
         }

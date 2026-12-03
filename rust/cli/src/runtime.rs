@@ -901,6 +901,7 @@ fn open_qualified(
     } else {
         None
     };
+    tool_docs::advertise_invitations(&mut catalog);
     if let Some(approval) = window_approval {
         // No HTTP/Web route accepts this unforgeable, locally granted value.
         crate::window_inspection::attach(approval, &mut catalog, &mut handlers);

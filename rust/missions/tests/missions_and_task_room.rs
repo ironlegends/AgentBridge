@@ -113,6 +113,25 @@ fn missions_full_16_tool_lifecycle_idempotency_and_revision_conflict() {
     .expect("grant");
     rev = granted["revision"].as_i64().unwrap_or(rev + 1);
 
+    let observed = dispatch_tool(conn, "agent_bridge_mission_observe",
+        &json!({"actor_context_handle": h2, "mission_id": mid})).expect("observe invitation");
+    assert_eq!(observed["caller_state"], "invited");
+    assert_eq!(observed["revision"], rev);
+    assert_eq!(observed["owner_context_id"], id1);
+    let invited = dispatch_tool(conn, "agent_bridge_mission_list",
+        &json!({"actor_context_handle": h2, "view": "invitations", "limit": 1})).expect("invitations");
+    assert_eq!(invited["invitations"], json!([{
+        "mission_id": mid, "revision": observed["revision"],
+        "owner_context_id": observed["owner_context_id"],
+        "caller_role": observed["caller_role"], "caller_state": observed["caller_state"]
+    }]));
+    let owner_invited = dispatch_tool(conn, "agent_bridge_mission_list",
+        &json!({"actor_context_handle": h1, "view": "invitations", "limit": 1})).expect("owner invitations");
+    assert_eq!(owner_invited["invitations"], json!([]));
+    let legacy = dispatch_tool(conn, "agent_bridge_mission_list",
+        &json!({"actor_context_handle": h2})).expect("legacy list before attach");
+    assert!(legacy.as_array().or_else(|| legacy["missions"].as_array()).unwrap().is_empty());
+
     let attached = dispatch_tool(
         conn,
         "agent_bridge_mission_attach",

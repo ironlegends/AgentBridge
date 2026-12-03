@@ -69,6 +69,7 @@ pub(crate) struct AttemptSelection {
 
 pub(crate) const ORIGINAL_CATALOGUE_SHA256: &str = "7603bc547b696a3c45e4cd3f5b0b98bbf0f51c9cad66bc31f5a75ae5259c349c";
 pub(crate) const DOCUMENTED_CATALOGUE_SHA256: &str = "6e3900f3fc7d8bf58aa1cf207bbb9139978c3aa002a6aef2927d2835d54a4f81";
+pub(crate) const INVITATIONS_CATALOGUE_SHA256: &str = "29006b360dc887521c61073e4612c7a76338181c44875b06d31d3dbbed57c4f1";
 
 impl UnifiedSelection {
     pub(crate) fn is_standard_unified_46(&self) -> bool {

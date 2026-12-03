@@ -11,7 +11,7 @@ async function invoke(callTool, action, actor, mission_id, args = {}) {
     name: PREFIX + action,
     arguments: {
       actor_context_handle: actor.context_handle,
-      mission_id,
+      ...(mission_id == null ? {} : { mission_id }),
       ...args,
     },
   });
@@ -91,6 +91,36 @@ export async function coordinatorAssign(callTool, {
     idempotency_key: `portable:assign:${subtask_id}:${task.revision}:${assignee_context_id}`,
   }, "assigned", t => t.status === "pending" &&
     t.assignee_context_id === assignee_context_id);
+}
+
+/** Discover invitations without accepting them or waking any host. */
+export async function* workerInvitations(callTool, { actor }) {
+  let cursor;
+  const seen = new Set();
+
+  for (;;) {
+    const page = await invoke(callTool, "list", actor, undefined, {
+      view: "invitations",
+      limit: 20,
+      ...(cursor === undefined ? {} : { cursor }),
+    });
+
+    if (!Array.isArray(page.invitations))
+      throw new Error("Invalid invitation page.");
+
+    const next = page.next_cursor;
+    if (next != null) {
+      if (typeof next !== "string" ||
+          !/^mis_[0-9a-f]{32}$/.test(next) || seen.has(next))
+        throw new Error("Invalid or repeated invitation cursor.");
+      seen.add(next);
+    }
+
+    yield* page.invitations;
+
+    if (next == null) return;
+    cursor = next;
+  }
 }
 
 /** Join a known mission using the worker's existing identity and invitation. */

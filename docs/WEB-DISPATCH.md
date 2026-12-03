@@ -14,6 +14,12 @@ The coordinator and worker may use different software. Give each its own actor a
 
 Two independent generic clients exercised these calls on the 2.6.0 binary. Two successive stdio clients read a fixture README and returned its contents. Two simultaneous clients on one loopback HTTP gateway read its status. Both runs returned a matching revision-4 completion and suppressed a duplicate assignment. These runs exercise the common MCP contract. Product-specific results are recorded separately in [issue #56](https://github.com/ironlegends/AgentBridge/issues/56).
 
+### Find an invitation
+
+Check the input schema of `agent_bridge_mission_list` in `tools/list`. When it advertises `view: "invitations"`, call it with your own `actor_context_handle` and that view. Each record contains the public mission ID, revision, owner's public ID, and your membership state and role. Pass `next_cursor` as `cursor` to read another page. Choose the intended mission before calling `agent_bridge_mission_attach`. In JavaScript, `for await (const invite of workerInvitations(workerCall, { actor: workerActor }))` iterates those pages.
+
+The new foreground server advertises this view directly. On a unified workstation, operators can select the 46-tool `invitations` edition. Existing editions still use an invitation's public mission ID. See [manifest setup](WORKSTATION-MODES.md#unified-capability-explicit-os-user-file-scope).
+
 ### Use the portable module
 
 JavaScript hosts can import [`portable.mjs`](../skills/agent-bridge-web-dispatch/portable.mjs). Each host supplies its own authenticated MCP client's `callTool` and its own actor. The coordinator knows the worker's public context ID. Other languages can make the tool calls in the table directly.
