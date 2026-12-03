@@ -4,23 +4,24 @@ User-visible changes are grouped by version and dated using the UTC publication 
 
 ## [Unreleased]
 
-## [2.6.0] - Pending publication
+## [2.6.0]
 
-Qualification is pending for the final candidate. Intended graphical packages are Windows x64, macOS Apple Silicon (ARM64), and Linux x64 (Ubuntu 24.04); each requires independent native qualification.
+Targets graphical packages for Windows x64, macOS Apple Silicon (ARM64), and Linux x64 (Ubuntu 24.04). See the signed [GitHub release](https://github.com/ironlegends/AgentBridge/releases/tag/v2.6.0) for published assets, checksums, and platform qualification evidence.
 
 ### Added
 
-- **Optional project read batches:** Adds opt-in `desktop_read_batch` (`read_batches: true` on `unified` or `code` catalogues, disabled by default) to execute up to 8 ordered, bounded, project-relative read steps under the Web project-read policy with per-step OAuth authorization, quota accounting, revocation checks, stripped write-observation fields, and redacted audit records. The default 46-tool unified catalogue is unchanged; enabling the option changes the catalogue seal and requires fresh OAuth consent. [#61](https://github.com/ironlegends/AgentBridge/pull/61)
+- **Local manifest CLI commands:** Adds `agent-bridge manifest generate` and `agent-bridge manifest check` to create `unified-v1.json` exclusively from an extracted release or validate an existing manifest read-only, verifying schema, directory disjointness, and bundle seals without starting a workstation. [#7](https://github.com/ironlegends/AgentBridge/issues/7)
+- **Optional project read batches:** Adds opt-in `desktop_read_batch` (`read_batches: true` on `unified` or `code` catalogues, disabled by default) for up to 8 bounded project-relative read steps with per-step authorization, quota accounting, and redacted audits. Default 46-tool catalogue unchanged; enabling requires a new seal and fresh OAuth consent. [#61](https://github.com/ironlegends/AgentBridge/pull/61)
 
 ### Changed
 
-- **Public Python CI checks:** Enforces development-only Ruff correctness rules and baseline-tracked `ty` type checks on public packaging and CI scripts in `scripts/rust` under Python 3.13; neither tool is a runtime or installer dependency. [#60](https://github.com/ironlegends/AgentBridge/pull/60)
+- **Public Python CI checks:** Enforces development-only Ruff correctness rules and baseline-tracked `ty` static checks on `scripts/rust` packaging and CI scripts under Python 3.13; neither tool is a runtime or installer dependency. [#60](https://github.com/ironlegends/AgentBridge/pull/60)
 
 ### Removed
 
 - **Optional remote desktop controller:** Removes the retired optional remote desktop controller and its associated desktop UI, configuration, and backend command paths. [#59](https://github.com/ironlegends/AgentBridge/pull/59)
 
-[Planned release notes](docs/RELEASE-v2.6.0.md) | [Planned release tag](https://github.com/ironlegends/AgentBridge/releases/tag/v2.6.0)
+[GitHub release](https://github.com/ironlegends/AgentBridge/releases/tag/v2.6.0) | [Release notes](docs/RELEASE-v2.6.0.md) | [Full comparison](https://github.com/ironlegends/AgentBridge/compare/v2.5.0...v2.6.0)
 
 ## [2.5.0] - 2026-12-02
 
