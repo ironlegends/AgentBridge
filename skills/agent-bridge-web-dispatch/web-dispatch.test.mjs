@@ -139,6 +139,8 @@ test("two_stage uses concise op keys without handle leakage and stops on timeout
   assert.equal(res.ok, true);
   assert.equal(res.stages.start.operationKey, `ab56-start:${SUB}:r2`);
   assert.equal(res.stages.work.operationKey, `ab56-finish:${SUB}:r3`);
+  assert.match(prompts[0], new RegExp(`Appelle agent_bridge_mission_subtask_update.*\\[${res.stages.start.marker}\\]$`));
+  assert.match(prompts[1], new RegExp(`Lis ta tâche.*agent_bridge_mission_subtask_list.*agent_bridge_mission_subtask_update.*\\[${res.stages.work.marker}\\]$`));
   assert.equal(prompts.some((p) => p.includes(HANDLE)), false);
 
   const sto = makeStore();
@@ -315,4 +317,80 @@ test("dispatch.js restricts restoreNeonHigh to two_stage chrome and sizes node_r
   assert.match(replCalls[0].code, /"restoreNeonHigh":true/);
   assert.ok(replCalls[0].timeout_ms >= 75000);
   assert.ok(replCalls[1].timeout_ms >= 75000);
+});
+
+test("two_stage enforces exact revision increments (rejects release/reassign rev2->rev5 with 0 stage-2 sends)", async () => {
+  const dispatch = loadDispatch();
+  const s1 = makeStore();
+  let sends1 = 0;
+  const r1 = await dispatch({
+    actorContextHandle: HANDLE, missionId: MIS, subtaskId: SUB, assigneeContextId: CTX,
+    provider: "chatgpt", mode: "two_stage", chatgpt: { threadId: "t5", connectorId: "c5" },
+    pollIntervalMs: 0, inProgressPollAttempts: 2,
+  }, {
+    ...s1.tools,
+    mcp__codex_app__send_message_to_thread: async () => {
+      sends1 += 1;
+      s1.mutate({ status: "in_progress", assignee_context_id: CTX, revision: 5 });
+      return { isError: false, content: [{ type: "text", text: JSON.stringify({ threadId: "t5" }) }] };
+    },
+  });
+  assert.equal(r1.ok, false);
+  assert.equal(r1.outcome, "stopped_rival_change");
+  assert.equal(sends1, 1);
+
+  const s2 = makeStore();
+  let sends2 = 0;
+  const r2 = await dispatch({
+    actorContextHandle: HANDLE, missionId: MIS, subtaskId: SUB, assigneeContextId: CTX,
+    provider: "chatgpt", mode: "two_stage", chatgpt: { threadId: "t6", connectorId: "c6" },
+    pollIntervalMs: 0, inProgressPollAttempts: 2, completionPollAttempts: 2,
+  }, {
+    ...s2.tools,
+    mcp__codex_app__send_message_to_thread: async () => {
+      sends2 += 1;
+      if (sends2 === 1) s2.mutate({ status: "in_progress" });
+      else s2.mutate({ status: "completed", assignee_context_id: CTX, revision: 6, summary: "rival" });
+      return { isError: false, content: [{ type: "text", text: JSON.stringify({ threadId: "t6" }) }] };
+    },
+  });
+  assert.equal(r2.ok, false);
+  assert.equal(r2.outcome, "stopped_rival_change");
+  assert.equal(sends2, 2);
+
+  const s3 = makeStore();
+  let sends3 = 0;
+  const r3 = await dispatch({
+    actorContextHandle: HANDLE, missionId: MIS, subtaskId: SUB, assigneeContextId: CTX,
+    provider: "chatgpt", mode: "two_stage", chatgpt: { threadId: "t7", connectorId: "c7" },
+    pollIntervalMs: 0, inProgressPollAttempts: 2,
+  }, {
+    ...s3.tools,
+    mcp__codex_app__send_message_to_thread: async () => {
+      sends3 += 1;
+      s3.mutate({ status: "completed", assignee_context_id: CTX, revision: 4, summary: "done" });
+      return { isError: false, content: [{ type: "text", text: JSON.stringify({ threadId: "t7" }) }] };
+    },
+  });
+  assert.equal(r3.ok, true);
+  assert.equal(r3.outcome, "completed");
+  assert.equal(sends3, 1);
+
+  const s4 = makeStore();
+  let sends4 = 0;
+  const r4 = await dispatch({
+    actorContextHandle: HANDLE, missionId: MIS, subtaskId: SUB, assigneeContextId: CTX,
+    provider: "chatgpt", mode: "two_stage", chatgpt: { threadId: "t8", connectorId: "c8" },
+    pollIntervalMs: 0, inProgressPollAttempts: 2,
+  }, {
+    ...s4.tools,
+    mcp__codex_app__send_message_to_thread: async () => {
+      sends4 += 1;
+      s4.mutate({ status: "completed", assignee_context_id: CTX, revision: 5, summary: "rival" });
+      return { isError: false, content: [{ type: "text", text: JSON.stringify({ threadId: "t8" }) }] };
+    },
+  });
+  assert.equal(r4.ok, false);
+  assert.equal(r4.outcome, "stopped_rival_change");
+  assert.equal(sends4, 1);
 });

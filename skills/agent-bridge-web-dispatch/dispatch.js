@@ -221,6 +221,7 @@
   };
 
   const waitReceipt = async (waitFor, baselineRevision, maxAttempts, initialSubtask) => {
+    const expectedTerminalRev = waitFor === "in_progress" ? baselineRevision + 2 : baselineRevision + 1;
     let latest = initialSubtask ?? null;
     for (let i = 0; i < maxAttempts; i++) {
       await sleep(pollIntervalMs);
@@ -233,17 +234,17 @@
       if (s.status === "cancelled") return { state: "stopped_cancelled", subtask: s };
       if (s.status === "blocked") {
         if (s.assignee_context_id === assigneeContextId) {
-          return { state: s.revision > baselineRevision ? "blocked" : "stopped_rival_change", subtask: s };
+          return { state: s.revision === expectedTerminalRev ? "blocked" : "stopped_rival_change", subtask: s };
         }
         return { state: s.assignee_context_id ? "stopped_assignee_changed" : "stopped_owner_released", subtask: s };
       }
       if (s.status === "completed") {
         if (s.assignee_context_id !== assigneeContextId) return { state: "stopped_assignee_changed", subtask: s };
-        return { state: s.revision > baselineRevision ? "completed" : "stopped_rival_change", subtask: s };
+        return { state: s.revision === expectedTerminalRev ? "completed" : "stopped_rival_change", subtask: s };
       }
       if (s.assignee_context_id !== assigneeContextId) return { state: "stopped_assignee_changed", subtask: s };
       if (waitFor === "in_progress") {
-        if (s.status === "in_progress") return { state: s.revision > baselineRevision ? "in_progress" : "stopped_rival_change", subtask: s };
+        if (s.status === "in_progress") return { state: s.revision === baselineRevision + 1 ? "in_progress" : "stopped_rival_change", subtask: s };
         if (s.status === "pending" && s.revision === baselineRevision) continue;
         return { state: "stopped_rival_change", subtask: s };
       }
@@ -320,7 +321,7 @@
 
   const startMarker = `ab-dispatch:v2:start:${subtaskId}:r${assigned.revision}`;
   const startOpKey = `ab56-start:${subtaskId}:r${assigned.revision}`;
-  const startBody = `[${startMarker}] Call agent_bridge_mission_subtask_update ONLY to set status="in_progress" for mission_id=${missionId}, subtask_id=${subtaskId}, if_revision=${assigned.revision}, idempotency_key="${startOpKey}" using your context ${assigneeContextId}. Do not read the goal, execute work, or report completed/blocked yet.`;
+  const startBody = `Appelle agent_bridge_mission_subtask_update pour commencer ${subtaskId} de ${missionId}, status in_progress, if_revision ${assigned.revision}, idempotency_key "${startOpKey}". Utilise ton contexte ${assigneeContextId} déjà rattaché. Arrête-toi après cet appel. [${startMarker}]`;
   const startDelivery = await deliverPrompt(startMarker, startBody, geminiCfg?.responseIdleTimeoutMs ?? 0);
   const startCpErr = await recordCheckpoint({ provider, mode: "two_stage", stage: "start", marker: startMarker, delivery_state: startDelivery.deliveryStatus });
   const startStage = {
@@ -348,7 +349,7 @@
   const inProgress = gate.subtask;
   const workMarker = `ab-dispatch:v2:work:${subtaskId}:r${inProgress.revision}`;
   const workOpKey = `ab56-finish:${subtaskId}:r${inProgress.revision}`;
-  const workBody = `[${workMarker}] Read your goal via agent_bridge_mission_subtask_list (mission_id=${missionId}, subtask_id=${subtaskId}), complete the work, and call agent_bridge_mission_subtask_update with status="completed" or "blocked", summary, if_revision=${inProgress.revision}, idempotency_key="${workOpKey}" using your context ${assigneeContextId}.`;
+  const workBody = `Lis ta tâche ${subtaskId} de ${missionId} via agent_bridge_mission_subtask_list, exécute sa demande, puis appelle agent_bridge_mission_subtask_update avec status completed ou blocked, if_revision ${inProgress.revision}, idempotency_key "${workOpKey}" et summary (contexte ${assigneeContextId}). [${workMarker}]`;
   const workDelivery = await deliverPrompt(workMarker, workBody, geminiCfg ? (geminiCfg.responseIdleTimeoutMs ?? 45000) : 0);
   const workCpErr = await recordCheckpoint({ provider, mode: "two_stage", stage: "work", marker: workMarker, delivery_state: workDelivery.deliveryStatus });
   const cpErr = workCpErr || startCpErr;
