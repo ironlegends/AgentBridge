@@ -50,6 +50,7 @@ pub(crate) mod capability_manifest;
 mod catalogue_selection;
 mod mission_focus;
 mod attempt_maintenance;
+mod read_batches;
 pub(crate) mod unified_core;
 pub(crate) mod operation_admission;
 pub(crate) mod database_binding;

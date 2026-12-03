@@ -49,6 +49,7 @@ const FILES: &[&str] = &[
     "desktop_list_directory",
     "desktop_move_file",
     "desktop_read_file",
+    crate::read_batches::TOOL_NAME,
     "desktop_search",
     "desktop_write_file",
 ];

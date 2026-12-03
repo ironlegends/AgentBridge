@@ -52,6 +52,8 @@ pub(crate) struct UnifiedSelection {
     pub mission_handoff: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub attempt_maintenance: Option<AttemptSelection>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub read_batches: bool,
     pub browser: BundleSelection,
     pub windows: BundleSelection,
     pub agent_desktop: DesktopSelection,
@@ -92,6 +94,9 @@ pub(crate) fn decode_selection(bytes: &[u8]) -> Result<UnifiedSelection, Runtime
             return Err("Mission focus requires Windows, one explicit mission and workspace-only files.".into());
         }
         _ => {}
+    }
+    if selected.read_batches && !selected.catalogue.allows(crate::read_batches::TOOL_NAME) {
+        return Err("Read batches require the unified or code catalogue".into());
     }
     if let Some(attempt) = &selected.attempt_maintenance {
         if !selected.mission_handoff || !agent_bridge_missions::valid_id("mis",&attempt.mission_id)
@@ -255,6 +260,7 @@ impl QualifiedManifest {
         let selected=self.selection.catalogue;
         selected_tool_names(self.selection.mission_handoff)
             .chain(self.selection.attempt_maintenance.is_some().then_some(crate::attempt_maintenance::TOOL_NAME))
+            .chain(self.selection.read_batches.then_some(crate::read_batches::TOOL_NAME))
             .chain((selected == CatalogueSelection::MissionFocus).then_some(crate::mission_focus::SEARCH))
             .chain((selected == CatalogueSelection::MissionFocus).then_some(crate::mission_focus::CALL))
             .filter(move |name| selected.allows(name))
@@ -262,7 +268,7 @@ impl QualifiedManifest {
     pub(crate) fn summary(&self)->Result<Value,RuntimeError> {
         let mut summary=serde_json::json!({
             "identity":self.identity()?,"total_tools":self.expected_tool_names().count(),
-            "families":{"desktop":27,"missions_including_status":
+            "families":{"desktop":27 + u32::from(self.selection.read_batches),"missions_including_status":
                 16 + u32::from(self.selection.mission_handoff) + u32::from(self.selection.attempt_maintenance.is_some()),
                 "project_commands":1,"historical_utilities":2},
             "filesystem":self.selection.file_scope,"allow_import":self.selection.allow_import,
@@ -286,6 +292,13 @@ impl QualifiedManifest {
             summary["components"]["attempt_maintenance"]=serde_json::json!({
                 "implementation":"attached","qualification":"pending-local-qualification",
                 "availability":"fixed-native-head-verification"
+            });
+        }
+        if self.selection.read_batches {
+            summary["components"]["read_batches"] = serde_json::json!({
+                "implementation": "attached",
+                "qualification": "pending-local-qualification",
+                "availability": "authenticated-bounded-project-reads"
             });
         }
         let selected=self.selection.catalogue;
@@ -377,6 +390,7 @@ pub(crate) const COMPLETE_TOOL_NAMES: &[&str] = &[
 pub(crate) fn audit_tool_name(name: Option<&str>) -> &'static str {
     COMPLETE_TOOL_NAMES.iter().copied().chain([
         crate::attempt_maintenance::TOOL_NAME,
+        crate::read_batches::TOOL_NAME,
         crate::mission_focus::SEARCH,
         crate::mission_focus::CALL,
     ])

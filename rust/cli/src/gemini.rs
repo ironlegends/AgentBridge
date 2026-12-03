@@ -231,7 +231,9 @@ async fn handle_request(app: Gateway, request: Request, is_mcp: bool, audit: &Re
             "body_timeout", "body timed out"),
     };
     let worker_audit = audit.clone();
-    tokio::task::spawn_blocking(move || {
+    let cancellation = crate::read_batches::CancelOnDrop::new();
+    let cancelled = cancellation.flag();
+    let response = tokio::task::spawn_blocking(move || {
         let admitted = admitted;
         let audit = &worker_audit;
         let app = &admitted.state;
@@ -382,16 +384,87 @@ async fn handle_request(app: Gateway, request: Request, is_mcp: bool, audit: &Re
                             .body(Body::from(body)).expect("fixed MCP refusal");
                     }
                 };
-                let (routed, session_id, activity) = app.request_audit.sessions.dispatch_observed(client, router, frame, response_limit, || {
+                let mut read_receipts = Vec::new();
+                let is_read_batch = unified.as_ref().is_some_and(|selected|
+                    selected.router.has_published_tool(crate::read_batches::TOOL_NAME))
+                    && crate::request_audit::requested_tool(frame).as_deref() == Some(crate::read_batches::TOOL_NAME);
+                let (routed, admission) = app.request_audit.sessions.prepare_dispatch(client.clone(), router, frame, response_limit, || {
                     #[cfg(windows)]
                     let _actor_admission = crate::actor_proof::enter(actor_audience);
-                    let routed = crate::extensions::with_authenticated_cache(cache_request, || router.handle_str(frame));
+                    let routed = crate::extensions::with_authenticated_cache(cache_request, || {
+                        if let Some(selected) = unified.as_ref().filter(|_| is_read_batch) {
+                            let selected = Arc::clone(selected);
+                            let oauth = Arc::clone(&app.oauth);
+                            let identity = first.clone();
+                            let authorization = auth.map(str::to_owned);
+                            let effects = app.effects.clone();
+                            let published = Arc::clone(&selected);
+                            let (reply, receipts) = crate::read_batches::with_observed_authority(
+                                Arc::clone(&cancelled),
+                                move |charge| {
+                                    if !effects.is_open() { return Err("READ_BATCH_CANCELLED"); }
+                                    (selected.manifest_guard)().map_err(|_| "READ_BATCH_AUTHORITY_CHANGED")?;
+                                    if !effects.is_open() { return Err("READ_BATCH_CANCELLED"); }
+                                    let mut owner = oauth.lock().map_err(|_| "READ_BATCH_AUTHORITY_CHANGED")?;
+                                    if charge {
+                                        owner.admit_mcp_read_item(authorization.as_deref(), &identity)
+                                            .map_err(|error| match error {
+                                                agent_bridge_oauth_server::OAuthError::Bad { code: "request_limit", .. }
+                                                    => "READ_BATCH_QUOTA_EXHAUSTED",
+                                                _ => "READ_BATCH_AUTHORITY_CHANGED",
+                                            })
+                                    } else if owner.authorize_mcp(authorization.as_deref()).is_ok_and(|current| current == identity) {
+                                        Ok(())
+                                    } else {
+                                        Err("READ_BATCH_AUTHORITY_CHANGED")
+                                    }
+                                },
+                                move |name| published.router.has_published_tool(name),
+                                || router.handle_str(frame),
+                            );
+                            read_receipts = receipts;
+                            reply
+                        } else {
+                            router.handle_str(frame)
+                        }
+                    });
                     if app.audience == Audience::Workstation && first.provider == ConnectorClient::ChatGpt {
                         routed.map(|result| adapt_chatgpt_file_read_result(frame, &result).unwrap_or(result))
                     } else {
                         routed
                     }
                 });
+                // A batch's internal receipts are only admitted after the
+                // outer reply is available. They share the verified client
+                // and catalogue, but do not manufacture HTTP requests.
+                let delivered = !is_read_batch || !cancelled.load(std::sync::atomic::Ordering::Acquire);
+                let batch_accepted = delivered && admission.is_admitted();
+                for receipt in read_receipts {
+                    let observation = RequestObservation::batch_read(
+                        Arc::clone(&app.request_audit), receipt.name, receipt.started);
+                    let step_client = app.observe_identity(observation.details(), &first);
+                    let accepted = batch_accepted && receipt.accepted;
+                    let session = app.request_audit.sessions.observe_batch_read(
+                        step_client, router, receipt.name, receipt.started, accepted);
+                    if let Some(id) = session { observation.details().observe_session_id(id); }
+                    if accepted {
+                        observation.details().routed(ResponseMetadata::default());
+                    } else if !delivered {
+                        observation.details().refuse(ErrorCode::Named("request_interrupted"));
+                    } else {
+                        match receipt.reason {
+                            Some("READ_BATCH_QUOTA_EXHAUSTED") =>
+                                observation.details().refuse(ErrorCode::Named("request_limit")),
+                            Some("READ_BATCH_AUTHORITY_CHANGED") =>
+                                observation.details().refuse(ErrorCode::Named("authorization_expired_or_revoked")),
+                            Some("READ_BATCH_CANCELLED") =>
+                                observation.details().refuse(ErrorCode::Named("request_interrupted")),
+                            _ => observation.details().routed(ResponseMetadata { error_code: None, is_tool_error: true }),
+                        }
+                    }
+                    observation.complete_internal_read();
+                }
+                let (session_id, activity) = admission.finish(delivered);
                 if let Some(session_id) = session_id {
                     audit.observe_session_id(session_id);
                 }
@@ -416,7 +489,9 @@ async fn handle_request(app: Gateway, request: Request, is_mcp: bool, audit: &Re
             }
         }
     }).await.unwrap_or_else(|_|refuse(audit, StatusCode::INTERNAL_SERVER_ERROR,
-        "request_interrupted", "request interrupted"))
+        "request_interrupted", "request interrupted"));
+    drop(cancellation);
+    response
 }
 
 pub fn serve(database: &Path, state: &Path, origin: &str, port: u16) -> Result<(),RuntimeError> {
