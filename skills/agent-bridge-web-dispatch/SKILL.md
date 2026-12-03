@@ -112,6 +112,20 @@ Stage flow in `two_stage`:
 4. **Stage 2 (`work`):** Sends `[ab-dispatch:v2:work:<subtaskId>:r<inProgressRev>]` with fresh `if_revision` and `idempotency_key: "ab56-finish:<subtaskId>:r<inProgressRev>"`, instructing the worker to read the goal and report `"completed"` or `"blocked"`.
 5. **Terminal Wait:** Polls up to `completionPollAttempts` until `completed` or `blocked` for `assigneeContextId` at exact `revision === inProgressRev + 1` (any other revision returns `stopped_rival_change`), or stops cleanly on `timed_out_waiting_terminal`, cancellation, owner release, assignee change, rival mutation, or poll error — returning the accurate last state without resending.
 
+### Opt-in Gemini Stage 2 Recovery (`recoverWorkStage: true`)
+
+Normal replay remains poll-only (`polled_existing_assignment`). Pass `recoverWorkStage: true` (restricted to `provider: "gemini"`, `mode: "two_stage"`) to resume Stage 2 (`work`) at most once when Stage 1 timed out (`timed_out_waiting_in_progress`) and the worker later moved the subtask to `in_progress`:
+
+```js
+const resumed = await dispatch({
+  actorContextHandle: coordinatorHandle, missionId: "mis_...", subtaskId: "sub_...", assigneeContextId: "ctx_...",
+  provider: "gemini", mode: "two_stage", recoverWorkStage: true,
+  gemini: { tabId: "<current-tab-id-on-same-threadUrl>", threadUrl: "https://gemini.google.com/app/...", modulePath: "C:/path/to/skills/agent-bridge-web-dispatch/gemini.mjs", browserId: "chrome" },
+}, tools);
+```
+
+- **Bounded eligibility:** Requires `in_progress` (`revision >= 3`), a Stage 1 `start` (`submitted` + `thread_hash`) and `timed_out_waiting_in_progress` checkpoint both strictly predating `subtask.mission_revision` with no later `work`/claim record, thread verification (`verifyGeminiRecoveryThread`: matching SHA-256 of canonical thread ID, START user turn present, WORK absent; no raw URLs/tab IDs in checkpoints), and a single compare-and-swap `agent_bridge_mission_checkpoint` using immutable `if_revision: subtask.mission_revision` (never recomputed). Older unbound attempts or subsequent unrelated mission changes decline automatic delivery (`refused_recovery_ineligible` / `refused_recovery_claim`) for manual reconciliation.
+
 ## Invariants & Honest Limitations
 
 - **Handle isolation:** `actor_context_handle` is passed only to authorized Agent Bridge mission calls; never placed in prompts, `node_repl` payloads, or return values, and scrubbed from error strings. No coordinator impersonation (`subtask_update` is never called by the dispatcher).
@@ -119,7 +133,7 @@ Stage flow in `two_stage`:
 - **No reassign, no auto-resend:**
   - Already assigned to another context -> refuses (`refused_assigned_to_other`).
   - Already assigned to `assigneeContextId` or `replayed === true` -> polls server readback only (`polled_existing_assignment` / `polled_replayed_assignment`).
-  - **Limitation:** If a crash, timeout, rival mutation, or transport failure occurs after `subtask_assign` or Stage 1 commits, retries see an existing assignment and only poll; the coordinator must inspect the target thread and subtask before reconciling manually.
+  - **Limitation:** Normal retries never auto-resend. Only the explicit Gemini `two_stage` `recoverWorkStage: true` path above resumes Stage 2 once after a recorded `timed_out_waiting_in_progress` and later `in_progress` pickup; crash/transport ambiguities or unknown attempts still require manual inspection and reconciliation.
 - **No arbitrary goal in prompt:** Prompts include only stage markers, IDs, observed revision, short operation key, and instructions to fetch the goal via `agent_bridge_mission_subtask_list`.
 - **No new tools or server changes:** Preserves the 46-tool unified MCP catalogue, OAuth grants, SQLite schema, ChatGPT, and generic MCP clients.
 

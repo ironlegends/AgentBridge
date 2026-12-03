@@ -6,7 +6,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 
 const DIR = path.dirname(fileURLToPath(import.meta.url));
 const loadDispatch = () => (0, eval)(readFileSync(path.join(DIR, "dispatch.js"), "utf8"));
-const { sendGeminiAssignment, observeGeminiModelEvidence } = await import(pathToFileURL(path.join(DIR, "gemini.mjs")).href);
+const { sendGeminiAssignment, observeGeminiModelEvidence, verifyGeminiRecoveryThread } = await import(pathToFileURL(path.join(DIR, "gemini.mjs")).href);
 
 const MIS = "mis_11111111111111111111111111111111";
 const SUB = "sub_22222222222222222222222222222222";
@@ -15,15 +15,21 @@ const RIVAL = "ctx_cccccccccccccccccccccccccccccccc";
 const HANDLE = "ctx_secret_owner_handle_9999";
 const URL = "https://gemini.google.com/app/thread12345";
 
-function makeTab({ snapshotLines, stopCount = 0 }) {
+function makeTab({ snapshotLines, stopCount = 0, url = URL, recordSent = false, onSend = null }) {
   let value = "", menu = false, stops = stopCount;
   const loc = (cnt) => ({ count: async () => cnt(), nth: () => ({ isVisible: async () => cnt() > 0, isEnabled: async () => cnt() > 0 }) });
   return {
-    url: async () => URL,
+    url: async () => url,
     ax: {
       get: async () => `12 button "Open mode picker, currently Neon High"\n42 text entry area (settable) Description: Enter a prompt for Gemini Value:${value ? ` ${value}` : ""}`,
       typeText: async (idx, txt) => { if (idx === 42 && txt === "@") menu = true; else if (idx === null && txt !== "Agent Bridge") value += txt; },
-      pressKey: async (_idx, key) => { if (key !== "Enter") return; if (menu) { menu = false; value = "Agent Bridge Workstation "; } else value = ""; },
+      pressKey: async (_idx, key) => {
+        if (key !== "Enter") return;
+        if (menu) { menu = false; value = "Agent Bridge Workstation "; return; }
+        if (recordSent && value) snapshotLines.push(`  - 'heading "Vous avez dit ${value}" [level=5]'`);
+        if (onSend && value) onSend(value);
+        value = "";
+      },
     },
     playwright: {
       getByRole: (role, opts = {}) => {
@@ -44,21 +50,31 @@ function makeTab({ snapshotLines, stopCount = 0 }) {
 }
 
 function makeStore() {
-  let rev = 1, task = { subtask_id: SUB, mission_id: MIS, status: "pending", revision: 1, assignee_context_id: null, updated_at: "2026-12-03T04:00:00Z" };
-  const checkpoints = [];
+  let rev = 1, missionRev = 10;
+  let task = { subtask_id: SUB, mission_id: MIS, status: "pending", revision: 1, mission_revision: missionRev, assignee_context_id: null, updated_at: "2026-12-03T04:00:00Z" };
+  const checkpoints = [], rawCheckpoints = [];
   const json = (o) => ({ isError: false, content: [{ type: "text", text: JSON.stringify(o) }] });
+  const addCp = (summary, r = ++missionRev) => {
+    missionRev = Math.max(missionRev, r);
+    const cp = { checkpoint_id: `cp_${rawCheckpoints.length + 1}`, mission_id: MIS, summary, revision: r };
+    rawCheckpoints.push(cp);
+    try { checkpoints.push(JSON.parse(summary)); } catch {}
+    return cp;
+  };
   return {
-    checkpoints,
-    mutate: (p) => { task = { ...task, ...p, revision: p.revision ?? task.revision + 1 }; },
+    checkpoints, rawCheckpoints, addCp, getMissionRev: () => missionRev,
+    mutate: (p) => { missionRev += 1; task = { ...task, ...p, revision: p.revision ?? task.revision + 1, mission_revision: missionRev }; },
     tools: {
       mcp__codex_apps__agent_bridge_agent_bridge_mission_subtask_list: async () => json({ subtasks: [{ ...task }] }),
       mcp__codex_apps__agent_bridge_agent_bridge_mission_subtask_assign: async ({ assignee_context_id }) => {
-        rev += 1; task = { ...task, assignee_context_id, status: "pending", revision: rev }; return json({ subtask: { ...task }, replayed: false });
+        rev += 1; missionRev += 1; task = { ...task, assignee_context_id, status: "pending", revision: rev, mission_revision: missionRev }; return json({ subtask: { ...task }, replayed: false });
       },
-      mcp__codex_apps__agent_bridge_agent_bridge_mission_observe: async () => json({ mission_id: MIS, revision: 10 }),
-      mcp__codex_apps__agent_bridge_agent_bridge_mission_checkpoint: async ({ summary }) => {
-        checkpoints.push(JSON.parse(summary));
-        return json({ mission_id: MIS, revision: 11 });
+      mcp__codex_apps__agent_bridge_agent_bridge_mission_observe: async () => json({ mission_id: MIS, revision: missionRev }),
+      mcp__codex_apps__agent_bridge_agent_bridge_mission_checkpoints: async ({ limit = 20 } = {}) => json({ checkpoints: [...rawCheckpoints].reverse().slice(0, limit) }),
+      mcp__codex_apps__agent_bridge_agent_bridge_mission_checkpoint: async ({ summary, if_revision }) => {
+        if (if_revision !== missionRev) return { isError: true, content: [{ type: "text", text: "CONFLICT_REVISION" }] };
+        const cp = addCp(summary);
+        return json({ mission_id: MIS, revision: cp.revision });
       },
     },
   };
@@ -599,4 +615,103 @@ test("model evidence inspects turn disclaimers only (isolates prior turn, prose,
   assert.match(codes[0], /^[\s\S]*Poste local : passe .* \[ab-dispatch:v2:start:/);
   assert.equal(codes.some((c) => c.includes(HANDLE)), false);
   assert.equal(store.checkpoints.at(-1).subtask.receipt_state, "pending_unacknowledged");
+});
+
+const AsyncFn = Object.getPrototypeOf(async function () {}).constructor;
+const runRepl = (tabs) => async ({ code }) => {
+  let out = "";
+  const agent = { browsers: { get: async (id) => (id !== "chrome" ? null : { tabs: { list: async () => [...tabs].map(([tid, t]) => ({ id: tid, url: t.url })), get: async (tid) => tabs.get(tid)?.tab } }) } };
+  await new AsyncFn("agent", "nodeRepl", code)(agent, { write: (s) => { out += s; } });
+  return { isError: false, content: [{ type: "text", text: out }] };
+};
+
+test("verifyGeminiRecoveryThread binds canonical thread ID via SHA-256 and rejects copied, prose-only, or completed turns", async () => {
+  const startMarker = `ab-dispatch:v2:start:${SUB}:r2`, workMarker = `ab-dispatch:v2:work:${SUB}:r3`, lines = [];
+  const sent = await sendGeminiAssignment({ tab: makeTab({ snapshotLines: lines, recordSent: true }), threadUrl: URL, marker: startMarker, message: `[${startMarker}] Stage 1`, browserId: "chrome", sleep: async () => {} });
+  assert.match(sent.threadHash, /^[0-9a-f]{64}$/);
+  const canonUrl = "https://gemini.google.com/u/0/app/thread12345";
+  const ok = await verifyGeminiRecoveryThread({ tab: makeTab({ snapshotLines: lines, url: canonUrl }), threadUrl: canonUrl, startMarker, workMarker, expectedThreadHash: sent.threadHash });
+  assert.equal(ok.ok, true);
+  assert.equal((await verifyGeminiRecoveryThread({ tab: makeTab({ snapshotLines: lines, url: `${URL}x` }), threadUrl: `${URL}x`, startMarker, workMarker, expectedThreadHash: sent.threadHash })).reasonCode, "thread_mismatch");
+  assert.equal((await verifyGeminiRecoveryThread({ tab: makeTab({ snapshotLines: lines, url: `${URL}x` }), threadUrl: URL, startMarker, workMarker, expectedThreadHash: sent.threadHash })).reasonCode, "url_mismatch");
+  assert.equal((await verifyGeminiRecoveryThread({ tab: makeTab({ snapshotLines: ["  - 'heading \"Gemini a dit\" [level=5]'", `  - paragraph ${startMarker}`] }), threadUrl: URL, startMarker, workMarker, expectedThreadHash: sent.threadHash })).reasonCode, "start_marker_missing");
+  assert.equal((await verifyGeminiRecoveryThread({ tab: makeTab({ snapshotLines: [...lines, `  - 'heading "Vous avez dit [${workMarker}]" [level=5]'`] }), threadUrl: URL, startMarker, workMarker, expectedThreadHash: sent.threadHash })).reasonCode, "work_already_in_thread");
+});
+
+test("recoverWorkStage resumes once across reopened tab after timeout while normal replay stays poll-only", async () => {
+  const dispatch = loadDispatch(), store = makeStore(), lines = [], sent = [];
+  const tab = makeTab({ snapshotLines: lines, recordSent: true, onSend: (m) => { sent.push(m); if (m.includes("ab-dispatch:v2:work:")) store.mutate({ status: "completed", summary: "done" }); } });
+  const tabs = new Map([["tab-orig", { url: URL, tab }]]);
+  const base = { actorContextHandle: HANDLE, missionId: MIS, subtaskId: SUB, assigneeContextId: CTX, provider: "gemini", mode: "two_stage", pollIntervalMs: 0, inProgressPollAttempts: 2, completionPollAttempts: 2 };
+  const tools = { ...store.tools, mcp__node_repl__js: runRepl(tabs) };
+  const first = await dispatch({ ...base, gemini: { tabId: "tab-orig", threadUrl: URL, modulePath: path.join(DIR, "gemini.mjs"), browserId: "chrome", responseIdleTimeoutMs: 0 } }, tools);
+  assert.equal(first.outcome, "timed_out_waiting_in_progress");
+  store.mutate({ status: "in_progress" });
+  tabs.delete("tab-orig");
+  tabs.set("tab-reopened", { url: URL, tab });
+  const cpsBefore = store.rawCheckpoints.length;
+  const replay = await dispatch({ ...base, gemini: { tabId: "tab-reopened", threadUrl: URL, modulePath: path.join(DIR, "gemini.mjs"), browserId: "chrome", responseIdleTimeoutMs: 0 } }, tools);
+  assert.deepEqual({ outcome: replay.outcome, sent: replay.sent, receiptState: replay.receiptState }, { outcome: "polled_existing_assignment", sent: false, receiptState: "server_in_progress" });
+  assert.equal(store.rawCheckpoints.length, cpsBefore);
+  const resumed = await dispatch({ ...base, recoverWorkStage: true, gemini: { tabId: "tab-reopened", threadUrl: URL, modulePath: path.join(DIR, "gemini.mjs"), browserId: "chrome", responseIdleTimeoutMs: 0 } }, tools);
+  assert.deepEqual({ ok: resumed.ok, outcome: resumed.outcome, recovered: resumed.recovered, sent: resumed.sent, rev: resumed.subtask.revision }, { ok: true, outcome: "completed", recovered: true, sent: true, rev: 4 });
+  assert.equal(sent.filter((m) => m.includes("ab-dispatch:v2:work:")).length, 1);
+  for (const cp of store.rawCheckpoints) assert.equal(new RegExp(`${URL}|gemini\\.google\\.com|tab-orig|tab-reopened|${HANDLE}`).test(cp.summary), false);
+  assert.equal((await dispatch({ ...base, recoverWorkStage: true, gemini: { tabId: "tab-reopened", threadUrl: URL, modulePath: path.join(DIR, "gemini.mjs"), browserId: "chrome", responseIdleTimeoutMs: 0 } }, tools)).outcome, "refused_recovery_ineligible");
+});
+
+test("recoverWorkStage enforces immutable mission_revision CAS, thread binding, and eligibility gates", async () => {
+  const dispatch = loadDispatch();
+  const base = {
+    actorContextHandle: HANDLE, missionId: MIS, subtaskId: SUB, assigneeContextId: CTX, provider: "gemini", mode: "two_stage",
+    recoverWorkStage: true, pollIntervalMs: 0, inProgressPollAttempts: 2, completionPollAttempts: 2,
+    gemini: { tabId: "t1", threadUrl: URL, modulePath: path.join(DIR, "gemini.mjs"), browserId: "chrome", responseIdleTimeoutMs: 0 },
+  };
+  for (const bad of [{ ...base, provider: "chatgpt", chatgpt: { threadId: "t", connectorId: "c" } }, { ...base, mode: "single" }, { ...base, recoverWorkStage: "yes" }]) {
+    await assert.rejects(() => dispatch(bad, { ...makeStore().tools, mcp__codex_app__send_message_to_thread: async () => ({}), mcp__node_repl__js: async () => ({}) }), /invalid_recoverWorkStage/);
+  }
+  const setup = async (onWork) => {
+    const store = makeStore(), lines = [], sent = [];
+    const tab = makeTab({ snapshotLines: lines, recordSent: true, onSend: (m) => { sent.push(m); if (onWork && m.includes("ab-dispatch:v2:work:")) onWork(store); } });
+    const tools = { ...store.tools, mcp__node_repl__js: runRepl(new Map([["t1", { url: URL, tab }]])) };
+    await dispatch({ ...base, recoverWorkStage: false }, tools);
+    store.mutate({ status: "in_progress" });
+    return { store, lines, sent, tools };
+  };
+  const copied = await setup(), otherUrl = `${URL}x`, cps0 = copied.store.rawCheckpoints.length;
+  assert.equal((await dispatch({ ...base, gemini: { ...base.gemini, threadUrl: otherUrl } }, { ...copied.tools, mcp__node_repl__js: runRepl(new Map([["t1", { url: otherUrl, tab: makeTab({ snapshotLines: copied.lines, url: otherUrl }) }]])) })).outcome, "refused_thread_verification");
+  assert.equal(copied.store.rawCheckpoints.length, cps0);
+
+  const race = await setup((s) => s.mutate({ status: "completed", summary: "ok" }));
+  let arrived = 0, release;
+  const gate = new Promise((r) => { release = r; });
+  const raceTools = { ...race.tools, mcp__node_repl__js: async (a) => { const r = await race.tools.mcp__node_repl__js(a); if (a.code.includes("verifyGeminiRecoveryThread")) { if (++arrived === 2) release(); await gate; } return r; } };
+  const [r1, r2] = await Promise.all([dispatch(base, raceTools), dispatch(base, raceTools)]);
+  assert.deepEqual([r1.outcome, r2.outcome].sort(), ["completed", "refused_recovery_claim"]);
+  assert.equal(race.sent.filter((m) => m.includes("ab-dispatch:v2:work:")).length, 1);
+
+  const amb = await setup();
+  assert.equal((await dispatch(base, { ...amb.tools, mcp__codex_apps__agent_bridge_agent_bridge_mission_checkpoint: async (a) => { await amb.tools.mcp__codex_apps__agent_bridge_agent_bridge_mission_checkpoint(a); throw new Error("timeout"); } })).outcome, "refused_recovery_claim");
+  assert.equal((await dispatch(base, { ...amb.tools, mcp__codex_apps__agent_bridge_agent_bridge_mission_checkpoints: async () => ({ isError: false, content: [{ type: "text", text: JSON.stringify({ checkpoints: amb.store.rawCheckpoints.slice(0, 2) }) }] }) })).outcome, "refused_recovery_claim");
+  assert.equal(amb.sent.filter((m) => m.includes("ab-dispatch:v2:work:")).length, 0);
+
+  const drifted = await setup();
+  drifted.store.addCp(JSON.stringify({ note: "unrelated" }));
+  assert.equal((await dispatch(base, drifted.tools)).outcome, "refused_recovery_claim");
+  const cancelled = await setup();
+  assert.equal((await dispatch(base, { ...cancelled.tools, mcp__codex_apps__agent_bridge_agent_bridge_mission_checkpoint: async (a) => { const r = await cancelled.tools.mcp__codex_apps__agent_bridge_agent_bridge_mission_checkpoint(a); cancelled.store.mutate({ status: "cancelled" }); return r; } })).outcome, "stopped_cancelled");
+  assert.equal(cancelled.sent.filter((m) => m.includes("ab-dispatch:v2:work:")).length, 0);
+
+  const startCp = (h) => JSON.stringify({ provider: "gemini", mode: "two_stage", stage: "start", marker: `ab-dispatch:v2:start:${SUB}:r2`, delivery_state: "submitted", ...(h ? { thread_hash: h } : {}) });
+  const toCp = JSON.stringify({ provider: "gemini", mode: "two_stage", phase: "final", outcome: "timed_out_waiting_in_progress", subtask: { subtask_id: SUB, receipt_state: "pending_unacknowledged", status: "pending", revision: 2 } });
+  for (const seed of [
+    (s) => { s.addCp(startCp(), 11); s.addCp(toCp, 12); s.mutate({ status: "in_progress", revision: 3 }); },
+    (s) => { s.addCp(startCp("a".repeat(64)), 11); s.mutate({ status: "in_progress", revision: 3 }); },
+    (s) => { s.addCp(startCp("a".repeat(64)), 11); s.mutate({ status: "in_progress", revision: 3 }); s.addCp(toCp, 20); },
+  ]) {
+    const st = makeStore();
+    st.mutate({ assignee_context_id: CTX, status: "pending", revision: 2 });
+    seed(st);
+    assert.equal((await dispatch(base, { ...st.tools, mcp__node_repl__js: runRepl(new Map([["t1", { url: URL, tab: makeTab({ snapshotLines: [] }) }]])) })).outcome, "refused_recovery_ineligible");
+  }
 });
