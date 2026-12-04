@@ -125,10 +125,10 @@ Rollout to the running workstation still waits for #115 with the owner. Before t
 
 Each router serves one authorization view: the OAuth route picks the router from the grant, and a router's catalog and handlers are fixed for its lifetime. Its 2026-07-28 listing is therefore built once, when the router is constructed.
 
-- `GatewayConfig::with_catalog_ttl_ms` sets `ttlMs` for `server/discover` and `tools/list`; the gateway default stays `0`. Production routers (stdio, the workstation and unified OAuth routes, the project-read route) use `CATALOG_TTL_MS = 300000` (five minutes).
+- `GatewayConfig::with_catalog_ttl_ms` sets `ttlMs` for `server/discover` and `tools/list`; the gateway default stays `0`. Production routers (stdio, the workstation and unified OAuth routes, the project-read route) emit `CATALOG_TTL_MS = 300000` (five minutes) as a freshness hint for modern clients that support caching; legacy `initialize` listings carry no cache hints. Clients can refresh sooner or display an older listing if a refresh fails.
 - `cacheScope` stays `private`. The catalog depends on the access token, so the spec forbids sharing a cached listing across authorization contexts. Changing the desktop profile does not change the listed catalog; the live profile tests already assert this.
-- Discovery and listing results carry `_meta["io.github.ironlegends/catalogRevision"]`, the SHA-256 of the listed catalog. It changes whenever a tool name, description or schema changes. Tool results carry no cache hints.
-- Invalidation: the catalog changes only when the process restarts. A sealed unified grant is refused when its catalogue digest no longer matches, and authorization is checked on every call. A stale cached listing can therefore show a retired tool for at most the TTL, but can never authorize a call. Revoking a token takes effect on the next request, whatever the client has cached.
+- Modern discovery and listing results carry `_meta["io.github.ironlegends/catalogRevision"]`, a SHA-256 digest of the sorted published descriptors with `x-mcp-header` stripped. Specialized catalogues additionally bind the selection and local authority seal; the default catalogue revision remains descriptor-only. Tool results carry no cache hints.
+- Live checks and invalidation: the catalog is fixed per router. OAuth-protected HTTP requests recheck authorization and revocation, including applicable capability, manifest and extension authority checks. Tool execution remains subject to current permissions and applicable live desktop profile checks. The five-minute TTL is a freshness hint, not a guaranteed request interval or UI eviction deadline. A cached listing never authorizes a call.
 - Pagination is not added. Progressive tool discovery and Tool Search are host features in 2026-07-28: the host fetches `tools/list` once and defers definitions behind its own search tool. Paging the server's list would add round trips without reducing the model's context. Unissued cursors are still refused.
 
 Measurements on the real 46-tool unified catalog (Windows x64, from the pinned-bundle `integration_real_catalogue_46_*` run):
@@ -136,7 +136,6 @@ Measurements on the real 46-tool unified catalog (Windows x64, from the pinned-b
 - One `tools/list` result is 34,176 bytes of compact JSON: 24,770 bytes of input schemas and 5,885 characters of descriptions. Every tool has a description. The largest entry is `desktop_browser_act` (3,215 bytes); the median is 567 bytes.
 - About 8,500 tokens, estimated as bytes divided by four. No provider tokenizer was run, so this is not a measured token count (#120).
 - Building the listing takes about 0.5 ms once per router. In a release build, answering `tools/list` takes 0.29 ms, compared with 0.81 ms when the listing is serialized and sorted on every call (2,000 iterations, in process, transport excluded).
-- With the five-minute TTL, a compliant client re-fetches the catalog at most once per five minutes per token, instead of before each use.
 
 Validation: workspace 303 passed, 0 failed, 35 ignored, including a new gateway test that covers the configured TTL, the private scope, the revision and the absence of hints on tool results. Pinned-bundle `integration_real_catalogue_46_*` 2/2 now also assert the production TTL and scope.
 
