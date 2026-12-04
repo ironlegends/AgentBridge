@@ -810,6 +810,15 @@
                 },
             )
             .unwrap();
+            let mut revision = crate::mission::get_mission(conn, &actor.context_handle, &mission.mission_id).unwrap().revision;
+            for summary in [
+                "loop:older", "handoff:retained", "loop:resume", "handoff:latest",
+                "ordinary note one", "ordinary note two", "ordinary note three", "Loop:not-a-marker",
+            ] {
+                revision = crate::mission::checkpoint_mission(
+                    conn, &actor.context_handle, &mission.mission_id, summary, revision,
+                ).unwrap().revision;
+            }
             (mission.mission_id, actor.context_handle)
         };
 
@@ -881,6 +890,10 @@
         assert!(!captured.contains(secret_marker));
         assert!(!captured.contains(&actor_handle));
         assert!(captured.len() <= MAX_HANDOFF_BYTES);
+        let value: serde_json::Value = serde_json::from_str(&captured).unwrap();
+        assert_eq!(value["recent_checkpoints"], serde_json::json!([
+            "handoff:latest", "loop:resume", "handoff:retained",
+        ]));
 
         // Verify DailyUtc & WeeklyUtc UTC slot math deterministically.
         let ts_wed_12_00 = 1_700_049_600u64; // 2023-11-15T12:00:00Z (Wednesday)

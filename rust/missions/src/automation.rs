@@ -320,12 +320,13 @@ impl HandoffProjector for MinimalRedactedHandoff {
         })?;
 
         let mut cp_stmt = conn.prepare(
-            "SELECT summary FROM mission_checkpoints WHERE mission_id=?1 ORDER BY revision DESC LIMIT 3",
+            "SELECT summary FROM mission_checkpoints WHERE mission_id=?1 \
+             AND (summary GLOB 'loop:*' OR summary GLOB 'handoff:*') \
+             ORDER BY revision DESC LIMIT 3",
         )?;
         let checkpoints: Vec<String> = cp_stmt
             .query_map([mission_id], |r| r.get::<_, String>(0))?
             .filter_map(std::result::Result::ok)
-            .filter(|s| s.starts_with("loop:") || s.starts_with("handoff:"))
             .map(|s| s.chars().take(96).collect())
             .collect();
 

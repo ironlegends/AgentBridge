@@ -46,6 +46,7 @@ Runtime `launch_available` and per-definition `can_start` report supervisor/prof
   - `1..=8` unique relative `.rs` paths (`<= 64 KiB` total, physical single-link files without context tokens)
   - Unique `(mission_id, subtask_id)` pairs across the catalogue
 - **`schedules.json`**: `version: 1`, `max_concurrent` (`1..=16`), strict schema (`deny_unknown_fields`). Supports `every_minutes`, `daily_utc`, or `weekly_utc`, `missed_policy` (`skip` or `run_once_on_start`), `loop_limits`, and target (`existing_mission: { mission_id, subtask_id }` or `mission_template`).
+- Recurring handoffs retain up to the newest three summaries beginning with the exact case-sensitive prefixes `loop:` or `handoff:`, in descending revision order, regardless of later ordinary notes. Each summary remains capped at 96 characters and the handoff at 4,096 bytes; ordinary notes are excluded and mission/subtask states remain authoritative.
 
 ---
 
