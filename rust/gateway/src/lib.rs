@@ -767,7 +767,7 @@ impl<H: ToolHandler> McpGateway<H> {
         }
 
         let tools = self.published_tools();
-        serialize_success(id, json!({ "tools": tools }))
+        JsonRpcResponse::success(id, json!({ "tools": tools }))
     }
 
     fn handle_tools_call(&self, id: JsonRpcId, params: Option<Value>) -> JsonRpcResponse {

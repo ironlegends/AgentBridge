@@ -107,6 +107,21 @@ pub(super) fn advertise_cancellation(tools: &mut [ToolDefinition]) {
     }
 }
 
+// Apply after workspace documentation; leave the sealed workstation and
+// historical mission-only definitions untouched.
+pub(super) fn advertise_stdio_cancellation(tools: &mut [ToolDefinition]) {
+    advertise_cancellation(tools);
+    if let Some(tool) = tools.iter_mut().find(|tool| tool.name == "agent_bridge_mission_subtask_update") {
+        tool.description = Some("Report progress on assigned work at its current subtask revision. The mission owner can release an in-progress assignment as blocked or cancel abandoned work after reconciling active attempts. Returns the updated subtask and replay indicator.".into());
+        tool.input_schema["properties"]["status"]["description"] = json!(
+            "Start assigned work with in_progress, then use blocked or completed. Only the mission owner may set cancelled on pending, blocked or in-progress work after reconciling active attempts."
+        );
+        tool.input_schema["properties"]["summary"]["description"] = json!(
+            "Required for blocked, completed or cancelled work. State the blocker, release or cancellation reason, or result. Optional for in_progress."
+        );
+    }
+}
+
 pub(super) fn uses_cancellation_option(name: &str, arguments: &Map<String, Value>) -> bool {
     match name {
         "agent_bridge_mission_complete" => arguments.contains_key("outcome"),
@@ -260,11 +275,10 @@ pub(super) fn stdio_workspace_instructions(writable: bool) -> String {
     } else {
         "Project files are read-only in this workspace. Mission records can still change."
     };
-    format!("{files} Use tools/list to see this session's capabilities. \
-        desktop_artifact_manage works with temporary artifacts separate from project files. \
-        After an invitation, use agent_bridge_mission_observe before agent_bridge_mission_attach. \
-        To record progress use agent_bridge_mission_checkpoint. To read saved summaries use \
-        agent_bridge_mission_checkpoints.")
+    format!("{files} Use tools/list: agent_bridge_* manages mission records; desktop_* accesses the workspace and separate temporary artifacts. \
+        Use agent_bridge_mission_observe before agent_bridge_mission_attach; agent_bridge_mission_checkpoint writes progress, agent_bridge_mission_checkpoints reads it. \
+        Only the mission owner may set subtask status=cancelled with a reason, or mission outcome=cancelled after resolving open subtasks. \
+        Reconcile active attempts first and use current revisions.")
 }
 
 // The operator selects an entire serialized catalogue by its existing digest mechanism.
