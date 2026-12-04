@@ -6,7 +6,7 @@ The edition with documented parameters and MCP annotations uses `6e3900f3fc7d8bf
 Select the desired digest in the operator-owned manifest and authorize the resulting capability on the client.
 Existing manifests continue to serve their original definitions. Both editions enforce the same access checks.
 
-The foreground workspace `stdio` catalogue declares object output schemas for all 22 tools.
+The foreground workspace `stdio` catalogue declares object output schemas for all 22 tools (16 mission and status tools, plus six workspace and artifact tools in the default read-only view). Read-only limits project files, not authorized mission state changes.
 Responses retain their original text and complete structured content when both fit
 within the 1 MiB `stdio` frame limit. For advertised large-result projections,
 `structuredContent.legacy_json.content_index` points to the original JSON in the
@@ -57,6 +57,16 @@ the current `if_revision`, and the reason in `summary`. This clears the
 assignment. An assignee's own update to `blocked` keeps its assignment. The
 owner can explicitly assign the released subtask to an attached context using
 the new revision.
+
+On main, after v2.6.0, foreground workspace `stdio` on Windows, macOS, and Linux advertises
+`status: "cancelled"` on `agent_bridge_mission_subtask_update` and
+`outcome: "cancelled"` on `agent_bridge_mission_complete`. Only the mission
+owner may cancel. Use the current subtask or mission revision and a stable
+idempotency key, supply a subtask cancellation reason in `summary`, reconcile
+active attempts, and resolve all open subtasks before cancelling the mission.
+The default mission outcome remains `completed`. Cancellation changes mission
+records, not workspace files; historical mission-only and HTTP/Workstation
+catalogue behavior is unchanged.
 
 ---
 

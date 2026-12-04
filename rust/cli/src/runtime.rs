@@ -843,12 +843,16 @@ fn open_qualified(
     let database = Arc::new(Mutex::new(CoreDatabase::open_existing(database_path)?));
     let mut catalog: Vec<ToolDefinition> =
         serde_json::from_str(include_str!("../../../contracts/mission-tools-v1.json"))?;
-    // The existing mission-only and legacy Web views keep their published contract.
+    // Keep the historical mission-only and HTTP contracts. Foreground workspace
+    // stdio uses the portable Core cancellation operations on every supported OS.
     catalog.retain(|tool| tool.name != "agent_bridge_mission_handoff");
+    let cancellation = _recoverable_actors && (cfg!(windows) || workspace.is_some());
     #[cfg(windows)]
     if _recoverable_actors {
         crate::actor_proof::advertise(&mut catalog);
-        tool_docs::advertise_cancellation(&mut catalog);
+        if workspace.is_none() {
+            tool_docs::advertise_cancellation(&mut catalog);
+        }
     }
     let mut handlers = ToolMapHandler::new();
     for tool in &catalog {
@@ -857,7 +861,6 @@ fn open_qualified(
         }
         let connection = Arc::clone(&database);
         let name = tool.name.clone();
-        let cancellation = cfg!(windows) && _recoverable_actors;
         handlers.register(name.clone(), move |args| {
             if !cancellation && tool_docs::uses_cancellation_option(&name, &args) {
                 return Err(ToolDispatchError::invalid_params("Cancellation requires a catalogue that advertises it."));
@@ -891,6 +894,9 @@ fn open_qualified(
             &mut catalog,&mut handlers,supervisors,None,None,
         )?;
         document_stdio_workspace(&mut catalog)?;
+        if cancellation {
+            tool_docs::advertise_stdio_cancellation(&mut catalog);
+        }
         scope
     } else if let Some(settings) = settings {
         // Preserve the existing mission-only stdio + explicitly selected
@@ -1352,11 +1358,30 @@ mod session_transport_tests {
         assert_eq!(modern[0]["result"]["cacheScope"], "private");
         assert_eq!(modern[0]["result"]["ttlMs"], CATALOG_TTL_MS);
         assert!(expected_ro.contains("read-only"));
+        assert!(expected_ro.contains("agent_bridge_"));
+        assert!(expected_ro.contains("desktop_"));
+        assert!(expected_ro.contains("cancelled"));
+        let assert_cancellation = |listing: &Value| {
+            let tools = listing["result"]["tools"].as_array().unwrap();
+            let complete = tools.iter().find(|t| t["name"] == "agent_bridge_mission_complete").unwrap();
+            let update = tools.iter().find(|t| t["name"] == "agent_bridge_mission_subtask_update").unwrap();
+            let outcome = &complete["inputSchema"]["properties"]["outcome"];
+            assert_eq!(outcome["enum"], json!(["completed", "cancelled"]));
+            assert_eq!(outcome["default"], "completed");
+            assert!(complete["description"].as_str().unwrap().contains("cancel"));
+            let props = &update["inputSchema"]["properties"];
+            assert_eq!(props["status"]["enum"], json!(["in_progress", "blocked", "completed", "cancelled"]));
+            for field in ["status", "summary"] {
+                assert!(props[field]["description"].as_str().unwrap().contains("cancelled"));
+            }
+            assert!(update["description"].as_str().unwrap().contains("cancel"));
+        };
         let documented_names: BTreeSet<String> = serde_json::from_str::<std::collections::BTreeMap<String, Value>>(
             include_str!("../../../contracts/stdio-workspace-tool-docs.json"),
         ).unwrap().into_keys().collect();
         assert_eq!(documented_names.len(), 22);
         for listing in [&legacy[1], &modern[1]] {
+            assert_cancellation(listing);
             let tools = listing["result"]["tools"].as_array().unwrap();
             let names: BTreeSet<String> = tools
                 .iter()
@@ -1460,7 +1485,24 @@ mod session_transport_tests {
         let mission = json!({"actor_context_handle":actor.context_handle,"mission_id":text["mission_id"]});
         assert_eq!(structured("agent_bridge_mission_list", membership, Some("missions")).as_array().unwrap().len(), 1);
         assert!(structured("agent_bridge_mission_checkpoints", mission.clone(), Some("checkpoints")).as_array().unwrap().is_empty());
-        assert_eq!(structured("agent_bridge_mission_subtask_list", mission, None)["subtasks"].as_array().unwrap().len(), 1);
+        assert_eq!(structured("agent_bridge_mission_subtask_list", mission.clone(), None)["subtasks"].as_array().unwrap().len(), 1);
+
+        // File read-only is not mission read-only: exercise the advertised cancellation tools.
+        let cancelled = structured("agent_bridge_mission_subtask_update", json!({
+            "actor_context_handle":actor.context_handle,"mission_id":text["mission_id"],
+            "subtask_id":updated["subtask"]["subtask_id"],"if_revision":updated["subtask"]["revision"],
+            "status":"cancelled","summary":"Disposable work abandoned","idempotency_key":"stdio-cancel-subtask"
+        }), None);
+        assert_eq!(cancelled["subtask"]["status"], "cancelled");
+        assert_eq!(cancelled["subtask"]["release_reason"], "Disposable work abandoned");
+        assert_eq!(structured("agent_bridge_mission_subtask_list", mission.clone(), None)["subtasks"][0], cancelled["subtask"]);
+        let closed = structured("agent_bridge_mission_complete", json!({
+            "actor_context_handle":actor.context_handle,"mission_id":text["mission_id"],
+            "if_revision":cancelled["subtask"]["mission_revision"],"outcome":"cancelled",
+            "idempotency_key":"stdio-cancel-mission"
+        }), None);
+        assert_eq!(closed["status"], "cancelled");
+        assert_eq!(structured("agent_bridge_mission_get", mission, None), closed);
         // A full page of valid UTF-8 summaries is larger than half a stdio
         // frame. Retain the legacy page size and every returned field.
         let (fixture_owner, large_mission) = {
@@ -1550,6 +1592,8 @@ mod session_transport_tests {
         assert_eq!(rw_legacy[0]["result"]["instructions"], expected_rw);
         assert_eq!(rw_modern[0]["result"]["instructions"], expected_rw);
         assert!(expected_rw.contains("permits file writes"));
+        assert_cancellation(&rw_legacy[1]);
+        assert_cancellation(&rw_modern[1]);
         drop(rw_router);
         drop(rw_db);
 
@@ -1563,6 +1607,13 @@ mod session_transport_tests {
         assert!(missions_modern[0]["result"].get("instructions").is_none());
         assert!(missions_legacy[1]["result"]["tools"].as_array().unwrap()
             .iter().all(|tool| tool.get("outputSchema").is_none()));
+        for listing in [&missions_legacy[1], &missions_modern[1]] {
+            let tools = listing["result"]["tools"].as_array().unwrap();
+            let complete = tools.iter().find(|t| t["name"] == "agent_bridge_mission_complete").unwrap();
+            let update = tools.iter().find(|t| t["name"] == "agent_bridge_mission_subtask_update").unwrap();
+            assert!(complete["inputSchema"]["properties"].get("outcome").is_none());
+            assert_eq!(update["inputSchema"]["properties"]["status"]["enum"], json!(["in_progress", "blocked", "completed"]));
+        }
         drop(missions_router);
 
         let (narrow_router, narrow_db) = open_qualified(
