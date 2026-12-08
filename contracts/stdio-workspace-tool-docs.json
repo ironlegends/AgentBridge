@@ -1,5 +1,6 @@
 {
   "agent_bridge_status": {
+    "stdio_description": "Check the gateway's version, Rust backend, database schema, and active desktop profile before diagnosing a connection. Use desktop_policy_status for workspace limits and permitted file operations. Leaving a mission and revoking an actor context are outside this server's supported lifecycle.",
     "description": "Check the gateway's version, Rust backend, database schema, and active desktop profile before diagnosing a connection. Use desktop_policy_status for workspace limits and permitted file operations.",
     "annotations": {
       "readOnlyHint": true,
@@ -17,6 +18,7 @@
     }
   },
   "agent_bridge_mission_create": {
+    "stdio_description": "Create a durable mission owned by your actor. Returns its ID, goal, status and revision. Check agent_bridge_mission_list first to avoid a duplicate. For a retry, reuse the original goal and idempotency key.",
     "description": "Start a durable mission owned by your context. Returns the mission ID, goal, status and revision. Use mission_list to find existing work. For a retry, reuse the original goal and idempotency key.",
     "annotations": {
       "readOnlyHint": false,
@@ -44,7 +46,7 @@
     }
   },
   "agent_bridge_mission_observe": {
-    "stdio_description": "Check your invitation, membership or owner role for one mission. Use its returned revision to accept an invitation or request a mission-level change. For the mission goal and status, use agent_bridge_mission_get.",
+    "stdio_description": "Check your invitation, membership or owner role for one mission, also before attachment. Returns the owner, your state and the revision needed by agent_bridge_mission_attach or a mission-level change. Does not join the mission. For its goal and status, use agent_bridge_mission_get.",
     "description": "Check an invitation before attaching, or confirm membership before a handoff. Returns the caller's role, attachment state, owner ID and revision. Attached members can read the goal with agent_bridge_mission_get.",
     "annotations": {
       "readOnlyHint": true,
@@ -73,6 +75,7 @@
     }
   },
   "agent_bridge_mission_attach": {
+    "stdio_description": "Accept your pending invitation at the revision returned by agent_bridge_mission_observe. Returns the mission; repeating the call once attached changes nothing. Owners invite with agent_bridge_mission_grant.",
     "description": "Accept your invitation at the observed mission revision. Returns the current mission. If you are already attached, repeating this call returns the mission without changing it, even with an older revision.",
     "annotations": {
       "readOnlyHint": false,
@@ -230,6 +233,7 @@
     }
   },
   "desktop_policy_status": {
+    "stdio_description": "Check the current workspace's file permissions, enabled tools and limits. A read-only workspace allows file reads and searches but, by design, no source-file writes; mission records stay writable. Use agent_bridge_status for gateway health and version.",
     "description": "Check the current workspace's file permissions, enabled tools and limits. A read-only workspace allows file reads and searches. Use agent_bridge_status for gateway health and version.",
     "annotations": {
       "readOnlyHint": true,

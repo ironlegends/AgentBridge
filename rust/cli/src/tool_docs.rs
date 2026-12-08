@@ -111,14 +111,22 @@ pub(super) fn advertise_cancellation(tools: &mut [ToolDefinition]) {
 // historical mission-only definitions untouched.
 pub(super) fn advertise_stdio_cancellation(tools: &mut [ToolDefinition]) {
     advertise_cancellation(tools);
-    if let Some(tool) = tools.iter_mut().find(|tool| tool.name == "agent_bridge_mission_subtask_update") {
-        tool.description = Some("Report progress on assigned work at its current subtask revision. The mission owner can release an in-progress assignment as blocked or cancel abandoned work after reconciling active attempts. Returns the updated subtask and replay indicator.".into());
-        tool.input_schema["properties"]["status"]["description"] = json!(
-            "Start assigned work with in_progress, then use blocked or completed. Only the mission owner may set cancelled on pending, blocked or in-progress work after reconciling active attempts."
-        );
-        tool.input_schema["properties"]["summary"]["description"] = json!(
-            "Required for blocked, completed or cancelled work. State the blocker, release or cancellation reason, or result. Optional for in_progress."
-        );
+    for tool in tools {
+        match tool.name.as_str() {
+            "agent_bridge_mission_complete" => {
+                tool.description = Some("Close the entire mission as its owner: outcome completed finishes it, cancelled abandons it. Resolve all open subtasks first and pass the current mission revision. For one assignment, use agent_bridge_mission_subtask_update. Retry with the original arguments and idempotency key.".into());
+            }
+            "agent_bridge_mission_subtask_update" => {
+                tool.description = Some("Report progress on one assigned subtask at its own revision: in_progress, then blocked or completed. The mission owner can release an in-progress assignment as blocked or cancel abandoned work after reconciling active attempts. Returns the updated subtask and replay indicator. To close the whole mission, use agent_bridge_mission_complete.".into());
+                tool.input_schema["properties"]["status"]["description"] = json!(
+                    "Start assigned work with in_progress, then use blocked or completed. Only the mission owner may set cancelled on pending, blocked or in-progress work after reconciling active attempts."
+                );
+                tool.input_schema["properties"]["summary"]["description"] = json!(
+                    "Required for blocked, completed or cancelled work. State the blocker, release or cancellation reason, or result. Optional for in_progress."
+                );
+            }
+            _ => {}
+        }
     }
 }
 
@@ -275,10 +283,11 @@ pub(super) fn stdio_workspace_instructions(writable: bool) -> String {
     } else {
         "Project files are read-only in this workspace. Mission records can still change."
     };
-    format!("{files} Use tools/list: agent_bridge_* manages mission records; desktop_* accesses the workspace and separate temporary artifacts. \
+    format!("{files} Use tools/list: agent_bridge_* manages actor and mission records; desktop_* accesses the workspace and separate temporary artifacts. \
         Use agent_bridge_mission_observe before agent_bridge_mission_attach; agent_bridge_mission_checkpoint writes progress, agent_bridge_mission_checkpoints reads it. \
+        agent_bridge_mission_complete closes or cancels the whole mission; agent_bridge_mission_subtask_update changes one assignment. \
         Only the mission owner may set subtask status=cancelled with a reason, or mission outcome=cancelled after resolving open subtasks. \
-        Reconcile active attempts first and use current revisions.")
+        Reconcile active attempts first and use current revisions. Member detachment and context revocation are not available here.")
 }
 
 // The operator selects an entire serialized catalogue by its existing digest mechanism.
