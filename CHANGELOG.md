@@ -8,6 +8,10 @@ User-visible changes are grouped by version and dated using the UTC publication 
 
 - **Clearer read-only `stdio` tool descriptions:** Separates whole-mission completion or cancellation from single-subtask updates, links invitation checks to acceptance, and states that the read-only workspace intentionally excludes source-file writes. Tool names, schemas and the sealed workstation catalogue stay unchanged.
 
+### Fixed
+
+- **ChatGPT plugin creation:** OAuth metadata again advertises only `client_secret_post` and `client_secret_basic`. Since 2.5.0, ChatGPT registered new plugins as public clients and Agent Bridge refused them with `confidential_client_required`. Local clients such as Claude Code and Codex can still register with `none`.
+
 ## [2.6.0]
 
 Targets graphical packages for Windows x64, macOS Apple Silicon (ARM64), and Linux x64 (Ubuntu 24.04). See the signed [GitHub release](https://github.com/ironlegends/AgentBridge/releases/tag/v2.6.0) for published assets, checksums, and platform qualification evidence.

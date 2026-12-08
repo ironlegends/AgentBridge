@@ -578,7 +578,7 @@ fn public_generic_loopback_rotation_restart_replay_and_revocation() {
     let meta: Value = serde_json::from_slice(&meta_reply.body).unwrap();
     assert_eq!(
         meta["token_endpoint_auth_methods_supported"],
-        json!(["client_secret_post", "client_secret_basic", "none"])
+        json!(["client_secret_post", "client_secret_basic"])
     );
 
     owner.enable_enrollment(|| true).unwrap();
