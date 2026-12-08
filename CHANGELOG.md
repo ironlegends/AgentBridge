@@ -4,6 +4,10 @@ User-visible changes are grouped by version and dated using the UTC publication 
 
 ## [Unreleased]
 
+### Changed
+
+- **Clearer read-only `stdio` tool descriptions:** Separates whole-mission completion or cancellation from single-subtask updates, links invitation checks to acceptance, and states that the read-only workspace intentionally excludes source-file writes. Tool names, schemas and the sealed workstation catalogue stay unchanged.
+
 ## [2.6.0]
 
 Targets graphical packages for Windows x64, macOS Apple Silicon (ARM64), and Linux x64 (Ubuntu 24.04). See the signed [GitHub release](https://github.com/ironlegends/AgentBridge/releases/tag/v2.6.0) for published assets, checksums, and platform qualification evidence.
