@@ -1,5 +1,6 @@
 {
   "agent_bridge_status": {
+    "stdio_description": "Check the gateway's version, Rust backend, database schema, and active desktop profile before diagnosing a connection. Use desktop_policy_status for workspace limits and permitted file operations. Leaving a mission and revoking an actor context are outside this server's supported lifecycle.",
     "description": "Check the gateway's version, Rust backend, database schema, and active desktop profile before diagnosing a connection. Use desktop_policy_status for workspace limits and permitted file operations.",
     "annotations": {
       "readOnlyHint": true,
