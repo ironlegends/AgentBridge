@@ -10,7 +10,7 @@ User-visible changes are grouped by version and dated using the UTC publication 
 
 ### Fixed
 
-- **ChatGPT plugin creation:** OAuth metadata again advertises only `client_secret_post` and `client_secret_basic`. Since 2.5.0, ChatGPT registered new plugins as public clients and Agent Bridge refused them with `confidential_client_required`. Local clients such as Claude Code and Codex can still register with `none`.
+- **ChatGPT plugin creation:** OAuth metadata again advertises only `client_secret_post` and `client_secret_basic`. Since 2.5.0, ChatGPT registered new plugins as public clients and Agent Bridge refused them with `confidential_client_required`. Registration still accepts `none` from loopback clients that request it explicitly, as Claude Code and Codex do.
 
 ## [2.6.0]
 
