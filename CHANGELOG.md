@@ -4,15 +4,30 @@ User-visible changes are grouped by version and dated using the UTC publication 
 
 ## [Unreleased]
 
+## [2.7.0] - Pending publication
+
+Qualification is pending for the final candidate. Intended graphical packages are Windows x64, macOS Apple Silicon (ARM64), and Linux x64 (Ubuntu 24.04); each requires independent native qualification.
+
+### Added
+
+- **Cross-client mission assignment dispatch:** Any active MCP client can coordinate or receive mission subtasks over the standard mission tools, and Codex can also notify a filed ChatGPT or Gemini web conversation; Gemini dispatch verifies the requested model (Neon High by default, or opt-in Hydrogen High) and records it separately from UI substitution evidence and the server receipt. Workers can list their own invitations with `view: "invitations"` on `agent_bridge_mission_list`, advertised by foreground `stdio` and by the opt-in 46-tool `invitations` workstation edition (`agent-bridge manifest generate --edition invitations`); switching a workstation to that edition requires fresh OAuth consent. [#63](https://github.com/ironlegends/AgentBridge/pull/63), Refs [#56](https://github.com/ironlegends/AgentBridge/issues/56)
+- **Late Gemini pickup recovery (opt-in):** When a Gemini worker acknowledges an assignment after the host stopped waiting, an opt-in recovery sends only the missing work stage to the original conversation, after checking the recorded timeout, the worker's authenticated pickup, and a reservation on that pickup's mission revision. A live run has not yet produced a terminal receipt through this path. [#64](https://github.com/ironlegends/AgentBridge/pull/64), Refs [#56](https://github.com/ironlegends/AgentBridge/issues/56)
+- **Workspace `stdio` cancellation on Linux and macOS:** Foreground workspace `stdio` now exposes the owner-only mission and subtask cancellation operations on Linux and macOS, and Windows listings describe the cancellation they accept. The workspace still advertises 22 tools, and legacy `tools/list` responds faster. [#67](https://github.com/ironlegends/AgentBridge/pull/67)
+
 ### Changed
 
-- **Clearer read-only `stdio` tool descriptions:** Separates whole-mission completion or cancellation from single-subtask updates, links invitation checks to acceptance, and states that the read-only workspace intentionally excludes source-file writes. Tool names, schemas and the sealed workstation catalogue stay unchanged.
+- **Clearer read-only `stdio` tool descriptions:** Separates whole-mission completion or cancellation from single-subtask updates, links invitation checks to acceptance, and states that the read-only workspace intentionally excludes source-file writes. Tool names, schemas and the sealed workstation catalogue stay unchanged. [#76](https://github.com/ironlegends/AgentBridge/pull/76)
+- **Catalogue freshness documentation:** Clarifies MCP catalogue freshness and live permissions. [#65](https://github.com/ironlegends/AgentBridge/pull/65), Refs [#54](https://github.com/ironlegends/AgentBridge/issues/54)
+- **Rust dependencies:** Updates `rmcp` to 3.12, `zip` to 9.9, `sha2` to 0.11.3, and `base64` to 0.23. [#75](https://github.com/ironlegends/AgentBridge/pull/75)
 
 ### Fixed
 
-- **ChatGPT plugin creation:** OAuth metadata again advertises only `client_secret_post` and `client_secret_basic`. Since 2.5.0, ChatGPT registered new plugins as public clients and Agent Bridge refused them with `confidential_client_required`. Registration still accepts `none` from loopback clients that request it explicitly, as Claude Code and Codex do.
+- **ChatGPT plugin registration:** OAuth metadata again advertises only `client_secret_post` and `client_secret_basic`. Since 2.5.0, ChatGPT registered new plugins as public clients and Agent Bridge refused them with `confidential_client_required`. Registration still accepts `none` from loopback clients that request it explicitly, as Claude Code and Codex do. Public clients that choose a method only from the advertised list no longer see `none` and must request it explicitly. [#82](https://github.com/ironlegends/AgentBridge/pull/82)
+- **Recurring mission resume checkpoints:** A resumed scheduled mission's handoff now reads the three most recent `loop:` or `handoff:` checkpoints; previously, three later ordinary notes could hide them. [#66](https://github.com/ironlegends/AgentBridge/pull/66), Refs [#58](https://github.com/ironlegends/AgentBridge/issues/58)
 
-## [2.6.0]
+[Planned release notes](docs/RELEASE-v2.7.0.md) | [Planned release tag](https://github.com/ironlegends/AgentBridge/releases/tag/v2.7.0)
+
+## [2.6.0] - 2026-12-03
 
 Targets graphical packages for Windows x64, macOS Apple Silicon (ARM64), and Linux x64 (Ubuntu 24.04). See the signed [GitHub release](https://github.com/ironlegends/AgentBridge/releases/tag/v2.6.0) for published assets, checksums, and platform qualification evidence.
 
