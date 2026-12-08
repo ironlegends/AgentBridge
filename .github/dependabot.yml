@@ -26,6 +26,10 @@ updates:
         applies-to: security-updates
         patterns: ["*"]
         exclude-patterns: ["rmcp*", "*rustls*", "reqwest", "windows*", "*oauth*", "tauri*", "webview2*"]
+    ignore:
+      # The vendored glib 0.18.5 keeps upstream thiserror 1, see app/src-tauri/patches/glib-0.18.5-PROVENANCE.json.
+      - dependency-name: "thiserror"
+        update-types: ["version-update:semver-major"]
 
   - package-ecosystem: "github-actions"
     directory: "/"
