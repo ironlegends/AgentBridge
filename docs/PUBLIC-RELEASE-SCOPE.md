@@ -4,7 +4,7 @@ This document defines the minimum supported release boundary, not a claim that t
 
 ## Target
 
-The initial supported distribution is Windows x86-64, running as a standard interactive Windows user with the locally configured native Tauri application owning the MCP listener and optional secure tunnel. The `2.7.0` release candidate targets three graphical packages: Windows x64, macOS Apple Silicon (ARM64), and Linux x64 (Ubuntu 24.04 qualification target); each platform package requires independent native qualification recorded with its signed GitHub release. Linux and macOS components remain under development until their own release matrices are satisfied; a successful graphical build does not establish feature parity with Windows.
+The initial supported distribution is Windows x86-64, running as a standard interactive Windows user with the locally configured native Tauri application owning the MCP listener and optional secure tunnel. The `2.7.0` release line targets three graphical packages: Windows x64, macOS Apple Silicon (ARM64), and Linux x64 (Ubuntu 24.04 qualification target); each platform package requires independent native qualification recorded with its signed GitHub release. Linux and macOS components remain under development until their own release matrices are satisfied; a successful graphical build does not establish feature parity with Windows.
 
 | Capability | Release boundary |
 | --- | --- |
@@ -33,7 +33,7 @@ Agent Bridge follows Semantic Versioning 2.0.0. The public API is the documented
 | `2.4.N` | Backward-compatible fixes only. |
 | `2.5.0` | Scheduled missions, approved reviews, desktop Git checkpoints, generic OAuth clients, and three graphical packages (Windows x64, macOS ARM64, Linux x64). |
 | `2.6.0` | Local `agent-bridge manifest generate` and `agent-bridge manifest check` CLI commands, optional bounded project read batches (default 46 tools unchanged), retired optional remote desktop controller, and public Ruff/ty CI checks; targets Windows x64, macOS ARM64, and Linux x64 graphical packages with qualification evidence recorded on the signed GitHub release. |
-| `2.7.0` | Cross-client mission dispatch with worker invitation discovery (opt-in 46-tool `invitations` edition), opt-in late Gemini pickup recovery, Linux and macOS `stdio` mission cancellation, and OAuth metadata without `none` for ChatGPT plugin registration (default 46 tools unchanged); three intended graphical targets, qualification pending. |
+| `2.7.0` | Cross-client mission dispatch with worker invitation discovery (opt-in 46-tool `invitations` edition), opt-in late Gemini pickup recovery, Linux and macOS `stdio` mission cancellation, and OAuth metadata without `none` for ChatGPT plugin registration (default 46 tools unchanged); published for Windows x64, macOS ARM64, and Linux x64 graphical packages with qualification evidence recorded on the signed GitHub release. |
 | `3.0.0` | Removals or changes that break the 2.x public API. |
 
 A 2.x minor release adds or deprecates; it does not remove. A deprecated option keeps working and prints a notice on stderr until the next major release. The browser Learn reader options are deprecated in 2.1.0 and reserved for removal in 3.0.0.
