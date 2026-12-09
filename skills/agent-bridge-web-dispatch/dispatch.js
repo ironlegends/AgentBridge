@@ -149,10 +149,35 @@
     isLastTurn: Boolean(e.isLastTurn),
   });
 
+  const MCP_ERR_PAYLOAD = Symbol("mcpErrorPayload");
+  const parseJsonObject = (raw) => {
+    if (typeof raw !== "string") return null;
+    const t = raw.trim();
+    if (!t) return null;
+    try {
+      const p = JSON.parse(t);
+      if (p && typeof p === "object" && !Array.isArray(p)) return p;
+    } catch {}
+    const last = t.split(/\r?\n/).pop() || "";
+    if (last && last !== t) {
+      try {
+        const p = JSON.parse(last);
+        if (p && typeof p === "object" && !Array.isArray(p)) return p;
+      } catch {}
+    }
+    return null;
+  };
   const callMcp = async (fn, args, label, parseJson) => {
     const res = await fn(args);
     const raw = typeof res?.content?.[0]?.text === "string" ? res.content[0].text : null;
-    if (res?.isError) throw new Error(`${label}:${redact(raw || "tool_error")}`);
+    if (res?.isError) {
+      const err = new Error(`${label}:${redact(raw || "tool_error")}`);
+      const sc = res.structuredContent && typeof res.structuredContent === "object" && !Array.isArray(res.structuredContent)
+        ? res.structuredContent
+        : null;
+      err[MCP_ERR_PAYLOAD] = parseJsonObject(raw) ?? sc;
+      throw err;
+    }
     if (parseJson) {
       if (raw !== null) return JSON.parse(raw);
       if (res && typeof res.structuredContent === "object" && res.structuredContent !== null) return res.structuredContent;
@@ -314,7 +339,8 @@
         failureError = redact(String(errDetail));
       }
     }
-    return { transport, sendErr, deliveryStatus, failureError };
+    const errorTransport = provider === "chatgpt" ? (sendErr?.[MCP_ERR_PAYLOAD] ?? null) : null;
+    return { transport, sendErr, deliveryStatus, failureError, errorTransport };
   };
 
   const recordCheckpoint = async (summaryObj) => {
@@ -503,7 +529,7 @@
     if (delivery.deliveryStatus !== "submitted") {
       const failureOutcome = delivery.deliveryStatus === "not_sent" ? "blocked_before_send" : "send_failed_or_uncertain";
       return reply(false, failureOutcome, {
-        failureClass: classifyFailure(provider, delivery.deliveryStatus, failureOutcome, delivery.failureError, delivery.sendErr ? null : delivery.transport),
+        failureClass: classifyFailure(provider, delivery.deliveryStatus, failureOutcome, delivery.failureError, delivery.sendErr ? delivery.errorTransport : delivery.transport),
         ...(delivery.sendErr ? {} : { sent: false, transport: delivery.transport }),
         deliveryStatus: delivery.deliveryStatus, assigned: true, marker: legacyMarker,
         subtask: assigned, error: delivery.failureError, checkpointError,
@@ -533,7 +559,7 @@
       cpErr = finalCpErr || cpErr;
     }
     return reply(ok, outcome, {
-      failureClass: ok ? null : classifyFailure(provider, opts.deliveryStatus ?? null, outcome, opts.error ?? null, opts.transport ?? null),
+      failureClass: ok ? null : classifyFailure(provider, opts.deliveryStatus ?? null, outcome, opts.error ?? null, opts.classifyTransport ?? opts.transport ?? null),
       mode: "two_stage", stage: opts.stage, assigned: true, sent: opts.sent, marker: opts.marker,
       deliveryStatus: opts.deliveryStatus, terminal: Boolean(opts.terminal), timedOut: Boolean(opts.timedOut),
       ...(recoverWorkStage ? { recovered: true } : {}),
@@ -566,7 +592,9 @@
     if (isGemini) startStage.uiModelEvidence = startEv;
     return await finishTwoStage(false, startDelivery.deliveryStatus === "not_sent" ? "blocked_before_send" : "send_failed_or_uncertain", {
       stage: "start", sent: false, marker: startMarker, deliveryStatus: startDelivery.deliveryStatus,
-      subtask: assigned, transport: startStage.transport, startStage, error: startDelivery.failureError, checkpointError: startCpErr,
+      subtask: assigned, transport: startStage.transport,
+      ...(startDelivery.sendErr ? { classifyTransport: startDelivery.errorTransport } : {}),
+      startStage, error: startDelivery.failureError, checkpointError: startCpErr,
     });
   }
 
@@ -612,7 +640,9 @@
       if (isGemini) workStage.uiModelEvidence = workEv;
       return await finishTwoStage(false, workDelivery.deliveryStatus === "not_sent" ? "blocked_before_work_send" : "work_send_failed_or_uncertain", {
         stage: "work", sent: !recoverWorkStage, marker: workMarker, deliveryStatus: workDelivery.deliveryStatus,
-        subtask: latest, transport: workStage.transport, startStage, workStage, error: workDelivery.failureError, checkpointError: cpErr,
+        subtask: latest, transport: workStage.transport,
+        ...(workDelivery.sendErr ? { classifyTransport: workDelivery.errorTransport } : {}),
+        startStage, workStage, error: workDelivery.failureError, checkpointError: cpErr,
       });
     }
 

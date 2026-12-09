@@ -397,11 +397,13 @@ export async function sendGeminiAssignment(input) {
     try { await tab.ax.typeText(initial.idx, '@'); } catch { return outcome('not_sent', 'mention_trigger_failed'); }
     if (!(await waitMenu(undefined))) return outcome('not_sent', 'connector_menu_missing');
 
-    const filterUrlErr = await checkUrl(tab, threadUrl);
-    if (filterUrlErr) return outcome('not_sent', filterUrlErr);
+    const preFilterErr = await checkPreEnter();
+    if (preFilterErr) return outcome('not_sent', preFilterErr);
     try { await tab.ax.typeText(null, 'Agent Bridge'); } catch { return outcome('not_sent', 'connector_filter_failed'); }
     if (!(await waitMenu(CONNECTOR))) return outcome('not_sent', 'connector_menu_missing');
 
+    const preSelectErr = await checkPreEnter();
+    if (preSelectErr) return outcome('not_sent', preSelectErr);
     try { await tab.ax.pressKey(null, 'Enter'); } catch { return outcome('not_sent', 'connector_select_failed'); }
 
     const chipRes = await pollUntil(async () => {
@@ -414,6 +416,8 @@ export async function sendGeminiAssignment(input) {
     if (chipRes.err) return outcome('not_sent', chipRes.err);
 
     const singleLineBody = body.replace(/\r?\n+/g, ' ').replace(/\s+/g, ' ').trim();
+    const preBodyErr = await checkPreEnter();
+    if (preBodyErr) return outcome('not_sent', preBodyErr);
     try { await tab.ax.typeText(null, requestedModel === 'neon_high' ? ` ${singleLineBody}` : singleLineBody); } catch { return outcome('not_sent', 'type_failed'); }
 
     let lastReady = null;

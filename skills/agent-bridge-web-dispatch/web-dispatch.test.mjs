@@ -182,6 +182,98 @@ test("French stop button Interrompre la réponse waits boundedly or refuses", as
   assert.equal(lateChromeSends, 0);
   assert.equal(lateChromeEnters, 1);
 
+  // Blocker appearing before connector filter, during connector filtering (before Enter), and after chip select (before body typing)
+  for (const [blockerLabel, expectedReason] of [
+    ["Toujours autoriser", "consent_required"],
+    ["Se connecter", "sign_in_required"],
+  ]) {
+    // 1) Blocker appears after @ trigger, before connector filter typeText(null, "Agent Bridge")
+    const preFilterBlockers = [];
+    let filterTyped = 0, preFilterBodyTyped = 0, preFilterEnters = 0, preFilterSends = 0;
+    const preFilterTab = makeTab({
+      snapshotLines: [],
+      blockingButtons: preFilterBlockers,
+      onSend: () => { preFilterSends += 1; },
+    });
+    const origPreFilterType = preFilterTab.ax.typeText;
+    preFilterTab.ax.typeText = async (idx, txt) => {
+      if (idx === null && txt === "Agent Bridge") filterTyped += 1;
+      else if (idx === null) preFilterBodyTyped += 1;
+      await origPreFilterType(idx, txt);
+      if (idx === 42 && txt === "@") preFilterBlockers.push(blockerLabel);
+    };
+    const origPreFilterKey = preFilterTab.ax.pressKey;
+    preFilterTab.ax.pressKey = async (idx, key) => {
+      if (key === "Enter") preFilterEnters += 1;
+      return origPreFilterKey(idx, key);
+    };
+    const preFilterRes = await sendGeminiAssignment({
+      tab: preFilterTab, threadUrl: URL, marker, message: `[${marker}] Work`, browserId: "chrome", sleep: async () => {},
+    });
+    assert.equal(preFilterRes.status, "not_sent");
+    assert.equal(preFilterRes.reasonCode, expectedReason);
+    assert.equal(filterTyped, 0);
+    assert.equal(preFilterEnters, 0);
+    assert.equal(preFilterBodyTyped, 0);
+    assert.equal(preFilterSends, 0);
+
+    // 2) Blocker appears during connector filtering, before connector-selection Enter
+    const filterBlockers = [];
+    let filterEnters = 0, filterBodyTyped = 0, filterSends = 0;
+    const filterTab = makeTab({
+      snapshotLines: [],
+      blockingButtons: filterBlockers,
+      onSend: () => { filterSends += 1; },
+    });
+    const origFilterType = filterTab.ax.typeText;
+    filterTab.ax.typeText = async (idx, txt) => {
+      if (idx === null && txt !== "Agent Bridge") filterBodyTyped += 1;
+      await origFilterType(idx, txt);
+      if (idx === null && txt === "Agent Bridge") filterBlockers.push(blockerLabel);
+    };
+    const origFilterKey = filterTab.ax.pressKey;
+    filterTab.ax.pressKey = async (idx, key) => {
+      if (key === "Enter") filterEnters += 1;
+      return origFilterKey(idx, key);
+    };
+    const filterRes = await sendGeminiAssignment({
+      tab: filterTab, threadUrl: URL, marker, message: `[${marker}] Work`, browserId: "chrome", sleep: async () => {},
+    });
+    assert.equal(filterRes.status, "not_sent");
+    assert.equal(filterRes.reasonCode, expectedReason);
+    assert.equal(filterEnters, 0);
+    assert.equal(filterBodyTyped, 0);
+    assert.equal(filterSends, 0);
+
+    // 3) Blocker appears after connector chip is selected, before message body typing
+    const chipBlockers = [];
+    let chipEnters = 0, chipBodyTyped = 0, chipSends = 0;
+    const chipTab = makeTab({
+      snapshotLines: [],
+      blockingButtons: chipBlockers,
+      onSend: () => { chipSends += 1; },
+    });
+    const origChipType = chipTab.ax.typeText;
+    chipTab.ax.typeText = async (idx, txt) => {
+      if (idx === null && txt !== "Agent Bridge") chipBodyTyped += 1;
+      return origChipType(idx, txt);
+    };
+    const origChipKey = chipTab.ax.pressKey;
+    chipTab.ax.pressKey = async (idx, key) => {
+      if (key === "Enter") chipEnters += 1;
+      await origChipKey(idx, key);
+      if (key === "Enter") chipBlockers.push(blockerLabel);
+    };
+    const chipRes = await sendGeminiAssignment({
+      tab: chipTab, threadUrl: URL, marker, message: `[${marker}] Work`, browserId: "chrome", sleep: async () => {},
+    });
+    assert.equal(chipRes.status, "not_sent");
+    assert.equal(chipRes.reasonCode, expectedReason);
+    assert.equal(chipEnters, 1);
+    assert.equal(chipBodyTyped, 0);
+    assert.equal(chipSends, 0);
+  }
+
   // Blocker appearing right before final submit Enter (iab path)
   const lateIabBlockers = [];
   let iabValue = "", iabPastes = 0, iabEnters = 0;
@@ -259,6 +351,86 @@ test("ChatGPT error objects, detail throttles, unknown/mismatched replies, and r
     assert.equal(sends, 1);
     assert.equal(store.checkpoints[0]?.delivery_state, "uncertain");
   }
+
+  for (const [mcpErrRes, structuredOnly] of [
+    [{ isError: true, content: [{ type: "text", text: JSON.stringify({ error: { code: "insufficient_quota" } }) }] }, false],
+    [{ isError: true, content: [{ type: "text", text: JSON.stringify({ status: "quota_exhausted" }) }] }, false],
+    [{ isError: true, content: [], structuredContent: { error: { code: "insufficient_quota" } } }, true],
+    [{ isError: true, content: [{ type: "text", text: JSON.stringify({ error: { code: 429 } }) }] }, false],
+  ]) {
+    const sSingle = makeStore();
+    let singleSends = 0;
+    const singleRes = await loadDispatch()({
+      actorContextHandle: HANDLE, missionId: MIS, subtaskId: SUB, assigneeContextId: CTX,
+      provider: "chatgpt", mode: "single", chatgpt: { threadId: "t1", connectorId: "c1" },
+      pollAttempts: 0, pollIntervalMs: 0,
+    }, {
+      ...sSingle.tools,
+      mcp__codex_app__send_message_to_thread: async () => { singleSends += 1; return mcpErrRes; },
+    });
+    assert.equal(singleRes.ok, false);
+    assert.equal(singleRes.outcome, "send_failed_or_uncertain");
+    assert.equal(singleRes.deliveryStatus, "uncertain");
+    assert.equal(singleRes.failureClass, "quota");
+    assert.equal(singleRes.transport, null);
+    assert.equal(singleSends, 1);
+    assert.equal(sSingle.checkpoints[0]?.delivery_state, "uncertain");
+    if (structuredOnly) {
+      assert.equal(JSON.stringify(singleRes).includes("insufficient_quota"), false);
+      assert.equal(JSON.stringify(sSingle.checkpoints).includes("insufficient_quota"), false);
+    }
+
+    const sTwo = makeStore();
+    let twoSends = 0;
+    const twoRes = await loadDispatch()({
+      actorContextHandle: HANDLE, missionId: MIS, subtaskId: SUB, assigneeContextId: CTX,
+      provider: "chatgpt", mode: "two_stage", chatgpt: { threadId: "t1", connectorId: "c1" },
+      pollIntervalMs: 0, inProgressPollAttempts: 2,
+    }, {
+      ...sTwo.tools,
+      mcp__codex_app__send_message_to_thread: async () => { twoSends += 1; return mcpErrRes; },
+    });
+    assert.equal(twoRes.ok, false);
+    assert.equal(twoRes.outcome, "send_failed_or_uncertain");
+    assert.equal(twoRes.deliveryStatus, "uncertain");
+    assert.equal(twoRes.failureClass, "quota");
+    assert.equal(twoRes.transport, null);
+    assert.equal(twoRes.stages.start.transport, null);
+    assert.equal(twoSends, 1);
+    assert.equal(sTwo.checkpoints[0]?.delivery_state, "uncertain");
+    if (structuredOnly) {
+      assert.equal(JSON.stringify(twoRes).includes("insufficient_quota"), false);
+      assert.equal(JSON.stringify(sTwo.checkpoints).includes("insufficient_quota"), false);
+    }
+  }
+
+  // two_stage Stage 2 send failure preserves structured isError payload for classification only
+  const sStage2 = makeStore();
+  let stage2Sends = 0;
+  const stage2Res = await loadDispatch()({
+    actorContextHandle: HANDLE, missionId: MIS, subtaskId: SUB, assigneeContextId: CTX,
+    provider: "chatgpt", mode: "two_stage", chatgpt: { threadId: "t1", connectorId: "c1" },
+    pollIntervalMs: 0, inProgressPollAttempts: 2, completionPollAttempts: 2,
+  }, {
+    ...sStage2.tools,
+    mcp__codex_app__send_message_to_thread: async () => {
+      stage2Sends += 1;
+      if (stage2Sends === 1) {
+        sStage2.mutate({ status: "in_progress" });
+        return { isError: false, content: [{ type: "text", text: JSON.stringify({ threadId: "t1" }) }] };
+      }
+      return { isError: true, content: [], structuredContent: { error: { code: "insufficient_quota" } } };
+    },
+  });
+  assert.equal(stage2Res.ok, false);
+  assert.equal(stage2Res.outcome, "work_send_failed_or_uncertain");
+  assert.equal(stage2Res.deliveryStatus, "uncertain");
+  assert.equal(stage2Res.failureClass, "quota");
+  assert.equal(stage2Res.transport, null);
+  assert.equal(stage2Res.stages.work.transport, null);
+  assert.equal(stage2Sends, 2);
+  assert.equal(JSON.stringify(stage2Res).includes("insufficient_quota"), false);
+  assert.equal(JSON.stringify(sStage2.checkpoints).includes("insufficient_quota"), false);
 });
 
 test("two_stage uses concise op keys without handle leakage and stops on timeout or changed assignee", async () => {
