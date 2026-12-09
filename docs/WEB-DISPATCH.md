@@ -100,10 +100,10 @@ Every dispatch reply includes `failureClass`. It is `null` on success, pre-assig
 
 | `failureClass` | Origin | Expected action |
 | --- | --- | --- |
-| `sign_in` | Gemini `not_sent` with `sign_in_required` (`accounts.google.com` redirect or active sign-in button). | Stop sending to Gemini. Sign in manually in the browser, then notify the worker in its thread or cancel and recreate the subtask. |
+| `sign_in` | Gemini `sign_in_required`: `not_sent` when the tab is on `accounts.google.com` or a sign-in button is active before Enter, `uncertain` when the tab lands on `accounts.google.com` after Enter. | Stop sending to Gemini. Sign in manually in the browser, then notify the worker in its thread or cancel and recreate the subtask. |
 | `consent` | Gemini `not_sent` with `consent_required` (active Always allow / Allow once / Allow this tool button, or their French labels). | Stop sending to Gemini. Review and answer the tool consent prompt manually, then continue in the thread or cancel and recreate the subtask. |
-| `challenge` | Gemini `not_sent` with `challenge_required` (Google `/sorry` redirect), or ChatGPT transport text matching `captcha`, `verify you are human`, or `unusual activity`. | Stop sending to that provider. Complete the challenge manually, then continue in the thread or cancel and recreate the subtask. |
-| `quota` | ChatGPT transport `status: "rate_limited"`, `code: 429` (or a code with `429`/`limit`), or rate-limit/quota text. Gemini quota messages are not yet recognized. | Stop sending to that provider until quota resets. Wait or move work to another provider with a new subtask. |
+| `challenge` | Gemini `challenge_required` (Google `/sorry` page: `not_sent` before Enter, `uncertain` after Enter), or ChatGPT reply or send error text matching `captcha`, `verify you are human`, or `unusual activity`. | Stop sending to that provider. Complete the challenge manually, then continue in the thread or cancel and recreate the subtask. |
+| `quota` | ChatGPT reply whose `status` or `code` (top level or in `error`) is `429` or contains `429`, `limit` or `quota`, or rate-limit/quota text in `text`, `message`, `detail`, `error`, a plain string reply, or the send error. Such a signal makes the delivery `uncertain` even when the reply names the expected thread. Gemini quota messages are not yet recognized. | Stop sending to that provider until quota resets. Wait or move work to another provider with a new subtask. |
 | `inactivity` | `timed_out_waiting_in_progress` or `timed_out_waiting_terminal` on either provider, or Gemini `not_sent` with `response_in_progress`. | Inspect the thread and subtask receipt. Wait for the active turn, use opt-in Gemini `recoverWorkStage: true` if eligible, or release/cancel the subtask. |
 | `operator_state` | Gemini `not_sent` with `url_mismatch`, `wrong_model`, `draft_present`, or an `invalid_*` input error. | Fix the tab URL, model picker, composer draft, or call arguments. Notify the worker manually or cancel and recreate the subtask. |
 | `provider_error` | Other send failures, uncertain transport replies, missing composer/menu/chip, `permission_state_unavailable`, `stop_state_unavailable`, or `ax_unavailable`. | Inspect the thread before acting. Reconcile manually or cancel and recreate the subtask. |
@@ -112,7 +112,7 @@ On `sign_in`, `consent`, `challenge`, or `quota`, the caller should stop sending
 
 ### Per-provider concurrency limit
 
-`maxConcurrentPerProvider` limits concurrent in-flight dispatches per provider inside the current host process (default `1`, max `4`). If the provider already holds `maxConcurrentPerProvider` active dispatches, or if the same `subtaskId` is already in flight for that provider, `dispatch.js` returns `refused_provider_busy` (`ok: false`, `assigned: false`, `sent: false`, `failureClass: null`) before reading or assigning the subtask.
+`maxConcurrentPerProvider` (default `1`, max `4`) limits concurrent in-flight dispatches per provider among the dispatches that share one JavaScript global object (`globalThis`). Separate invocations that do not share that global object are not coordinated. If the provider already holds `maxConcurrentPerProvider` active dispatches, or if the same `subtaskId` is already in flight for that provider, `dispatch.js` returns `refused_provider_busy` (`ok: false`, `assigned: false`, `sent: false`, `failureClass: null`) before reading or assigning the subtask.
 
 ### Targeted stop
 
@@ -121,7 +121,7 @@ The mission owner can stop a single subtask with `agent_bridge_mission_subtask_u
 - **Cancel (`status: "cancelled"`):** Allowed from `pending`, `blocked`, or `in_progress` while the mission is open. Cancellation is terminal and stores `summary` in `release_reason`.
 - **Owner release (`status: "blocked"`):** Allowed when the owner updates another context's `in_progress` subtask. It clears `assignee_context_id`, preserves the previous `summary`, and stores the new `summary` in `release_reason`. A `pending` subtask cannot move to `blocked`; cancel it instead.
 
-The dispatcher notices a cancellation or owner release at its next subtask readback and returns `stopped_cancelled` or `stopped_owner_released`. In `two_stage` mode, Stage 2 is not sent when that readback comes first; a Stage 2 message already sent is not withdrawn.
+In `two_stage` mode, the dispatcher notices a cancellation or owner release at its next subtask readback and returns `stopped_cancelled` or `stopped_owner_released`: Stage 2 is not sent when that readback comes first, and a Stage 2 message already sent is not withdrawn. In `single` mode, the reply keeps `outcome: "dispatched"`; a stop seen while it polls the receipt shows in `receiptState` (`server_cancelled` or `server_blocked_unassigned`) and `subtask`.
 
 ### Emergency stop
 
