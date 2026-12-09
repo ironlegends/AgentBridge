@@ -1,10 +1,10 @@
 {
-  "crate_sha256": "8adfa1c298912827b8a28b223b3b874357397ae706e6190acd9bf28cee99114d",
+  "crate_sha256": "8322aebea94a6cc288ff884e8a49bdbceef60206c400c6c46d22e62fc4fd91a6",
   "license": "MPL-2.0",
-  "package": "selectors@0.38.0",
+  "package": "selectors@0.41.0",
   "registry": "registry+https://github.com/rust-lang/crates.io-index",
   "source_path": "selectors",
-  "source_revision": "572ecba2d1600e7c3d490586692a209faf703baa",
+  "source_revision": "34d25f741765a0bdb894f8271852e633299352d8",
   "upstream_notices": [
     {
       "file": "LICENSE-MPL-2.0",

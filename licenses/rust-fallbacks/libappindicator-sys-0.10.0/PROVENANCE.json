@@ -1,23 +1,23 @@
 {
-  "crate_sha256": "6e9ec52138abedcc58dc17a7c6c0c00a2bdb4f3427c7f63fa97fd0d859155caf",
+  "crate_sha256": "0b76d3d67eb285f611b14654cd097f52eb7e83acc2b59913147f8ac695b61149",
   "license": "Apache-2.0 OR MIT",
-  "package": "libappindicator-sys@0.9.0",
+  "package": "libappindicator-sys@0.10.0",
   "registry": "registry+https://github.com/rust-lang/crates.io-index",
   "source_path": "sys",
-  "source_revision": "eafd1e3682a1247f595410266091e9684021cb6f",
+  "source_revision": "d9cfa26a20f9f1f91869d0253acd7d5adeda9999",
   "upstream_notices": [
     {
       "file": "LICENSE-APACHE",
       "git_blob": "16fe87b06e802f094b3fbb0894b137bca2b16ef1",
       "repository": "tauri-apps/libappindicator-rs",
-      "revision": "eafd1e3682a1247f595410266091e9684021cb6f",
+      "revision": "d9cfa26a20f9f1f91869d0253acd7d5adeda9999",
       "sha256": "a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2"
     },
     {
       "file": "LICENSE-MIT",
       "git_blob": "50e79e21ccd1454f00695108ae01eaff9569689a",
       "repository": "tauri-apps/libappindicator-rs",
-      "revision": "eafd1e3682a1247f595410266091e9684021cb6f",
+      "revision": "d9cfa26a20f9f1f91869d0253acd7d5adeda9999",
       "sha256": "eb227437252b2a7a9c1fc342c93ade1f3d7ce38cc6dd754f613db07d53ceff0b"
     }
   ]

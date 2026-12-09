@@ -254,7 +254,7 @@ mod windows_task {
             GetTokenInformation(token.0, TokenUser, Some(bytes.as_mut_ptr().cast()),
                 required, &mut required).map_err(|_| unavailable())?;
             let current = (*(bytes.as_ptr().cast::<TOKEN_USER>())).User.Sid;
-            if user.to_string().to_ascii_uppercase().starts_with("S-") {
+            if user.display().to_string().to_ascii_uppercase().starts_with("S-") {
                 let mut sid = PSID::default();
                 ConvertStringSidToSidW(PCWSTR(user.as_ptr()), &mut sid).map_err(|_| unavailable())?;
                 let sid = LocalSid(sid);

@@ -149,7 +149,7 @@ Rust-only automation over private inherited CDP pipes (`--remote-debugging-pipe`
 
 ## 7. MCP Extensions over Streamable HTTP and Stdio (4 Tools)
 
-The outbound client uses rmcp `=3.12.0` and tries MCP `2026-07-28` first, with an `initialize` fallback for legacy servers. Only the local CLI can queue `add_stdio`, via `extensions import`. The proposal includes a SHA-256 pin for the native executable and an optional per-server `inherit_path`. On the unified catalogue, HTTP `add` accepts `header_env` references to local environment variables. Approving `set_oauth`, `auth_start`, or Web `refresh` for a `stdio` server yields `stdio_transport_unsupported_operation`.
+The outbound client uses rmcp `=3.12.1` and tries MCP `2026-07-28` first, with an `initialize` fallback for legacy servers. Only the local CLI can queue `add_stdio`, via `extensions import`. The proposal includes a SHA-256 pin for the native executable and an optional per-server `inherit_path`. On the unified catalogue, HTTP `add` accepts `header_env` references to local environment variables. Approving `set_oauth`, `auth_start`, or Web `refresh` for a `stdio` server yields `stdio_transport_unsupported_operation`.
 
 The registry checks individual grants, the active `ToolScope`, and approved argument types, including bounded `number` and `public_https_url`. A call handler with a `read-only` or unavailable profile limits registry scope to named data operations. The unified workstation requires `full-control` or `fully-unlocked` for `desktop_mcp_tool_call` (`LIVE_PROFILE_REFUSED` below that floor). The legacy Web workstation admits it from `workspace-write` upward when published (`PROFILE_DENIED` in `read-only`).
 
