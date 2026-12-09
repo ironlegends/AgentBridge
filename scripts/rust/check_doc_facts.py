@@ -6,8 +6,10 @@ from __future__ import annotations
 import argparse
 import json
 import re
+import shlex
 import sys
 import tomllib
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -157,6 +159,30 @@ def _extract_rust_facts(repo: Path) -> dict[str, Any]:
     common_tools = re.findall(r'"([a-z0-9_]+)"', common_match.group(1))
     mission_focus_count = len(set(focus_bootstrap) | set(common_tools))
 
+    spec_variants_match = re.search(
+        r"const\s+SPECIALIZED\s*:\s*\[CatalogueSelection;\s*\d+\]\s*=\s*\[(.*?)\];",
+        catalogue_sel_rs,
+        re.DOTALL,
+    )
+    if spec_variants_match is None:
+        raise ValueError("missing SPECIALIZED array in catalogue_selection.rs")
+    spec_names = [
+        name.lower()
+        for name in re.findall(r"CatalogueSelection::([A-Za-z]+)", spec_variants_match.group(1))
+    ]
+    spec_counts_match = re.search(
+        r"let\s+expected\s*=\s*\[([0-9,\s]+)\];",
+        catalogue_sel_rs,
+    )
+    if spec_counts_match is None:
+        raise ValueError("missing expected specialized counts array in catalogue_selection.rs")
+    spec_counts = [int(n.strip()) for n in spec_counts_match.group(1).split(",") if n.strip()]
+    if not spec_names or len(spec_names) != len(spec_counts):
+        raise ValueError(
+            f"SPECIALIZED {spec_names} length differs from expected counts {spec_counts}"
+        )
+    specialized_counts = dict(zip(spec_names, spec_counts, strict=True))
+
     known_tools = set(complete_names) | set(focus_bootstrap) | set(OPTIONAL_KNOWN_TOOLS)
 
     return {
@@ -166,11 +192,12 @@ def _extract_rust_facts(repo: Path) -> dict[str, Any]:
         "unified_count": default_unified_count,
         "stdio_count": stdio_readonly_count,
         "mission_focus_count": mission_focus_count,
+        "specialized_counts": specialized_counts,
         "known_tools": known_tools,
     }
 
 
-def _parse_edition_table(markdown: str, doc_rel: str) -> dict[str, str]:
+def _parse_edition_table_with_span(markdown: str, doc_rel: str) -> tuple[dict[str, str], int, int]:
     lines = markdown.splitlines()
     for idx, line in enumerate(lines):
         cells = [c.strip().strip("`") for c in line.strip().strip("|").split("|")]
@@ -178,10 +205,12 @@ def _parse_edition_table(markdown: str, doc_rel: str) -> dict[str, str]:
             if idx + 1 >= len(lines) or "---" not in lines[idx + 1]:
                 raise ValueError(f"{doc_rel}: edition table missing header separator")
             parsed: dict[str, str] = {}
+            end_idx = idx + 2
             for row_idx in range(idx + 2, len(lines)):
                 row = lines[row_idx].strip()
                 if not row.startswith("|"):
                     break
+                end_idx = row_idx + 1
                 row_cells = [c.strip().strip("`") for c in row.strip("|").split("|")]
                 if len(row_cells) < 2:
                     raise ValueError(f"{doc_rel}: malformed edition table row: {row}")
@@ -189,7 +218,7 @@ def _parse_edition_table(markdown: str, doc_rel: str) -> dict[str, str]:
                 if edition in parsed:
                     raise ValueError(f"{doc_rel}: duplicate edition '{edition}' in table")
                 parsed[edition] = digest
-            return parsed
+            return parsed, idx, end_idx
     raise ValueError(f"{doc_rel}: missing canonical '| Edition | Catalogue SHA-256 |' table")
 
 
@@ -242,7 +271,7 @@ def _check_editions(repo: Path, expected: dict[str, str]) -> list[dict[str, Any]
             diagnostics.append(_diag("edition_table_missing", str(exc), path=doc_rel))
             continue
         try:
-            table = _parse_edition_table(md, doc_rel)
+            table, span_start, span_end = _parse_edition_table_with_span(md, doc_rel)
         except ValueError as exc:
             diagnostics.append(_diag("edition_table_missing", str(exc), path=doc_rel))
             continue
@@ -254,6 +283,17 @@ def _check_editions(repo: Path, expected: dict[str, str]) -> list[dict[str, Any]
                     path=doc_rel,
                 )
             )
+        for line_idx, line_text in enumerate(md.splitlines()):
+            if span_start <= line_idx < span_end:
+                continue
+            if re.search(r"\b[0-9a-f]{64}\b", line_text):
+                diagnostics.append(
+                    _diag(
+                        "edition_digest_mismatch",
+                        f"{doc_rel}: unmanaged 64-hex digest outside canonical edition table on line {line_idx + 1}",
+                        path=doc_rel,
+                    )
+                )
 
         if doc_rel == "docs/WORKSTATION-MODES.md":
             try:
@@ -349,6 +389,34 @@ def _check_crate_and_catalogue_counts(repo: Path, facts: dict[str, Any]) -> list
                 )
             )
 
+    spec_clause = re.search(r"The five smaller catalogues overlap:\s*([^\n.]+)\.", tools_md)
+    if spec_clause is None:
+        diagnostics.append(
+            _diag(
+                "catalogue_count_mismatch",
+                "docs/TOOLS.md missing specialized catalogue count breakdown",
+                path="docs/TOOLS.md",
+            )
+        )
+    else:
+        pairs = re.findall(r"\b([a-z]+)\s*\((\d+)\)", spec_clause.group(1))
+        doc_specialized: dict[str, int] = {}
+        duplicate_spec: list[str] = []
+        for cat_name, count_text in pairs:
+            if cat_name in doc_specialized:
+                duplicate_spec.append(cat_name)
+            doc_specialized[cat_name] = int(count_text)
+        expected_spec: dict[str, int] = facts["specialized_counts"]
+        if duplicate_spec or doc_specialized != expected_spec:
+            diagnostics.append(
+                _diag(
+                    "catalogue_count_mismatch",
+                    f"docs/TOOLS.md specialized counts {doc_specialized} != expected {expected_spec}"
+                    + (f" (duplicates: {duplicate_spec})" if duplicate_spec else ""),
+                    path="docs/TOOLS.md",
+                )
+            )
+
     readme_active = _before_heading(_read_text(repo, "README.md"), "### Releases")
     checks_readme = (
         (r"default Windows unified catalogue exposes (\d+) MCP tools", facts["unified_count"], "active unified count"),
@@ -369,8 +437,116 @@ def _check_crate_and_catalogue_counts(repo: Path, facts: dict[str, Any]) -> list
     return diagnostics
 
 
-def _extract_job_run_commands(workflow_text: str) -> dict[str, list[str]]:
-    """Parse top-level GitHub Actions `jobs.<name>.steps[].run` commands (active lines only)."""
+SHELL_CONTROL_TOKENS: frozenset[str] = frozenset(
+    {"&&", "||", ";", "|", "&", "(", ")", "<", ">", ">>"}
+)
+
+
+def _strip_yaml_comment(raw: str) -> str:
+    value = raw.strip()
+    if len(value) >= 2 and value[0] == value[-1] and value[0] in {"'", '"'}:
+        return value[1:-1].strip()
+    out: list[str] = []
+    quote: str | None = None
+    for idx, ch in enumerate(value):
+        if quote is not None:
+            if ch == quote:
+                quote = None
+            out.append(ch)
+        elif ch in {"'", '"'}:
+            quote = ch
+            out.append(ch)
+        elif ch == "#" and (idx == 0 or value[idx - 1].isspace()):
+            break
+        else:
+            out.append(ch)
+    cleaned = "".join(out).strip()
+    if len(cleaned) >= 2 and cleaned[0] == cleaned[-1] and cleaned[0] in {"'", '"'}:
+        return cleaned[1:-1].strip()
+    return cleaned
+
+
+def _tokenize_simple_shell_commands(script_lines: list[str]) -> list[list[str]]:
+    logical_lines: list[str] = []
+    pending = ""
+    for raw in script_lines:
+        stripped = raw.strip()
+        if not stripped or stripped.startswith("#"):
+            if pending:
+                logical_lines.append(pending)
+                pending = ""
+            continue
+        if stripped.endswith("\\") and not stripped.startswith("#"):
+            part = stripped[:-1].rstrip()
+            pending = f"{pending} {part}".strip() if pending else part
+            continue
+        combined = f"{pending} {stripped}".strip() if pending else stripped
+        pending = ""
+        logical_lines.append(combined)
+    if pending:
+        logical_lines.append(pending)
+
+    commands: list[list[str]] = []
+    for line in logical_lines:
+        try:
+            lexer = shlex.shlex(line, posix=True, punctuation_chars=True)
+            lexer.whitespace_split = True
+            lexer.commenters = "#"
+            tokens = list(lexer)
+        except ValueError:
+            continue
+        if not tokens or any(tok in SHELL_CONTROL_TOKENS for tok in tokens):
+            continue
+        commands.append(tokens)
+    return commands
+
+
+def _parse_single_step(step_lines: list[str]) -> dict[str, Any]:
+    step_if: str | None = None
+    continue_on_error: str | None = None
+    script_lines: list[str] = []
+    i = 0
+    while i < len(step_lines):
+        line = step_lines[i]
+        m_cond = re.match(r"^        (if|continue-on-error):\s*(.*)$", line)
+        if m_cond:
+            val = _strip_yaml_comment(m_cond.group(2))
+            if m_cond.group(1) == "if":
+                step_if = val
+            else:
+                continue_on_error = val
+            i += 1
+            continue
+        m_run = re.match(r"^(\s*)run:\s*(.*)$", line)
+        if m_run and not line.lstrip().startswith("#"):
+            run_indent = len(m_run.group(1))
+            rhs = m_run.group(2).strip()
+            if rhs in {"|", "|-", ">", ">-"}:
+                i += 1
+                while i < len(step_lines):
+                    sub = step_lines[i]
+                    if not sub.strip():
+                        i += 1
+                        continue
+                    sub_indent = len(sub) - len(sub.lstrip(" "))
+                    if sub_indent <= run_indent:
+                        break
+                    script_lines.append(sub)
+                    i += 1
+                continue
+            rhs_clean = _strip_yaml_comment(rhs)
+            if rhs_clean:
+                script_lines.append(rhs_clean)
+        i += 1
+    return {
+        "if": step_if,
+        "continue_on_error": continue_on_error,
+        "commands": _tokenize_simple_shell_commands(script_lines),
+    }
+
+
+def _extract_job_steps(workflow_text: str) -> dict[str, dict[str, Any]]:
+    """Parse top-level GitHub Actions `jobs.<name>` conditions and step invocations."""
     lines = workflow_text.splitlines()
     jobs_start: int | None = None
     for idx, line in enumerate(lines):
@@ -395,95 +571,203 @@ def _extract_job_run_commands(workflow_text: str) -> dict[str, list[str]]:
         if current_job is not None:
             job_blocks[current_job].append(line)
 
-    result: dict[str, list[str]] = {}
+    result: dict[str, dict[str, Any]] = {}
     for job_name, jlines in job_blocks.items():
+        job_if: str | None = None
         steps_idx: int | None = None
         for idx, line in enumerate(jlines):
-            if re.match(r"^    steps:\s*(?:#.*)?$", line):
-                steps_idx = idx + 1
-                break
+            if steps_idx is None:
+                m_job_if = re.match(r"^    if:\s*(.*)$", line)
+                if m_job_if:
+                    job_if = _strip_yaml_comment(m_job_if.group(1))
+                elif re.match(r"^    steps:\s*(?:#.*)?$", line):
+                    steps_idx = idx + 1
         if steps_idx is None:
             continue
-        runs: list[str] = []
-        i = steps_idx
-        while i < len(jlines):
-            line = jlines[i]
+        raw_steps: list[list[str]] = []
+        current_step: list[str] | None = None
+        for line in jlines[steps_idx:]:
             if re.match(r"^    [A-Za-z0-9_-]+:", line):
                 break
-            m_run = re.match(r"^(\s*)(?:-\s+)?run:\s*(.*)$", line)
-            if m_run and not line.lstrip().startswith("#"):
-                run_indent = len(m_run.group(1))
-                rhs = m_run.group(2).strip()
-                if rhs in {"|", "|-", ">", ">-"}:
-                    i += 1
-                    block: list[str] = []
-                    while i < len(jlines):
-                        sub = jlines[i]
-                        if not sub.strip():
-                            i += 1
-                            continue
-                        sub_indent = len(sub) - len(sub.lstrip(" "))
-                        if sub_indent <= run_indent:
-                            break
-                        stripped = sub.strip()
-                        if not stripped.startswith("#"):
-                            block.append(stripped)
-                        i += 1
-                    if block:
-                        runs.append("\n".join(block))
-                    continue
-                if rhs and not rhs.startswith("#"):
-                    runs.append(rhs)
-            i += 1
-        result[job_name] = runs
+            m_step = re.match(r"^      -\s*(.*)$", line)
+            if m_step:
+                if current_step is not None:
+                    raw_steps.append(current_step)
+                rest = m_step.group(1)
+                current_step = [f"        {rest}"] if rest else []
+            elif current_step is not None:
+                current_step.append(line)
+        if current_step is not None:
+            raw_steps.append(current_step)
+        result[job_name] = {
+            "if": job_if,
+            "steps": [_parse_single_step(s) for s in raw_steps],
+        }
     return result
+
+
+def _has_flag_pair(argv: list[str], flag: str, value: str) -> bool:
+    for idx, tok in enumerate(argv):
+        if tok == flag and idx + 1 < len(argv) and argv[idx + 1] == value:
+            return True
+        if flag.startswith("-") and tok == f"{flag}={value}":
+            return True
+    return False
+
+
+def _is_step_active(step: dict[str, Any]) -> bool:
+    return step["if"] is None and step["continue_on_error"] in {None, "false"}
 
 
 def _check_ci_and_docs(repo: Path) -> list[dict[str, Any]]:
     diagnostics: list[dict[str, Any]] = []
     ci_path = ".github/workflows/ci.yml"
     try:
-        jobs = _extract_job_run_commands(_read_text(repo, ci_path))
+        jobs = _extract_job_steps(_read_text(repo, ci_path))
     except ValueError as exc:
         return [_diag("workflow_structure_unrecognized", str(exc), path=ci_path)]
 
-    required_in_job: dict[str, tuple[tuple[str, ...], ...]] = {
+    allowed_job_ifs: dict[str, set[str | None]] = {
+        "hygiene-and-source-archive": {None},
+        "quick-rust": {None, "needs.hygiene-and-source-archive.outputs.lane == 'quick'"},
+    }
+    required_in_job: dict[str, tuple[tuple[str, Callable[[list[str]], bool]], ...]] = {
         "hygiene-and-source-archive": (
-            ("ruff check",),
-            ("ty check",),
-            ("app/tests/live-profile.test.cjs",),
-            ("skills/agent-bridge-web-dispatch/web-dispatch.test.mjs",),
-            ("workers/browser-playwright", "test:unit"),
-            ("scripts/rust/comment_ratchet.py",),
-            ("scripts/rust/repository_hygiene.py",),
-            ("scripts/rust/check_doc_facts.py",),
-            ("scripts/rust/source-release.py",),
+            ("ruff check .", lambda a: a[:2] == ["ruff", "check"] and "." in a[2:]),
+            (
+                "ty check ... scripts/rust",
+                lambda a: a[:2] == ["ty", "check"] and "--baseline" in a[2:] and "scripts/rust" in a[2:],
+            ),
+            (
+                "node --test app/tests/live-profile.test.cjs",
+                lambda a: a[:1] == ["node"] and "--test" in a[1:] and "app/tests/live-profile.test.cjs" in a[1:],
+            ),
+            (
+                "node --test skills/agent-bridge-web-dispatch/web-dispatch.test.mjs",
+                lambda a: (
+                    a[:1] == ["node"]
+                    and "--test" in a[1:]
+                    and "skills/agent-bridge-web-dispatch/web-dispatch.test.mjs" in a[1:]
+                ),
+            ),
+            (
+                "npm --prefix workers/browser-playwright run test:unit",
+                lambda a: (
+                    a[:1] == ["npm"]
+                    and _has_flag_pair(a, "--prefix", "workers/browser-playwright")
+                    and _has_flag_pair(a, "run", "test:unit")
+                ),
+            ),
+            (
+                "python unittest scripts/rust",
+                lambda a: (
+                    bool(a) and a[0] in {"python3", "python"}
+                    and a[1:4] == ["-m", "unittest", "discover"]
+                    and _has_flag_pair(a, "-s", "scripts/rust")
+                ),
+            ),
+            (
+                "scripts/rust/comment_ratchet.py --base-ref",
+                lambda a: (
+                    bool(a) and a[0] in {"python3", "python"}
+                    and len(a) >= 4
+                    and a[1] == "scripts/rust/comment_ratchet.py"
+                    and any(tok == "--base-ref" or tok.startswith("--base-ref=") for tok in a[2:])
+                ),
+            ),
+            (
+                "scripts/rust/repository_hygiene.py --repo .",
+                lambda a: (
+                    bool(a) and a[0] in {"python3", "python"}
+                    and len(a) >= 2
+                    and a[1] == "scripts/rust/repository_hygiene.py"
+                    and _has_flag_pair(a, "--repo", ".")
+                ),
+            ),
+            (
+                "scripts/rust/check_doc_facts.py --repo .",
+                lambda a: (
+                    bool(a) and a[0] in {"python3", "python"}
+                    and len(a) >= 2
+                    and a[1] == "scripts/rust/check_doc_facts.py"
+                    and _has_flag_pair(a, "--repo", ".")
+                ),
+            ),
+            (
+                "scripts/rust/source-release.py --repo .",
+                lambda a: (
+                    bool(a) and a[0] in {"python3", "python"}
+                    and len(a) >= 2
+                    and a[1] == "scripts/rust/source-release.py"
+                    and _has_flag_pair(a, "--repo", ".")
+                ),
+            ),
         ),
         "quick-rust": (
-            ("scripts/rust/check_dependency_sync.py",),
-            ("catalogue_metadata_tests",),
-            ("catalogue_selection::tests",),
-            ("skills/agent-bridge-web-dispatch/portable-contract.test.mjs",),
+            (
+                "scripts/rust/check_dependency_sync.py --repo . --fetch",
+                lambda a: (
+                    bool(a) and a[0] in {"python3", "python"}
+                    and len(a) >= 2
+                    and a[1] == "scripts/rust/check_dependency_sync.py"
+                    and _has_flag_pair(a, "--repo", ".")
+                    and "--fetch" in a[2:]
+                ),
+            ),
+            (
+                "cargo test --locked -p agent-bridge --lib catalogue_metadata_tests catalogue_selection::tests",
+                lambda a: (
+                    a[:2] == ["cargo", "test"]
+                    and "--locked" in a
+                    and _has_flag_pair(a, "-p", "agent-bridge")
+                    and "--lib" in a
+                    and "catalogue_metadata_tests" in a
+                    and "catalogue_selection::tests" in a
+                ),
+            ),
+            (
+                "node --test skills/agent-bridge-web-dispatch/portable-contract.test.mjs",
+                lambda a: (
+                    a[:1] == ["node"]
+                    and "--test" in a[1:]
+                    and "skills/agent-bridge-web-dispatch/portable-contract.test.mjs" in a[1:]
+                ),
+            ),
         ),
     }
 
     for job_name, requirements in required_in_job.items():
-        if job_name not in jobs or not jobs[job_name]:
+        if job_name not in jobs or not jobs[job_name]["steps"]:
             diagnostics.append(
                 _diag(
                     "workflow_structure_unrecognized",
-                    f"{ci_path}: job '{job_name}' missing or has no parsed run steps",
+                    f"{ci_path}: job '{job_name}' missing or has no parsed steps",
                     path=ci_path,
                 )
             )
             continue
-        run_commands = jobs[job_name]
-        for tokens in requirements:
-            if not any(all(tok in cmd for tok in tokens) for cmd in run_commands):
+        job = jobs[job_name]
+        if job["if"] not in allowed_job_ifs[job_name]:
+            diagnostics.append(
+                _diag(
+                    "ci_workflow_mismatch",
+                    f"{ci_path}: job '{job_name}' has unexpected if condition {job['if']!r}",
+                    path=ci_path,
+                )
+            )
+            continue
+        active_commands = [
+            argv
+            for step in job["steps"]
+            if _is_step_active(step)
+            for argv in step["commands"]
+        ]
+        for label, matcher in requirements:
+            if not any(matcher(argv) for argv in active_commands):
                 diagnostics.append(
                     _diag(
                         "ci_workflow_mismatch",
-                        f"{ci_path}: job '{job_name}' lacks active run step matching {list(tokens)}",
+                        f"{ci_path}: job '{job_name}' lacks unconditional active invocation '{label}'",
                         path=ci_path,
                     )
                 )
@@ -725,6 +1009,7 @@ def run_checks(repo: Path) -> dict[str, Any]:
             "unified_count": facts["unified_count"],
             "stdio_count": facts["stdio_count"],
             "mission_focus_count": facts["mission_focus_count"],
+            "specialized_counts": facts["specialized_counts"],
         },
         "diagnostics": diagnostics,
     }

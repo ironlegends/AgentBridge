@@ -86,6 +86,13 @@ class CheckDocFactsTests(unittest.TestCase):
                 "unified_count": 46,
                 "stdio_count": 22,
                 "mission_focus_count": 10,
+                "specialized_counts": {
+                    "core": 19,
+                    "code": 19,
+                    "desktop": 10,
+                    "automation": 18,
+                    "extensions": 6,
+                },
             },
         )
 
@@ -255,15 +262,45 @@ class CheckDocFactsTests(unittest.TestCase):
                 1,
             )
             ci.write_text(moved, encoding="utf-8")
-            parsed = DOC_FACTS._extract_job_run_commands(moved)
-            self.assertTrue(any(token in cmd for cmd in parsed["test-and-build"]))
+            parsed = DOC_FACTS._extract_job_steps(moved)
+            self.assertTrue(
+                any(
+                    any(token in arg for arg in cmd)
+                    for step in parsed["test-and-build"]["steps"]
+                    for cmd in step["commands"]
+                )
+            )
             report = DOC_FACTS.run_checks(repo)
             self.assertFalse(report["ok"])
             self.assertEqual(
                 [d["category"] for d in report["diagnostics"]], ["ci_workflow_mismatch"]
             )
 
-        # 4. Unrecognized workflow structure
+        # 4. Inline trailing comment, step-level `if: false`, `echo` wrapper, and `continue-on-error: true`
+        disabled_variants = (
+            f"run: echo disabled # node --test {token}",
+            f"if: false\n        run: node --test {token}",
+            f"run: echo node --test {token}",
+            f"continue-on-error: true\n        run: node --test {token}",
+        )
+        for replacement in disabled_variants:
+            with self.subTest(replacement=replacement), tempfile.TemporaryDirectory() as tmp:
+                repo = _copy_fixture_repo(Path(tmp))
+                ci = repo / ".github/workflows/ci.yml"
+                ci.write_text(
+                    ci.read_text(encoding="utf-8").replace(
+                        f"run: node --test {token}", replacement
+                    ),
+                    encoding="utf-8",
+                )
+                report = DOC_FACTS.run_checks(repo)
+                self.assertFalse(report["ok"])
+                self.assertEqual(
+                    [d["category"] for d in report["diagnostics"]],
+                    ["ci_workflow_mismatch"],
+                )
+
+        # 5. Unrecognized workflow structure
         with tempfile.TemporaryDirectory() as tmp:
             repo = _copy_fixture_repo(Path(tmp))
             ci = repo / ".github/workflows/ci.yml"
@@ -324,6 +361,66 @@ class CheckDocFactsTests(unittest.TestCase):
             self.assertFalse(report["ok"])
             self.assertEqual(
                 [d["category"] for d in report["diagnostics"]], ["contract_metadata_error"]
+            )
+
+    def test_specialized_catalogue_counts_mismatch_fails(self) -> None:
+        mutations = (
+            ("core (19)", "core (18)"),
+            ("automation (18)", "automation (999)"),
+            ("desktop (10), automation (18) and extensions (6)", "desktop (6), automation (18) and extensions (10)"),
+        )
+        for old, new in mutations:
+            with self.subTest(old=old, new=new), tempfile.TemporaryDirectory() as tmp:
+                repo = _copy_fixture_repo(Path(tmp))
+                tools_md = repo / "docs/TOOLS.md"
+                text = tools_md.read_text(encoding="utf-8")
+                self.assertIn(old, text)
+                tools_md.write_text(text.replace(old, new, 1), encoding="utf-8")
+                report = DOC_FACTS.run_checks(repo)
+                self.assertFalse(report["ok"])
+                self.assertEqual(
+                    [d["category"] for d in report["diagnostics"]],
+                    ["catalogue_count_mismatch"],
+                )
+
+    def test_unmanaged_edition_digest_outside_canonical_table_fails(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = _copy_fixture_repo(Path(tmp))
+            wm = repo / "docs/WORKSTATION-MODES.md"
+            text = wm.read_text(encoding="utf-8")
+            wm.write_text(
+                text.replace(
+                    "for the 2.3.0+ documented 46-tool edition",
+                    f"for the 2.3.0+ documented 46-tool edition (`{'0' * 64}`)",
+                    1,
+                ),
+                encoding="utf-8",
+            )
+            report = DOC_FACTS.run_checks(repo)
+            self.assertFalse(report["ok"])
+            self.assertEqual(
+                [d["category"] for d in report["diagnostics"]],
+                ["edition_digest_mismatch"],
+            )
+
+        facts = DOC_FACTS._extract_rust_facts(REAL_REPO)
+        orig = facts["editions"]["original"]
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = _copy_fixture_repo(Path(tmp))
+            tools_md = repo / "docs/TOOLS.md"
+            tools_md.write_text(
+                tools_md.read_text(encoding="utf-8").replace(
+                    "Select the desired digest in the operator-owned manifest",
+                    f"Select `{orig}` in the operator-owned manifest",
+                    1,
+                ),
+                encoding="utf-8",
+            )
+            report = DOC_FACTS.run_checks(repo)
+            self.assertFalse(report["ok"])
+            self.assertEqual(
+                [d["category"] for d in report["diagnostics"]],
+                ["edition_digest_mismatch"],
             )
 
 

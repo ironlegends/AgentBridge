@@ -93,6 +93,36 @@ fn effective_read_only(annotations: &Value) -> bool {
         .unwrap_or(false)
 }
 
+fn assert_invitations_list_schema(tool: &ToolDefinition) {
+    let props = tool.input_schema["properties"]
+        .as_object()
+        .expect("agent_bridge_mission_list missing properties");
+    let view = props.get("view").expect("missing view property");
+    assert_eq!(view.get("type"), Some(&Value::String("string".into())));
+    assert_eq!(view.get("enum"), Some(&serde_json::json!(["attached", "invitations"])));
+    assert_eq!(view.get("default"), Some(&Value::String("attached".into())));
+    assert!(
+        view.get("description")
+            .and_then(Value::as_str)
+            .is_some_and(|s| !s.is_empty()),
+        "view property missing non-empty description"
+    );
+
+    let cursor = props.get("cursor").expect("missing cursor property");
+    assert_eq!(cursor.get("type"), Some(&Value::String("string".into())));
+    assert_eq!(
+        cursor.get("pattern"),
+        Some(&Value::String("^mis_[0-9a-f]{32}$".into()))
+    );
+    assert!(
+        cursor
+            .get("description")
+            .and_then(Value::as_str)
+            .is_some_and(|s| !s.is_empty()),
+        "cursor property missing non-empty description"
+    );
+}
+
 /// Validate MCP annotation field names, strict value types, and the repository
 /// convention forbidding explicit simultaneous `readOnlyHint: true` and `destructiveHint: true`.
 fn validate_annotations(tool_name: &str, annotations: &Value) -> Result<(), String> {
@@ -360,8 +390,7 @@ fn stdio_read_only_assembled_catalogue_has_exact_22_tools_output_schemas_and_ann
         .iter()
         .find(|t| t.name == "agent_bridge_mission_list")
         .unwrap();
-    assert!(list.input_schema["properties"].get("view").is_some());
-    assert!(list.input_schema["properties"].get("cursor").is_some());
+    assert_invitations_list_schema(list);
 
     let complete = tools
         .iter()
@@ -593,8 +622,7 @@ fn workstation_editions_portable_overlays_verify_digests_content_and_isolation()
         .iter()
         .find(|t| t.name == "agent_bridge_mission_list")
         .unwrap();
-    assert!(inv_list.input_schema.pointer("/properties/view").is_some());
-    assert!(inv_list.input_schema.pointer("/properties/cursor").is_some());
+    assert_invitations_list_schema(inv_list);
 
     // stdio_description text must never leak into any workstation edition, and every
     // documented workstation edition tool must pass annotation validation cleanly.
