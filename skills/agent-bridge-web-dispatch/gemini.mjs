@@ -79,7 +79,7 @@ async function readTabUrl(tab) {
   } catch { return null; }
 }
 
-function classifyMismatchUrl(rawUrl) {
+export function classifyMismatchUrl(rawUrl) {
   if (typeof rawUrl !== 'string' || !rawUrl) return 'url_mismatch';
   try {
     const parsed = new URL(rawUrl);
@@ -391,6 +391,8 @@ export async function sendGeminiAssignment(input) {
     return active === true || (active === null && (await hasRoleElement(tab, 'menuitem', name, false)) === true);
   }, MENU_POLL_ATTEMPTS, MENU_POLL_MS, sleepFn);
 
+  const checkPreEnter = async () => (await checkUrl(tab, threadUrl)) || (await checkBlockingButtons(tab));
+
   if (browserId === 'chrome') {
     try { await tab.ax.typeText(initial.idx, '@'); } catch { return outcome('not_sent', 'mention_trigger_failed'); }
     if (!(await waitMenu(undefined))) return outcome('not_sent', 'connector_menu_missing');
@@ -434,6 +436,9 @@ export async function sendGeminiAssignment(input) {
     if (stopBeforeEnter === true) return outcome('not_sent', 'response_in_progress');
     if (stopBeforeEnter === null) return outcome('not_sent', 'stop_state_unavailable');
 
+    const preEnterErr = await checkPreEnter();
+    if (preEnterErr) return outcome('not_sent', preEnterErr);
+
     try { await tab.ax.pressKey(null, 'Enter'); } catch { return outcome('uncertain', 'enter_failed'); }
   } else {
     try { await tab.ax.paste(initial.idx, '@'); } catch { return outcome('not_sent', 'mention_trigger_failed'); }
@@ -451,11 +456,15 @@ export async function sendGeminiAssignment(input) {
     const ready = await readComposer(tab);
     if (!ready || ready.idx === null || !CHIP_VALUE_RE.test(ready.line)) return outcome('not_sent', 'connector_not_selected');
 
+    const preEnterErr = await checkPreEnter();
+    if (preEnterErr) return outcome('not_sent', preEnterErr);
+
     try { await tab.ax.pressKey(ready.idx, 'Enter'); } catch { return outcome('uncertain', 'enter_failed'); }
   }
 
   const sentRes = await pollUntil(async () => {
-    if (!(await matchesUrl(tab, threadUrl))) return { err: 'url_changed_after_enter' };
+    const postUrlErr = await checkUrl(tab, threadUrl);
+    if (postUrlErr) return { err: postUrlErr === 'url_mismatch' ? 'url_changed_after_enter' : postUrlErr };
     return (await hasUserTurnWithMarker(tab, marker)) ? { ok: true } : null;
   }, POST_ENTER_ATTEMPTS, POST_ENTER_POLL_MS, sleepFn);
   if (sentRes?.err) return outcome('uncertain', sentRes.err);

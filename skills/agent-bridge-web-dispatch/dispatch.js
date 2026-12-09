@@ -81,9 +81,36 @@
     geminiCfg = { tabId, threadUrl, modulePath, browserId, browserClientPath: bcp?.trim() || null, responseIdleTimeoutMs, requestedModel, restoreNeonHigh };
   }
 
-  const CHATGPT_ERR_RE = /\b(?:rate[- ]?limit|too many requests|429|usage limit|quota exceeded|temporarily unavailable|try again later|failed to send|unable to send)\b|^\s*error\b/i;
+  const CHATGPT_ERR_RE = /\b(?:rate[-_ ]?limit(?:ed)?|too many requests|429|usage[-_ ]?limit|quota[-_ ]?exceeded|temporarily unavailable|try again later|failed to send|unable to send)\b|^\s*error\b/i;
   const CHATGPT_CHALLENGE_RE = /\b(?:captcha|verify you are human|unusual activity)\b/i;
   const CHATGPT_QUOTA_RE = /\b(?:rate[-_ ]?limit(?:ed)?|too many requests|429|usage[-_ ]?limit|quota[-_ ]?exceeded)\b/i;
+  const parseChatgptSignals = (transport, extraText = "") => {
+    const isObj = Boolean(transport && typeof transport === "object" && !Array.isArray(transport));
+    const texts = [
+      typeof extraText === "string" ? extraText : "",
+      typeof transport === "string" ? transport : "",
+      ...(isObj ? [
+        typeof transport.text === "string" ? transport.text : "",
+        typeof transport.message === "string" ? transport.message : "",
+        typeof transport.detail === "string" ? transport.detail : "",
+        typeof transport.error === "string"
+          ? transport.error
+          : (typeof transport.error?.message === "string" ? transport.error.message : ""),
+      ] : []),
+    ].filter(Boolean);
+    const statusVals = isObj ? [transport.status, transport.error?.status] : [];
+    const codeVals = isObj ? [transport.code, transport.error?.code] : [];
+    const allCodes = [...statusVals, ...codeVals];
+    const isQuotaCode = (c) => c === 429 || (typeof c === "string" && /429|limit|quota/i.test(c));
+    const challenge = texts.some((s) => CHATGPT_CHALLENGE_RE.test(s));
+    const quota = allCodes.some(isQuotaCode) || texts.some((s) => CHATGPT_QUOTA_RE.test(s));
+    const error = challenge || quota || texts.some((s) => CHATGPT_ERR_RE.test(s)) || (isObj && (
+      transport.ok === false || Boolean(transport.error) || Boolean(transport.detail) || transport.isError === true ||
+      statusVals.some((c) => typeof c === "string" && /^(?:error|failed)$/i.test(c)) ||
+      codeVals.some((c) => typeof c === "string" && /err|fail|denied/i.test(c))
+    ));
+    return { isObj, error, challenge, quota };
+  };
   const FAILURE_OUTCOMES = new Set([
     "blocked_before_send", "send_failed_or_uncertain",
     "blocked_before_work_send", "work_send_failed_or_uncertain",
@@ -95,30 +122,18 @@
     if (outcome === "timed_out_waiting_in_progress" || outcome === "timed_out_waiting_terminal") return "inactivity";
     const text = typeof reason === "string" ? reason.trim() : "";
     if (prov === "gemini") {
+      if (text === "sign_in_required") return "sign_in";
+      if (text === "challenge_required") return "challenge";
       if (deliveryStatus === "not_sent") {
-        if (text === "sign_in_required") return "sign_in";
         if (text === "consent_required") return "consent";
-        if (text === "challenge_required") return "challenge";
         if (text === "response_in_progress") return "inactivity";
         if (GEMINI_OPERATOR_REASONS.has(text) || text.startsWith("invalid_")) return "operator_state";
       }
       return "provider_error";
     }
-    const t = transport && typeof transport === "object" && !Array.isArray(transport) ? transport : null;
-    const chatText = [
-      text,
-      typeof t?.text === "string" ? t.text : "",
-      typeof t?.message === "string" ? t.message : "",
-      typeof t?.detail === "string" ? t.detail : "",
-      typeof t?.error === "string" ? t.error : (typeof t?.error?.message === "string" ? t.error.message : ""),
-    ].filter(Boolean).join("\n");
-    if (CHATGPT_CHALLENGE_RE.test(chatText)) return "challenge";
-    if (
-      t?.status === "rate_limited" ||
-      t?.code === 429 ||
-      (typeof t?.code === "string" && /429|limit/i.test(t.code)) ||
-      CHATGPT_QUOTA_RE.test(chatText)
-    ) return "quota";
+    const sig = parseChatgptSignals(transport, text);
+    if (sig.challenge) return "challenge";
+    if (sig.quota) return "quota";
     return "provider_error";
   };
   const GEMINI_REQUESTED_MODEL_LABELS = { neon_high: "Gemini Neon High", hydrogen_high: "Gemini Hydrogen High" };
@@ -187,7 +202,18 @@
     return latest;
   };
 
-  const runGeminiModuleRepl = async (payload, callLines, timeoutMs, label) => {
+  const runGeminiModuleRepl = async (payload, callLines, timeoutMs, label, classifyUrlMismatch = false) => {
+    const urlCheckLines = classifyUrlMismatch
+      ? `  const mod = await import(pathToFileURL(cfg.modulePath).href);\n` +
+        `  if (norm(meta.url) !== norm(cfg.threadUrl)) {\n` +
+        `    const reasonCode = (typeof mod.classifyMismatchUrl === "function" ? mod.classifyMismatchUrl(meta.url) : null) || "url_mismatch";\n` +
+        `    nodeRepl.write(JSON.stringify({ ok: true, browserId: cfg.browserId, tabId: meta.id, result: { status: "not_sent", ok: false, uncertain: false, sendBoundaryCrossed: false, reasonCode } }));\n` +
+        `    return;\n` +
+        `  }\n` +
+        `  const tab = await br.tabs.get(meta.id);\n`
+      : `  if (norm(meta.url) !== norm(cfg.threadUrl)) throw new Error("gemini_tab_url_mismatch");\n` +
+        `  const tab = await br.tabs.get(meta.id);\n` +
+        `  const mod = await import(pathToFileURL(cfg.modulePath).href);\n`;
     const code = `await (async () => {\n` +
       `  const cfg = ${JSON.stringify(payload)};\n` +
       `  const { pathToFileURL } = await import("node:url");\n` +
@@ -198,9 +224,7 @@
       `  if (!br) throw new Error(\`gemini_\${cfg.browserId}_browser_unavailable\`);\n` +
       `  const meta = (await br.tabs.list()).find((t) => t && t.id === cfg.tabId);\n` +
       `  if (!meta) throw new Error("gemini_tab_not_found");\n` +
-      `  if (norm(meta.url) !== norm(cfg.threadUrl)) throw new Error("gemini_tab_url_mismatch");\n` +
-      `  const tab = await br.tabs.get(meta.id);\n` +
-      `  const mod = await import(pathToFileURL(cfg.modulePath).href);\n` +
+      urlCheckLines +
       `  ${callLines}\n` +
       `  nodeRepl.write(JSON.stringify({ ok: true, browserId: cfg.browserId, tabId: meta.id, url: meta.url || cfg.threadUrl, result: result ?? null }));\n` +
       `})();`;
@@ -246,7 +270,7 @@
         const replTimeoutMs = waitForIdleMs > 0 || geminiCfg.restoreNeonHigh
           ? Math.min(240000, waitForIdleMs + (geminiCfg.restoreNeonHigh ? 40000 : 30000))
           : 0;
-        transport = await runGeminiModuleRepl(payload, callLines, replTimeoutMs, "gemini_send");
+        transport = await runGeminiModuleRepl(payload, callLines, replTimeoutMs, "gemini_send", true);
       }
     } catch (err) {
       sendErr = err;
@@ -258,12 +282,9 @@
       failureError = redact(sendErr?.message || String(sendErr));
     } else if (provider === "chatgpt") {
       const t = transport;
-      const isObj = Boolean(t && typeof t === "object" && !Array.isArray(t));
-      const textMsg = isObj ? (typeof t.text === "string" ? t.text : (typeof t.message === "string" ? t.message : "")) : "";
-      const hasErr = !isObj || t.ok === false || Boolean(t.error) || Boolean(t.detail) || t.isError === true ||
-        t.status === "error" || t.status === "failed" || t.status === "rate_limited" ||
-        t.code === 429 || (typeof t.code === "string" && /err|fail|limit|denied|429/i.test(t.code)) ||
-        Boolean(textMsg && (CHATGPT_ERR_RE.test(textMsg) || CHATGPT_CHALLENGE_RE.test(textMsg)));
+      const sig = parseChatgptSignals(t);
+      const isObj = sig.isObj;
+      const hasErr = !isObj || sig.error || sig.challenge || sig.quota;
       const replyThread = isObj ? (t.threadId ?? t.thread_id) : undefined;
       const threadMismatch = replyThread !== undefined && replyThread !== chatgptCfg.threadId;
       const nativeOk = !hasErr && replyThread === chatgptCfg.threadId;
@@ -275,9 +296,11 @@
         deliveryStatus = "uncertain";
         const errDetail = threadMismatch
           ? "chatgpt_thread_mismatch"
-          : (isObj && ((typeof t.error === "string" ? t.error : t.error?.message || (t.error ? JSON.stringify(t.error) : "")) ||
+          : (typeof t === "string" && t.trim()) || (isObj && (
+            (typeof t.error === "string" ? t.error : t.error?.message || (t.error ? JSON.stringify(t.error) : "")) ||
             (typeof t.detail === "string" ? t.detail : (t.detail ? JSON.stringify(t.detail) : "")) ||
-            t.message || textMsg || t.status || t.code)) || "unexpected_chatgpt_response";
+            t.message || (typeof t.text === "string" ? t.text : "") || t.status || t.code
+          )) || "unexpected_chatgpt_response";
         failureError = redact(String(errDetail));
       }
     } else {

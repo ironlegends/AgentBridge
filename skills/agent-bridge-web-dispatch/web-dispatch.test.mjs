@@ -50,9 +50,9 @@ function makeTab({ snapshotLines, stopCount = 0, url = URL, recordSent = false, 
   };
 }
 
-function makeStore() {
+function makeStore(subId = SUB) {
   let rev = 1, missionRev = 10;
-  let task = { subtask_id: SUB, mission_id: MIS, status: "pending", revision: 1, mission_revision: missionRev, assignee_context_id: null, updated_at: "2026-12-03T04:00:00Z" };
+  let task = { subtask_id: subId, mission_id: MIS, status: "pending", revision: 1, mission_revision: missionRev, assignee_context_id: null, updated_at: "2026-12-03T04:00:00Z" };
   const checkpoints = [], rawCheckpoints = [];
   const json = (o) => ({ isError: false, content: [{ type: "text", text: JSON.stringify(o) }] });
   const addCp = (summary, r = ++missionRev) => {
@@ -80,6 +80,14 @@ function makeStore() {
     },
   };
 }
+
+const AsyncFn = Object.getPrototypeOf(async function () {}).constructor;
+const runRepl = (tabs) => async ({ code }) => {
+  let out = "";
+  const agent = { browsers: { get: async (id) => (id !== "chrome" ? null : { tabs: { list: async () => [...tabs].map(([tid, t]) => ({ id: tid, url: t.url })), get: async (tid) => tabs.get(tid)?.tab } }) } };
+  await new AsyncFn("agent", "nodeRepl", code)(agent, { write: (s) => { out += s; } });
+  return { isError: false, content: [{ type: "text", text: out }] };
+};
 
 test("YAML-quoted user heading confirms marker while Gemini heading alone does not", async () => {
   const marker = `ab-dispatch:v2:start:${SUB}:r2`;
@@ -147,6 +155,72 @@ test("French stop button Interrompre la réponse waits boundedly or refuses", as
     assert.equal(urlReads, 1);
     assert.equal(sentOnBadUrl, 0);
   }
+
+  // Blocker appearing right before final submit Enter (chrome path)
+  const lateChromeBlockers = [];
+  let lateChromeSends = 0, lateChromeEnters = 0;
+  const lateChromeTab = makeTab({
+    snapshotLines: [],
+    blockingButtons: lateChromeBlockers,
+    onSend: () => { lateChromeSends += 1; },
+  });
+  const origChromeType = lateChromeTab.ax.typeText;
+  lateChromeTab.ax.typeText = async (idx, txt) => {
+    await origChromeType(idx, txt);
+    if (idx === null && txt !== "Agent Bridge") lateChromeBlockers.push("Toujours autoriser");
+  };
+  const origChromeKey = lateChromeTab.ax.pressKey;
+  lateChromeTab.ax.pressKey = async (idx, key) => {
+    if (key === "Enter") lateChromeEnters += 1;
+    return origChromeKey(idx, key);
+  };
+  const lateChromeRes = await sendGeminiAssignment({
+    tab: lateChromeTab, threadUrl: URL, marker, message: `[${marker}] Work`, browserId: "chrome", sleep: async () => {},
+  });
+  assert.equal(lateChromeRes.status, "not_sent");
+  assert.equal(lateChromeRes.reasonCode, "consent_required");
+  assert.equal(lateChromeSends, 0);
+  assert.equal(lateChromeEnters, 1);
+
+  // Blocker appearing right before final submit Enter (iab path)
+  const lateIabBlockers = [];
+  let iabValue = "", iabPastes = 0, iabEnters = 0;
+  const iabLoc = (matchFn, onClick) => ({
+    count: async () => (matchFn() ? 1 : 0),
+    nth: () => ({ isVisible: async () => matchFn(), isEnabled: async () => matchFn() }),
+    click: async () => { if (onClick) onClick(); },
+  });
+  const lateIabTab = {
+    url: async () => URL,
+    ax: {
+      get: async () => `12 button "Open mode picker, currently Neon High"\n42 text entry area (settable) Description: Enter a prompt for Gemini Value:${iabValue ? ` ${iabValue}` : ""}`,
+      paste: async (_idx, txt) => {
+        iabPastes += 1;
+        if (iabPastes >= 2) {
+          iabValue += txt;
+          lateIabBlockers.push("Se connecter");
+        }
+      },
+      pressKey: async (_idx, key) => { if (key === "Enter") iabEnters += 1; },
+    },
+    playwright: {
+      getByRole: (role, opts = {}) => {
+        if (role === "menuitem") return iabLoc(() => opts.name === "Agent Bridge Workstation", () => { iabValue = "Agent Bridge Workstation "; });
+        if (role === "button" && opts.name instanceof RegExp) {
+          if (lateIabBlockers.some((label) => opts.name.test(label))) return iabLoc(() => 1);
+          if (opts.name.test("Open mode picker, currently Neon High")) return iabLoc(() => 1);
+        }
+        return iabLoc(() => 0);
+      },
+      domSnapshot: async () => "",
+    },
+  };
+  const lateIabRes = await sendGeminiAssignment({
+    tab: lateIabTab, threadUrl: URL, marker, message: `[${marker}] Work`, browserId: "iab", sleep: async () => {},
+  });
+  assert.equal(lateIabRes.status, "not_sent");
+  assert.equal(lateIabRes.reasonCode, "sign_in_required");
+  assert.equal(iabEnters, 0);
 });
 
 test("ChatGPT error objects, detail throttles, unknown/mismatched replies, and rate-limit plain text return uncertain and block Stage 2", async () => {
@@ -159,6 +233,11 @@ test("ChatGPT error objects, detail throttles, unknown/mismatched replies, and r
     [{}, "provider_error"],
     ["Rate limit exceeded, try again later", "quota"],
     [{ text: "Please verify you are human", threadId: "t1" }, "challenge"],
+    [{ threadId: "t1", message: "rate_limited" }, "quota"],
+    [{ threadId: "t1", text: "", message: "Please verify you are human" }, "challenge"],
+    [JSON.stringify("rate_limited"), "quota"],
+    [JSON.stringify("Please verify you are human"), "challenge"],
+    [{ error: { code: 429, message: "slow down" } }, "quota"],
   ]) {
     const store = makeStore();
     let sends = 0;
@@ -516,6 +595,75 @@ test("dispatch.js restricts restoreNeonHigh to two_stage chrome, sizes timeout_m
     assert.equal(fRes.outcome, "blocked_before_send");
     assert.equal(fRes.failureClass, expectedClass);
   }
+
+  for (const [foreignUrl, expectedReason, expectedClass] of [
+    ["https://accounts.google.com/v3/signin/identifier?hint=example", "sign_in_required", "sign_in"],
+    ["https://www.google.com/sorry/index?continue=https://gemini.google.com/", "challenge_required", "challenge"],
+    ["https://gemini.google.com/app/otherconversation999", "url_mismatch", "operator_state"],
+  ]) {
+    let sendsOnMismatch = 0;
+    const mismatchTab = makeTab({ snapshotLines: [], onSend: () => { sendsOnMismatch += 1; } });
+    const mStore = makeStore();
+    const mRes = await dispatch({
+      actorContextHandle: HANDLE, missionId: MIS, subtaskId: SUB, assigneeContextId: CTX,
+      provider: "gemini", mode: "single", pollIntervalMs: 0,
+      gemini: { tabId: "t1", threadUrl: URL, modulePath: path.join(DIR, "gemini.mjs"), browserId: "chrome" },
+    }, {
+      ...mStore.tools,
+      mcp__node_repl__js: runRepl(new Map([["t1", { url: foreignUrl, tab: mismatchTab }]])),
+    });
+    assert.equal(mRes.ok, false);
+    assert.equal(mRes.outcome, "blocked_before_send");
+    assert.equal(mRes.deliveryStatus, "not_sent");
+    assert.equal(mRes.failureClass, expectedClass);
+    assert.equal(mRes.error, expectedReason);
+    assert.equal(sendsOnMismatch, 0);
+    assert.equal(JSON.stringify(mRes).includes(foreignUrl), false);
+  }
+
+  for (const [redirectUrl, expectedReason, expectedClass] of [
+    ["https://accounts.google.com/v3/signin/identifier", "sign_in_required", "sign_in"],
+    ["https://www.google.com/sorry/index?continue=https://gemini.google.com/", "challenge_required", "challenge"],
+    ["https://gemini.google.com/app/other999", "url_changed_after_enter", "provider_error"],
+  ]) {
+    let activeUrl = URL;
+    const redirTab = makeTab({
+      snapshotLines: [],
+      onSend: () => { activeUrl = redirectUrl; },
+    });
+    redirTab.url = async () => activeUrl;
+    const rStore = makeStore();
+    const rRes = await dispatch({
+      actorContextHandle: HANDLE, missionId: MIS, subtaskId: SUB, assigneeContextId: CTX,
+      provider: "gemini", mode: "single", pollIntervalMs: 0,
+      gemini: { tabId: "t1", threadUrl: URL, modulePath: path.join(DIR, "gemini.mjs"), browserId: "chrome" },
+    }, {
+      ...rStore.tools,
+      mcp__node_repl__js: runRepl(new Map([["t1", { url: URL, tab: redirTab }]])),
+    });
+    assert.equal(rRes.ok, false);
+    assert.equal(rRes.outcome, "send_failed_or_uncertain");
+    assert.equal(rRes.deliveryStatus, "uncertain");
+    assert.equal(rRes.error, expectedReason);
+    assert.equal(rRes.failureClass, expectedClass);
+    assert.equal(rRes.transport?.result?.status, "uncertain");
+    assert.equal(rRes.transport?.result?.reasonCode, expectedReason);
+  }
+
+  for (const uncertainOnlyReason of ["consent_required", "response_in_progress", "url_mismatch"]) {
+    const uStore = makeStore();
+    const uRes = await dispatch({
+      actorContextHandle: HANDLE, missionId: MIS, subtaskId: SUB, assigneeContextId: CTX,
+      provider: "gemini", mode: "single", pollIntervalMs: 0,
+      gemini: { tabId: "t1", threadUrl: URL, modulePath: path.join(DIR, "gemini.mjs"), browserId: "chrome" },
+    }, {
+      ...uStore.tools,
+      mcp__node_repl__js: async () => ({ isError: false, content: [{ type: "text", text: JSON.stringify({ ok: true, result: { status: "uncertain", ok: false, reasonCode: uncertainOnlyReason } }) }] }),
+    });
+    assert.equal(uRes.outcome, "send_failed_or_uncertain");
+    assert.equal(uRes.deliveryStatus, "uncertain");
+    assert.equal(uRes.failureClass, "provider_error");
+  }
 });
 
 test("two_stage enforces exact revision increments (rejects release/reassign rev2->rev5 with 0 stage-2 sends)", async () => {
@@ -689,14 +837,6 @@ test("model evidence inspects turn disclaimers only (isolates prior turn, prose,
   assert.equal(codes.some((c) => c.includes(HANDLE)), false);
   assert.equal(store.checkpoints.at(-1).subtask.receipt_state, "pending_unacknowledged");
 });
-
-const AsyncFn = Object.getPrototypeOf(async function () {}).constructor;
-const runRepl = (tabs) => async ({ code }) => {
-  let out = "";
-  const agent = { browsers: { get: async (id) => (id !== "chrome" ? null : { tabs: { list: async () => [...tabs].map(([tid, t]) => ({ id: tid, url: t.url })), get: async (tid) => tabs.get(tid)?.tab } }) } };
-  await new AsyncFn("agent", "nodeRepl", code)(agent, { write: (s) => { out += s; } });
-  return { isError: false, content: [{ type: "text", text: out }] };
-};
 
 test("verifyGeminiRecoveryThread binds canonical thread ID via SHA-256 and rejects copied, prose-only, or completed turns", async () => {
   const startMarker = `ab-dispatch:v2:start:${SUB}:r2`, workMarker = `ab-dispatch:v2:work:${SUB}:r3`, lines = [];
@@ -893,5 +1033,136 @@ test("dispatch.js bounds concurrency per provider, isolates providers, and relea
     mcp__codex_app__send_message_to_thread: async () => ({ isError: false, content: [{ type: "text", text: JSON.stringify({ threadId: "t_c4" }) }] }),
   });
   assert.equal(afterErr.ok, true);
+
+  // maxConcurrentPerProvider=2 admits two distinct subtasks, refuses duplicate subtaskId while slot is free, and refuses a third
+  let enteredA, releaseA, enteredB, releaseB;
+  const inA = new Promise((r) => { enteredA = r; });
+  const gateA = new Promise((r) => { releaseA = r; });
+  const inB = new Promise((r) => { enteredB = r; });
+  const gateB = new Promise((r) => { releaseB = r; });
+  const pA = dispatch({
+    actorContextHandle: HANDLE, missionId: MIS, subtaskId: SUB, assigneeContextId: CTX,
+    provider: "chatgpt", mode: "single", chatgpt: { threadId: "t_2a", connectorId: "c_2a" },
+    pollAttempts: 0, pollIntervalMs: 0, maxConcurrentPerProvider: 2,
+  }, {
+    ...makeStore(SUB).tools,
+    mcp__codex_app__send_message_to_thread: async () => {
+      enteredA();
+      await gateA;
+      return { isError: false, content: [{ type: "text", text: JSON.stringify({ threadId: "t_2a" }) }] };
+    },
+  });
+  await inA;
+
+  let dupMcpCalls = 0;
+  const dupWrap = (fn) => async (...args) => { dupMcpCalls += 1; return fn(...args); };
+  const sDup = makeStore(SUB);
+  const dupRes = await dispatch({
+    actorContextHandle: HANDLE, missionId: MIS, subtaskId: SUB, assigneeContextId: CTX,
+    provider: "chatgpt", mode: "single", chatgpt: { threadId: "t_dup", connectorId: "c_dup" },
+    pollAttempts: 0, pollIntervalMs: 0, maxConcurrentPerProvider: 2,
+  }, {
+    mcp__codex_apps__agent_bridge_agent_bridge_mission_subtask_list: dupWrap(sDup.tools.mcp__codex_apps__agent_bridge_agent_bridge_mission_subtask_list),
+    mcp__codex_apps__agent_bridge_agent_bridge_mission_subtask_assign: dupWrap(sDup.tools.mcp__codex_apps__agent_bridge_agent_bridge_mission_subtask_assign),
+    mcp__codex_app__send_message_to_thread: dupWrap(async () => ({})),
+  });
+  assert.deepEqual({ ok: dupRes.ok, outcome: dupRes.outcome, failureClass: dupRes.failureClass, dupMcpCalls }, {
+    ok: false, outcome: "refused_provider_busy", failureClass: null, dupMcpCalls: 0,
+  });
+
+  const pB = dispatch({
+    actorContextHandle: HANDLE, missionId: MIS, subtaskId: sub2, assigneeContextId: CTX,
+    provider: "chatgpt", mode: "single", chatgpt: { threadId: "t_2b", connectorId: "c_2b" },
+    pollAttempts: 0, pollIntervalMs: 0, maxConcurrentPerProvider: 2,
+  }, {
+    ...makeStore(sub2).tools,
+    mcp__codex_app__send_message_to_thread: async () => {
+      enteredB();
+      await gateB;
+      return { isError: false, content: [{ type: "text", text: JSON.stringify({ threadId: "t_2b" }) }] };
+    },
+  });
+  await inB;
+
+  const sub3 = "sub_44444444444444444444444444444444";
+  let thirdMcpCalls = 0;
+  const thirdWrap = (fn) => async (...args) => { thirdMcpCalls += 1; return fn(...args); };
+  const sThird = makeStore(sub3);
+  const thirdRes = await dispatch({
+    actorContextHandle: HANDLE, missionId: MIS, subtaskId: sub3, assigneeContextId: CTX,
+    provider: "chatgpt", mode: "single", chatgpt: { threadId: "t_2c", connectorId: "c_2c" },
+    pollAttempts: 0, pollIntervalMs: 0, maxConcurrentPerProvider: 2,
+  }, {
+    mcp__codex_apps__agent_bridge_agent_bridge_mission_subtask_list: thirdWrap(sThird.tools.mcp__codex_apps__agent_bridge_agent_bridge_mission_subtask_list),
+    mcp__codex_apps__agent_bridge_agent_bridge_mission_subtask_assign: thirdWrap(sThird.tools.mcp__codex_apps__agent_bridge_agent_bridge_mission_subtask_assign),
+    mcp__codex_app__send_message_to_thread: thirdWrap(async () => ({})),
+  });
+  assert.deepEqual({ ok: thirdRes.ok, outcome: thirdRes.outcome, failureClass: thirdRes.failureClass, thirdMcpCalls }, {
+    ok: false, outcome: "refused_provider_busy", failureClass: null, thirdMcpCalls: 0,
+  });
+
+  releaseA();
+  releaseB();
+  const [resA, resB] = await Promise.all([pA, pB]);
+  assert.equal(resA.ok, true);
+  assert.equal(resB.ok, true);
+
+  // two_stage dispatch suspended inside the work stage still holds its slot until completion
+  const sTwo = makeStore(SUB);
+  let twoSends = 0, enteredWorkWait, releaseWorkWait;
+  const inWorkWait = new Promise((r) => { enteredWorkWait = r; });
+  const gateWorkWait = new Promise((r) => { releaseWorkWait = r; });
+  const twoPromise = dispatch({
+    actorContextHandle: HANDLE, missionId: MIS, subtaskId: SUB, assigneeContextId: CTX,
+    provider: "chatgpt", mode: "two_stage", chatgpt: { threadId: "t_2s", connectorId: "c_2s" },
+    pollIntervalMs: 0, inProgressPollAttempts: 2, completionPollAttempts: 2,
+  }, {
+    ...sTwo.tools,
+    mcp__codex_apps__agent_bridge_agent_bridge_mission_subtask_list: async (a) => {
+      if (twoSends === 2) {
+        enteredWorkWait();
+        await gateWorkWait;
+      }
+      return sTwo.tools.mcp__codex_apps__agent_bridge_agent_bridge_mission_subtask_list(a);
+    },
+    mcp__codex_app__send_message_to_thread: async () => {
+      twoSends += 1;
+      if (twoSends === 1) sTwo.mutate({ status: "in_progress" });
+      else sTwo.mutate({ status: "completed", summary: "done" });
+      return { isError: false, content: [{ type: "text", text: JSON.stringify({ threadId: "t_2s" }) }] };
+    },
+  });
+  await inWorkWait;
+
+  let workHoldMcpCalls = 0;
+  const holdWrap = (fn) => async (...args) => { workHoldMcpCalls += 1; return fn(...args); };
+  const sHold = makeStore(sub2);
+  const holdRes = await dispatch({
+    actorContextHandle: HANDLE, missionId: MIS, subtaskId: sub2, assigneeContextId: CTX,
+    provider: "chatgpt", mode: "single", chatgpt: { threadId: "t_hold", connectorId: "c_hold" },
+    pollAttempts: 0, pollIntervalMs: 0,
+  }, {
+    mcp__codex_apps__agent_bridge_agent_bridge_mission_subtask_list: holdWrap(sHold.tools.mcp__codex_apps__agent_bridge_agent_bridge_mission_subtask_list),
+    mcp__codex_apps__agent_bridge_agent_bridge_mission_subtask_assign: holdWrap(sHold.tools.mcp__codex_apps__agent_bridge_agent_bridge_mission_subtask_assign),
+    mcp__codex_app__send_message_to_thread: holdWrap(async () => ({})),
+  });
+  assert.deepEqual({ ok: holdRes.ok, outcome: holdRes.outcome, failureClass: holdRes.failureClass, workHoldMcpCalls }, {
+    ok: false, outcome: "refused_provider_busy", failureClass: null, workHoldMcpCalls: 0,
+  });
+
+  releaseWorkWait();
+  const twoRes = await twoPromise;
+  assert.equal(twoRes.ok, true);
+  assert.equal(twoRes.outcome, "completed");
+
+  const afterTwo = await dispatch({
+    actorContextHandle: HANDLE, missionId: MIS, subtaskId: SUB, assigneeContextId: CTX,
+    provider: "chatgpt", mode: "single", chatgpt: { threadId: "t_after2", connectorId: "c_after2" },
+    pollAttempts: 0, pollIntervalMs: 0,
+  }, {
+    ...makeStore(SUB).tools,
+    mcp__codex_app__send_message_to_thread: async () => ({ isError: false, content: [{ type: "text", text: JSON.stringify({ threadId: "t_after2" }) }] }),
+  });
+  assert.equal(afterTwo.ok, true);
   assert.equal(globalThis[registrySym]?.size ?? 0, 0);
 });
