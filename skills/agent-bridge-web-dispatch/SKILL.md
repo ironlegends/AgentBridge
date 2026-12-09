@@ -41,7 +41,7 @@ const result = await dispatch(
       threadId: "<thread-id>",
       connectorId: "<operatorConnector>",
     },
-    // optional: mode ("single" | "two_stage"), ifRevision, idempotencyKey, pollAttempts (default 4), pollIntervalMs (default 2000)
+    // optional: mode ("single" | "two_stage"), ifRevision, idempotencyKey, pollAttempts (default 4), pollIntervalMs (default 2000), maxConcurrentPerProvider (default 1, max 4)
   },
   tools,
 );
@@ -136,6 +136,8 @@ const resumed = await dispatch({
   - **Limitation:** Normal retries never auto-resend. Only the explicit Gemini `two_stage` `recoverWorkStage: true` path above resumes Stage 2 once after a recorded `timed_out_waiting_in_progress` and later `in_progress` pickup; crash/transport ambiguities or unknown attempts still require manual inspection and reconciliation.
 - **No arbitrary goal in prompt:** Prompts include only stage markers, IDs, observed revision, short operation key, and instructions to fetch the goal via `agent_bridge_mission_subtask_list`.
 - **No new tools or server changes:** Preserves the 46-tool unified MCP catalogue, OAuth grants, SQLite schema, ChatGPT, and generic MCP clients.
+- **Failure classes:** Replies set `failureClass` on send failures and receipt timeouts (Gemini reports `sign_in_required`, `consent_required`, and `challenge_required`). On `sign_in`, `consent`, `challenge`, or `quota`, stop sending to that provider and let the operator act; the module never clicks sign-in, consent, or challenge controls. See [Failure classes, stops and handoff](../../docs/WEB-DISPATCH.md#failure-classes-stops-and-handoff).
+- **Provider concurrency:** `maxConcurrentPerProvider` (default `1`, max `4`) limits concurrent in-flight dispatches per provider among dispatches that share one `globalThis` and returns `refused_provider_busy` before any MCP call when busy or when the same `subtaskId` is already in flight. Separate invocations that do not share `globalThis` are not coordinated.
 
 ## Server Receipts & Provenance
 

@@ -94,6 +94,43 @@ Agent Bridge keeps its **46-tool unified MCP catalogue**, OAuth 2.1 grants, and 
    - For Gemini `two_stage`, immediate delivery checkpoints are preserved unchanged, Stage 1 is observed before Stage 2 is sent (followed by an immediate no-delay subtask re-read before deciding to send Stage 2; mutations later during Stage 2 idle-wait or delivery remain a cross-system race), and the result plus one final compact `agent_bridge_mission_checkpoint` (`phase: "final"`) record three fields separately using fixed normalized attributes only (never conversation text, account data, or an invisible serving model): `modelRequested` / `model_requested` (`"Gemini Neon High"` or `"Gemini Hydrogen High"` matching `gemini.requestedModel`), turn-scoped `uiModelEvidence` / `ui_model_evidence` (`{ start, work }`, inspecting only visible `:scope > model-response-disclaimers` in the unique `.conversation-container` matching the stage marker in `:scope > user-query`; only an explicit different-model sentence yields `substitution: "explicit_fallback_banner"`, never `demandNotice` or `subsequentSelector` alone, with the picker associated only with the last turn and `unknown` when markup is missing or unidentifiable), and authoritative `receiptState` / `subtask` fields (`subtask_id`, `receipt_state`, `status`, `revision`; prior-turn banners, chat prose, history, model attribution, timeouts, and plain submission never count as completion).
    - `MissionSubtask` has no `updated_by` / actor provenance field; server authorization rules enforce who may trigger each transition, and readback reports only stored fields.
 
+## Failure classes, stops and handoff
+
+Every dispatch reply includes `failureClass`. It is `null` on success, pre-assignment refusals (such as `refused_provider_busy`), recovery refusals, and stops (`stopped_cancelled`, `stopped_owner_released`, `stopped_assignee_changed`, `stopped_rival_change`). It is populated on send failures (`blocked_before_send`, `send_failed_or_uncertain`, `blocked_before_work_send`, `work_send_failed_or_uncertain`) and receipt timeouts (`timed_out_waiting_in_progress`, `timed_out_waiting_terminal`).
+
+| `failureClass` | Origin | Expected action |
+| --- | --- | --- |
+| `sign_in` | Gemini `sign_in_required`: `not_sent` when the tab is on `accounts.google.com` or a sign-in button is active before Enter, `uncertain` when the tab lands on `accounts.google.com` after Enter. | Stop sending to Gemini. Sign in manually in the browser, then notify the worker in its thread or cancel and recreate the subtask. |
+| `consent` | Gemini `not_sent` with `consent_required` (active Always allow / Allow once / Allow this tool button, or their French labels). | Stop sending to Gemini. Review and answer the tool consent prompt manually, then continue in the thread or cancel and recreate the subtask. |
+| `challenge` | Gemini `challenge_required` (Google `/sorry` page: `not_sent` before Enter, `uncertain` after Enter), or ChatGPT reply or send error text matching `captcha`, `verify you are human`, or `unusual activity`. | Stop sending to that provider. Complete the challenge manually, then continue in the thread or cancel and recreate the subtask. |
+| `quota` | ChatGPT reply whose `status` or `code` (top level or in `error`) is `429` or contains `429`, `limit` or `quota`, or rate-limit/quota text in `text`, `message`, `detail`, `error`, a plain string reply, or the send error. Such a signal makes the delivery `uncertain` even when the reply names the expected thread. Gemini quota messages are not yet recognized. | Stop sending to that provider until quota resets. Wait or move work to another provider with a new subtask. |
+| `inactivity` | `timed_out_waiting_in_progress` or `timed_out_waiting_terminal` on either provider, or Gemini `not_sent` with `response_in_progress`. | Inspect the thread and subtask receipt. Wait for the active turn, use opt-in Gemini `recoverWorkStage: true` if eligible, or release/cancel the subtask. |
+| `operator_state` | Gemini `not_sent` with `url_mismatch`, `wrong_model`, `draft_present`, or an `invalid_*` input error. | Fix the tab URL, model picker, composer draft, or call arguments. Notify the worker manually or cancel and recreate the subtask. |
+| `provider_error` | Other send failures, uncertain transport replies, missing composer/menu/chip, `permission_state_unavailable`, `stop_state_unavailable`, or `ax_unavailable`. | Inspect the thread before acting. Reconcile manually or cancel and recreate the subtask. |
+
+On `sign_in`, `consent`, `challenge`, or `quota`, the caller should stop sending to that provider until the operator acts; `dispatch.js` does not block the provider itself. The module never clicks sign-in, consent, or challenge controls. Because assignment commits before transport, the assignment stays recorded in the mission store and nothing is resent automatically. After fixing the block, either notify the worker directly in its thread or cancel the subtask and create a new one. Gemini quota messages are not yet recognized and currently report `provider_error` or `inactivity`.
+
+### Per-provider concurrency limit
+
+`maxConcurrentPerProvider` (default `1`, max `4`) limits concurrent in-flight dispatches per provider among the dispatches that share one JavaScript global object (`globalThis`). Separate invocations that do not share that global object are not coordinated. If the provider already holds `maxConcurrentPerProvider` active dispatches, or if the same `subtaskId` is already in flight for that provider, `dispatch.js` returns `refused_provider_busy` (`ok: false`, `assigned: false`, `sent: false`, `failureClass: null`) before reading or assigning the subtask.
+
+### Targeted stop
+
+The mission owner can stop a single subtask with `agent_bridge_mission_subtask_update` (supplying the current `if_revision`, a non-empty `summary` of 1 to 4096 characters, and a fresh `idempotency_key`):
+
+- **Cancel (`status: "cancelled"`):** Allowed from `pending`, `blocked`, or `in_progress` while the mission is open. Cancellation is terminal and stores `summary` in `release_reason`.
+- **Owner release (`status: "blocked"`):** Allowed when the owner updates another context's `in_progress` subtask. It clears `assignee_context_id`, preserves the previous `summary`, and stores the new `summary` in `release_reason`. A `pending` subtask cannot move to `blocked`; cancel it instead.
+
+In `two_stage` mode, the dispatcher notices a cancellation or owner release at its next subtask readback and returns `stopped_cancelled` or `stopped_owner_released`: Stage 2 is not sent when that readback comes first, and a Stage 2 message already sent is not withdrawn. In `single` mode, the reply keeps `outcome: "dispatched"`; a stop seen while it polls the receipt shows in `receiptState` (`server_cancelled` or `server_blocked_unassigned`) and `subtask`.
+
+### Emergency stop
+
+Automation `emergency_stop` covers schedules and local agents. It does not stop a web dispatch running in another host (such as Codex `functions.exec`). Stop the host invocation first, then cancel or release the subtask with `agent_bridge_mission_subtask_update`.
+
+### Context exhaustion handoff
+
+When a worker thread runs out of context, the owner releases the `in_progress` subtask as `blocked` (or cancels it if still `pending`) with `agent_bridge_mission_subtask_update`. The owner then creates a follow-up subtask with `agent_bridge_mission_subtask_create` for a new worker thread whose context is attached to the mission. `dispatch.js` only claims unassigned `pending` subtasks and refuses `blocked` ones.
+
 ## Client Boundary
 
 `dispatch.js` integrates the Codex host's ChatGPT and Gemini message transports. Other active MCP clients can use the portable module or call the mission tools directly. To wake an idle thread, the host must provide a notification transport for that client.
