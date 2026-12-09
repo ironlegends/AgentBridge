@@ -1,10 +1,8 @@
 # CI budget policy
 
-Every push to main and every PR revision checks frontend transitions, repository
-hygiene, the comment ratchet, Python lint and type checks (Ruff/Ty), Python tests and deterministic source archives.
+Every push to main and every PR revision runs `hygiene-and-source-archive`, which checks frontend transitions (`live-profile.test.cjs`), web-dispatch unit tests (`web-dispatch.test.mjs`), browser worker unit tests (`workers/browser-playwright` `test:unit`), repository hygiene (`repository_hygiene.py`), documentary facts and contract metadata (`check_doc_facts.py`), the comment ratchet (`comment_ratchet.py`), Python lint and type checks (Ruff/Ty), Python script tests, and deterministic source archives.
 Draft PRs and documentation or CI-policy-only changes stop there. Ready code
-PRs and code changes pushed to main also compile all Rust workspace tests and
-run the portable non-CLI crates on Ubuntu. Unknown Git change boundaries select
+PRs and code changes pushed to main also run `quick-rust` on Ubuntu, which runs the early locked dependency/notice/Unix-review pre-check (`check_dependency_sync.py --repo . --fetch`), compiles all Rust workspace tests, runs the portable non-CLI crates, runs the portable CLI catalogue checks (`catalogue_metadata_tests` and `catalogue_selection::tests`), builds the CLI binary, and verifies the real `stdio` dispatch contract (`portable-contract.test.mjs`). Unknown Git change boundaries select
 the quick Rust lane rather than silently treating changes as documentation.
 Superseded workflow runs on the same ref and lane are canceled. Automatic CI
 never launches the expensive native matrix.

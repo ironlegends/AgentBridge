@@ -53,6 +53,8 @@ jobs:
         run: cargo test --no-run --locked --workspace
       - name: Run portable workspace crates (locked, CLI native tests reserved for full qualification)
         run: cargo test --locked --workspace --exclude agent-bridge
+      - name: Run portable CLI catalogue metadata and selection tests (locked)
+        run: cargo test --locked -p agent-bridge --lib -- catalogue_metadata_tests catalogue_selection::tests
       - name: Build CLI binary for portable dispatch contract checks (locked)
         run: cargo build --locked -p agent-bridge --bin agent-bridge
       - name: Verify portable dispatch contract against real stdio server
@@ -367,6 +369,9 @@ jobs:
 
       - name: Verify clean repository hygiene
         run: python3 scripts/rust/repository_hygiene.py --repo .
+
+      - name: Verify documentary facts and contract metadata
+        run: python3 scripts/rust/check_doc_facts.py --repo .
 
       - name: Verify deterministic source-release archive build
         shell: bash

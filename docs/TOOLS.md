@@ -1,10 +1,15 @@
 # MCP Tool Reference (46 Tools)
 
-The Windows OAuth workstation supports two sealed editions of the same 46 tools.
-The original catalogue digest is `7603bc547b696a3c45e4cd3f5b0b98bbf0f51c9cad66bc31f5a75ae5259c349c`.
-The edition with documented parameters and MCP annotations uses `6e3900f3fc7d8bf58aa1cf207bbb9139978c3aa002a6aef2927d2835d54a4f81`.
-Select the desired digest in the operator-owned manifest and authorize the resulting capability on the client.
-Existing manifests continue to serve their original definitions. Both editions enforce the same access checks.
+The Windows OAuth workstation supports three sealed editions of the same 46 tools:
+
+| Edition | Catalogue SHA-256 | Summary |
+| --- | --- | --- |
+| `original` | `7603bc547b696a3c45e4cd3f5b0b98bbf0f51c9cad66bc31f5a75ae5259c349c` | Initial 46-tool definitions without documented overlay parameters or annotations |
+| `documented` | `6e3900f3fc7d8bf58aa1cf207bbb9139978c3aa002a6aef2927d2835d54a4f81` | Adds documented parameters and MCP annotations |
+| `invitations` | `29006b360dc887521c61073e4612c7a76338181c44875b06d31d3dbbed57c4f1` | Documented 46 tools plus `view: "invitations"` and `cursor` on `agent_bridge_mission_list` |
+
+Select the desired digest in the operator-owned manifest (or pass `--edition` to `agent-bridge manifest generate`) and authorize the resulting capability on the client.
+Existing manifests continue to serve their original definitions. All editions enforce the same access checks.
 
 The foreground workspace `stdio` catalogue declares object output schemas for all 22 tools (16 mission and status tools, plus six workspace and artifact tools in the default read-only view). Read-only limits project files, not authorized mission state changes.
 Responses retain their original text and complete structured content when both fit
@@ -30,7 +35,7 @@ Only the tools enabled by your local startup profile and explicit CLI flags are 
 
 ## 1. Missions & Shared Subtasks (16 Tools)
 
-Backed by SQLite schema v7 (`contracts/mission-tools-v1.json`). Available in `stdio`, local HTTP (`start`/`serve`), and `gemini serve`.
+Backed by SQLite schema v8 (`contracts/mission-tools-v1.json`). Available in `stdio`, local HTTP (`start`/`serve`), and `gemini serve`.
 
 | Tool | Purpose |
 | --- | --- |

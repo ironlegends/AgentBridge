@@ -191,6 +191,12 @@ agent-bridge manifest generate /path/to/private/settings \
 
 On builds that list `invitations` in the manifest command's usage, `--edition invitations` selects the documented 46 tools plus the [invitation view](WEB-DISPATCH.md#find-an-invitation) on the existing mission-list tool. Its seal is `29006b360dc887521c61073e4612c7a76338181c44875b06d31d3dbbed57c4f1`. Switching an existing workstation to this edition changes its OAuth catalogue binding and requires fresh consent. Keeping the existing edition preserves its binding.
 
+| Edition | Catalogue SHA-256 | Summary |
+| --- | --- | --- |
+| `original` | `7603bc547b696a3c45e4cd3f5b0b98bbf0f51c9cad66bc31f5a75ae5259c349c` | Initial 46-tool definitions without documented overlay parameters or annotations |
+| `documented` | `6e3900f3fc7d8bf58aa1cf207bbb9139978c3aa002a6aef2927d2835d54a4f81` | Adds documented parameters and MCP annotations |
+| `invitations` | `29006b360dc887521c61073e4612c7a76338181c44875b06d31d3dbbed57c4f1` | Documented 46 tools plus `view: "invitations"` and `cursor` on `agent_bridge_mission_list` |
+
 Validate an existing `<settings-dir>/unified-v1.json` without starting a workstation:
 
 ```sh
@@ -200,7 +206,7 @@ agent-bridge manifest check /path/to/private/settings \
   --release /path/to/extracted/AgentBridge/<version>
 ```
 
-`check` runs read-only, validates the manifest schema, digest syntax, physical directory disjointness against `--project` and any `--protected-root` entries (in addition to `<settings-dir>`), and bundle resource seals (and optionally compares component digests against `--release`'s `release-manifest.json`). Standard 46-tool manifests must match the known `original` or `documented` seal (`"status": "ok"`, `"catalogue_verification": "verified"`); arbitrary 64-hex `catalogue_sha256` values on a standard 46-tool selection are rejected, and the standard 46-tool seals are rejected on non-default selections. Non-default selections (`catalogue` other than `unified`, `mission_handoff: true`, `attempt_maintenance`, or `read_batches: true`) with a custom 64-hex digest report `"status": "partial"` (`"catalogue_verification": "unverified-offline"`) rather than `"status": "ok"`, because exact custom seals are enforced by `verify_catalogue` at workstation startup.
+`check` runs read-only, validates the manifest schema, digest syntax, physical directory disjointness against `--project` and any `--protected-root` entries (in addition to `<settings-dir>`), and bundle resource seals (and optionally compares component digests against `--release`'s `release-manifest.json`). Standard 46-tool manifests must match the known `original`, `documented`, or `invitations` seal (`"status": "ok"`, `"catalogue_verification": "verified"`); arbitrary 64-hex `catalogue_sha256` values on a standard 46-tool selection are rejected, and the standard 46-tool seals are rejected on non-default selections. Non-default selections (`catalogue` other than `unified`, `mission_handoff: true`, `attempt_maintenance`, or `read_batches: true`) with a custom 64-hex digest report `"status": "partial"` (`"catalogue_verification": "unverified-offline"`) rather than `"status": "ok"`, because exact custom seals are enforced by `verify_catalogue` at workstation startup.
 
 The selection is bound into new OAuth grants. When you first enable `--unified-v1`, or change any field later, use a fresh private OAuth state directory and authorize the client again. Grants are bound to the exact capability and are never transplanted.
 
