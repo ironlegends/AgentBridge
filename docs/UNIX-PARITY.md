@@ -16,6 +16,7 @@ This guide covers the CLI's Unix browser transport, workspace handles and scoped
 | Window-only screenshot | Existing WM_PRINT capture | Unavailable | Existing XComposite window pixmap, with supported TrueColor format |
 | Dedicated Agent Desktop for scoped automation | Existing Win32 desktop capability | Unavailable | Unavailable |
 | Authenticated Workstation operator API | IPv4 loopback with cooperative Stop | Same API when enabled | Same API when enabled |
+| Mission attempts (opt-in) | Local Git HEAD check (`attempt_maintenance`) and worker conversations (`remote_attempts`) | `remote_attempts` only; `attempt_maintenance` stops startup with `ATTEMPT_PLATFORM_UNQUALIFIED` | Same as macOS |
 | Tauri operator panel | Native build and test evidence on Windows | WKWebView platform prerequisite. Native panel qualification pending. | WebKitGTK platform prerequisite. Native panel qualification pending. |
 | Attached panel Start / Restart | Requires an existing validated current-user Windows task. Authenticated Stop remains available if the supervisor is unavailable. | Use the external launcher. The API supports authenticated Stop. | Use the external launcher. The API supports authenticated Stop. |
 | Binary distribution preparation | Standalone CLI ZIP receives separate qualification. Native panel installers are pending. | Native package and installer qualification pending | Native package and installer qualification pending |
