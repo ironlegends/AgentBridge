@@ -347,7 +347,7 @@ class CheckDependencySyncTests(unittest.TestCase):
                     {
                         "code": "native_links_check",
                         "links": "tauri-plugin-dialog",
-                        "package": "tauri-plugin-dialog@2.9.0",
+                        "package": "tauri-plugin-dialog@999.0.0-unreviewed",
                     }
                 )
             (out_dir / "index.json").write_text(
@@ -365,7 +365,7 @@ class CheckDependencySyncTests(unittest.TestCase):
         diag = report["diagnostics"][0]
         self.assertEqual(diag["category"], "unreviewed_dependency_finding")
         self.assertEqual(diag["package"], SYNC.UNIX_PKG.APP)
-        self.assertEqual(diag["findings"][0]["package"], "tauri-plugin-dialog@2.9.0")
+        self.assertEqual(diag["findings"][0]["package"], "tauri-plugin-dialog@999.0.0-unreviewed")
 
     def test_blocking_notice_and_sqlcipher_fail_on_all_three_targets(self) -> None:
         matrix = _real_review_matrix()
