@@ -14,10 +14,10 @@
     {"code": "license_exception_present", "license": "Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT", "package": "rustix@1.1.6"}
   ],
   "app": [
-    {"code": "native_links_check", "links": "tauri-plugin-dialog", "package": "tauri-plugin-dialog@2.8.4"},
-    {"code": "native_links_check", "links": "tauri-plugin-fs", "package": "tauri-plugin-fs@2.7.1"},
+    {"code": "native_links_check", "links": "tauri-plugin-dialog", "package": "tauri-plugin-dialog@2.9.0"},
+    {"code": "native_links_check", "links": "tauri-plugin-fs", "package": "tauri-plugin-fs@2.8.0"},
     {"code": "native_links_check", "links": "tauri-plugin-opener", "package": "tauri-plugin-opener@2.7.3"},
-    {"code": "native_links_check", "links": "Tauri", "package": "tauri@2.12.7"}
+    {"code": "native_links_check", "links": "Tauri", "package": "tauri@2.13.0"}
   ],
   "targets": {
     "aarch64-apple-darwin": {
@@ -32,13 +32,13 @@
         {"code": "license_exception_present", "license": "Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT", "package": "rustix-linux-procfs@0.1.1"}
       ],
       "app": [
-        {"code": "native_links_check", "links": "atk-1.0", "package": "atk-sys@0.18.2"},
-        {"code": "native_links_check", "links": "gdk-3", "package": "gdk-sys@0.18.2"},
+        {"code": "native_links_check", "links": "atk-1.0", "package": "atk-sys@0.19.0"},
+        {"code": "native_links_check", "links": "gdk-3", "package": "gdk-sys@0.19.0"},
         {"code": "non_registry_source", "package": "glib@0.18.5"},
-        {"code": "native_links_check", "links": "gtk-3", "package": "gtk-sys@0.18.2"},
+        {"code": "native_links_check", "links": "gtk-3", "package": "gtk-sys@0.19.0"},
         {"code": "native_links_check", "links": "dbus", "package": "libdbus-sys@0.2.7"},
-        {"code": "license_exception_present", "license": "Apache-2.0 WITH LLVM-exception", "package": "target-lexicon@0.12.16"},
-        {"code": "native_links_check", "links": "web_kit2", "package": "webkit2gtk-sys@2.0.2"}
+        {"code": "license_exception_present", "license": "Apache-2.0 WITH LLVM-exception", "package": "target-lexicon@0.13.5"},
+        {"code": "native_links_check", "links": "web_kit2", "package": "webkit2gtk-sys@3.1.0"}
       ]
     }
   }

@@ -164,8 +164,8 @@ pub fn private_log(path: &Path) -> Result<File, String> {
             share, Some(&attributes), CREATE_NEW,
             FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT, None) {
             Ok(handle) => handle,
-            Err(error) if error.code() == windows::core::HRESULT::from_win32(ERROR_FILE_EXISTS.0)
-                || error.code() == windows::core::HRESULT::from_win32(ERROR_ALREADY_EXISTS.0) => {
+            Err(error) if error.code() == ERROR_FILE_EXISTS.to_hresult()
+                || error.code() == ERROR_ALREADY_EXISTS.to_hresult() => {
                 CreateFileW(PCWSTR(name.as_ptr()), access, share,
                     None, OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT, None)
                     .map_err(|e| failure("Private log opening failed", e))?
@@ -730,7 +730,7 @@ unsafe fn exclusive_lease(handle: HANDLE) -> Result<(), String> {
                 }
                 return Err("Managed startup refused: install.lock lease is not exclusive.".into());
             }
-            Err(error) if error.code() == windows::core::HRESULT::from_win32(ERROR_SHARING_VIOLATION.0) => {}
+            Err(error) if error.code() == ERROR_SHARING_VIOLATION.to_hresult() => {}
             Err(error) => return Err(failure("Inherited install.lock exclusivity", error)),
         }
     }

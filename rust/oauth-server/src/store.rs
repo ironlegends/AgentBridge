@@ -121,6 +121,7 @@ impl Store {
         let requests=root.join(if workstation{"requests-workstation"}else{"requests"});
         let enrollment=root.join(if workstation{"enrollment-workstation.json"}else{"enrollment.json"});
         platform::create_requests(&requests)?;
+        cleanup_orphan_client_names(&requests);
         let data=match read_private(&data_file,MAX_DATA)?{
             Some(bytes)=>{
                 let snapshot=HistoricalSnapshot::from_json_bytes(&bytes)
@@ -164,9 +165,21 @@ impl Store {
         }
         atomic_write(&self.data_file,&bytes,true)
     }
-    pub fn requested(&self,request:&ApprovalRequest)->Result<()>{
+    pub fn requested(&self,request:&ApprovalRequest,client_name:Option<&str>)->Result<()>{
+        let name_path = client_name.and_then(|name|{
+            let name_path=self.client_name_file(&request.id).ok()?;
+            let bytes=serde_json::to_vec(&json!({"clientId":request.client_id,"clientName":name})).ok()?;
+            atomic_write(&name_path,&bytes,false).ok()?;
+            Some(name_path)
+        });
         let path=self.request_file(&request.id)?;
-        atomic_write(&path,&serde_json::to_vec(request)?,false)
+        let res=atomic_write(&path,&serde_json::to_vec(request)?,false);
+        if res.is_err(){
+            if let Some(name_path)=name_path{
+                let _=fs::remove_file(&name_path);
+            }
+        }
+        res
     }
     pub fn request(&self,id:&str)->Result<Option<ApprovalRequest>>{
         match read_private(&self.request_file(id)?,MAX_SMALL)?{
@@ -192,6 +205,9 @@ impl Store {
                 Err(e)=>return Err(e.into()),
             }
         }
+        if let Ok(name_file)=self.client_name_file(id){
+            let _=fs::remove_file(name_file);
+        }
         platform::sync_parent(&self.requests)
     }
     pub fn enabled_enrollment(&self,now:i64)->Result<bool>{
@@ -209,6 +225,26 @@ impl Store {
     fn approved_file(&self,id:&str)->Result<PathBuf>{
         if !token_shape(id){return Err(OAuthError::Invalid("invalid_request_id"))}
         Ok(self.requests.join(format!("{id}.approved")))
+    }
+    fn client_name_file(&self,id:&str)->Result<PathBuf>{
+        if !token_shape(id){return Err(OAuthError::Invalid("invalid_request_id"))}
+        Ok(self.requests.join(format!("{id}.name")))
+    }
+}
+
+fn cleanup_orphan_client_names(requests:&Path){
+    const MAX_SCAN:usize=1024;
+    let Ok(entries)=fs::read_dir(requests) else{return;};
+    for entry in entries.take(MAX_SCAN).flatten(){
+        let name=entry.file_name();
+        let Some(name)=name.to_str() else{continue;};
+        let Some(id)=name.strip_suffix(".name") else{continue;};
+        if !token_shape(id){continue;}
+        if let Err(e)=fs::symlink_metadata(requests.join(format!("{id}.json"))){
+            if e.kind()==std::io::ErrorKind::NotFound{
+                let _=fs::remove_file(entry.path());
+            }
+        }
     }
 }
 
@@ -323,6 +359,16 @@ impl LocalFiles {
                 .map_err(|_|OAuthError::Incompatible("local_request_invalid"))?)),
             None=>Ok(None)
         }
+    }
+    pub fn request_client_name(&self,id:&str,client_id:&str)->Option<String>{
+        if !token_shape(id){return None;}
+        let path=self.requests.join(format!("{id}.name"));
+        let Ok(Some(bytes))=read_private(&path,MAX_SMALL) else{return None;};
+        let Ok(Value::Object(obj))=serde_json::from_slice::<Value>(&bytes) else{return None;};
+        if obj.get("clientId").and_then(Value::as_str)!=Some(client_id){
+            return None;
+        }
+        crate::model::normalize_client_name(obj.get("clientName"))
     }
     pub fn request_list(&self)->Result<Vec<String>>{
         let mut ids=Vec::new();

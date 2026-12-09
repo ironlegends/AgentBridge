@@ -37,7 +37,7 @@ agent-bridge-extensions = { path = "../../rust/extensions" }
 agent-bridge-lifecycle = { path = "../../rust/lifecycle" }
 agent-bridge-oauth-server = { path = "../../rust/oauth-server" }
 [target.'cfg(windows)'.dependencies]
-windows = { version = "=0.62.2", features = ["Win32_Foundation", "Win32_System_Com", "Win32_System_Variant", "Win32_System_Ole", "Win32_System_TaskScheduler", "Win32_System_Threading", "Win32_Security", "Win32_Security_Authorization", "Win32_Security_Cryptography", "Win32_System_JobObjects", "Win32_System_Console", "Win32_Storage_FileSystem"] }
+windows = { version = "=0.101.0", features = ["Win32_Foundation", "Win32_System_Com", "Win32_System_Variant", "Win32_System_Ole", "Win32_System_TaskScheduler", "Win32_System_Threading", "Win32_Security", "Win32_Security_Authorization", "Win32_Security_Cryptography", "Win32_System_JobObjects", "Win32_System_Console", "Win32_Storage_FileSystem"] }
 
 [dev-dependencies]
 glob = "0.3"

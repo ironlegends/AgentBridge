@@ -1502,7 +1502,18 @@
         renderMain(panel);
       }
 
-      const providerNames = { chatgpt: "ChatGPT", gemini: "Gemini", client: "AI client" };
+      function requestClientLabel(req) {
+        const provider = String((req && req.provider) || "").toLowerCase();
+        if (provider === "chatgpt") return "ChatGPT";
+        if (provider === "gemini") return "Gemini";
+        const name = String((req && req.clientName) || "").toLowerCase();
+        if ((req && req.redirectUri) === "https://antigravity.google/oauth-callback" || name.includes("antigravity")) {
+          return "Antigravity";
+        }
+        if (name.includes("codex")) return "Codex";
+        if (name.includes("claude")) return "Claude";
+        return "Client";
+      }
       let html = "";
       if (!oauth.configured) {
         html += '<div class="set-card"><div class="set-title">Web connections</div>' +
@@ -1518,10 +1529,14 @@
           html += '<div class="item-meta">No pending connection requests.</div>';
         } else {
           html += pending.map((req) => {
-            const provider = String(req.provider || "");
+            const provider = String((req && req.provider) || "").toLowerCase();
+            const declaredNotice = provider === "chatgpt" || provider === "gemini"
+              ? ""
+              : '<div class="item-meta">Name declared by the client, not verified.</div>';
             return '<div class="request-block">' +
-              '<div class="set-row"><span class="set-title">' + escapeHtml(providerNames[provider.toLowerCase()] || provider) +
+              '<div class="set-row request-head"><span class="set-title">' + escapeHtml(requestClientLabel(req)) +
                 '</span><span class="pill accent" title="Client ID">' + escapeHtml(req.clientId) + "</span></div>" +
+              declaredNotice +
               '<dl class="kv"><dt>Callback</dt><dd><code>' + escapeHtml(req.redirectUri) + "</code></dd>" +
               "<dt>Resource</dt><dd><code>" + escapeHtml(req.resource) + "</code></dd></dl>" +
               renderCapabilitySelection(oauth.capabilitySelection, req.capability || { kind: "legacy" }) +

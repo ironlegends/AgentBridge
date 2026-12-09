@@ -757,7 +757,7 @@ fn delete_exclusive_restore(file:&File)->Result<()>{
     };
     // Mark this exact open object for removal on close. No POSIX/force
     // flags, no readonly override, and no path-based removal fallback.
-    let info=FILE_DISPOSITION_INFO{DeleteFile:true};
+    let info=FILE_DISPOSITION_INFO{DeleteFile:1};
     let ok=unsafe{SetFileInformationByHandle(file.as_raw_handle(),FileDispositionInfo,
         (&info as *const FILE_DISPOSITION_INFO).cast(),std::mem::size_of::<FILE_DISPOSITION_INFO>() as u32)};
     if ok==0{return Err(uncertain(format!("Exact restore deletion was not confirmed: {}",io::Error::last_os_error())));}

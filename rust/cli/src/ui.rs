@@ -1012,6 +1012,7 @@ async fn handle_oauth_list(State(state): State<Arc<UiState>>, headers: HeaderMap
                     json!({
                         "id": req.id,
                         "client_id": req.client_id,
+                        "client_name": req.client_name,
                         "provider": req.provider.name(),
                         "redirect_uri": req.redirect_uri,
                         "resource": req.resource,
