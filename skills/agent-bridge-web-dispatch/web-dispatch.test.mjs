@@ -1164,5 +1164,143 @@ test("dispatch.js bounds concurrency per provider, isolates providers, and relea
     mcp__codex_app__send_message_to_thread: async () => ({ isError: false, content: [{ type: "text", text: JSON.stringify({ threadId: "t_after2" }) }] }),
   });
   assert.equal(afterTwo.ok, true);
+
+  // Gemini two_stage returns that await finishTwoStage or runWorkStage keep holding the provider slot until those calls settle
+  const gemCfg = { tabId: "t1", threadUrl: URL, modulePath: path.join(DIR, "gemini.mjs"), browserId: "chrome", responseIdleTimeoutMs: 0 };
+  const gemTwoStageBase = {
+    actorContextHandle: HANDLE, missionId: MIS, subtaskId: SUB, assigneeContextId: CTX,
+    provider: "gemini", mode: "two_stage", pollIntervalMs: 0, inProgressPollAttempts: 2, completionPollAttempts: 2,
+    gemini: gemCfg,
+  };
+  const suspendFinalCheckpoint = (store) => {
+    let entered, release;
+    const inGate = new Promise((r) => { entered = r; });
+    const gate = new Promise((r) => { release = r; });
+    return {
+      inGate,
+      release,
+      checkpointTool: async (a) => {
+        if (JSON.parse(a.summary).phase === "final") {
+          entered();
+          await gate;
+        }
+        return store.tools.mcp__codex_apps__agent_bridge_agent_bridge_mission_checkpoint(a);
+      },
+    };
+  };
+  const assertGeminiBusy = async () => {
+    let mcpCalls = 0;
+    const wrap = (fn) => async (...args) => { mcpCalls += 1; return fn(...args); };
+    const sProbe = makeStore(sub2);
+    const probeRes = await dispatch({
+      actorContextHandle: HANDLE, missionId: MIS, subtaskId: sub2, assigneeContextId: CTX,
+      provider: "gemini", mode: "single", pollAttempts: 0, pollIntervalMs: 0, gemini: gemCfg,
+    }, {
+      mcp__codex_apps__agent_bridge_agent_bridge_mission_subtask_list: wrap(sProbe.tools.mcp__codex_apps__agent_bridge_agent_bridge_mission_subtask_list),
+      mcp__codex_apps__agent_bridge_agent_bridge_mission_subtask_assign: wrap(sProbe.tools.mcp__codex_apps__agent_bridge_agent_bridge_mission_subtask_assign),
+      mcp__codex_apps__agent_bridge_agent_bridge_mission_observe: wrap(sProbe.tools.mcp__codex_apps__agent_bridge_agent_bridge_mission_observe),
+      mcp__codex_apps__agent_bridge_agent_bridge_mission_checkpoint: wrap(sProbe.tools.mcp__codex_apps__agent_bridge_agent_bridge_mission_checkpoint),
+      mcp__node_repl__js: wrap(async () => ({ isError: false, content: [{ type: "text", text: JSON.stringify({ ok: true, result: { status: "submitted", ok: true } }) }] })),
+    });
+    assert.deepEqual({ ok: probeRes.ok, outcome: probeRes.outcome, failureClass: probeRes.failureClass, mcpCalls }, {
+      ok: false, outcome: "refused_provider_busy", failureClass: null, mcpCalls: 0,
+    });
+  };
+  const assertGeminiAdmitted = async () => {
+    assert.equal(globalThis[registrySym]?.has("gemini") ?? false, false);
+    const sFree = makeStore(sub2);
+    const freeRes = await dispatch({
+      actorContextHandle: HANDLE, missionId: MIS, subtaskId: sub2, assigneeContextId: CTX,
+      provider: "gemini", mode: "single", pollAttempts: 0, pollIntervalMs: 0, gemini: gemCfg,
+    }, {
+      ...sFree.tools,
+      mcp__node_repl__js: async () => ({ isError: false, content: [{ type: "text", text: JSON.stringify({ ok: true, result: { status: "submitted", ok: true } }) }] }),
+    });
+    assert.equal(freeRes.ok, true);
+    assert.equal(freeRes.outcome, "dispatched");
+    assert.equal(globalThis[registrySym]?.has("gemini") ?? false, false);
+  };
+
+  // Stage 1 not_sent: finishTwoStage awaits the final checkpoint
+  const sNotSent = makeStore(SUB);
+  const gNotSent = suspendFinalCheckpoint(sNotSent);
+  const pNotSent = dispatch(gemTwoStageBase, {
+    ...sNotSent.tools,
+    mcp__codex_apps__agent_bridge_agent_bridge_mission_checkpoint: gNotSent.checkpointTool,
+    mcp__node_repl__js: async () => ({ isError: false, content: [{ type: "text", text: JSON.stringify({ ok: true, result: { status: "not_sent", ok: false, reasonCode: "wrong_model" } }) }] }),
+  });
+  try {
+    await gNotSent.inGate;
+    await assertGeminiBusy();
+  } finally {
+    gNotSent.release();
+  }
+  const notSentRes = await pNotSent;
+  assert.equal(notSentRes.ok, false);
+  assert.equal(notSentRes.outcome, "blocked_before_send");
+  assert.equal(notSentRes.failureClass, "operator_state");
+  await assertGeminiAdmitted();
+
+  // Stage 1 receipt wait timeout: finishTwoStage awaits the final checkpoint
+  const sTimeout = makeStore(SUB);
+  const gTimeout = suspendFinalCheckpoint(sTimeout);
+  const pTimeout = dispatch(gemTwoStageBase, {
+    ...sTimeout.tools,
+    mcp__codex_apps__agent_bridge_agent_bridge_mission_checkpoint: gTimeout.checkpointTool,
+    mcp__node_repl__js: async ({ code }) => ({
+      isError: false,
+      content: [{
+        type: "text",
+        text: JSON.stringify({
+          ok: true,
+          result: code.includes("observeGeminiModelEvidence")
+            ? { substitution: "unknown", demandNotice: false, subsequentSelector: "neon_high", turnMatched: true, isLastTurn: true }
+            : { status: "submitted", ok: true },
+        }),
+      }],
+    }),
+  });
+  try {
+    await gTimeout.inGate;
+    await assertGeminiBusy();
+  } finally {
+    gTimeout.release();
+  }
+  const timeoutRes = await pTimeout;
+  assert.equal(timeoutRes.ok, false);
+  assert.equal(timeoutRes.outcome, "timed_out_waiting_in_progress");
+  assert.equal(timeoutRes.failureClass, "inactivity");
+  await assertGeminiAdmitted();
+
+  // Work stage recovery (recoverWorkStage: true): runWorkStage awaits the final checkpoint
+  const sRec = makeStore(SUB), recLines = [];
+  const recTab = makeTab({
+    snapshotLines: recLines,
+    recordSent: true,
+    onSend: (m) => { if (m.includes("ab-dispatch:v2:work:")) sRec.mutate({ status: "completed", summary: "done" }); },
+  });
+  const recRepl = runRepl(new Map([["t1", { url: URL, tab: recTab }]]));
+  const recSetup = await dispatch(gemTwoStageBase, { ...sRec.tools, mcp__node_repl__js: recRepl });
+  assert.equal(recSetup.outcome, "timed_out_waiting_in_progress");
+  sRec.mutate({ status: "in_progress" });
+
+  const gRec = suspendFinalCheckpoint(sRec);
+  const pRec = dispatch({ ...gemTwoStageBase, recoverWorkStage: true }, {
+    ...sRec.tools,
+    mcp__codex_apps__agent_bridge_agent_bridge_mission_checkpoint: gRec.checkpointTool,
+    mcp__node_repl__js: recRepl,
+  });
+  try {
+    await gRec.inGate;
+    await assertGeminiBusy();
+  } finally {
+    gRec.release();
+  }
+  const recRes = await pRec;
+  assert.equal(recRes.ok, true);
+  assert.equal(recRes.outcome, "completed");
+  assert.equal(recRes.recovered, true);
+  await assertGeminiAdmitted();
+
   assert.equal(globalThis[registrySym]?.size ?? 0, 0);
 });
