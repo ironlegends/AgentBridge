@@ -346,7 +346,40 @@ class CheckDocFactsTests(unittest.TestCase):
                     ["ci_workflow_mismatch"],
                 )
 
-        # 7. Unrecognized workflow structure
+        # 7. Repeated single-value options overriding earlier scope (`-p`, `--pattern`, `--baseline`, `--package`) MUST fail.
+        repeated_cases = (
+            (
+                "python3 -m unittest discover -s scripts/rust -p 'test_*.py'",
+                "python3 -m unittest discover -s scripts/rust -p 'test_*.py' -p 'test_ci_scope.py'",
+            ),
+            (
+                "python3 -m unittest discover -s scripts/rust -p 'test_*.py'",
+                "python3 -m unittest discover -s scripts/rust -p 'test_*.py' --pattern=test_ci_scope.py",
+            ),
+            (
+                "ty check --python-version 3.13 --python-platform linux --baseline scripts/rust/ty-baseline.json scripts/rust",
+                "ty check --python-version 3.13 --python-platform linux --baseline scripts/rust/ty-baseline.json --baseline=other.json scripts/rust",
+            ),
+            (
+                cargo_orig,
+                "cargo test --locked -p agent-bridge --package=agent-bridge-core --lib -- catalogue_metadata_tests catalogue_selection::tests",
+            ),
+        )
+        for orig_cmd, bad_cmd in repeated_cases:
+            with self.subTest(bad_cmd=bad_cmd), tempfile.TemporaryDirectory() as tmp:
+                repo = _copy_fixture_repo(Path(tmp))
+                ci = repo / ".github/workflows/ci.yml"
+                src = ci.read_text(encoding="utf-8")
+                self.assertIn(orig_cmd, src)
+                ci.write_text(src.replace(orig_cmd, bad_cmd, 1), encoding="utf-8")
+                report = DOC_FACTS.run_checks(repo)
+                self.assertFalse(report["ok"])
+                self.assertEqual(
+                    [d["category"] for d in report["diagnostics"]],
+                    ["ci_workflow_mismatch"],
+                )
+
+        # 8. Unrecognized workflow structure
         with tempfile.TemporaryDirectory() as tmp:
             repo = _copy_fixture_repo(Path(tmp))
             ci = repo / ".github/workflows/ci.yml"

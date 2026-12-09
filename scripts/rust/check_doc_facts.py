@@ -719,21 +719,14 @@ def _extract_job_steps(workflow_text: str) -> dict[str, dict[str, Any]]:
     return result
 
 
-def _has_flag_pair(argv: list[str], flag: str, value: str) -> bool:
-    for idx, tok in enumerate(argv):
-        if tok == flag and idx + 1 < len(argv) and argv[idx + 1] == value:
-            return True
-        if flag.startswith("-") and tok == f"{flag}={value}":
-            return True
-    return False
-
-
-def _consume_options(
+def _parse_options(
     args: list[str],
     *,
-    valued_flags: set[str],
-    bool_flags: set[str],
-) -> list[str] | None:
+    valued_flags: dict[str, str],
+    bool_flags: dict[str, str],
+) -> tuple[dict[str, str], set[str], list[str]] | None:
+    values: dict[str, str] = {}
+    seen_bools: set[str] = set()
     positional: list[str] = []
     i = 0
     while i < len(args):
@@ -741,19 +734,33 @@ def _consume_options(
         if tok in valued_flags:
             if i + 1 >= len(args):
                 return None
+            canon = valued_flags[tok]
+            if canon in values:
+                return None
+            values[canon] = args[i + 1]
             i += 2
             continue
-        if "=" in tok and tok.split("=", 1)[0] in valued_flags:
-            i += 1
-            continue
+        if "=" in tok:
+            flag_part, val_part = tok.split("=", 1)
+            if flag_part in valued_flags:
+                canon = valued_flags[flag_part]
+                if canon in values:
+                    return None
+                values[canon] = val_part
+                i += 1
+                continue
         if tok in bool_flags:
+            canon = bool_flags[tok]
+            if canon in seen_bools:
+                return None
+            seen_bools.add(canon)
             i += 1
             continue
         if tok.startswith("-"):
             return None
         positional.append(tok)
         i += 1
-    return positional
+    return values, seen_bools, positional
 
 
 def _is_step_active(step: dict[str, Any]) -> bool:
@@ -768,53 +775,85 @@ def _is_step_active(step: dict[str, Any]) -> bool:
 def _is_ty_check(argv: list[str]) -> bool:
     if argv[:2] != ["ty", "check"]:
         return False
-    if not _has_flag_pair(argv[2:], "--baseline", "scripts/rust/ty-baseline.json"):
-        return False
-    positional = _consume_options(
+    parsed = _parse_options(
         argv[2:],
-        valued_flags={"--python-version", "--python-platform", "--baseline"},
-        bool_flags=set(),
+        valued_flags={
+            "--python-version": "python-version",
+            "--python-platform": "python-platform",
+            "--baseline": "baseline",
+        },
+        bool_flags={},
     )
-    return positional == ["scripts/rust"]
+    if parsed is None:
+        return False
+    values, _seen_bools, positional = parsed
+    return values.get("baseline") == "scripts/rust/ty-baseline.json" and positional == ["scripts/rust"]
 
 
 def _is_python_unittest_scripts(argv: list[str]) -> bool:
     if not argv or argv[0] not in {"python3", "python"} or argv[1:4] != ["-m", "unittest", "discover"]:
         return False
-    if not _has_flag_pair(argv[4:], "-s", "scripts/rust") or not _has_flag_pair(argv[4:], "-p", "test_*.py"):
+    parsed = _parse_options(
+        argv[4:],
+        valued_flags={
+            "-s": "start",
+            "--start-directory": "start",
+            "-p": "pattern",
+            "--pattern": "pattern",
+        },
+        bool_flags={
+            "-v": "verbose",
+            "--verbose": "verbose",
+            "-f": "failfast",
+            "--failfast": "failfast",
+        },
+    )
+    if parsed is None:
         return False
+    values, _seen_bools, positional = parsed
     return (
-        _consume_options(
-            argv[4:],
-            valued_flags={"-s", "-p"},
-            bool_flags={"-v", "--verbose", "-f", "--failfast"},
-        )
-        == []
+        values.get("start") == "scripts/rust"
+        and values.get("pattern") == "test_*.py"
+        and positional == []
     )
 
 
 def _is_comment_ratchet(argv: list[str]) -> bool:
     if not argv or argv[0] not in {"python3", "python"} or len(argv) < 3 or argv[1] != "scripts/rust/comment_ratchet.py":
         return False
-    return (len(argv) == 4 and argv[2] == "--base-ref" and bool(argv[3])) or (
-        len(argv) == 3 and argv[2].startswith("--base-ref=") and len(argv[2]) > len("--base-ref=")
-    )
+    parsed = _parse_options(argv[2:], valued_flags={"--base-ref": "base-ref"}, bool_flags={})
+    if parsed is None:
+        return False
+    values, _seen_bools, positional = parsed
+    return bool(values.get("base-ref")) and positional == []
 
 
 def _is_source_release(argv: list[str]) -> bool:
     if not argv or argv[0] not in {"python3", "python"} or len(argv) < 4 or argv[1] != "scripts/rust/source-release.py":
         return False
-    if not _has_flag_pair(argv[2:], "--repo", "."):
+    parsed = _parse_options(
+        argv[2:],
+        valued_flags={"--repo": "repo", "--out-dir": "out-dir"},
+        bool_flags={},
+    )
+    if parsed is None:
         return False
-    return _consume_options(argv[2:], valued_flags={"--repo", "--out-dir"}, bool_flags=set()) == []
+    values, _seen_bools, positional = parsed
+    return values.get("repo") == "." and bool(values.get("out-dir")) and positional == []
 
 
 def _is_dep_sync(argv: list[str]) -> bool:
     if not argv or argv[0] not in {"python3", "python"} or len(argv) < 5 or argv[1] != "scripts/rust/check_dependency_sync.py":
         return False
-    if not _has_flag_pair(argv[2:], "--repo", ".") or "--fetch" not in argv[2:]:
+    parsed = _parse_options(
+        argv[2:],
+        valued_flags={"--repo": "repo"},
+        bool_flags={"--fetch": "fetch"},
+    )
+    if parsed is None:
         return False
-    return _consume_options(argv[2:], valued_flags={"--repo"}, bool_flags={"--fetch"}) == []
+    values, seen_bools, positional = parsed
+    return values.get("repo") == "." and "fetch" in seen_bools and positional == []
 
 
 def _is_active_cargo_catalogue_test(argv: list[str]) -> bool:
@@ -826,28 +865,37 @@ def _is_active_cargo_catalogue_test(argv: list[str]) -> bool:
     sep = rest.index("--")
     cargo_args = rest[:sep]
     test_args = rest[sep + 1 :]
-    if "--locked" not in cargo_args or "--lib" not in cargo_args:
-        return False
-    if not (
-        _has_flag_pair(cargo_args, "-p", "agent-bridge")
-        or _has_flag_pair(cargo_args, "--package", "agent-bridge")
-    ):
-        return False
-    if (
-        _consume_options(
-            cargo_args,
-            valued_flags={"-p", "--package"},
-            bool_flags={"--locked", "--offline", "--lib", "-q", "--quiet", "-v", "--verbose"},
-        )
-        != []
-    ):
-        return False
-    test_pos = _consume_options(
-        test_args,
-        valued_flags={"--test-threads"},
-        bool_flags={"--nocapture", "--show-output"},
+    parsed_cargo = _parse_options(
+        cargo_args,
+        valued_flags={"-p": "package", "--package": "package"},
+        bool_flags={
+            "--locked": "locked",
+            "--offline": "offline",
+            "--lib": "lib",
+            "-q": "quiet",
+            "--quiet": "quiet",
+            "-v": "verbose",
+            "--verbose": "verbose",
+        },
     )
-    return test_pos is not None and set(test_pos) == {
+    if parsed_cargo is None:
+        return False
+    cargo_values, cargo_bools, cargo_pos = parsed_cargo
+    if (
+        cargo_values.get("package") != "agent-bridge"
+        or not {"locked", "lib"} <= cargo_bools
+        or cargo_pos != []
+    ):
+        return False
+    parsed_test = _parse_options(
+        test_args,
+        valued_flags={"--test-threads": "test-threads"},
+        bool_flags={"--nocapture": "nocapture", "--show-output": "show-output"},
+    )
+    if parsed_test is None:
+        return False
+    _test_values, _test_bools, test_pos = parsed_test
+    return len(test_pos) == 2 and set(test_pos) == {
         "catalogue_metadata_tests",
         "catalogue_selection::tests",
     }
