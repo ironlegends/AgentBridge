@@ -6,7 +6,7 @@ User-visible changes are grouped by version and dated using the UTC publication 
 
 ### Added
 
-- **Remote worker attempt mandate (opt-in):** The `remote_attempts` manifest selection adds `agent_bridge_mission_attempt` (48 tools, own seal, fresh OAuth consent) for 1 to 8 operator-approved worker conversations. Only a fresh commit authorizes a send, a committed attempt holds its conversation across restarts until the owner reconciles or reviews it, and handoff receipts record takeovers. Works on Windows, macOS and Linux; the default 46 tools are unchanged. [#56](https://github.com/ironlegends/AgentBridge/issues/56)
+- **Remote worker attempt mandate (opt-in):** The `remote_attempts` manifest selection adds `agent_bridge_mission_attempt` (48 tools, own seal, fresh OAuth consent) for 1 to 8 operator-approved worker conversations. Only a fresh commit authorizes a send, a committed attempt holds its conversation across restarts, and keeps its subtask and mission open, until the owner reconciles or reviews it, and handoff receipts record takeovers. Works on Windows, macOS and Linux; the default 46 tools are unchanged. [#92](https://github.com/ironlegends/AgentBridge/pull/92)
 
 - **Web dispatch failure classes and per-provider concurrency cap:** Adds `failureClass` (`sign_in`, `consent`, `challenge`, `quota`, `inactivity`, `operator_state`, `provider_error`, or `null`) to web dispatch replies and enforces a `maxConcurrentPerProvider` limit shared by dispatches with the same `globalThis` (default `1`, max `4`), returning `refused_provider_busy` before assignment when slots are full. Documents failure classes, targeted and emergency stops, and context-exhaustion handoff. [#89](https://github.com/ironlegends/AgentBridge/pull/89)
 
