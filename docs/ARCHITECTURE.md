@@ -8,8 +8,8 @@ The root **14-crate Rust workspace** builds the `agent-bridge` CLI and its reusa
 
 | Crate | Path | Responsibility |
 | --- | --- | --- |
-| `agent-bridge` | `rust/cli` | CLI and reusable workstation library: commands (`stdio`, `start`/`stop`, `serve`, `db`, `settings`, `oauth`, `extensions`, `gemini`, `web`, `import`, `workspace`, `ui`), native Chrome CDP pipe provider, scoped Win32/macOS AX/Linux X11 window adapters, operator extension journal, and terminal process supervisor. |
-| `agent-bridge-core` | `rust/core` | SQLite v7 schema initialization, transactional migrations (`contracts/sqlite/001..007`), SHA-256 migration checksum verification, and WAL sidecar safety checks. |
+| `agent-bridge` | `rust/cli` | CLI and reusable workstation library: commands (`stdio`, `start`/`stop`, `serve`, `db`, `settings`, `manifest`, `oauth`, `extensions`, `gemini`, `web`, `import`, `workspace`, `ui`), native Chrome CDP pipe provider, scoped Win32/macOS AX/Linux X11 window adapters, operator extension journal, and terminal process supervisor. |
+| `agent-bridge-core` | `rust/core` | SQLite v8 schema initialization, transactional migrations (`contracts/sqlite/001..008`), SHA-256 migration checksum verification, and WAL sidecar safety checks. |
 | `agent-bridge-missions` | `rust/missions` | 16 durable Mission & Shared Subtask MCP handlers + persistent project-bound Task Rooms (`task_room.rs`) with optimistic revision checks and capability rotation. |
 | `agent-bridge-desktop` | `rust/desktop` | Workspace-confined filesystem tools (`cap-std`), single-use `observation_id` store, chunked SHA-256 artifacts (`artifacts.rs`), and documentary Agent Skills manager (`skills.rs` + `zip_import.rs`). |
 | `agent-bridge-extensions` | `rust/extensions` | Streamable HTTP and `stdio` child MCP client (`transport.rs` + `stdio.rs`) on the official rmcp SDK (`transport-async-rw` for contained child pipes) that probes 2026-07-28 through `server/discover` and falls back to one `initialize` session only for a legacy server, handle-pinned SHA-256 executable verification and exact environment resolution, pinned extension registry, bounded HTTPS archive fetcher (`fetch_https_bytes`), and outbound OAuth 2.1 PKCE `S256` with DPAPI, Keychain or Secret Service token storage (`oauth.rs`). |
@@ -20,7 +20,7 @@ The root **14-crate Rust workspace** builds the `agent-bridge` CLI and its reusa
 | `agent-bridge-commands` | `rust/commands` | Local command decision engine: predefined SHA-256 rules, single-use confirmation permits, and tamper detection between approval and execution. |
 | `agent-bridge-leases` | `rust/leases` | SQLite resource lease coordinator (`BEGIN IMMEDIATE`) with monotonic fencing tokens and mutual exclusion. |
 | `agent-bridge-lifecycle` | `rust/lifecycle` | Fail-closed single-instance `start`/`stop` lifecycle with HMAC-signed receipts, OS file locks, private directory ACL qualification, Windows restricted-token project sessions, and verified Unix directory-handle transport for the fixed metadata child. |
-| `agent-bridge-import` | `rust/import` | Explicit operator-supplied historical Task Room JSON importer into SQLite v7 (idempotent replays, conflict detection, non-executable `blocked` missions). |
+| `agent-bridge-import` | `rust/import` | Explicit operator-supplied historical Task Room JSON importer into SQLite v8 (idempotent replays, conflict detection, non-executable `blocked` missions). |
 | `agent-bridge-web-launch` | `rust/web-launch` | Operator-approved Chrome launcher for opening dedicated ChatGPT project or Gemini notebook profiles without touching personal browser profiles. |
 
 ---
@@ -90,7 +90,7 @@ The active profile gates extension tool calls. Calls reuse an idle session of th
 
 ---
 
-## 4. SQLite Schema v7
+## 4. SQLite Schema v8
 
 The embedded SQL migrations live under `contracts/sqlite/`:
 
@@ -101,8 +101,9 @@ The embedded SQL migrations live under `contracts/sqlite/`:
 - `005_legacy_import.sql` - `imports`, `legacy_import_steps`
 - `006_legacy_events.sql` - `legacy_import_events`
 - `007_legacy_mission_owners.sql` - owner membership invariants
+- `008_mission_cancellation.sql` - mission cancellation status constraint
 
-`agent-bridge-core` verifies all 7 migration SHA-256 checksums before opening an existing database and refuses to inspect a database with live uncheckpointed WAL sidecars.
+`agent-bridge-core` verifies all 8 migration SHA-256 checksums before opening an existing database and refuses to inspect a database with live uncheckpointed WAL sidecars.
 
 ---
 
@@ -115,6 +116,8 @@ Release tooling lives under `scripts/`:
 - `scripts/rust/package-rust.py` checks the notice review and incorporates the operator-supplied standard-library notice for the exact compiler. It performs an isolated locked CLI build and assembles the binary archive with attribution and recorded file hashes.
 - `scripts/rust/package-desktop.py` builds the separate desktop ZIP. Both binary packagers accept `--release-channel` and scan for private paths, including compressed archive members and embedded payloads. The desktop packager scans the Tauri frontend sources and refuses `TAURI_CONFIG`; `app/src-tauri/build.rs` also refuses it when `AGENT_BRIDGE_RELEASE_CHANNEL` is set.
 - `scripts/rust/repository_hygiene.py --repo .` checks tracked files and product version consistency. `scripts/rust/test_build_winapp_passive.py` verifies the pinned WinApp input hashes and sizes.
+- `scripts/rust/check_doc_facts.py --repo .` checks active documentary facts, edition seals, CI lane invocations, and closed JSON contract metadata against code.
+- `scripts/rust/check_dependency_sync.py --repo .` verifies both Cargo lockfiles, pinned notice indexes, and Unix dependency reviews before native qualification.
 - `scripts/windows/sign-release.ps1` generates `SHA256SUMS` for explicitly listed archives and a detached Windows CNG signature, `SHA256SUMS.sig`. Verify the signature with `licenses/agent-bridge-release-public.pem`.
 
 The independent desktop workspace needs its own notice inventory and distribution qualification. See [archive privacy and provenance](PUBLIC-RELEASE-SCOPE.md#archive-privacy-and-provenance), the [release checks](RELEASE-v2.2.0.md#reproduce-the-gates), and the [release notice review](RELEASE-NOTICES.md).
