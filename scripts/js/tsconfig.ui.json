@@ -1,0 +1,12 @@
+{
+  "extends": "./tsconfig.base.json",
+  "compilerOptions": {
+    "lib": ["ES2023", "DOM", "DOM.Iterable"],
+    "types": [],
+    "typeRoots": []
+  },
+  "files": [
+    "./tauri-globals.d.ts",
+    "../../app/ui/app.js"
+  ]
+}

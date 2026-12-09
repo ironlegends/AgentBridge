@@ -5,6 +5,7 @@
   const currentWindow = window.__TAURI__.window.getCurrentWindow();
 
   const PROFILES = ["read-only", "workspace-write", "full-control", "fully-unlocked"];
+  /** @type {Record<AgentBridgeUI.ProfileName, { label: string, cls: string, hint: string }>} */
   const PROFILE_META = {
     "read-only": {
       label: "Read",
@@ -29,11 +30,23 @@
   };
   const THEMES = ["system", "light", "dark"];
 
+  /**
+   * @typedef {HTMLButtonElement | HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement} DisableableControl
+   * @typedef {HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement} FieldElement
+   * @typedef {{ snapshot: AgentBridgeUI.GitOverview | null, epoch: number, generation: number, read: number }} GitViewSnapshot
+   * @typedef {{ authorityKey: string, report: AgentBridgeUI.ExtensionTestReport }} ExtensionProbeEntry
+   * @typedef {{ epoch: number, authority: string | null, superseded: boolean }} AutomationMutationRequest
+   * @typedef {{ checkpointId: string, paths: string[] | null, exactFiles: string[], previewFingerprint: string, blockedReason: string, project: string | undefined, epoch: number, generation: number, view: GitViewSnapshot }} PendingRestoreState
+   * @typedef {{ command: "push_git_branch", input: { remote: string | null }, id: string, phrase: string, head: string, branch: string | undefined, project: string | undefined, epoch: number, generation: number, view: GitViewSnapshot } | { command: "open_git_pr", input: { title: string, body: string, base: string | null, draft: boolean }, id: string, phrase: string, head: string, branch: string | undefined, project: string | undefined, epoch: number, generation: number, view: GitViewSnapshot }} PendingPublicationState
+   */
+
+  /** @type {AgentBridgeUI.PanelState | null} */
   let state = null;
   let profileChanging = false;
   let panelBusy = false;
   let panelRefreshNeeded = false;
   let nativeApprovalsRefreshNeeded = false;
+  /** @type {AgentBridgeUI.LifecyclePhase | null} */
   let pendingLifecyclePhase = null;
   let stateGeneration = 0;
   let nextStateRead = 0;
@@ -41,30 +54,42 @@
   let refreshInFlight = false;
   let stateError = "";
   let profileError = "";
+  /** @type {Set<string>} */
   const dirtyInputs = new Set();
   const settingInputs = [
     "inputDbPath", "inputSettingsDir", "inputGatewayPort",
     "inputOauthDir", "inputOauthOrigin", "inputOauthAudience",
   ];
+  /** @type {AgentBridgeUI.ProfileName | null} */
   let pendingElevatedProfile = null;
+  /** @type {string} */
   let onboardingProfile = "read-only";
   let activePage = "pageMain";
   let approvalsRead = 0;
   let approvalsInFlight = 0;
+  /** @type {string | null} */
   let approvalsSnapshotKey = null;
   let missionsRead = 0;
   let missionsInFlight = 0;
   let automationRead = 0;
   let automationInFlight = 0;
+  /** @type {AutomationMutationRequest | null} */
   let automationMutation = null;
+  /** @type {AutomationMutationRequest | null} */
   let automationEmergency = null;
   let automationAuthorityPending = false;
+  /** @type {AgentBridgeUI.AutomationSnapshot | null} */
   let automationSnapshot = null;
   // Sessions are shaped and classified (live, bounds, redaction) by the Rust get_sessions command; the page only renders them.
+  /** @type {{ generation: number } | null} */
   let sessionsRequest = null;
+  /** @type {AgentBridgeUI.SessionsSnapshot | null} */
   let sessionsSnapshot = null;
+  /** @type {string | null} */
   let selectedSessionKey = null;
+  /** @type {{ key: string, epoch: number, generation: number } | null} */
   let sessionHistoryRead = null;
+  /** @type {{ key: string, epoch: number, generation: number, value: AgentBridgeUI.SessionHistoryResult } | null} */
   let sessionHistory = null;
   let diagnosticsRead = 0;
   let diagnosticsInFlight = 0;
@@ -72,13 +97,19 @@
   let changesRead = 0;
   let changesInFlight = 0;
   let changesBusy = false;
+  /** @type {AgentBridgeUI.GitOverview | null} */
   let changesSnapshot = null;
   let changesReadyRead = -1;
   let changesRender = 0;
+  /** @type {number | null} */
   let changesAuthority = null;
+  /** @type {PendingRestoreState | null} */
   let pendingRestore = null;
+  /** @type {PendingPublicationState | null} */
   let pendingPublication = null;
+  /** @type {Map<string, AgentBridgeUI.GitDiffResult>} */
   const diffCache = new Map();
+  /** @type {Set<string>} */
   const selectedRestoreFiles = new Set();
   const gitDrafts = {
     checkpointLabel: "",
@@ -89,20 +120,48 @@
     prBase: "",
     prDraft: false,
   };
+  /** @type {ReturnType<typeof setTimeout> | null} */
   let pageRefreshTimer = null;
   let pageEpoch = 0;
+  /** @type {string | null} */
   let recentFoldersKey = null;
   let extensionDecisionInFlight = false;
   let extensionTestInFlight = false;
   let extensionProbeEpoch = 0;
+  /** @type {ReturnType<typeof setTimeout> | null} */
   let extensionPollTimer = null;
+  /** @type {string | null} */
   let extensionPollRequest = null;
   let extensionPollDeadline = 0;
+  /** @type {Map<string, ExtensionProbeEntry>} */
   const extensionTestResults = new Map();
+  /** @type {Map<string, string>} */
   const oauthCallbackDrafts = new Map();
+  /** @type {ReturnType<typeof setTimeout> | null} */
+  let toastTimer = null;
 
+  /** @param {string} id @returns {HTMLElement | null} */
   const $ = (id) => document.getElementById(id);
+  /** @param {string} id @returns {HTMLElement} */
+  const reqEl = (id) => /** @type {HTMLElement} */ (document.getElementById(id));
+  /** @param {string} id @returns {HTMLButtonElement} */
+  const reqBtn = (id) => /** @type {HTMLButtonElement} */ (document.getElementById(id));
+  /** @param {string} id @returns {HTMLInputElement} */
+  const reqInput = (id) => /** @type {HTMLInputElement} */ (document.getElementById(id));
+  /** @param {string} id @returns {DisableableControl} */
+  const reqControl = (id) => /** @type {DisableableControl} */ (document.getElementById(id));
+  /** @param {string} id @returns {FieldElement | null} */
+  const optField = (id) => /** @type {FieldElement | null} */ (document.getElementById(id));
+  /** @param {string} id @returns {HTMLDialogElement} */
+  const reqDialog = (id) => /** @type {HTMLDialogElement} */ (document.getElementById(id));
+  /** @param {ParentNode} root @param {string} selector @returns {NodeListOf<HTMLButtonElement>} */
+  const buttonsIn = (root, selector) => /** @type {NodeListOf<HTMLButtonElement>} */ (root.querySelectorAll(selector));
+  /** @param {ParentNode} root @param {string} selector @returns {NodeListOf<HTMLInputElement>} */
+  const inputsIn = (root, selector) => /** @type {NodeListOf<HTMLInputElement>} */ (root.querySelectorAll(selector));
+  /** @param {string | null | undefined} value @returns {value is AgentBridgeUI.ProfileName} */
+  const isKnownProfile = (value) => typeof value === "string" && PROFILES.includes(/** @type {AgentBridgeUI.ProfileName} */ (value));
 
+  /** @param {unknown} val @returns {string} */
   function escapeHtml(val) {
     return String(val ?? "")
       .replace(/&/g, "&amp;")
@@ -112,6 +171,7 @@
       .replace(/'/g, "&#39;");
   }
 
+  /** @param {AgentBridgeUI.CapabilityIdentity | null | undefined} capability @returns {string} */
   function renderCapability(capability) {
     const marker = capability || { kind: "legacy" };
     const title = marker.kind === "unified-v1" ? "unified, policy " + marker.policy_version
@@ -121,22 +181,29 @@
       escapeHtml(JSON.stringify(marker, null, 2)) + '</pre></details>';
   }
 
+  /**
+   * @param {AgentBridgeUI.CapabilitySelection | null | undefined} selection
+   * @param {AgentBridgeUI.CapabilityIdentity | null | undefined} [reviewedCapability]
+   * @returns {string}
+   */
   function renderCapabilitySelection(selection, reviewedCapability) {
     if (!selection || !selection.identity) return "";
     if (reviewedCapability) {
+      /** @type {Array<"kind" | "manifest_sha256" | "catalogue_sha256" | "policy_version">} */
       const keys = ["kind", "manifest_sha256", "catalogue_sha256", "policy_version"];
-      if (keys.some((key) => reviewedCapability[key] !== selection.identity[key])) return "";
+      if (keys.some((key) => reviewedCapability[key] !== selection.identity?.[key])) return "";
     }
     const scope = selection.filesystem && selection.filesystem.kind;
+    /** @type {Record<string, string>} */
     const scopeLabels = {
       workspace: "workspace only",
       "allowed-roots": "allowed folders",
       "os-user": "your Windows account (outside the workspace needs Unlock)",
     };
-    const count = Number.isInteger(selection.total_tools) ? selection.total_tools : null;
+    const count = typeof selection.total_tools === "number" && Number.isInteger(selection.total_tools) ? selection.total_tools : null;
     let html = '<div class="item-meta">';
     if (count !== null) html += '<strong>' + count + ' tools</strong>';
-    if (scopeLabels[scope]) html += (count !== null ? ", " : "Files: ") + escapeHtml(scopeLabels[scope]);
+    if (scope && scopeLabels[scope]) html += (count !== null ? ", " : "Files: ") + escapeHtml(scopeLabels[scope]);
     html += "</div>";
     if (typeof selection.allow_import === "boolean") {
       html += '<div class="item-meta">Old Task Room import: ' +
@@ -146,46 +213,59 @@
       '<pre class="extension-payload">' + escapeHtml(JSON.stringify(selection, null, 2)) + "</pre></details>";
   }
 
+  /** @param {string} msg */
   function showToast(msg) {
-    const el = $("toast");
+    const el = reqEl("toast");
     el.textContent = msg;
     el.classList.remove("hidden");
-    clearTimeout(el._t);
-    el._t = setTimeout(() => el.classList.add("hidden"), 3800);
+    if (toastTimer !== null) clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => el.classList.add("hidden"), 3800);
   }
 
+  /** @param {string} theme */
   function applyTheme(theme) {
     const mode = THEMES.includes(theme) ? theme : "system";
     document.documentElement.setAttribute("data-theme", mode);
     const idx = THEMES.indexOf(mode);
-    $("themeIndicator").style.transform = "translateX(" + (idx * 100) + "%)";
+    reqEl("themeIndicator").style.transform = "translateX(" + (idx * 100) + "%)";
     document.querySelectorAll("[data-theme-choice]").forEach((btn) => {
       btn.classList.toggle("active", btn.getAttribute("data-theme-choice") === mode);
     });
   }
 
+  /** @param {AgentBridgeUI.PanelState | null | undefined} [data] @returns {boolean} */
   function isNative(data = state) {
     return Boolean(data && data.gateway && data.gateway.native);
   }
 
+  /** @param {AgentBridgeUI.PanelState | null | undefined} [data] @returns {boolean} */
   function isNativeStopped(data = state) {
-    return isNative(data) && data.gateway.stopped === true
-      && !data.gateway.live && !data.gateway.ownedRunning;
+    return Boolean(data && isNative(data) && data.gateway.stopped === true
+      && !data.gateway.live && !data.gateway.ownedRunning);
   }
 
+  /** @param {AgentBridgeUI.PanelState | null | undefined} [data] @returns {boolean} */
   function usesLiveWorkstation(data = state) {
     return isNative(data) || Boolean(data && data.gateway && data.gateway.external);
   }
 
+  /** @param {AgentBridgeUI.PanelState | null | undefined} data @returns {boolean} */
   function isStaleNativeSnapshot(data) {
+    const incomingGen = data?.gateway?.generation;
+    const currentGen = state?.gateway?.generation;
     return isNative(data) && isNative(state)
-      && Number.isSafeInteger(data.gateway.generation)
-      && Number.isSafeInteger(state.gateway.generation)
-      && data.gateway.generation < state.gateway.generation;
+      && typeof incomingGen === "number" && Number.isSafeInteger(incomingGen)
+      && typeof currentGen === "number" && Number.isSafeInteger(currentGen)
+      && incomingGen < currentGen;
   }
 
+  /**
+   * @param {AgentBridgeUI.PanelState | null | undefined} [data]
+   * @returns {{ canStart: boolean, canStop: boolean, canRestart: boolean, phase: AgentBridgeUI.LifecyclePhase | null, reason: string }}
+   */
   function gatewayControls(data = state) {
-    const gateway = data && data.gateway || {};
+    /** @type {AgentBridgeUI.GatewayState} */
+    const gateway = (data && data.gateway) || {};
     const controls = gateway.controls;
     const phase = pendingLifecyclePhase || controls?.phase || null;
     if (controls) return {
@@ -205,49 +285,54 @@
     };
   }
 
+  /** @returns {boolean} */
   function mutationsBlocked() {
     return !state || panelBusy || profileChanging || extensionDecisionInFlight || extensionTestInFlight
       || Boolean(stateError) || Boolean(gatewayControls().phase);
   }
 
+  /** @returns {boolean} */
   function operatorMutationsBlocked() {
     return mutationsBlocked() || (hasLiveProfile()
-      && (!state.liveProfile || !state.liveProfile.connected));
+      && (!state?.liveProfile || !state.liveProfile.connected));
   }
 
+  /** @param {AgentBridgeUI.PanelState | null | undefined} [data] @returns {boolean} */
   function hasLiveProfile(data = state) {
     return usesLiveWorkstation(data) || Boolean(data && data.liveProfile && data.liveProfile.configured);
   }
 
+  /** @param {string | null | undefined} profile */
   function applyProfileVisual(profile) {
-    const known = PROFILES.includes(profile);
-    const idx = PROFILES.indexOf(profile);
-    $("profileIndicator").classList.toggle("hidden", !known);
-    if (known) $("profileIndicator").style.transform = "translateX(" + (idx * 100) + "%)";
+    const known = isKnownProfile(profile);
+    const idx = known ? PROFILES.indexOf(profile) : -1;
+    reqEl("profileIndicator").classList.toggle("hidden", !known);
+    if (known) reqEl("profileIndicator").style.transform = "translateX(" + (idx * 100) + "%)";
     document.querySelectorAll("[data-profile]").forEach((btn) => {
       const active = known && btn.getAttribute("data-profile") === profile;
       btn.classList.toggle("active", active);
       btn.setAttribute("aria-pressed", String(active));
     });
     const meta = known ? PROFILE_META[profile] : null;
-    $("profileSelector").className = "seg-shell seg-4 " + (meta ? meta.cls : "");
-    $("profileHint").textContent = meta ? meta.hint : "Waiting for Bridge";
+    reqEl("profileSelector").className = "seg-shell seg-4 " + (meta ? meta.cls : "");
+    reqEl("profileHint").textContent = meta ? meta.hint : "Waiting for Bridge";
   }
 
   function renderProfileControl() {
     const configured = hasLiveProfile();
     const runtime = state && state.liveProfile;
-    const connected = configured && !stateError && runtime && runtime.connected
-      && PROFILES.includes(runtime.activeProfile) && PROFILES.includes(runtime.maxProfile);
+    const connected = Boolean(configured && !stateError && runtime && runtime.connected
+      && isKnownProfile(runtime.activeProfile) && isKnownProfile(runtime.maxProfile));
+    const maxProfile = runtime && isKnownProfile(runtime.maxProfile) ? runtime.maxProfile : null;
     const active = configured
-      ? (connected ? runtime.activeProfile : null)
+      ? (connected && runtime && isKnownProfile(runtime.activeProfile) ? runtime.activeProfile : null)
       : (state && !stateError ? state.settings.profile : null);
     applyProfileVisual(active);
-    $("profileTitle").textContent = configured ? "Access" : "Access (saved preference)";
+    reqEl("profileTitle").textContent = configured ? "Access" : "Access (saved preference)";
     // The confirmed session ceiling is always shown, including Unlock, so a missing value is never read as "no limit".
-    $("profileCeiling").classList.toggle("hidden", !configured);
-    $("profileCeiling").textContent = !configured ? ""
-      : connected ? "Up to " + PROFILE_META[runtime.maxProfile].label + " this session"
+    reqEl("profileCeiling").classList.toggle("hidden", !configured);
+    reqEl("profileCeiling").textContent = !configured ? ""
+      : connected && maxProfile ? "Up to " + PROFILE_META[maxProfile].label + " this session"
       : "Session limit unavailable";
     const error = stateError || profileError || (runtime && runtime.error);
     const phase = gatewayControls().phase;
@@ -258,43 +343,48 @@
         ? (connected ? ""
           : isNativeStopped() ? "Start Bridge to change access." : "Waiting for Bridge.")
         : (state ? "Attach a workstation to apply it live." : "Connecting to Agent Bridge…")));
-    $("profileStatus").textContent = status;
-    $("profileStatus").classList.toggle("hidden", !status);
-    $("profileStatus").classList.toggle("error", Boolean(error && !profileChanging));
-    $("profileSelector").setAttribute("aria-busy", String(profileChanging));
-    document.querySelectorAll("[data-profile]").forEach((btn) => {
+    reqEl("profileStatus").textContent = status;
+    reqEl("profileStatus").classList.toggle("hidden", !status);
+    reqEl("profileStatus").classList.toggle("error", Boolean(error && !profileChanging));
+    reqEl("profileSelector").setAttribute("aria-busy", String(profileChanging));
+    buttonsIn(document, "[data-profile]").forEach((btn) => {
       const profile = btn.getAttribute("data-profile");
-      const allowed = connected && Array.isArray(runtime.availableProfiles)
+      const allowed = connected && runtime && Array.isArray(runtime.availableProfiles)
+        && isKnownProfile(profile) && maxProfile !== null
         && runtime.availableProfiles.includes(profile)
-        && PROFILES.indexOf(profile) <= PROFILES.indexOf(runtime.maxProfile);
+        && PROFILES.indexOf(profile) <= PROFILES.indexOf(maxProfile);
       btn.disabled = mutationsBlocked() || (configured && !allowed);
       btn.title = configured && !connected
         ? "Bridge is not connected"
         : (configured && !allowed
           ? "Above this session's limit"
-          : PROFILE_META[profile].hint);
+          : (isKnownProfile(profile) ? PROFILE_META[profile].hint : ""));
     });
   }
 
+  /** @param {boolean} busy */
   function renderStatus(busy) {
     const model = state?.statusCard;
-    const card = model?.pending?.[pendingLifecyclePhase] ?? (stateError ? model?.readError : model?.current);
+    const card = (pendingLifecyclePhase ? model?.pending?.[pendingLifecyclePhase] : undefined)
+      ?? (stateError ? model?.readError : model?.current);
     // Before the first usable IPC reply, keep lifecycle actions unavailable.
     const unavailable = Boolean(state || stateError);
     const tone = card?.tone ?? (unavailable ? "error" : "off");
-    $("gwStatus").textContent = card?.title ?? (unavailable ? "Unavailable" : "Checking…");
-    $("gwStatus").title = card?.tooltip ?? "";
-    $("gwDot").className = "dot " + ({ on: "ok", busy: "warn", error: "danger" }[tone] ?? "");
-    $("statusCard").setAttribute("data-tone", tone);
-    $("powerBtn").disabled = busy || card?.canPower !== true;
-    $("powerBtn").textContent = card?.powerLabel ?? "Start Bridge";
-    $("powerBtn").className = card?.powerSecondary ? "ghost-btn" : "action-btn";
-    $("stopBtn").disabled = busy || card?.canStop !== true;
-    $("stopBtn").classList.toggle("hidden", card?.showStop !== true);
-    $("gatewayActions").classList.toggle("hidden", card ? !card.showActions : unavailable);
-    $("externalGatewayNotice").classList.toggle("hidden", card?.showNotice !== true);
-    $("externalGatewayNotice").textContent = card?.detail ?? "";
-    $("quitAppBtn").textContent = card?.quitLabel ?? "Quit";
+    reqEl("gwStatus").textContent = card?.title ?? (unavailable ? "Unavailable" : "Checking…");
+    reqEl("gwStatus").title = card?.tooltip ?? "";
+    /** @type {Record<string, string>} */
+    const dotTones = { on: "ok", busy: "warn", error: "danger" };
+    reqEl("gwDot").className = "dot " + (dotTones[tone] ?? "");
+    reqEl("statusCard").setAttribute("data-tone", tone);
+    reqBtn("powerBtn").disabled = busy || card?.canPower !== true;
+    reqBtn("powerBtn").textContent = card?.powerLabel ?? "Start Bridge";
+    reqBtn("powerBtn").className = card?.powerSecondary ? "ghost-btn" : "action-btn";
+    reqBtn("stopBtn").disabled = busy || card?.canStop !== true;
+    reqBtn("stopBtn").classList.toggle("hidden", card?.showStop !== true);
+    reqEl("gatewayActions").classList.toggle("hidden", card ? !card.showActions : unavailable);
+    reqEl("externalGatewayNotice").classList.toggle("hidden", card?.showNotice !== true);
+    reqEl("externalGatewayNotice").textContent = card?.detail ?? "";
+    reqEl("quitAppBtn").textContent = card?.quitLabel ?? "Quit";
   }
 
   function renderControls() {
@@ -306,20 +396,31 @@
       "obPickWorkspaceBtn", "obNext1Btn", "obNext2Btn", "obFinishBtn",
       ...settingInputs,
     ];
-    localControls.forEach((id) => { $(id).disabled = busy || external; });
-    document.querySelectorAll("[data-theme-choice]").forEach((btn) => { btn.disabled = busy; });
-    document.querySelectorAll("[data-recent]").forEach((btn) => { btn.disabled = busy || external; });
-    document.querySelectorAll("[data-skill-rb]").forEach((btn) => { btn.disabled = operatorMutationsBlocked() || diagnosticsMutation; });
+    localControls.forEach((id) => { reqControl(id).disabled = busy || external; });
+    buttonsIn(document, "[data-theme-choice]").forEach((btn) => { btn.disabled = busy; });
+    buttonsIn(document, "[data-recent]").forEach((btn) => { btn.disabled = busy || external; });
+    buttonsIn(document, "[data-skill-rb]").forEach((btn) => { btn.disabled = operatorMutationsBlocked() || diagnosticsMutation; });
     renderStatus(busy);
     renderProfileControl();
     renderExtensionControls();
     renderAutomationControls();
   }
 
+  /**
+   * @param {string} id
+   * @param {string} value
+   */
   function setInputValue(id, value) {
-    if (!dirtyInputs.has(id)) $(id).value = value;
+    if (!dirtyInputs.has(id)) reqInput(id).value = value;
   }
 
+  /**
+   * @template {"save_panel_settings" | "start_or_restart_gateway" | "stop_gateway" | "initialize_local_state"} K
+   * @param {K} command
+   * @param {AgentBridgeUI.TauriCommandMap[K]["args"]} [args]
+   * @param {{ clearInputs?: string[], lifecyclePhase?: AgentBridgeUI.LifecyclePhase | null }} [options]
+   * @returns {Promise<AgentBridgeUI.TauriCommandMap[K]["result"] | null>}
+   */
   async function runPanelAction(command, args, { clearInputs = [], lifecyclePhase = null } = {}) {
     if (mutationsBlocked()) return null;
     panelBusy = true;
@@ -328,12 +429,16 @@
     approvalsRead++;
     renderControls();
     try {
-      const result = await invoke(command, args);
-      if (generation !== stateGeneration || isStaleNativeSnapshot(result)) return null;
+      const invokeDynamic = /** @type {(cmd: string, payload?: unknown) => Promise<AgentBridgeUI.PanelState | AgentBridgeUI.InitializeLocalStateResult>} */ (/** @type {unknown} */ (invoke));
+      const result = await invokeDynamic(command, args);
+      const nextState = command === "initialize_local_state"
+        ? /** @type {AgentBridgeUI.InitializeLocalStateResult} */ (result).state
+        : /** @type {AgentBridgeUI.PanelState} */ (result);
+      if (generation !== stateGeneration || isStaleNativeSnapshot(nextState)) return null;
       clearInputs.forEach((id) => dirtyInputs.delete(id));
       stateError = "";
-      renderMain(command === "initialize_local_state" ? result.state : result);
-      return result;
+      renderMain(nextState);
+      return /** @type {AgentBridgeUI.TauriCommandMap[K]["result"]} */ (result);
     } catch (err) {
       if (generation === stateGeneration) {
         showToast(String(err));
@@ -353,9 +458,10 @@
     }
   }
 
+  /** @param {AgentBridgeUI.ProfileName} target */
   async function changeProfile(target) {
-    if (mutationsBlocked()) return;
-    const button = Array.from(document.querySelectorAll("[data-profile]"))
+    if (mutationsBlocked() || !state) return;
+    const button = Array.from(buttonsIn(document, "[data-profile]"))
       .find((btn) => btn.getAttribute("data-profile") === target);
     if (!button || button.disabled) return;
     const runtime = state.liveProfile;
@@ -407,7 +513,7 @@
   }
 
   function schedulePageRefresh() {
-    clearTimeout(pageRefreshTimer);
+    if (pageRefreshTimer !== null) clearTimeout(pageRefreshTimer);
     pageRefreshTimer = null;
     if (activePage === "pageMain") return;
     const epoch = pageEpoch;
@@ -437,6 +543,7 @@
     }, 3000);
   }
 
+  /** @param {string} pageId */
   function showPage(pageId) {
     activePage = pageId;
     pageEpoch++;
@@ -447,7 +554,7 @@
     invalidateChanges();
     schedulePageRefresh();
     if (pageId !== "pageApprovals") {
-      clearTimeout(extensionPollTimer);
+      if (extensionPollTimer !== null) clearTimeout(extensionPollTimer);
       extensionPollTimer = null;
       approvalsRead++;
       nativeApprovalsRefreshNeeded = false;
@@ -461,6 +568,7 @@
     });
   }
 
+  /** @param {string} title @returns {Promise<string | null>} */
   async function pickFolder(title) {
     try {
       if (window.__TAURI__.dialog && window.__TAURI__.dialog.open) {
@@ -487,17 +595,18 @@
     }
   }
 
+  /** @param {AgentBridgeUI.PanelState} data */
   function renderMain(data) {
     if (isStaleNativeSnapshot(data)) return;
     const changedService = isNative(state) && isNative(data)
-      && state.gateway.generation !== data.gateway.generation;
-    const changedGitAuthority = state && (changedService ||
-      state.settings?.workspace !== data.settings?.workspace ||
-      state.gateway?.generation !== data.gateway?.generation ||
-      state.liveProfile?.activeProfile !== data.liveProfile?.activeProfile ||
-      state.liveProfile?.profileRevision !== data.liveProfile?.profileRevision ||
-      state.liveProfile?.connected !== data.liveProfile?.connected ||
-      state.settings?.profile !== data.settings?.profile);
+      && state?.gateway.generation !== data.gateway.generation;
+    const changedGitAuthority = Boolean(state) && (changedService ||
+      state?.settings?.workspace !== data.settings?.workspace ||
+      state?.gateway?.generation !== data.gateway?.generation ||
+      state?.liveProfile?.activeProfile !== data.liveProfile?.activeProfile ||
+      state?.liveProfile?.profileRevision !== data.liveProfile?.profileRevision ||
+      state?.liveProfile?.connected !== data.liveProfile?.connected ||
+      state?.settings?.profile !== data.settings?.profile);
     const changedAutomation = automationAuthority(state) !== automationAuthority(data)
       || automationAuthorityPending;
     state = data;
@@ -523,26 +632,32 @@
     applyTheme(s.theme);
 
     const pendingTotal = data.pendingApprovalsTotal || 0;
+    /**
+     * @param {string} id
+     * @param {number} count
+     * @param {string} noun
+     */
     const setBadge = (id, count, noun) => {
-      $(id).textContent = String(count);
-      $(id).classList.toggle("hidden", !(count > 0));
-      $(id).setAttribute("aria-label", count + " " + noun + (count === 1 ? "" : "s"));
+      const badgeEl = reqEl(id);
+      badgeEl.textContent = String(count);
+      badgeEl.classList.toggle("hidden", !(count > 0));
+      badgeEl.setAttribute("aria-label", count + " " + noun + (count === 1 ? "" : "s"));
     };
     setBadge("approvalsBadge", pendingTotal, "pending approval");
 
-    $("scopePath").textContent = s.workspace || "No folder chosen";
-    $("scopePath").title = s.workspace || "";
-    $("versionMeta").textContent = "Agent Bridge " + data.version;
+    reqEl("scopePath").textContent = s.workspace || "No folder chosen";
+    reqEl("scopePath").title = s.workspace || "";
+    reqEl("versionMeta").textContent = "Agent Bridge " + (data.version || "");
     const oauthError = data.oauth && typeof data.oauth.error === "string" && data.oauth.error ? data.oauth.error : "";
-    $("webRelayState").textContent = oauthError
+    reqEl("webRelayState").textContent = oauthError
       ? "Web relay error: " + oauthError
       : data.oauth && data.oauth.configured
         ? "Web relay is set up. Approve new web clients in Approvals."
         : "Web relay not set up. Configure it under Storage and web relay.";
-    $("webRelayState").classList.toggle("notice-warn", Boolean(oauthError));
+    reqEl("webRelayState").classList.toggle("notice-warn", Boolean(oauthError));
 
     // Settings fields
-    $("setWorkspacePath").textContent = s.workspace || "Not chosen";
+    reqEl("setWorkspacePath").textContent = s.workspace || "Not chosen";
     setInputValue("inputDbPath", s.databasePath || "");
     setInputValue("inputSettingsDir", s.settingsDir || "");
     setInputValue("inputGatewayPort", String(s.gatewayPort || 18855));
@@ -550,15 +665,15 @@
     setInputValue("inputOauthOrigin", s.oauthOrigin || "");
     setInputValue("inputOauthAudience", s.oauthAudience || "workstation");
 
-    $("snipMcpUrl").textContent = data.quickstart.mcpLoopbackUrl;
-    $("snipStdio").textContent = s.profile === "read-only"
-      ? data.quickstart.stdioReadOnly
-      : data.quickstart.stdioWorkspaceWrite;
+    reqEl("snipMcpUrl").textContent = data.quickstart?.mcpLoopbackUrl || "";
+    reqEl("snipStdio").textContent = (s.profile === "read-only"
+      ? data.quickstart?.stdioReadOnly
+      : data.quickstart?.stdioWorkspaceWrite) || "";
 
     // Recent folders
     const recents = (s.recentWorkspaces || []).filter((r) => r && r !== s.workspace);
-    const wrap = $("recentWorkspacesWrap");
-    const list = $("recentWorkspacesList");
+    const wrap = reqEl("recentWorkspacesWrap");
+    const list = reqEl("recentWorkspacesList");
     const recentsKey = JSON.stringify(recents);
     if (recents.length > 0) {
       wrap.classList.remove("hidden");
@@ -566,10 +681,10 @@
         list.innerHTML = recents
           .map((r) => '<button class="mini-btn recent-item" data-recent="' + escapeHtml(r) + '" type="button">' + escapeHtml(r) + "</button>")
           .join("");
-        list.querySelectorAll("[data-recent]").forEach((btn) => {
+        buttonsIn(list, "[data-recent]").forEach((btn) => {
           btn.addEventListener("click", async () => {
-            if (usesLiveWorkstation()) return;
-            const next = Object.assign({}, state.settings, { workspace: btn.getAttribute("data-recent") });
+            if (!state || usesLiveWorkstation()) return;
+            const next = Object.assign({}, state.settings, { workspace: btn.getAttribute("data-recent") || "" });
             if (await runPanelAction("save_panel_settings", { settings: next })) {
               showToast("Folder updated.");
             }
@@ -583,10 +698,10 @@
     recentFoldersKey = recentsKey;
 
     if (!s.onboardingCompleted && !usesLiveWorkstation(data)) {
-      $("obWorkspacePath").textContent = s.workspace || "No folder chosen";
-      $("onboardingModal").classList.remove("hidden");
+      reqEl("obWorkspacePath").textContent = s.workspace || "No folder chosen";
+      reqEl("onboardingModal").classList.remove("hidden");
     } else {
-      $("onboardingModal").classList.add("hidden");
+      reqEl("onboardingModal").classList.add("hidden");
     }
     renderControls();
   }
@@ -636,7 +751,7 @@
   }
 
   async function loadMissionsDrawer(passive = false) {
-    const body = $("missionsBody");
+    const body = reqEl("missionsBody");
     const read = ++missionsRead;
     const epoch = pageEpoch;
     const generation = stateGeneration;
@@ -644,12 +759,16 @@
       && activePage === "pageMissions" && generation === stateGeneration;
     missionsInFlight++;
     if (!passive) body.innerHTML = '<div class="empty-note">Loading tasks…</div>';
+    /**
+     * @param {string} html
+     * @param {number} [active]
+     */
     const render = (html, active) => {
       if (body.innerHTML !== html) {
         body.innerHTML = html;
         bindHandoffButtons(body);
       }
-      $("tasksHeading").textContent = Number.isSafeInteger(active) && active >= 0 ? "Tasks (" + active + " active)" : "Tasks";
+      reqEl("tasksHeading").textContent = typeof active === "number" && Number.isSafeInteger(active) && active >= 0 ? "Tasks (" + active + " active)" : "Tasks";
     };
     const initHint = "Open Settings, then Storage and web relay, and select Initialize.";
     try {
@@ -724,6 +843,7 @@
     }
   }
 
+  /** @param {AgentBridgeUI.AutomationIterationEvent[] | null | undefined} events @returns {string} */
   function renderLoopEventsList(events) {
     const items = listOf(events);
     if (!items.length) return "";
@@ -739,8 +859,9 @@
 
   // The native generation (or the attached HTTP workstation identity) owns
   // the scheduler snapshot and both request lifetimes, not the current page.
+  /** @param {AgentBridgeUI.PanelState | null | undefined} [data] @returns {string | null} */
   function automationAuthority(data = state) {
-    if (!usesLiveWorkstation(data) || data.gateway.live !== true
+    if (!data || !usesLiveWorkstation(data) || data.gateway.live !== true
         || data.liveProfile?.connected !== true) return null;
     return JSON.stringify([isNative(data), data.gateway.generation ?? null, data.gateway.port,
       data.settings.databasePath, data.settings.settingsDir]);
@@ -752,7 +873,7 @@
     automationMutation = null;
     automationEmergency = null;
     automationSnapshot = null;
-    $("automationBody").innerHTML = '<div class="empty-note">Loading schedules…</div>';
+    reqEl("automationBody").innerHTML = '<div class="empty-note">Loading schedules…</div>';
   }
 
   function automationActionsBlocked() {
@@ -766,18 +887,18 @@
     if (!body) return;
     const unavailable = automationActionsBlocked();
     const blocked = unavailable || Boolean(automationMutation || automationEmergency);
-    const snap = automationSnapshot || {};
+    const snap = automationSnapshot || /** @type {Partial<AgentBridgeUI.AutomationSnapshot>} */ ({});
     const stopped = snap.emergency_stop === true;
     const schedules = listOf(snap.schedules);
-    body.querySelectorAll("[data-automation-emergency]").forEach((btn) => {
+    buttonsIn(body, "[data-automation-emergency]").forEach((btn) => {
       const stop = btn.getAttribute("data-automation-emergency") === "emergency_stop";
       // Only the reduction bypasses the ordinary schedule mutation lock.
       btn.disabled = stop ? unavailable || Boolean(automationEmergency) || stopped : blocked || !stopped;
     });
-    body.querySelectorAll("[data-schedule-toggle]").forEach((btn) => {
+    buttonsIn(body, "[data-schedule-toggle]").forEach((btn) => {
       btn.disabled = blocked;
     });
-    body.querySelectorAll("[data-schedule-run]").forEach((btn) => {
+    buttonsIn(body, "[data-schedule-run]").forEach((btn) => {
       const id = btn.getAttribute("data-schedule-id");
       const entry = schedules.find((item) => item.id === id);
       const ineligible = !entry || stopped || entry.running === true
@@ -786,6 +907,7 @@
     });
   }
 
+  /** @param {AgentBridgeUI.AutomationSnapshot | null} data */
   function renderAutomationSnapshot(data) {
     automationSnapshot = data && typeof data === "object" ? data : null;
     if (activePage !== "pageMissions") return;
@@ -838,11 +960,12 @@
       body.innerHTML = html;
       for (const attribute of ["data-automation-emergency", "data-schedule-toggle", "data-schedule-run"]) {
         const selector = "[" + attribute + "]";
-        body.querySelectorAll(selector).forEach((btn) => {
+        buttonsIn(body, selector).forEach((btn) => {
           btn.addEventListener("click", () => {
             if (activePage !== "pageMissions" || btn.disabled
-                || !Array.from(body.querySelectorAll(selector)).includes(btn)) return;
-            return invokeAutomationAction(btn.getAttribute(attribute), btn.getAttribute("data-schedule-id"));
+                || !Array.from(buttonsIn(body, selector)).includes(btn)) return;
+            const action = /** @type {AgentBridgeUI.AutomationAction | null} */ (btn.getAttribute(attribute));
+            if (action) return invokeAutomationAction(action, btn.getAttribute("data-schedule-id"));
           });
         });
       }
@@ -850,9 +973,13 @@
     renderAutomationControls();
   }
 
+  /**
+   * @param {AgentBridgeUI.AutomationAction} action
+   * @param {string | null} scheduleId
+   */
   async function invokeAutomationAction(action, scheduleId) {
     const stop = action === "emergency_stop";
-    if (automationActionsBlocked() || automationEmergency) return;
+    if (automationActionsBlocked() || automationEmergency || !automationSnapshot) return;
     const stopped = automationSnapshot.emergency_stop === true;
     if (stop ? stopped : automationMutation || (action === "resume_schedules" && !stopped)
         || (action === "run_now" && stopped)) return;
@@ -924,15 +1051,20 @@
     }
   }
 
+  /** @type {Record<string, string>} */
   const SESSION_PROVIDERS = { chatgpt: "ChatGPT", gemini: "Gemini", client: "AI client", local: "Local app" };
+  /** @type {Record<string, string>} */
   const SESSION_TRANSPORTS = { http: "HTTP", stdio: "Terminal (stdio)" };
   const SESSIONS_LOADING = '<div class="item-meta">Loading sessions…</div>';
 
+  /** @param {AgentBridgeUI.SessionRecord} session @returns {string} */
   function sessionName(session) {
-    return SESSION_PROVIDERS[session.provider] || "AI client";
+    return (session.provider && SESSION_PROVIDERS[session.provider]) || "AI client";
   }
 
+  /** @param {string | null | undefined} iso @returns {string} */
   function sinceText(iso) {
+    if (!iso) return "-";
     const time = Date.parse(iso);
     if (!Number.isFinite(time)) return "-";
     const seconds = Math.max(0, Math.round((Date.now() - time) / 1000));
@@ -942,14 +1074,31 @@
     return Math.round(seconds / 86400) + " d ago";
   }
 
+  /**
+   * @template T
+   * @param {T[] | null | undefined} value
+   * @returns {T[]}
+   */
   function listOf(value) {
     return Array.isArray(value) ? value : [];
   }
 
+  /** @param {AgentBridgeUI.SessionContextEntry[] | null | undefined} contexts @returns {AgentBridgeUI.SessionMission[]} */
   function sessionMissions(contexts) {
-    return listOf(contexts).reduce((all, ctx) => all.concat(listOf(ctx.missions)), []);
+    return listOf(contexts).reduce(
+      /** @param {AgentBridgeUI.SessionMission[]} all @param {AgentBridgeUI.SessionContextEntry} ctx */
+      (all, ctx) => all.concat(listOf(ctx.missions)),
+      [],
+    );
   }
 
+  /**
+   * @param {string} key
+   * @param {string} title
+   * @param {string} meta
+   * @param {boolean} live
+   * @returns {string}
+   */
   function sessionRow(key, title, meta, live) {
     return '<button class="session-row" type="button" data-session="' + escapeHtml(key) + '">' +
       '<span class="dot' + (live ? " ok" : "") + '" aria-hidden="true"></span>' +
@@ -959,10 +1108,12 @@
     "</button>";
   }
 
+  /** @param {number} count @param {string} noun @returns {string} */
   function countText(count, noun) {
     return count + " " + noun + (count === 1 ? "" : "s");
   }
 
+  /** @param {AgentBridgeUI.SessionsSnapshot | null} data @returns {string} */
   function renderSessionsList(data) {
     if (!data) return SESSIONS_LOADING;
     const sessions = listOf(data.sessions);
@@ -976,6 +1127,7 @@
     }
     const live = sessions.filter((s) => s.live === true);
     const recent = sessions.filter((s) => s.live !== true);
+    /** @param {string} heading @param {AgentBridgeUI.SessionRecord[]} list @returns {string} */
     const block = (heading, list) => list.length === 0 ? "" :
       '<h3 class="list-heading">' + heading + '</h3><div class="session-list">' + list.map((s) => {
         const parts = [s.live === true ? "Active " + sinceText(s.lastSeen) : "Seen " + sinceText(s.lastSeen),
@@ -985,13 +1137,19 @@
     html += block("Live now", live) + block("Connected earlier", recent);
     if (earlier.length > 0) {
       html += '<h3 class="list-heading">Earlier mission contexts</h3><div class="session-list">' + earlier.map((ctx) =>
-        sessionRow("c:" + ctx.contextId, (SESSION_PROVIDERS[ctx.actorKind] || ctx.actorKind || "Agent") + " context",
+        sessionRow("c:" + ctx.contextId, ((ctx.actorKind && SESSION_PROVIDERS[ctx.actorKind]) || ctx.actorKind || "Agent") + " context",
           "Seen " + sinceText(ctx.lastSeen || ctx.attachedAt) + " · " + countText(listOf(ctx.missions).length, "mission"), false)
       ).join("") + "</div>";
     }
     return html;
   }
 
+  /**
+   * @param {string} missionId
+   * @param {number} revision
+   * @param {boolean | undefined} permitted
+   * @returns {string}
+   */
   function handoffButton(missionId, revision, permitted) {
     if (typeof permitted !== "boolean" || typeof missionId !== "string" || !/^mis_[0-9a-f]{32}$/.test(missionId)
         || !Number.isSafeInteger(revision) || revision < 1) return "";
@@ -1004,14 +1162,15 @@
       + '" data-handoff-revision="' + revision + '">Copy handoff</button>';
   }
 
+  /** @param {HTMLElement} body */
   function bindHandoffButtons(body) {
-    for (const button of body.querySelectorAll("[data-copy-handoff]")) {
+    for (const button of buttonsIn(body, "[data-copy-handoff]")) {
       button.addEventListener("click", async () => {
-        const missionId = button.getAttribute("data-copy-handoff");
+        const missionId = button.getAttribute("data-copy-handoff") || "";
         const revision = Number(button.getAttribute("data-handoff-revision"));
         const epoch = pageEpoch, generation = stateGeneration;
         const current = () => epoch === pageEpoch && generation === stateGeneration
-          && Array.from(body.querySelectorAll("[data-copy-handoff]")).includes(button);
+          && Array.from(buttonsIn(body, "[data-copy-handoff]")).includes(button);
         if (!current()) return;
         button.disabled = true;
         try {
@@ -1030,6 +1189,7 @@
     }
   }
 
+  /** @param {AgentBridgeUI.SessionMission} mission @returns {string} */
   function missionCard(mission) {
     const subtasks = listOf(mission.subtasks);
     const pillCls = mission.status === "blocked" ? "warn" : "ok";
@@ -1044,11 +1204,12 @@
     "</div>";
   }
 
+  /** @returns {{ bootId: string, sessionId: string, key: string } | null} */
   function selectedAuditSession() {
     const session = selectedSessionKey?.startsWith("s:") ? selectedSessionKey.slice(2) : "";
     const boot = sessionsSnapshot?.bootId;
-    if (activePage !== "pageSession" || sessionsSnapshot?.available !== true ||
-        !/^[a-f0-9]{32}$/.test(boot || "") || !/^[a-f0-9]{32}$/.test(session) ||
+    if (activePage !== "pageSession" || sessionsSnapshot?.available !== true || !boot ||
+        !/^[a-f0-9]{32}$/.test(boot) || !/^[a-f0-9]{32}$/.test(session) ||
         !listOf(sessionsSnapshot.sessions).some(row => row.sessionId === session)) return null;
     return {bootId: boot, sessionId: session, key: boot + "/" + session};
   }
@@ -1061,6 +1222,7 @@
         && sessionHistoryRead.generation === generation) return;
     const read = {key: selected.key, epoch, generation};
     sessionHistoryRead = read;
+    /** @type {AgentBridgeUI.SessionHistoryResult} */
     let value;
     try {
       value = await invoke("get_session_history", {bootId: selected.bootId, sessionId: selected.sessionId});
@@ -1074,21 +1236,30 @@
     renderSessionsView();
   }
 
-  function renderAuditHistory(history, selected) {
+  /**
+   * @param {AgentBridgeUI.AuditHistorySnapshot | AgentBridgeUI.SessionHistoryResult | null | undefined} history
+   * @param {{ bootId: string, sessionId: string } | null} [selected]
+   * @returns {string}
+   */
+  function renderAuditHistory(history, selected = null) {
     const title = '<h3 class="set-title">Audit history</h3>';
-    const lost = Number.isSafeInteger(history?.lost) && history.lost > 0
-      ? '<p class="item-meta notice-warn">' + history.lost + ' audit record' + (history.lost === 1 ? '' : 's') + ' lost across the workstation.</p>' : '';
+    const lostCount = typeof history?.lost === "number" && Number.isSafeInteger(history.lost) ? history.lost : 0;
+    const lost = lostCount > 0
+      ? '<p class="item-meta notice-warn">' + lostCount + ' audit record' + (lostCount === 1 ? '' : 's') + ' lost across the workstation.</p>' : '';
     if (history?.available !== true || !Array.isArray(history.records)) {
       return title + lost + '<p class="item-meta">Audit history unavailable.</p>';
     }
     const rows = history.records.filter(row => row && (!selected ||
       (row.boot_id === selected.bootId && row.session_id === selected.sessionId))).slice(0, 50);
     if (!rows.length) return title + lost + '<p class="item-meta">No retained audit records.</p>';
+    /** @param {unknown} value @returns {string} */
     const label = value => typeof value === "string" && /^[a-z0-9_./-]{1,96}$/.test(value) ? value : "";
     return title + lost + '<ol class="audit-list">' + rows.map(row => {
-      const when = Number.isSafeInteger(row.timestamp_unix_ms) ? new Date(row.timestamp_unix_ms).toJSON() : null;
-      const duration = Number.isSafeInteger(row.duration_ms) && row.duration_ms >= 0 ? row.duration_ms + " ms" : "";
-      const source = ["local", "chatgpt", "gemini", "client"].includes(row.provider) ? row.provider : "";
+      const when = typeof row.timestamp_unix_ms === "number" && Number.isSafeInteger(row.timestamp_unix_ms)
+        ? new Date(row.timestamp_unix_ms).toJSON() : null;
+      const duration = typeof row.duration_ms === "number" && Number.isSafeInteger(row.duration_ms) && row.duration_ms >= 0
+        ? row.duration_ms + " ms" : "";
+      const source = row.provider && ["local", "chatgpt", "gemini", "client"].includes(row.provider) ? row.provider : "";
       const context = /^ctx_[0-9a-f]{32}$/.test(row.context_id || "") ? row.context_id : "";
       const mission = /^mis_[0-9a-f]{32}$/.test(row.mission_id || "") ? row.mission_id : "";
       const meta = [when, source, duration, context, mission].filter(Boolean).join(" · ");
@@ -1098,13 +1269,14 @@
     }).join("") + '</ol>';
   }
 
+  /** @param {string} key @returns {string} */
   function renderSessionDetail(key) {
     const data = sessionsSnapshot;
     const id = key.slice(2);
     const session = key.startsWith("s:") ? listOf(data && data.sessions).find((s) => s.sessionId === id) : null;
     const context = key.startsWith("c:") ? listOf(data && data.earlier).find((c) => c.contextId === id) : null;
     if (!session && !context) {
-      $("sessionTitle").textContent = "Session";
+      reqEl("sessionTitle").textContent = "Session";
       if (!data) return SESSIONS_LOADING;
       if (data?.available === false) {
         return '<div class="item-meta notice-warn">' + escapeHtml(data.reason || "Sessions unavailable.") + "</div>";
@@ -1112,21 +1284,23 @@
       return '<div class="empty-state"><div class="set-title">Session no longer listed</div><div class="set-sub">Go back to see current sessions.</div></div>';
     }
     if (context) {
-      $("sessionTitle").textContent = (SESSION_PROVIDERS[context.actorKind] || "Agent") + " context";
+      reqEl("sessionTitle").textContent = ((context.actorKind && SESSION_PROVIDERS[context.actorKind]) || "Agent") + " context";
       const missions = listOf(context.missions);
       return '<section class="set-card"><dl class="kv kv-compact"><dt>Context</dt><dd>' + escapeHtml(context.contextId) + "</dd>" +
         "<dt>Attached</dt><dd>" + escapeHtml(context.attachedAt || "-") + "</dd><dt>Last seen</dt><dd>" + escapeHtml(context.lastSeen || "-") + "</dd></dl></section>" +
         '<section class="set-card"><h3 class="set-title">Missions</h3>' +
         (missions.length ? missions.map(missionCard).join("") : '<div class="item-meta">No missions.</div>') + "</section>";
     }
-    $("sessionTitle").textContent = sessionName(session);
+    if (!session) return "";
+    reqEl("sessionTitle").textContent = sessionName(session);
     const missions = sessionMissions(session.contexts);
     const commands = listOf(session.commands);
     const calls = listOf(session.toolCalls);
+    const transportLabel = (session.transport && SESSION_TRANSPORTS[session.transport]) || session.transport || "-";
     let html = '<section class="set-card">' +
       '<div class="session-status"><span class="dot' + (session.live === true ? " ok" : "") + '" aria-hidden="true"></span>' +
       escapeHtml(session.live === true ? "Live, active " + sinceText(session.lastSeen) : "Not live, seen " + sinceText(session.lastSeen)) + "</div>" +
-      '<dl class="kv"><dt>Connection</dt><dd>' + escapeHtml(sessionName(session) + " · " + (SESSION_TRANSPORTS[session.transport] || session.transport || "-")) + "</dd>" +
+      '<dl class="kv"><dt>Connection</dt><dd>' + escapeHtml(sessionName(session) + " · " + transportLabel) + "</dd>" +
       (session.clientLabel ? "<dt>Client</dt><dd>" + escapeHtml(session.clientLabel) + "</dd>" : "") +
       "<dt>First seen</dt><dd>" + escapeHtml(session.firstSeen || "-") + "</dd>" +
       "<dt>Requests</dt><dd>" + escapeHtml(session.requestCount) + (Number(session.inFlight) > 0 ? ", " + escapeHtml(session.inFlight) + " in progress" : "") + "</dd></dl></section>";
@@ -1144,15 +1318,20 @@
         '<div class="audit-meta">' + escapeHtml(t.time || "-") + "</div></li>"
       ).join("") + "</ol>" : '<div class="item-meta">No tool calls yet.</div>') + "</section>";
     const selected = selectedAuditSession();
-    if (selected) {
-      const current = sessionHistory?.key === selected.key && sessionHistory.epoch === pageEpoch
+    if (selected && sessionHistory) {
+      const current = sessionHistory.key === selected.key && sessionHistory.epoch === pageEpoch
         && sessionHistory.generation === stateGeneration;
       html += '<section class="set-card">' + (current ? renderAuditHistory(sessionHistory.value, selected)
         : '<h3 class="set-title">Audit history</h3><p class="item-meta">Loading audit history…</p>') + '</section>';
+    } else if (selected) {
+      html += '<section class="set-card"><h3 class="set-title">Audit history</h3><p class="item-meta">Loading audit history…</p></section>';
     }
     const missionIds = new Set(missions.map(mission => mission.missionId).filter(Boolean));
     const loops = listOf((data && data.automationLoops) || (automationSnapshot && automationSnapshot.recent_loops))
-      .filter(loop => missionIds.has(loop.missionId || loop.mission_id));
+      .filter(loop => {
+        const mid = loop.missionId || loop.mission_id;
+        return Boolean(mid && missionIds.has(mid));
+      });
     if (loops.length > 0) {
       html += '<section class="set-card"><h3 class="set-title">Loop history</h3>' +
         loops.slice(0, 5).map((loopItem) => {
@@ -1172,8 +1351,8 @@
 
   function renderSessionsBadge() {
     const count = sessionsSnapshot?.available === true ? sessionsSnapshot.totals?.live : null;
-    const visible = Number.isSafeInteger(count) && count > 0;
-    const badge = $("sessionsBadge");
+    const visible = typeof count === "number" && Number.isSafeInteger(count) && count > 0;
+    const badge = reqEl("sessionsBadge");
     badge.classList.toggle("hidden", !visible);
     badge.textContent = visible ? String(count) : "";
     if (visible) badge.setAttribute("aria-label", count + " live sessions");
@@ -1183,17 +1362,17 @@
   function renderSessionsView() {
     if (activePage === "pageMissions") {
       const html = renderSessionsList(sessionsSnapshot);
-      const body = $("sessionsBody");
+      const body = reqEl("sessionsBody");
       if (body.innerHTML === html) return;
       const focused = document.activeElement?.getAttribute("data-session");
       body.innerHTML = html;
       if (focused) {
-        const row = Array.from(body.querySelectorAll("[data-session]")).find(el => el.getAttribute("data-session") === focused);
-        (row ?? $("refreshMissionsBtn")).focus({ preventScroll: true });
+        const row = /** @type {HTMLElement | undefined} */ (Array.from(body.querySelectorAll("[data-session]")).find(el => el.getAttribute("data-session") === focused));
+        (row ?? reqEl("refreshMissionsBtn")).focus({ preventScroll: true });
       }
     } else if (activePage === "pageSession" && selectedSessionKey) {
       const html = renderSessionDetail(selectedSessionKey);
-      const body = $("sessionBody");
+      const body = reqEl("sessionBody");
       if (body.innerHTML !== html) {
         body.innerHTML = html;
         bindHandoffButtons(body);
@@ -1222,10 +1401,12 @@
     loadSessionHistory();
   }
 
+  /** @param {AgentBridgeUI.ExtensionOperation | null | undefined} operation @returns {boolean} */
   function extensionOperationActive(operation) {
-    return Boolean(operation && ["starting", "awaiting_authorization"].includes(operation.status));
+    return Boolean(operation && operation.status && ["starting", "awaiting_authorization"].includes(operation.status));
   }
 
+  /** @param {unknown} value @returns {URL | null} */
   function safeExtensionAuthorizationUrl(value) {
     if (typeof value !== "string" || /[\u0000-\u0020\u007f\\]/.test(value)) return null;
     const authority = /^https?:\/\/([^/?#]+)(?:[/?#]|$)/i.exec(value);
@@ -1239,42 +1420,46 @@
     return null;
   }
 
+  /** @param {AgentBridgeUI.PanelState | null | undefined} [panel] @returns {boolean} */
   function canDecideExtensions(panel = state) {
-    return Boolean(usesLiveWorkstation(panel) && !stateError && !gatewayControls(panel).phase && panel.liveProfile
-      && panel.liveProfile.connected && panel.extensions && panel.extensions.canDecide);
+    return Boolean(panel && usesLiveWorkstation(panel) && !stateError && !gatewayControls(panel).phase
+      && panel.liveProfile && panel.liveProfile.connected && panel.extensions && panel.extensions.canDecide);
   }
 
   function renderExtensionControls() {
-    const body = $("approvalsBody");
+    const body = reqEl("approvalsBody");
     const operation = state && state.extensions && state.extensions.oauthOperation;
     const disabled = !canDecideExtensions() || mutationsBlocked() || extensionOperationActive(operation);
-    body.querySelectorAll("[data-ext-auth-open]").forEach((button) => {
+    buttonsIn(body, "[data-ext-auth-open]").forEach((button) => {
       button.disabled = !canDecideExtensions() || mutationsBlocked();
     });
     for (const selector of ["[data-oauth-cb]", "[data-oauth-approve]"]) {
-      body.querySelectorAll(selector).forEach((input) => { input.disabled = operatorMutationsBlocked(); });
+      /** @type {NodeListOf<HTMLInputElement | HTMLButtonElement>} */ (body.querySelectorAll(selector))
+        .forEach((input) => { input.disabled = operatorMutationsBlocked(); });
     }
-    const enroll = $("enrollBtn");
+    const enroll = /** @type {HTMLButtonElement | null} */ ($("enrollBtn"));
     if (enroll) enroll.disabled = operatorMutationsBlocked();
-    body.querySelectorAll("[data-ext-test]").forEach((button) => {
+    buttonsIn(body, "[data-ext-test]").forEach((button) => {
       button.disabled = !canDecideExtensions() || mutationsBlocked()
         || button.getAttribute("data-ext-enabled") !== "true";
     });
-    body.querySelectorAll("[data-ext-reload]").forEach((button) => {
+    buttonsIn(body, "[data-ext-reload]").forEach((button) => {
       button.disabled = !canDecideExtensions() || mutationsBlocked();
     });
-    body.querySelectorAll("[data-ext-review]").forEach((input) => { input.disabled = disabled; });
-    body.querySelectorAll("[data-ext-decide]").forEach((button) => {
+    inputsIn(body, "[data-ext-review]").forEach((input) => { input.disabled = disabled; });
+    buttonsIn(body, "[data-ext-decide]").forEach((button) => {
       const id = button.getAttribute("data-ext-request");
-      const review = body.querySelector('[data-ext-review="' + id + '"]');
+      const review = /** @type {HTMLInputElement | null} */ (body.querySelector('[data-ext-review="' + id + '"]'));
       button.disabled = disabled || (button.getAttribute("data-ext-decide") === "approve"
         && (!review || !review.checked));
     });
   }
 
+  /** @param {AgentBridgeUI.ExtensionOperation | null | undefined} operation @returns {string} */
   function renderExtensionOperation(operation) {
     if (!operation) return "";
     const active = extensionOperationActive(operation);
+    /** @type {NonNullable<AgentBridgeUI.ExtensionOperation["result"]>} */
     const result = operation.result || {};
     const approved = operation.status === "completed" && result.decision === "approved";
     let message = active ? "Authorization is pending. No approval has been recorded yet."
@@ -1297,15 +1482,17 @@
       action + "</div>";
   }
 
+  /** @param {AgentBridgeUI.ExtensionOperation | null | undefined} operation */
   function scheduleExtensionPoll(operation) {
-    clearTimeout(extensionPollTimer);
+    if (extensionPollTimer !== null) clearTimeout(extensionPollTimer);
     extensionPollTimer = null;
     if (!extensionOperationActive(operation)) {
       extensionPollRequest = null;
       return;
     }
-    if (extensionPollRequest !== operation.request_id) {
-      extensionPollRequest = operation.request_id;
+    const reqId = operation?.request_id || null;
+    if (extensionPollRequest !== reqId) {
+      extensionPollRequest = reqId;
       extensionPollDeadline = Date.now() + 240000;
     }
     if (activePage !== "pageApprovals" || Date.now() >= extensionPollDeadline) return;
@@ -1317,6 +1504,7 @@
     }, 1000);
   }
 
+  /** @param {AgentBridgeUI.ExtensionDecisionReceipt} receipt @returns {string} */
   function extensionReceiptMessage(receipt) {
     const operation = receipt.oauth_operation;
     if (extensionOperationActive(operation)) return "Authorization started. Review its pending status.";
@@ -1331,6 +1519,11 @@
     return "Decision recorded: " + String(result.reason || result.decision || "review its status") + ".";
   }
 
+  /**
+   * @param {AgentBridgeUI.PanelState | null | undefined} panel
+   * @param {AgentBridgeUI.ExtensionServerSummary | null | undefined} srv
+   * @returns {string | null}
+   */
   function extensionServerAuthorityKey(panel, srv) {
     if (!srv || srv.enabled !== true) return null;
     const fp = (typeof srv.config_sha256 === "string" && srv.config_sha256) ? srv.config_sha256
@@ -1344,8 +1537,14 @@
     ]);
   }
 
+  /** @param {AgentBridgeUI.PanelState | null | undefined} panel @returns {boolean} */
   function pruneExtensionTestResults(panel) {
-    const servers = new Map(((panel && panel.extensions && panel.extensions.servers) || []).map((srv) => [srv.id, srv]));
+    /** @type {Map<string, AgentBridgeUI.ExtensionServerSummary>} */
+    const servers = new Map(
+      ((panel && panel.extensions && panel.extensions.servers) || [])
+        .filter((srv) => Boolean(srv.id))
+        .map((srv) => [/** @type {string} */ (srv.id), srv]),
+    );
     let changed = false;
     for (const [id, entry] of extensionTestResults.entries()) {
       const currentKey = extensionServerAuthorityKey(panel, servers.get(id));
@@ -1357,6 +1556,7 @@
     return changed;
   }
 
+  /** @param {HTMLButtonElement} button */
   async function testExtensionConnection(button) {
     if (mutationsBlocked() || !canDecideExtensions()
       || button.getAttribute("data-ext-enabled") !== "true") return;
@@ -1368,6 +1568,7 @@
     const startEpoch = extensionProbeEpoch;
     const startGatewayGen = Number(state?.gateway?.generation ?? 0);
     const startExtGen = state?.extensions?.generation ?? null;
+    /** @param {AgentBridgeUI.ExtensionTestReport | null} report @returns {boolean} */
     const stillMatchesAuthority = (report) => {
       if (startEpoch !== extensionProbeEpoch) return false;
       if (Number(state?.gateway?.generation ?? 0) !== startGatewayGen) return false;
@@ -1379,7 +1580,8 @@
         && report.config_sha256 !== currentSrv.config_sha256) {
         return false;
       }
-      if (report && Number.isFinite(report.generation) && Number.isFinite(state?.extensions?.generation)
+      if (report && typeof report.generation === "number" && Number.isFinite(report.generation)
+        && typeof state?.extensions?.generation === "number" && Number.isFinite(state.extensions.generation)
         && report.generation !== state.extensions.generation) {
         return false;
       }
@@ -1392,7 +1594,8 @@
       const report = await invoke("test_extension_connection", { server });
       if (!stillMatchesAuthority(report)) return;
       extensionTestResults.set(server, { authorityKey: startKey, report });
-      const latency = Number.isFinite(report?.latency_ms) ? " (" + report.latency_ms + " ms)" : "";
+      const latency = typeof report?.latency_ms === "number" && Number.isFinite(report.latency_ms)
+        ? " (" + report.latency_ms + " ms)" : "";
       if (report?.ok === true) {
         showToast("Extension " + server + " connected" + latency + ".");
       } else {
@@ -1421,8 +1624,8 @@
       const receipt = await invoke("reload_extensions");
       extensionProbeEpoch++;
       extensionTestResults.clear();
-      const count = Number.isFinite(receipt?.server_count) ? receipt.server_count : 0;
-      const gen = Number.isFinite(receipt?.generation) ? " · gen " + receipt.generation : "";
+      const count = typeof receipt?.server_count === "number" && Number.isFinite(receipt.server_count) ? receipt.server_count : 0;
+      const gen = typeof receipt?.generation === "number" && Number.isFinite(receipt.generation) ? " · gen " + receipt.generation : "";
       showToast("Extensions reloaded (" + count + " server(s)" + gen + ").");
     } catch (err) {
       showToast("Extension reload failed: " + String(err));
@@ -1434,12 +1637,13 @@
     }
   }
 
+  /** @param {HTMLButtonElement} button */
   async function decideExtension(button) {
     if (mutationsBlocked() || !canDecideExtensions()
-      || extensionOperationActive(state.extensions.oauthOperation)) return;
-    const id = button.getAttribute("data-ext-request");
+      || extensionOperationActive(state?.extensions?.oauthOperation)) return;
+    const id = button.getAttribute("data-ext-request") || "";
     const approve = button.getAttribute("data-ext-decide") === "approve";
-    const review = $("approvalsBody").querySelector('[data-ext-review="' + id + '"]');
+    const review = /** @type {HTMLInputElement | null} */ (reqEl("approvalsBody").querySelector('[data-ext-review="' + id + '"]'));
     const reviewed = Boolean(review && review.checked);
     if (approve && !reviewed) {
       showToast("Review the exact proposal before approving it.");
@@ -1449,7 +1653,7 @@
     extensionProbeEpoch++;
     approvalsRead++;
     stateGeneration++;
-    clearTimeout(extensionPollTimer);
+    if (extensionPollTimer !== null) clearTimeout(extensionPollTimer);
     renderExtensionControls();
     try {
       const receipt = await invoke("decide_extension_request", { requestId: id, approve, reviewed });
@@ -1468,8 +1672,8 @@
   }
 
   function rememberOAuthCallbacks() {
-    $("approvalsBody").querySelectorAll("[data-oauth-cb]").forEach((input) => {
-      const id = input.getAttribute("data-oauth-cb");
+    inputsIn(reqEl("approvalsBody"), "[data-oauth-cb]").forEach((input) => {
+      const id = input.getAttribute("data-oauth-cb") || "";
       if (input.value) oauthCallbackDrafts.set(id, input.value);
       else oauthCallbackDrafts.delete(id);
     });
@@ -1478,10 +1682,10 @@
   async function loadApprovalsDrawer(polling = false, passive = false) {
     if (extensionDecisionInFlight) return;
     approvalsInFlight++;
-    clearTimeout(extensionPollTimer);
+    if (extensionPollTimer !== null) clearTimeout(extensionPollTimer);
     extensionPollTimer = null;
     const currentRead = ++approvalsRead;
-    const body = $("approvalsBody");
+    const body = reqEl("approvalsBody");
     rememberOAuthCallbacks();
     if (!polling) {
       approvalsSnapshotKey = null;
@@ -1502,6 +1706,7 @@
         renderMain(panel);
       }
 
+      /** @param {AgentBridgeUI.OAuthPendingRequest} req @returns {string} */
       function requestClientLabel(req) {
         const provider = String((req && req.provider) || "").toLowerCase();
         if (provider === "chatgpt") return "ChatGPT";
@@ -1550,6 +1755,7 @@
         html += "</div>";
       }
 
+      /** @type {AgentBridgeUI.ExtensionsSummary} */
       const ext = panel.extensions || {};
       if (pruneExtensionTestResults(panel)) {
         approvalsSnapshotKey = null;
@@ -1571,7 +1777,7 @@
           html += '<div class="set-sub">No extensions added.</div>';
         } else {
           html += servers.map((srv) => {
-            const oauthMeta = ext.outboundOauth && ext.outboundOauth[srv.id];
+            const oauthMeta = srv.id && ext.outboundOauth ? ext.outboundOauth[srv.id] : undefined;
             const tokenStatus = oauthMeta && oauthMeta.tokenStatus;
             const tokenStatusKnown = tokenStatus && typeof tokenStatus === "object"
               && !Array.isArray(tokenStatus) && typeof tokenStatus.token_stored === "boolean"
@@ -1586,12 +1792,12 @@
               tokenLabel + '</span><button class="mini-btn xs" data-ext-test="' + escapeHtml(srv.id) +
               '" data-ext-enabled="' + (srv.enabled ? "true" : "false") + '" type="button">Test</button></span>';
             const currentKey = extensionServerAuthorityKey(panel, srv);
-            const probeEntry = extensionTestResults.get(srv.id);
+            const probeEntry = srv.id ? extensionTestResults.get(srv.id) : undefined;
             const probe = currentKey && probeEntry && probeEntry.authorityKey === currentKey ? probeEntry.report : null;
             const probeLine = probe
               ? '<div class="item-meta">' + escapeHtml(
                 (probe.ok === true ? "Check OK" : "Check failed: " + (probe.error_class || probe.status || "error"))
-                + (Number.isFinite(probe.latency_ms) ? " · " + probe.latency_ms + " ms" : "")
+                + (typeof probe.latency_ms === "number" && Number.isFinite(probe.latency_ms) ? " · " + probe.latency_ms + " ms" : "")
                 + (probe.protocol_version ? " · " + probe.protocol_version : "")
               ) + "</div>"
               : "";
@@ -1636,39 +1842,40 @@
       }
       nativeApprovalsRefreshNeeded = false;
       approvalsSnapshotKey = snapshotKey;
-      const focused = document.activeElement;
+      const focused = /** @type {HTMLInputElement | null} */ (document.activeElement);
       const focusedId = focused && focused.getAttribute("data-oauth-cb");
-      const selectionStart = focusedId ? focused.selectionStart : null;
-      const selectionEnd = focusedId ? focused.selectionEnd : null;
+      const selectionStart = focused && focusedId ? focused.selectionStart : null;
+      const selectionEnd = focused && focusedId ? focused.selectionEnd : null;
       body.innerHTML = html;
-      body.querySelectorAll("[data-oauth-cb]").forEach((input) => {
-        input.value = oauthCallbackDrafts.get(input.getAttribute("data-oauth-cb")) || "";
-        if (focusedId && input.getAttribute("data-oauth-cb") === focusedId) {
+      inputsIn(body, "[data-oauth-cb]").forEach((input) => {
+        const draftKey = input.getAttribute("data-oauth-cb") || "";
+        input.value = oauthCallbackDrafts.get(draftKey) || "";
+        if (focusedId && draftKey === focusedId) {
           input.focus?.();
           if (selectionStart != null && selectionEnd != null) input.setSelectionRange?.(selectionStart, selectionEnd);
         }
       });
       renderExtensionControls();
       scheduleExtensionPoll(ext.oauthOperation);
-      body.querySelectorAll("[data-ext-review]").forEach((input) => {
+      inputsIn(body, "[data-ext-review]").forEach((input) => {
         input.addEventListener("change", renderExtensionControls);
       });
-      body.querySelectorAll("[data-ext-decide]").forEach((button) => {
+      buttonsIn(body, "[data-ext-decide]").forEach((button) => {
         button.addEventListener("click", () => decideExtension(button));
       });
-      body.querySelectorAll("[data-ext-test]").forEach((button) => {
+      buttonsIn(body, "[data-ext-test]").forEach((button) => {
         button.addEventListener("click", () => testExtensionConnection(button));
       });
-      body.querySelectorAll("[data-ext-reload]").forEach((button) => {
+      buttonsIn(body, "[data-ext-reload]").forEach((button) => {
         button.addEventListener("click", reloadExtensions);
       });
       const displayedOperation = ext.oauthOperation;
       const displayedUrl = displayedOperation && safeExtensionAuthorizationUrl(displayedOperation.auth_url);
-      body.querySelectorAll("[data-ext-auth-open]").forEach((button) => {
+      buttonsIn(body, "[data-ext-auth-open]").forEach((button) => {
         button.addEventListener("click", async () => {
           const operation = state && state.extensions && state.extensions.oauthOperation;
-          const url = extensionOperationActive(operation) && safeExtensionAuthorizationUrl(operation.auth_url);
-          if (!url || !displayedUrl || mutationsBlocked() || !canDecideExtensions()
+          const url = extensionOperationActive(operation) && safeExtensionAuthorizationUrl(operation?.auth_url);
+          if (!operation || !displayedOperation || !url || !displayedUrl || mutationsBlocked() || !canDecideExtensions()
             || operation.request_id !== displayedOperation.request_id || url.href !== displayedUrl.href) {
             showToast("Authorization changed. Refresh the request before opening its page.");
             return;
@@ -1694,11 +1901,11 @@
         });
       }
 
-      body.querySelectorAll("[data-oauth-approve]").forEach((btn) => {
+      buttonsIn(body, "[data-oauth-approve]").forEach((btn) => {
         btn.addEventListener("click", async () => {
           if (operatorMutationsBlocked()) return;
-          const id = btn.getAttribute("data-oauth-approve");
-          const input = body.querySelector('[data-oauth-cb="' + id + '"]');
+          const id = btn.getAttribute("data-oauth-approve") || "";
+          const input = /** @type {HTMLInputElement | null} */ (body.querySelector('[data-oauth-cb="' + id + '"]'));
           const expectedCallback = input ? input.value.trim() : "";
           if (!expectedCallback) {
             showToast("Paste the exact callback link first.");
@@ -1729,12 +1936,15 @@
     }
   }
 
+  /** @param {AgentBridgeUI.DiagnosticsSnapshot["mcpRequestAudit"]} audit @returns {string} */
   function renderRequestAudit(audit) {
     const heading = '<h3 class="list-heading">MCP request log</h3>';
     const empty = heading + '<div class="item-meta">No requests recorded</div>';
     if (!audit || typeof audit !== "object") return empty;
+    /** @param {unknown} value @returns {string} */
     const text = (value) => (typeof value === "string" && value ? value : "-");
-    const count = (value) => (Number.isFinite(value) ? String(value) : "-");
+    /** @param {unknown} value @returns {string} */
+    const count = (value) => (typeof value === "number" && Number.isFinite(value) ? String(value) : "-");
     try {
       const records = Array.isArray(audit.records)
         ? audit.records.filter((record) => record && typeof record === "object")
@@ -1754,7 +1964,7 @@
         const provider = typeof record.provider === "string" && record.provider ? record.provider : "Unverified";
         const outcome = text(record.outcome);
         const tone = outcome === "success" ? " ok" : (outcome === "-" ? "" : " warn");
-        const error = Number.isFinite(record.error_code) ? String(record.error_code)
+        const error = typeof record.error_code === "number" && Number.isFinite(record.error_code) ? String(record.error_code)
           : (typeof record.error_code === "string" && record.error_code ? record.error_code : null);
         const client = typeof record.client_id_sha256 === "string" && record.client_id_sha256
           ? record.client_id_sha256.slice(0, 8) : null;
@@ -1762,7 +1972,7 @@
           time,
           "HTTP " + count(record.http_status),
           error === null ? null : "error " + error,
-          Number.isFinite(record.duration_ms) ? record.duration_ms + " ms" : null,
+          typeof record.duration_ms === "number" && Number.isFinite(record.duration_ms) ? record.duration_ms + " ms" : null,
           provider,
           client === null ? null : "client " + client,
         ].filter((part) => part !== null);
@@ -1775,6 +1985,7 @@
       return heading + '<div class="item-meta">The request log snapshot is unreadable.</div>';
     }
   }
+  /** @param {AgentBridgeUI.DiagnosticsSnapshot["extensionStatus"]} ext @returns {string} */
   function renderExtensionStatus(ext) {
     if (!ext || typeof ext !== "object") return "";
     const servers = Array.isArray(ext.servers) ? ext.servers : [];
@@ -1789,11 +2000,12 @@
         : state === "error" ? " pill-warn"
         : state === "slow" ? " pill-warn"
         : "";
+      /** @type {string[]} */
       const parts = [];
       if (state !== "disabled") {
-        if (Number.isFinite(srv.last_latency_ms)) parts.push(srv.last_latency_ms + " ms");
+        if (typeof srv.last_latency_ms === "number" && Number.isFinite(srv.last_latency_ms)) parts.push(srv.last_latency_ms + " ms");
         if (typeof srv.last_error_class === "string" && srv.last_error_class) parts.push("error " + srv.last_error_class);
-        if (Number.isFinite(srv.pool_idle_sessions)) parts.push("pool " + srv.pool_idle_sessions + " idle");
+        if (typeof srv.pool_idle_sessions === "number" && Number.isFinite(srv.pool_idle_sessions)) parts.push("pool " + srv.pool_idle_sessions + " idle");
       }
       return '<li class="audit-row"><div class="audit-main"><code>' + escapeHtml(String(srv.server || "")) + "</code> " +
         '<span class="pill' + tone + '">' + escapeHtml(state) + "</span></div>" +
@@ -1802,7 +2014,7 @@
     return heading + '<ol class="audit-list">' + items + "</ol>";
   }
   async function loadSettingsDiagnostics() {
-    const box = $("skillsAndDiagBox");
+    const box = reqEl("skillsAndDiagBox");
     const read = ++diagnosticsRead;
     const epoch = pageEpoch;
     const generation = stateGeneration;
@@ -1825,7 +2037,7 @@
         html += renderCapabilitySelection(diag.capabilitySelection);
         html += renderCapability(diag.capabilitySelection.identity);
       }
-      if (diag.providerCleanup && diag.providerCleanup.pending > 0) {
+      if (diag.providerCleanup && (diag.providerCleanup.pending ?? 0) > 0) {
         html += '<div class="item-meta notice-warn">' + escapeHtml(diag.providerCleanup.pending) +
           " cleanup step(s) await confirmation. A new runtime waits until cleanup is confirmed.</div>";
       }
@@ -1842,14 +2054,14 @@
       if (box.innerHTML === html) return;
       box.innerHTML = html;
       renderControls();
-      box.querySelectorAll("[data-skill-rb]").forEach((btn) => {
+      buttonsIn(box, "[data-skill-rb]").forEach((btn) => {
         btn.addEventListener("click", async () => {
           if (operatorMutationsBlocked() || diagnosticsMutation) return;
           diagnosticsMutation = true;
           diagnosticsRead++;
           btn.disabled = true;
           try {
-            await invoke("run_skill_action", { action: "rollback", name: btn.getAttribute("data-skill-rb"), version: null });
+            await invoke("run_skill_action", { action: "rollback", name: btn.getAttribute("data-skill-rb") || "", version: null });
             showToast("Skill rolled back.");
             if (activePage === "pageSettings") await loadSettingsDiagnostics();
           } catch (err) {
@@ -1880,6 +2092,7 @@
     if (activePage === "pageChanges") renderChangesPage();
   }
 
+  /** @param {AgentBridgeUI.GitOverview | null | undefined} snapshot @returns {boolean} */
   function gitProfileMatches(snapshot) {
     if (!hasLiveProfile()) return true; // Detached actions have a separate selection epoch.
     const revision = state?.liveProfile?.profileRevision;
@@ -1887,64 +2100,82 @@
       /^(0|[1-9][0-9]{0,19})$/.test(revision) && snapshot?.profile_revision === revision;
   }
 
+  /** @param {GitViewSnapshot | null | undefined} view @returns {boolean} */
   function gitViewCurrent(view) {
-    return view && activePage === "pageChanges" && view.epoch === pageEpoch &&
+    return Boolean(view && activePage === "pageChanges" && view.epoch === pageEpoch &&
       view.generation === stateGeneration && view.read === changesRead &&
       changesReadyRead === changesRead && view.snapshot === changesSnapshot &&
       changesAuthority === view.generation && gitProfileMatches(view.snapshot) &&
       /^[a-f0-9]{64}\.[a-f0-9]{64}$/.test(view.snapshot?.repository_identity || "") &&
-      !stateError;
+      !stateError);
   }
 
+  /** @returns {GitViewSnapshot} */
   function captureGitView() {
     return { snapshot: changesSnapshot, epoch: pageEpoch, generation: stateGeneration, read: changesRead };
   }
 
+  /**
+   * @template {"get_git_diff" | "stage_git_files" | "create_git_checkpoint" | "commit_git_changes" | "preview_git_restore" | "apply_git_restore" | "push_git_branch" | "open_git_pr"} K
+   * @param {GitViewSnapshot} view
+   * @param {K} command
+   * @param {Omit<AgentBridgeUI.TauriCommandMap[K]["args"], "repositoryIdentity">} input
+   * @returns {Promise<AgentBridgeUI.TauriCommandMap[K]["result"]>}
+   */
   function invokeGit(view, command, input) {
-    if (!gitViewCurrent(view)) throw new Error("Repository view changed. Refresh Changes.");
-    return invoke(command, { ...input, repositoryIdentity: view.snapshot.repository_identity });
+    if (!gitViewCurrent(view) || !view.snapshot?.repository_identity) {
+      throw new Error("Repository view changed. Refresh Changes.");
+    }
+    const invokeDynamic = /** @type {(cmd: string, payload: unknown) => Promise<AgentBridgeUI.TauriCommandMap[K]["result"]>} */ (/** @type {unknown} */ (invoke));
+    return invokeDynamic(command, { ...input, repositoryIdentity: view.snapshot.repository_identity });
   }
 
   function renderChangesBadge() {
     const count = changesSnapshot && changesSnapshot.ok && Array.isArray(changesSnapshot.changes)
       ? changesSnapshot.changes.length : 0;
-    const badge = $("changesBadge");
+    const badge = reqEl("changesBadge");
     badge.classList.toggle("hidden", !(count > 0));
     badge.textContent = count > 0 ? String(count) : "0";
     if (count > 0) badge.setAttribute("aria-label", count + " changed file" + (count === 1 ? "" : "s"));
     else badge.removeAttribute("aria-label");
   }
 
+  /** @param {HTMLDialogElement} dialog */
   function showGitConfirmation(dialog) {
     // Preview requests replace the invoking row. Keep a live return target on the Changes page.
-    $("refreshChangesBtn").focus({ preventScroll: true });
+    reqEl("refreshChangesBtn").focus({ preventScroll: true });
     dialog.showModal();
   }
 
   function closeRestoreModal() {
     pendingRestore = null;
-    $("restoreConfirmCheck").checked = false;
-    $("restoreConfirmBtn").disabled = true;
-    if ($("restoreModal").open) $("restoreModal").close();
+    reqInput("restoreConfirmCheck").checked = false;
+    reqBtn("restoreConfirmBtn").disabled = true;
+    if (reqDialog("restoreModal").open) reqDialog("restoreModal").close();
   }
 
   function captureGitDrafts() {
-    const cp = $("gitCpLabel");
+    const cp = optField("gitCpLabel");
     if (cp) gitDrafts.checkpointLabel = cp.value;
-    const msg = $("gitCommitMsg");
+    const msg = optField("gitCommitMsg");
     if (msg) gitDrafts.commitMessage = msg.value;
-    const remote = $("gitPushRemote");
+    const remote = optField("gitPushRemote");
     if (remote) gitDrafts.pushRemote = remote.value;
-    const title = $("gitPrTitle");
+    const title = optField("gitPrTitle");
     if (title) gitDrafts.prTitle = title.value;
-    const body = $("gitPrBody");
+    const body = optField("gitPrBody");
     if (body) gitDrafts.prBody = body.value;
-    const base = $("gitPrBase");
+    const base = optField("gitPrBase");
     if (base) gitDrafts.prBase = base.value;
-    const draft = $("gitPrDraft");
+    const draft = /** @type {HTMLInputElement | null} */ ($("gitPrDraft"));
     if (draft) gitDrafts.prDraft = Boolean(draft.checked);
   }
 
+  /**
+   * @param {string} path
+   * @param {boolean} staged
+   * @returns {string}
+   */
   function renderGitDiffBlock(path, staged) {
     const key = (staged ? "S:" : "W:") + path;
     const entry = diffCache.get(key);
@@ -1955,6 +2186,7 @@
       return '<div class="item-meta notice-warn">Diff hidden for sensitive file.</div>';
     }
     if (entry.binary) return '<div class="item-meta">Binary file changed.</div>';
+    /** @type {string[]} */
     const notes = [];
     if (entry.redacted) notes.push("Secret patterns redacted");
     if (entry.truncated) notes.push("Truncated to 64 KiB");
@@ -1964,7 +2196,7 @@
   }
 
   function renderChangesPage() {
-    const body = $("changesBody");
+    const body = reqEl("changesBody");
     const snap = changesSnapshot;
     changesRender++;
     if (!snap) {
@@ -2004,6 +2236,7 @@
     } else {
       html += changes.map((c) => {
         const checked = selectedRestoreFiles.has(c.path) ? " checked" : "";
+        /** @type {string[]} */
         const pills = [];
         if (c.staged) pills.push('<span class="pill ok">staged</span>');
         if (c.unstaged) pills.push('<span class="pill warn">modified</span>');
@@ -2088,16 +2321,24 @@
       "</div></details>";
 
     body.innerHTML = html;
-    if ($("gitCpLabel")) $("gitCpLabel").value = gitDrafts.checkpointLabel;
-    if ($("gitCommitMsg")) $("gitCommitMsg").value = gitDrafts.commitMessage;
-    if ($("gitPushRemote")) $("gitPushRemote").value = gitDrafts.pushRemote || "origin";
-    if ($("gitPrTitle")) $("gitPrTitle").value = gitDrafts.prTitle;
-    if ($("gitPrBody")) $("gitPrBody").value = gitDrafts.prBody;
-    if ($("gitPrBase")) $("gitPrBase").value = gitDrafts.prBase;
-    if ($("gitPrDraft")) $("gitPrDraft").checked = gitDrafts.prDraft;
+    const cpEl = optField("gitCpLabel");
+    if (cpEl) cpEl.value = gitDrafts.checkpointLabel;
+    const msgEl = optField("gitCommitMsg");
+    if (msgEl) msgEl.value = gitDrafts.commitMessage;
+    const remoteEl = optField("gitPushRemote");
+    if (remoteEl) remoteEl.value = gitDrafts.pushRemote || "origin";
+    const prTitleEl = optField("gitPrTitle");
+    if (prTitleEl) prTitleEl.value = gitDrafts.prTitle;
+    const prBodyEl = optField("gitPrBody");
+    if (prBodyEl) prBodyEl.value = gitDrafts.prBody;
+    const prBaseEl = optField("gitPrBase");
+    if (prBaseEl) prBaseEl.value = gitDrafts.prBase;
+    const prDraftEl = /** @type {HTMLInputElement | null} */ ($("gitPrDraft"));
+    if (prDraftEl) prDraftEl.checked = gitDrafts.prDraft;
     bindChangesHandlers(body);
   }
 
+  /** @param {HTMLElement} body */
   function bindChangesHandlers(body) {
     const view = captureGitView();
     const render = changesRender;
@@ -2110,26 +2351,28 @@
         renderChangesPage();
       });
     }
-    body.querySelectorAll("[data-git-select]").forEach((box) => {
+    inputsIn(body, "[data-git-select]").forEach((box) => {
       box.addEventListener("change", () => {
         if (!current()) return;
-        const path = box.getAttribute("data-git-select");
+        const path = box.getAttribute("data-git-select") || "";
         if (box.checked) selectedRestoreFiles.add(path);
         else selectedRestoreFiles.delete(path);
         renderChangesPage();
       });
     });
-    body.querySelectorAll("[data-git-diff]").forEach((btn) => {
+    buttonsIn(body, "[data-git-diff]").forEach((btn) => {
       btn.addEventListener("click", async () => {
         if (!current() || changesBusy) return;
-        const path = btn.getAttribute("data-git-diff");
+        const path = btn.getAttribute("data-git-diff") || "";
         const staged = btn.getAttribute("data-git-staged") === "1";
         const key = (staged ? "S:" : "W:") + path;
-        if (diffCache.has(key) && !diffCache.get(key).loading) {
+        const cached = diffCache.get(key);
+        if (cached && !cached.loading) {
           diffCache.delete(key);
           renderChangesPage();
           return;
         }
+        /** @type {AgentBridgeUI.GitDiffResult} */
         const pending = { loading: true };
         diffCache.set(key, pending);
         renderChangesPage();
@@ -2145,9 +2388,9 @@
         if (gitViewCurrent(view)) renderChangesPage();
       });
     });
-    body.querySelectorAll("[data-git-stage]").forEach((btn) => {
+    buttonsIn(body, "[data-git-stage]").forEach((btn) => {
       btn.addEventListener("click", () => current() && runGitMutation(view, async () => {
-        const path = btn.getAttribute("data-git-path");
+        const path = btn.getAttribute("data-git-path") || "";
         const staged = btn.getAttribute("data-git-stage") === "1";
         await invokeGit(view, "stage_git_files", { paths: [path], staged });
         if (!gitViewCurrent(view)) return false;
@@ -2159,26 +2402,26 @@
     const createCpBtn = $("gitCreateCpBtn");
     if (createCpBtn) {
       createCpBtn.addEventListener("click", () => current() && runGitMutation(view, async () => {
-        const label = ($("gitCpLabel")?.value || "").trim() || null;
+        const label = (optField("gitCpLabel")?.value || "").trim() || null;
         await invokeGit(view, "create_git_checkpoint", { label });
         if (!gitViewCurrent(view)) return false;
         gitDrafts.checkpointLabel = "";
         showToast("Checkpoint saved.");
       }));
     }
-    body.querySelectorAll("[data-git-restore]").forEach((btn) => {
-      btn.addEventListener("click", () => current() && openRestorePreview(view, btn.getAttribute("data-git-restore"), null));
+    buttonsIn(body, "[data-git-restore]").forEach((btn) => {
+      btn.addEventListener("click", () => current() && openRestorePreview(view, btn.getAttribute("data-git-restore") || "", null));
     });
-    body.querySelectorAll("[data-git-restore-selected]").forEach((btn) => {
+    buttonsIn(body, "[data-git-restore-selected]").forEach((btn) => {
       btn.addEventListener("click", () => current() && openRestorePreview(
-        view, btn.getAttribute("data-git-restore-selected"),
+        view, btn.getAttribute("data-git-restore-selected") || "",
         Array.from(selectedRestoreFiles),
       ));
     });
     const commitBtn = $("gitCommitBtn");
     if (commitBtn) {
       commitBtn.addEventListener("click", () => current() && runGitMutation(view, async () => {
-        const message = ($("gitCommitMsg")?.value || "").trim();
+        const message = (optField("gitCommitMsg")?.value || "").trim();
         if (!message) {
           showToast("Enter a commit message first.");
           return false;
@@ -2194,7 +2437,7 @@
     if (pushBtn) {
       pushBtn.addEventListener("click", () => {
         if (!current()) return;
-        const remote = ($("gitPushRemote")?.value || "").trim() || null;
+        const remote = (optField("gitPushRemote")?.value || "").trim() || null;
         return beginPublication(view, "push_git_branch", { remote });
       });
     }
@@ -2202,10 +2445,11 @@
     if (prBtn) {
       prBtn.addEventListener("click", () => {
         if (!current()) return;
-        const title = ($("gitPrTitle")?.value || "").trim();
-        const bodyText = $("gitPrBody")?.value || "";
-        const base = ($("gitPrBase")?.value || "").trim() || null;
-        const draft = Boolean($("gitPrDraft")?.checked);
+        const title = (optField("gitPrTitle")?.value || "").trim();
+        const bodyText = optField("gitPrBody")?.value || "";
+        const base = (optField("gitPrBase")?.value || "").trim() || null;
+        const draftEl = /** @type {HTMLInputElement | null} */ ($("gitPrDraft"));
+        const draft = Boolean(draftEl?.checked);
         if (!title) {
           showToast("Enter a pull request title first.");
           return;
@@ -2217,24 +2461,45 @@
 
   function closePublicationModal() {
     pendingPublication = null;
-    $("publicationConfirmText").value = "";
-    $("publicationConfirmBtn").disabled = true;
-    if ($("publicationModal").open) $("publicationModal").close();
+    reqInput("publicationConfirmText").value = "";
+    reqBtn("publicationConfirmBtn").disabled = true;
+    if (reqDialog("publicationModal").open) reqDialog("publicationModal").close();
   }
 
+  /** @param {PendingPublicationState | null} pending @returns {boolean} */
   function publicationMatchesCurrent(pending) {
-    return pending && gitViewCurrent(pending.view) && !operatorMutationsBlocked() &&
+    return Boolean(pending && gitViewCurrent(pending.view) && !operatorMutationsBlocked() &&
       pending.epoch === pageEpoch && pending.generation === stateGeneration &&
       changesSnapshot?.can_write === true &&
       changesSnapshot.project === pending.project &&
       changesSnapshot.head_oid === pending.head &&
-      changesSnapshot.branch === pending.branch;
+      changesSnapshot.branch === pending.branch);
   }
 
+  /**
+   * @overload
+   * @param {GitViewSnapshot} view
+   * @param {"push_git_branch"} command
+   * @param {{ remote: string | null }} input
+   * @returns {Promise<void>}
+   */
+  /**
+   * @overload
+   * @param {GitViewSnapshot} view
+   * @param {"open_git_pr"} command
+   * @param {{ title: string, body: string, base: string | null, draft: boolean }} input
+   * @returns {Promise<void>}
+   */
+  /**
+   * @param {GitViewSnapshot} view
+   * @param {"push_git_branch" | "open_git_pr"} command
+   * @param {{ remote: string | null } | { title: string, body: string, base: string | null, draft: boolean }} input
+   */
   async function beginPublication(view, command, input) {
     if (!gitViewCurrent(view) || operatorMutationsBlocked() || changesBusy || pendingRestore || pendingPublication ||
         changesSnapshot?.can_write !== true || !changesSnapshot.head_oid) return;
     const snapshot = changesSnapshot;
+    const headOid = changesSnapshot.head_oid;
     const epoch = pageEpoch;
     const generation = stateGeneration;
     const expected = command === "push_git_branch" ? "push" : "open_pr";
@@ -2243,37 +2508,62 @@
     changesBusy = true;
     renderChangesPage();
     try {
-      const prepared = await invokeGit(view, command, { ...input, prepare: true });
+      const prepared = command === "push_git_branch"
+        ? await invokeGit(view, "push_git_branch", { .../** @type {{ remote: string | null }} */ (input), prepare: true })
+        : await invokeGit(view, "open_git_pr", { .../** @type {{ title: string, body: string, base: string | null, draft: boolean }} */ (input), prepare: true });
       const plan = prepared?.plan;
       if (!gitViewCurrent(view) || epoch !== pageEpoch || generation !== stateGeneration ||
           activePage !== "pageChanges" || changesSnapshot !== snapshot) return;
-      if (!prepared?.prepared || !/^[a-f0-9]{64}\.[a-f0-9]{64}$/.test(prepared.confirmation_id || "") ||
+      const pushInput = command === "push_git_branch" ? /** @type {{ remote: string | null }} */ (input) : null;
+      const prInput = command === "open_git_pr" ? /** @type {{ title: string, body: string, base: string | null, draft: boolean }} */ (input) : null;
+      if (!prepared?.prepared || !prepared.confirmation_id ||
+          !/^[a-f0-9]{64}\.[a-f0-9]{64}$/.test(prepared.confirmation_id) ||
           plan?.action !== expected || plan.confirm_text !== phrase ||
           plan.head_oid !== snapshot.head_oid || plan.branch !== snapshot.branch ||
           typeof plan.destination !== "string" || !plan.destination ||
-          (expected === "push" && (plan.remote !== (input.remote || "origin") ||
+          (pushInput && (plan.remote !== (pushInput.remote || "origin") ||
             plan.target_ref !== "refs/heads/" + snapshot.branch)) ||
-          (expected === "open_pr" && (plan.title !== input.title || plan.body !== input.body ||
-            plan.draft !== input.draft || (input.base && plan.base !== input.base) ||
+          (prInput && (plan.title !== prInput.title || plan.body !== prInput.body ||
+            plan.draft !== prInput.draft || (prInput.base && plan.base !== prInput.base) ||
             typeof plan.base !== "string" || !plan.base || typeof plan.repository !== "string" ||
             typeof plan.head_binding !== "string" || !plan.head_binding))) {
         showToast("Publication changed or preparation failed. Refresh and prepare again.");
         return;
       }
-      pendingPublication = {
-        command, input: Object.freeze({ ...input }), id: prepared.confirmation_id,
-        phrase, head: plan.head_oid, branch: plan.branch, project: snapshot.project,
-        epoch, generation, view,
-      };
-      $("publicationModalTitle").textContent = expected === "push" ? "Push exact commit?" : "Create PR from mutable remote branch?";
+      pendingPublication = command === "push_git_branch"
+        ? {
+          command: "push_git_branch",
+          input: Object.freeze({ .../** @type {{ remote: string | null }} */ (input) }),
+          id: prepared.confirmation_id,
+          phrase,
+          head: headOid,
+          branch: plan.branch,
+          project: snapshot.project,
+          epoch,
+          generation,
+          view,
+        }
+        : {
+          command: "open_git_pr",
+          input: Object.freeze({ .../** @type {{ title: string, body: string, base: string | null, draft: boolean }} */ (input) }),
+          id: prepared.confirmation_id,
+          phrase,
+          head: headOid,
+          branch: plan.branch,
+          project: snapshot.project,
+          epoch,
+          generation,
+          view,
+        };
+      reqEl("publicationModalTitle").textContent = expected === "push" ? "Push exact commit?" : "Create PR from mutable remote branch?";
       // Render only the server-resolved plan, as text, never as HTML.
-      $("publicationDetails").textContent = JSON.stringify(plan, null, 2);
-      $("publicationConfirmLabel").textContent = expected === "push"
+      reqEl("publicationDetails").textContent = JSON.stringify(plan, null, 2);
+      reqEl("publicationConfirmLabel").textContent = expected === "push"
         ? "Enter " + phrase + " to confirm this exact publication."
         : "Enter " + phrase + " to authorize the displayed remote branch, including changes after the observed commit.";
-      $("publicationConfirmText").value = "";
-      $("publicationConfirmBtn").disabled = true;
-      showGitConfirmation($("publicationModal"));
+      reqInput("publicationConfirmText").value = "";
+      reqBtn("publicationConfirmBtn").disabled = true;
+      showGitConfirmation(reqDialog("publicationModal"));
     } catch (err) {
       if (!gitViewCurrent(view)) return;
       showToast(String(err));
@@ -2285,17 +2575,17 @@
 
   async function executeConfirmedPublication() {
     const pending = pendingPublication;
-    if (changesBusy || !publicationMatchesCurrent(pending) ||
-        $("publicationConfirmText").value !== pending.phrase) return;
+    if (!pending || changesBusy || !publicationMatchesCurrent(pending) ||
+        reqInput("publicationConfirmText").value !== pending.phrase) return;
     // One UI use only. A failure or a changed backend plan needs fresh review.
     closePublicationModal();
     changesBusy = true;
     renderChangesPage();
     try {
-      const res = await invokeGit(pending.view, pending.command, {
-        ...pending.input, prepare: false,
-        confirmation: { id: pending.id, confirm: pending.phrase },
-      });
+      const confirmation = { id: pending.id, confirm: pending.phrase };
+      const res = pending.command === "push_git_branch"
+        ? await invokeGit(pending.view, "push_git_branch", { ...pending.input, prepare: false, confirmation })
+        : await invokeGit(pending.view, "open_git_pr", { ...pending.input, prepare: false, confirmation });
       if (!gitViewCurrent(pending.view)) return;
       if (pending.command === "open_git_pr") {
         gitDrafts.prTitle = "";
@@ -2317,8 +2607,12 @@
     }
   }
 
+  /**
+   * @param {GitViewSnapshot} view
+   * @param {() => Promise<boolean | void>} action
+   */
   async function runGitMutation(view, action) {
-    if (!gitViewCurrent(view) || operatorMutationsBlocked() || view.snapshot.can_write !== true || changesBusy || pendingPublication || pendingRestore) return;
+    if (!gitViewCurrent(view) || operatorMutationsBlocked() || view.snapshot?.can_write !== true || changesBusy || pendingPublication || pendingRestore) return;
     captureGitDrafts();
     changesBusy = true;
     renderChangesPage();
@@ -2334,6 +2628,11 @@
     }
   }
 
+  /**
+   * @param {GitViewSnapshot} view
+   * @param {string} checkpointId
+   * @param {string[] | null} paths
+   */
   async function openRestorePreview(view, checkpointId, paths) {
     if (!gitViewCurrent(view) || changesBusy || pendingPublication || pendingRestore) return;
     const snapshot = changesSnapshot;
@@ -2363,18 +2662,18 @@
         project: snapshot?.project, epoch, generation, view,
       };
       const cpLabel = preview.checkpoint?.label || checkpointId;
-      $("restoreModalMeta").textContent = "Checkpoint: " + cpLabel + " (" + checkpointId + ")" +
+      reqEl("restoreModalMeta").textContent = "Checkpoint: " + cpLabel + " (" + checkpointId + ")" +
         (pendingRestore.blockedReason ? " — " + pendingRestore.blockedReason : "");
-      $("restoreModalFiles").innerHTML = files.map((item) =>
+      reqEl("restoreModalFiles").innerHTML = files.map((item) =>
         '<li><code>' + escapeHtml(item.path) + '</code><span class="pill ' +
         (item.action === "delete" ? "warn" : item.action === "create" ? "ok" : "accent") +
         '">' + escapeHtml(item.action) + "</span></li>"
       ).join("");
-      $("restoreConfirmCheck").checked = false;
+      reqInput("restoreConfirmCheck").checked = false;
       const canWrite = Boolean(changesSnapshot && changesSnapshot.can_write === true);
-      $("restoreConfirmCheck").disabled = !canWrite || Boolean(pendingRestore.blockedReason);
-      $("restoreConfirmBtn").disabled = true;
-      showGitConfirmation($("restoreModal"));
+      reqInput("restoreConfirmCheck").disabled = !canWrite || Boolean(pendingRestore.blockedReason);
+      reqBtn("restoreConfirmBtn").disabled = true;
+      showGitConfirmation(reqDialog("restoreModal"));
     } catch (err) {
       if (!gitViewCurrent(view)) return;
       showToast(String(err));
@@ -2385,7 +2684,7 @@
   }
 
   async function executeConfirmedRestore() {
-    if (!pendingRestore || operatorMutationsBlocked() || pendingRestore.blockedReason || changesBusy || !$("restoreConfirmCheck").checked) return;
+    if (!pendingRestore || operatorMutationsBlocked() || pendingRestore.blockedReason || changesBusy || !reqInput("restoreConfirmCheck").checked) return;
     if (!(changesSnapshot && changesSnapshot.can_write === true)) return;
     if (!gitViewCurrent(pendingRestore.view) || pendingRestore.project !== changesSnapshot.project ||
         pendingRestore.epoch !== pageEpoch || pendingRestore.generation !== stateGeneration) {
@@ -2396,7 +2695,7 @@
     const { checkpointId, paths, exactFiles, previewFingerprint, view } = pendingRestore;
     changesBusy = true;
     closeRestoreModal();
-    $("gitRestoreStatus").hidden = false;
+    reqEl("gitRestoreStatus").hidden = false;
     try {
       const receipt = await invokeGit(view, "apply_git_restore", {
         checkpointId,
@@ -2416,7 +2715,7 @@
       showToast(String(err));
       await loadChangesPage();
     } finally {
-      $("gitRestoreStatus").hidden = true;
+      reqEl("gitRestoreStatus").hidden = true;
       changesBusy = false;
       if (activePage === "pageChanges") renderChangesPage();
     }
@@ -2472,47 +2771,48 @@
   }
 
   // WINDOW CONTROLS (minimize & close both hide directly to the system tray)
-  $("minBtn").addEventListener("click", () => currentWindow.hide());
-  $("hideBtn").addEventListener("click", () => currentWindow.hide());
+  reqEl("minBtn").addEventListener("click", () => currentWindow.hide());
+  reqEl("hideBtn").addEventListener("click", () => currentWindow.hide());
 
   // ACCESS LEVEL SWITCHING
-  document.querySelectorAll("[data-profile]").forEach((btn) => {
+  buttonsIn(document, "[data-profile]").forEach((btn) => {
     btn.addEventListener("click", async () => {
       if (!state || btn.disabled) return;
       const target = btn.getAttribute("data-profile");
+      if (!isKnownProfile(target)) return;
       const active = hasLiveProfile()
         ? state.liveProfile && state.liveProfile.activeProfile
         : state.settings.profile;
       if (active === target) return;
       if (!hasLiveProfile() && (target === "full-control" || target === "fully-unlocked")) {
         pendingElevatedProfile = target;
-        $("modalProfileTitle").textContent = "Save " + PROFILE_META[target].label + " as your preference?";
-        $("modalDangerLabel").textContent = PROFILE_META[target].hint;
-        $("modalProfileBody").textContent = "Nothing changes until a running Bridge applies it.";
-        $("modalConfirmBtn").textContent = "Save";
-        $("profileModal").classList.remove("hidden");
+        reqEl("modalProfileTitle").textContent = "Save " + PROFILE_META[target].label + " as your preference?";
+        reqEl("modalDangerLabel").textContent = PROFILE_META[target].hint;
+        reqEl("modalProfileBody").textContent = "Nothing changes until a running Bridge applies it.";
+        reqEl("modalConfirmBtn").textContent = "Save";
+        reqEl("profileModal").classList.remove("hidden");
         return;
       }
       await changeProfile(target);
     });
   });
 
-  $("modalCancelBtn").addEventListener("click", () => {
+  reqEl("modalCancelBtn").addEventListener("click", () => {
     pendingElevatedProfile = null;
-    $("profileModal").classList.add("hidden");
+    reqEl("profileModal").classList.add("hidden");
   });
 
-  $("modalConfirmBtn").addEventListener("click", async () => {
+  reqEl("modalConfirmBtn").addEventListener("click", async () => {
     if (!pendingElevatedProfile) return;
     const target = pendingElevatedProfile;
     pendingElevatedProfile = null;
-    $("profileModal").classList.add("hidden");
+    reqEl("profileModal").classList.add("hidden");
     await changeProfile(target);
   });
 
   // START / RESTART / STOP BRIDGE
-  $("powerBtn").addEventListener("click", async () => {
-    if (mutationsBlocked() || $("powerBtn").disabled) return;
+  reqBtn("powerBtn").addEventListener("click", async () => {
+    if (mutationsBlocked() || reqBtn("powerBtn").disabled || !state) return;
     const controls = gatewayControls();
     const live = state.gateway.live;
     if (!(live ? controls.canRestart : controls.canStart)) return;
@@ -2522,7 +2822,7 @@
     if (updated) showToast("Bridge is running on port " + updated.gateway.port + ".");
   });
 
-  $("stopBtn").addEventListener("click", async () => {
+  reqBtn("stopBtn").addEventListener("click", async () => {
     if (mutationsBlocked() || !gatewayControls().canStop) return;
     if (await runPanelAction("stop_gateway", undefined, { lifecyclePhase: "stopping" })) {
       showToast("Bridge stopped.");
@@ -2530,17 +2830,18 @@
   });
 
   // QUICK FOLDER PICKER ON MAIN PAGE
-  $("quickWorkspaceBtn").addEventListener("click", chooseAndSaveWorkspace);
+  reqEl("quickWorkspaceBtn").addEventListener("click", chooseAndSaveWorkspace);
 
   // NAVIGATION
-  $("missionsNavBtn").addEventListener("click", () => {
+  reqEl("missionsNavBtn").addEventListener("click", () => {
     showPage("pageMissions");
     loadSessions();
     loadMissionsDrawer();
     loadAutomation();
   });
-  $("sessionsBody").addEventListener("click", (event) => {
-    const row = event.target && event.target.closest ? event.target.closest("[data-session]") : null;
+  reqEl("sessionsBody").addEventListener("click", (event) => {
+    const target = /** @type {Element | null} */ (event.target);
+    const row = target && target.closest ? target.closest("[data-session]") : null;
     if (!row) return;
     selectedSessionKey = row.getAttribute("data-session");
     showPage("pageSession");
@@ -2548,7 +2849,7 @@
     loadSessionHistory();
     loadSessions(true);
   });
-  $("sessionBackBtn").addEventListener("click", () => {
+  reqEl("sessionBackBtn").addEventListener("click", () => {
     selectedSessionKey = null;
     showPage("pageMissions");
     renderSessionsView();
@@ -2556,51 +2857,51 @@
     loadMissionsDrawer(true);
     loadAutomation(true);
   });
-  $("approvalsNavBtn").addEventListener("click", () => {
+  reqEl("approvalsNavBtn").addEventListener("click", () => {
     showPage("pageApprovals");
     loadApprovalsDrawer();
   });
-  $("settingsNavBtn").addEventListener("click", () => {
+  reqEl("settingsNavBtn").addEventListener("click", () => {
     showPage("pageSettings");
     loadSettingsDiagnostics();
   });
-  $("changesNavBtn").addEventListener("click", () => {
+  reqEl("changesNavBtn").addEventListener("click", () => {
     showPage("pageChanges");
     loadChangesPage();
   });
-  $("refreshChangesBtn").addEventListener("click", () => loadChangesPage());
-  $("restoreCancelBtn").addEventListener("click", closeRestoreModal);
-  $("restoreModal").addEventListener("cancel", closeRestoreModal);
-  $("restoreConfirmCheck").addEventListener("change", () => {
-    const canWrite = Boolean(gitViewCurrent(pendingRestore?.view) && changesSnapshot.can_write === true);
-    $("restoreConfirmBtn").disabled = changesBusy || !pendingRestore || Boolean(pendingRestore.blockedReason) || !canWrite || !$("restoreConfirmCheck").checked;
+  reqEl("refreshChangesBtn").addEventListener("click", () => loadChangesPage());
+  reqEl("restoreCancelBtn").addEventListener("click", closeRestoreModal);
+  reqDialog("restoreModal").addEventListener("cancel", closeRestoreModal);
+  reqInput("restoreConfirmCheck").addEventListener("change", () => {
+    const canWrite = Boolean(gitViewCurrent(pendingRestore?.view) && changesSnapshot?.can_write === true);
+    reqBtn("restoreConfirmBtn").disabled = changesBusy || !pendingRestore || Boolean(pendingRestore.blockedReason) || !canWrite || !reqInput("restoreConfirmCheck").checked;
   });
-  $("restoreConfirmBtn").addEventListener("click", executeConfirmedRestore);
+  reqBtn("restoreConfirmBtn").addEventListener("click", executeConfirmedRestore);
   function cancelPublication() {
     closePublicationModal();
     if (activePage === "pageChanges") renderChangesPage();
   }
-  $("publicationCancelBtn").addEventListener("click", cancelPublication);
-  $("publicationModal").addEventListener("cancel", cancelPublication);
-  $("publicationConfirmText").addEventListener("input", () => {
-    $("publicationConfirmBtn").disabled = changesBusy ||
+  reqEl("publicationCancelBtn").addEventListener("click", cancelPublication);
+  reqDialog("publicationModal").addEventListener("cancel", cancelPublication);
+  reqInput("publicationConfirmText").addEventListener("input", () => {
+    reqBtn("publicationConfirmBtn").disabled = changesBusy ||
       !publicationMatchesCurrent(pendingPublication) ||
-      $("publicationConfirmText").value !== pendingPublication?.phrase;
+      reqInput("publicationConfirmText").value !== pendingPublication?.phrase;
   });
-  $("publicationConfirmBtn").addEventListener("click", executeConfirmedPublication);
+  reqBtn("publicationConfirmBtn").addEventListener("click", executeConfirmedPublication);
   document.querySelectorAll("[data-back]").forEach((btn) => {
     btn.addEventListener("click", () => {
       showPage("pageMain");
       refreshState();
     });
   });
-  $("refreshMissionsBtn").addEventListener("click", () => {
+  reqEl("refreshMissionsBtn").addEventListener("click", () => {
     loadSessions();
     loadMissionsDrawer();
     loadAutomation();
   });
-  $("refreshApprovalsBtn").addEventListener("click", () => loadApprovalsDrawer());
-  $("quitAppBtn").addEventListener("click", async () => {
+  reqEl("refreshApprovalsBtn").addEventListener("click", () => loadApprovalsDrawer());
+  reqEl("quitAppBtn").addEventListener("click", async () => {
     if (panelBusy || profileChanging || extensionDecisionInFlight) return;
     panelBusy = true;
     pendingLifecyclePhase = "stopping";
@@ -2624,34 +2925,34 @@
   document.querySelectorAll("[data-theme-choice]").forEach((btn) => {
     btn.addEventListener("click", async () => {
       if (!state) return;
-      const theme = btn.getAttribute("data-theme-choice");
+      const theme = btn.getAttribute("data-theme-choice") || "system";
       const next = Object.assign({}, state.settings, { theme });
       await runPanelAction("save_panel_settings", { settings: next });
     });
   });
 
   settingInputs.forEach((id) => {
-    $(id).addEventListener("input", () => dirtyInputs.add(id));
-    $(id).addEventListener("change", () => dirtyInputs.add(id));
+    reqEl(id).addEventListener("input", () => dirtyInputs.add(id));
+    reqEl(id).addEventListener("change", () => dirtyInputs.add(id));
   });
 
-  $("chooseWorkspaceBtn").addEventListener("click", chooseAndSaveWorkspace);
+  reqEl("chooseWorkspaceBtn").addEventListener("click", chooseAndSaveWorkspace);
 
-  $("pickOauthDirBtn").addEventListener("click", async () => {
+  reqEl("pickOauthDirBtn").addEventListener("click", async () => {
     if (usesLiveWorkstation()) return;
     const dir = await pickFolder("Choose OAuth folder");
     if (dir) {
-      $("inputOauthDir").value = dir;
+      reqInput("inputOauthDir").value = dir;
       dirtyInputs.add("inputOauthDir");
     }
   });
 
-  $("savePathsBtn").addEventListener("click", async () => {
+  reqEl("savePathsBtn").addEventListener("click", async () => {
     if (!state || usesLiveWorkstation()) return;
-    const port = parseInt($("inputGatewayPort").value, 10) || 18855;
+    const port = parseInt(reqInput("inputGatewayPort").value, 10) || 18855;
     const next = Object.assign({}, state.settings, {
-      databasePath: $("inputDbPath").value.trim(),
-      settingsDir: $("inputSettingsDir").value.trim(),
+      databasePath: reqInput("inputDbPath").value.trim(),
+      settingsDir: reqInput("inputSettingsDir").value.trim(),
       gatewayPort: port,
     });
     if (await runPanelAction("save_panel_settings", { settings: next }, { clearInputs: ["inputDbPath", "inputSettingsDir", "inputGatewayPort"] })) {
@@ -2659,19 +2960,19 @@
     }
   });
 
-  $("saveOauthBtn").addEventListener("click", async () => {
+  reqEl("saveOauthBtn").addEventListener("click", async () => {
     if (!state || usesLiveWorkstation()) return;
     const next = Object.assign({}, state.settings, {
-      oauthStateDir: $("inputOauthDir").value.trim(),
-      oauthOrigin: $("inputOauthOrigin").value.trim(),
-      oauthAudience: $("inputOauthAudience").value,
+      oauthStateDir: reqInput("inputOauthDir").value.trim(),
+      oauthOrigin: reqInput("inputOauthOrigin").value.trim(),
+      oauthAudience: reqControl("inputOauthAudience").value,
     });
     if (await runPanelAction("save_panel_settings", { settings: next }, { clearInputs: ["inputOauthDir", "inputOauthOrigin", "inputOauthAudience"] })) {
       showToast("Web relay saved.");
     }
   });
 
-  $("initStateBtn").addEventListener("click", async () => {
+  reqEl("initStateBtn").addEventListener("click", async () => {
     if (usesLiveWorkstation()) return;
     if (await runPanelAction("initialize_local_state")) {
       showToast("Storage initialized.");
@@ -2679,18 +2980,22 @@
     }
   });
 
+  /**
+   * @param {string} id
+   * @param {string} message
+   */
   async function copySnippet(id, message) {
     try {
-      await navigator.clipboard.writeText($(id).textContent);
+      await navigator.clipboard.writeText(reqEl(id).textContent || "");
       showToast(message);
     } catch (err) {
       showToast(String(err));
     }
   }
-  $("copyMcpBtn").addEventListener("click", () => copySnippet("snipMcpUrl", "MCP link copied."));
-  $("copyStdioBtn").addEventListener("click", () => copySnippet("snipStdio", "Terminal command copied."));
+  reqEl("copyMcpBtn").addEventListener("click", () => copySnippet("snipMcpUrl", "MCP link copied."));
+  reqEl("copyStdioBtn").addEventListener("click", () => copySnippet("snipStdio", "Terminal command copied."));
 
-  $("openWorkspaceBtn").addEventListener("click", async () => {
+  reqEl("openWorkspaceBtn").addEventListener("click", async () => {
     if (!state || !state.settings.workspace) {
       showToast("Choose a folder first.");
       return;
@@ -2702,7 +3007,7 @@
     }
   });
 
-  $("openSettingsDirBtn").addEventListener("click", async () => {
+  reqEl("openSettingsDirBtn").addEventListener("click", async () => {
     if (!state || !state.settings.settingsDir) return;
     try {
       await window.__TAURI__.opener.openPath(state.settings.settingsDir);
@@ -2712,60 +3017,67 @@
   });
 
   // WELCOME SETUP
+  /** @param {number} step */
   function setObStep(step) {
-    $("obStepLabel").textContent = step + " of 3";
-    $("obStep1").classList.toggle("hidden", step !== 1);
-    $("obStep2").classList.toggle("hidden", step !== 2);
-    $("obStep3").classList.toggle("hidden", step !== 3);
-    $("obTitle").textContent = step === 1
+    reqEl("obStepLabel").textContent = step + " of 3";
+    reqEl("obStep1").classList.toggle("hidden", step !== 1);
+    reqEl("obStep2").classList.toggle("hidden", step !== 2);
+    reqEl("obStep3").classList.toggle("hidden", step !== 3);
+    reqEl("obTitle").textContent = step === 1
       ? "Choose a workspace"
       : (step === 2 ? "Choose starting access" : "You're ready");
   }
 
-  $("obPickWorkspaceBtn").addEventListener("click", async () => {
+  reqEl("obPickWorkspaceBtn").addEventListener("click", async () => {
     if (usesLiveWorkstation()) return;
     const dir = await pickFolder("Choose workspace folder");
     if (!dir || !state) return;
     const next = Object.assign({}, state.settings, { workspace: dir });
     if (await runPanelAction("save_panel_settings", { settings: next })) {
-      $("obWorkspacePath").textContent = dir;
+      reqEl("obWorkspacePath").textContent = dir;
     }
   });
 
-  $("obNext1Btn").addEventListener("click", async () => {
+  reqEl("obNext1Btn").addEventListener("click", async () => {
     if (usesLiveWorkstation()) return;
     if (await runPanelAction("initialize_local_state")) setObStep(2);
   });
 
   document.querySelectorAll("[data-ob-profile]").forEach((btn) => {
     btn.addEventListener("click", () => {
-      onboardingProfile = btn.getAttribute("data-ob-profile");
+      onboardingProfile = btn.getAttribute("data-ob-profile") || "read-only";
       document.querySelectorAll("[data-ob-profile]").forEach((b) => {
         b.classList.toggle("active", b === btn);
       });
     });
   });
 
-  $("obBack2Btn").addEventListener("click", () => setObStep(1));
-  $("obNext2Btn").addEventListener("click", async () => {
+  reqEl("obBack2Btn").addEventListener("click", () => setObStep(1));
+  reqEl("obNext2Btn").addEventListener("click", async () => {
     if (!state || usesLiveWorkstation()) return;
     const next = Object.assign({}, state.settings, { profile: onboardingProfile });
     if (await runPanelAction("save_panel_settings", { settings: next })) setObStep(3);
   });
 
-  $("obFinishBtn").addEventListener("click", async () => {
+  reqEl("obFinishBtn").addEventListener("click", async () => {
     if (!state || usesLiveWorkstation()) return;
     const next = Object.assign({}, state.settings, { onboardingCompleted: true });
     if (await runPanelAction("save_panel_settings", { settings: next })) {
-      $("onboardingModal").classList.add("hidden");
+      reqEl("onboardingModal").classList.add("hidden");
       showToast("You're all set.");
     }
   });
 
   const events = window.__TAURI__.event;
   if (events && typeof events.listen === "function") {
+    const listenFn = events.listen;
+    /**
+     * @template {"workstation-state" | "workstation-error"} T
+     * @param {T} name
+     * @param {(event: { payload: T extends "workstation-state" ? AgentBridgeUI.PanelState : string }) => void} handler
+     */
     const listen = (name, handler) => {
-      Promise.resolve(events.listen(name, handler)).catch(() => {
+      Promise.resolve(listenFn(name, handler)).catch(() => {
         showToast("Service notifications are unavailable. The panel will continue refreshing.");
       });
     };

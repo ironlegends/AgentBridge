@@ -502,6 +502,31 @@ class CheckDocFactsTests(unittest.TestCase):
                 ["edition_digest_mismatch"],
             )
 
+    def test_js_typecheck_ci_commands_enforced(self) -> None:
+        for cmd in (
+            "npm --prefix scripts/js ci",
+            "npm --prefix scripts/js run typecheck",
+        ):
+            variants = (
+                "run: echo skipped",
+                f"run: |\n          # {cmd}\n          echo disabled",
+                f"run: echo disabled # {cmd}",
+                f"if: false\n        run: {cmd}",
+            )
+            for replacement in variants:
+                with self.subTest(cmd=cmd, replacement=replacement), tempfile.TemporaryDirectory() as tmp:
+                    repo = _copy_fixture_repo(Path(tmp))
+                    ci = repo / ".github/workflows/ci.yml"
+                    src = ci.read_text(encoding="utf-8")
+                    self.assertIn(f"run: {cmd}", src)
+                    ci.write_text(src.replace(f"run: {cmd}", replacement, 1), encoding="utf-8")
+                    report = DOC_FACTS.run_checks(repo)
+                    self.assertFalse(report["ok"])
+                    self.assertEqual(
+                        [d["category"] for d in report["diagnostics"]],
+                        ["ci_workflow_mismatch"],
+                    )
+
 
 if __name__ == "__main__":
     unittest.main()
