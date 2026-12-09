@@ -4,9 +4,9 @@ User-visible changes are grouped by version and dated using the UTC publication 
 
 ## [Unreleased]
 
-## [2.7.0] - Pending publication
+## [2.7.0] - 2026-12-08
 
-Qualification is pending for the final candidate. Intended graphical packages are Windows x64, macOS Apple Silicon (ARM64), and Linux x64 (Ubuntu 24.04); each requires independent native qualification.
+Ships graphical packages for Windows x64, macOS Apple Silicon (ARM64), and Linux x64 (Ubuntu 24.04). See the signed [GitHub release](https://github.com/ironlegends/AgentBridge/releases/tag/v2.7.0) for published assets, checksums, and platform qualification evidence.
 
 ### Added
 
@@ -25,7 +25,7 @@ Qualification is pending for the final candidate. Intended graphical packages ar
 - **ChatGPT plugin registration:** OAuth metadata again advertises only `client_secret_post` and `client_secret_basic`. Since 2.5.0, ChatGPT registered new plugins as public clients and Agent Bridge refused them with `confidential_client_required`. Registration still accepts `none` from loopback clients that request it explicitly, as Claude Code and Codex do. Public clients that choose a method only from the advertised list no longer see `none` and must request it explicitly. [#82](https://github.com/ironlegends/AgentBridge/pull/82)
 - **Recurring mission resume checkpoints:** A resumed scheduled mission's handoff now reads the three most recent `loop:` or `handoff:` checkpoints; previously, three later ordinary notes could hide them. [#66](https://github.com/ironlegends/AgentBridge/pull/66), Refs [#58](https://github.com/ironlegends/AgentBridge/issues/58)
 
-[Planned release notes](docs/RELEASE-v2.7.0.md) | [Planned release tag](https://github.com/ironlegends/AgentBridge/releases/tag/v2.7.0)
+[GitHub release](https://github.com/ironlegends/AgentBridge/releases/tag/v2.7.0) | [Release notes](docs/RELEASE-v2.7.0.md) | [Full comparison](https://github.com/ironlegends/AgentBridge/compare/v2.6.0...v2.7.0)
 
 ## [2.6.0] - 2026-12-03
 

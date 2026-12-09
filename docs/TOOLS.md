@@ -58,7 +58,7 @@ assignment. An assignee's own update to `blocked` keeps its assignment. The
 owner can explicitly assign the released subtask to an attached context using
 the new revision.
 
-On main, after v2.6.0, foreground workspace `stdio` on Windows, macOS, and Linux advertises
+Since v2.7.0, foreground workspace `stdio` on Windows, macOS, and Linux advertises
 `status: "cancelled"` on `agent_bridge_mission_subtask_update` and
 `outcome: "cancelled"` on `agent_bridge_mission_complete`. Only the mission
 owner may cancel. Use the current subtask or mission revision and a stable
