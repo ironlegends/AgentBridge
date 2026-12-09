@@ -15,9 +15,12 @@
 - [ ] `cargo build --locked --release -p agent-bridge` succeeds
 - [ ] Native desktop tests pass on Windows (`cargo test --locked --manifest-path app/src-tauri/Cargo.toml`), if affected
 - [ ] Desktop frontend tests pass (`node --test app/tests/live-profile.test.cjs`), if affected
+- [ ] Web-dispatch & browser worker JS unit tests pass (`node --test skills/agent-bridge-web-dispatch/web-dispatch.test.mjs`, `npm --prefix workers/browser-playwright run test:unit`), if affected
+- [ ] Portable CLI catalogue & stdio contract checks pass (`cargo test --locked -p agent-bridge --lib -- catalogue_metadata_tests catalogue_selection::tests` and `portable-contract.test.mjs`), if affected
 - [ ] Python script tests pass (`python3 -m unittest discover -s scripts/rust -p 'test_*.py'`), if affected
-- [ ] Repository hygiene passes (`python3 scripts/rust/repository_hygiene.py --repo .`)
+- [ ] Repository hygiene & documentary fact checks pass (`python3 scripts/rust/repository_hygiene.py --repo .`, `python3 scripts/rust/check_doc_facts.py --repo .`)
+- [ ] Dependency/notice pre-check passes (`python3 scripts/rust/check_dependency_sync.py --repo .`), if Cargo inputs changed
 - [ ] Rust comment ratchet passes (`python3 scripts/rust/comment_ratchet.py --base-ref origin/main`)
 - [ ] Added or updated regression tests (happy path + fail-closed cases)
-- [ ] Updated `README.md` and the relevant `docs/` files (required for every PR)
+- [ ] Updated `README.md` and the relevant `docs/` files (when behavior, contracts, or commands change)
 - [ ] Confirmed zero secrets, personal paths, or debug artifacts (`*.pdb`) are included

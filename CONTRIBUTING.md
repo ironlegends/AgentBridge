@@ -26,11 +26,21 @@ external fixtures behind explicit Cargo features:
 - `cargo test --locked -p agent-bridge --features qualification` enables Windows release qualification tests.
 - `cargo test --locked -p agent-bridge-lifecycle --features low-il-specimen` enables the Windows diagnostics that require an approved Low-IL specimen.
 
-Run the independent native desktop application tests (separate Cargo workspace) and its frontend state tests:
+Run the independent native desktop application tests (separate Cargo workspace) and the Node.js unit suites (`node --test`):
 
 ```sh
 cargo test --locked --manifest-path app/src-tauri/Cargo.toml
 node --test app/tests/live-profile.test.cjs
+node --test skills/agent-bridge-web-dispatch/web-dispatch.test.mjs
+npm --prefix workers/browser-playwright run test:unit
+```
+
+Verify the portable CLI catalogue metadata/selection suites and run the real `stdio` dispatch contract (requires building `agent-bridge` first):
+
+```sh
+cargo test --locked -p agent-bridge --lib -- catalogue_metadata_tests catalogue_selection::tests
+cargo build --locked -p agent-bridge --bin agent-bridge
+AGENT_BRIDGE_BIN=target/debug/agent-bridge node --test skills/agent-bridge-web-dispatch/portable-contract.test.mjs
 ```
 
 Python development checks use Python 3.13 and pinned Ruff/Ty versions in
@@ -59,8 +69,15 @@ python3 -m unittest discover -p "test_*.py"
 
 Some script tests are skipped on Windows when they need Unix symlinks or platform tools.
 
-From the repository root, run `python3 scripts/rust/repository_hygiene.py --repo .`.
-The check requires matching product versions in the CLI and desktop Cargo
+From the repository root, run the repository-hygiene, documentary-fact, and dependency pre-checks:
+
+```sh
+python3 scripts/rust/repository_hygiene.py --repo .
+python3 scripts/rust/check_doc_facts.py --repo .
+python3 scripts/rust/check_dependency_sync.py --repo .
+```
+
+Pass `--fetch` to `scripts/rust/check_dependency_sync.py` when refreshing the Cargo cache (as `quick-rust` does in CI). `repository_hygiene.py` requires matching product versions in the CLI and desktop Cargo
 manifests and no `version` field in `app/src-tauri/tauri.conf.json`.
 
 Build the standalone release binary:

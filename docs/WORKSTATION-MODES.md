@@ -133,7 +133,7 @@ The legacy workstation file provider remains workspace-scoped. The unified 46-to
 {
   "version": 1,
   "policy_version": 1,
-  "catalogue_sha256": "7603bc547b696a3c45e4cd3f5b0b98bbf0f51c9cad66bc31f5a75ae5259c349c",
+  "catalogue_sha256": "<64 lowercase hex: edition digest from the table below>",
   "private_root": "C:/path/to/AgentBridge/private/automation",
   "file_scope": {"kind": "workspace"},
   "allow_import": false,
@@ -159,7 +159,7 @@ The legacy workstation file provider remains workspace-scoped. The unified 46-to
 Field rules:
 
 - `version` and `policy_version` must be `1`. Every digest is exactly 64 lowercase hexadecimal characters.
-- For a 2.3.0 unified workstation with the default 46 tools, the original seal is `7603bc547b696a3c45e4cd3f5b0b98bbf0f51c9cad66bc31f5a75ae5259c349c`. The documented edition uses `6e3900f3fc7d8bf58aa1cf207bbb9139978c3aa002a6aef2927d2835d54a4f81`. To switch editions, save the previous manifest, set `catalogue_sha256` in the local operator-owned manifest, and restart its owner. Reconnect each client through the normal OAuth flow. Verify the returned `catalogue_sha256` and `total_tools` with `agent_bridge_status`. Other selections require their own exact seal.
+- For a 2.3.0+ unified workstation with the default 46 tools, pick an edition digest from the [edition table below](#generate-and-check-unified-v1json-locally) (`original`, `documented`, or `invitations`). To switch editions, save the previous manifest, set `catalogue_sha256` in the local operator-owned manifest, and restart its owner. Reconnect each client through the normal OAuth flow. Verify the returned `catalogue_sha256` and `total_tools` with `agent_bridge_status`. Other selections require their own exact seal.
 - For the unified workstation, `mission_handoff: true` adds `agent_bridge_mission_handoff` (47 tools). Selecting `attempt_maintenance` as well adds `agent_bridge_mission_attempt` (48 tools). Both options are disabled by default. The operator binds a mission ID, subtask ID and base commit in the local manifest. Authorized members can claim the check, report progress and request independent review. Verification reads the Git revision of that approved worktree. Each changed selection requires its own catalogue fingerprint and fresh OAuth consent.
 - `read_batches: true` optionally enables `desktop_read_batch` (disabled by default; accepted only with the `unified` or `code` catalogue). When `false` or omitted, the 46-tool default and all five specialized default catalogues are unchanged. When enabled, it adds one bounded documentary batch tool (`1..8` fixed project-relative read steps checked and charged individually) and requires its own catalogue seal and fresh OAuth consent.
 - `file_scope` is one of `{"kind": "workspace"}`, `{"kind": "allowed-roots", "roots": ["<absolute directory>", ...]}` (1 to 32 distinct directories, none inside `private_root`, a protected root or a bundle) or `{"kind": "os-user"}`.
@@ -187,9 +187,15 @@ agent-bridge manifest generate /path/to/private/settings \
   --edition original
 ```
 
-`generate` reads `release-manifest.json` from `--release`, verifies the bundle resource seals and directory disjointness, and creates `<settings-dir>/unified-v1.json` exclusively; it refuses to overwrite an existing manifest or mutate installed settings. Omit `--edition` (or pass `--edition original`) for the original 46-tool seal (`7603bc547b696a3c45e4cd3f5b0b98bbf0f51c9cad66bc31f5a75ae5259c349c`, compatible across 2.x releases), or pass `--edition documented` for the 2.3.0+ documented 46-tool edition (`6e3900f3fc7d8bf58aa1cf207bbb9139978c3aa002a6aef2927d2835d54a4f81`, with documented parameters and MCP annotations).
+`generate` reads `release-manifest.json` from `--release`, verifies the bundle resource seals and directory disjointness, and creates `<settings-dir>/unified-v1.json` exclusively; it refuses to overwrite an existing manifest or mutate installed settings. Omit `--edition` (or pass `--edition original`) for the original 46-tool seal (compatible across 2.x releases), or pass `--edition documented` for the 2.3.0+ documented 46-tool edition (with documented parameters and MCP annotations), using the matching digest from the edition table below.
 
-On builds that list `invitations` in the manifest command's usage, `--edition invitations` selects the documented 46 tools plus the [invitation view](WEB-DISPATCH.md#find-an-invitation) on the existing mission-list tool. Its seal is `29006b360dc887521c61073e4612c7a76338181c44875b06d31d3dbbed57c4f1`. Switching an existing workstation to this edition changes its OAuth catalogue binding and requires fresh consent. Keeping the existing edition preserves its binding.
+On builds that list `invitations` in the manifest command's usage, `--edition invitations` selects the documented 46 tools plus the [invitation view](WEB-DISPATCH.md#find-an-invitation) on the existing mission-list tool using the `invitations` digest from the edition table below. Switching an existing workstation to this edition changes its OAuth catalogue binding and requires fresh consent. Keeping the existing edition preserves its binding.
+
+| Edition | Catalogue SHA-256 | Summary |
+| --- | --- | --- |
+| `original` | `7603bc547b696a3c45e4cd3f5b0b98bbf0f51c9cad66bc31f5a75ae5259c349c` | Initial 46-tool definitions without documented overlay parameters or annotations |
+| `documented` | `6e3900f3fc7d8bf58aa1cf207bbb9139978c3aa002a6aef2927d2835d54a4f81` | Adds documented parameters and MCP annotations |
+| `invitations` | `29006b360dc887521c61073e4612c7a76338181c44875b06d31d3dbbed57c4f1` | Documented 46 tools plus `view: "invitations"` and `cursor` on `agent_bridge_mission_list` |
 
 Validate an existing `<settings-dir>/unified-v1.json` without starting a workstation:
 
@@ -200,7 +206,7 @@ agent-bridge manifest check /path/to/private/settings \
   --release /path/to/extracted/AgentBridge/<version>
 ```
 
-`check` runs read-only, validates the manifest schema, digest syntax, physical directory disjointness against `--project` and any `--protected-root` entries (in addition to `<settings-dir>`), and bundle resource seals (and optionally compares component digests against `--release`'s `release-manifest.json`). Standard 46-tool manifests must match the known `original` or `documented` seal (`"status": "ok"`, `"catalogue_verification": "verified"`); arbitrary 64-hex `catalogue_sha256` values on a standard 46-tool selection are rejected, and the standard 46-tool seals are rejected on non-default selections. Non-default selections (`catalogue` other than `unified`, `mission_handoff: true`, `attempt_maintenance`, or `read_batches: true`) with a custom 64-hex digest report `"status": "partial"` (`"catalogue_verification": "unverified-offline"`) rather than `"status": "ok"`, because exact custom seals are enforced by `verify_catalogue` at workstation startup.
+`check` runs read-only, validates the manifest schema, digest syntax, physical directory disjointness against `--project` and any `--protected-root` entries (in addition to `<settings-dir>`), and bundle resource seals (and optionally compares component digests against `--release`'s `release-manifest.json`). Standard 46-tool manifests must match the known `original`, `documented`, or `invitations` seal (`"status": "ok"`, `"catalogue_verification": "verified"`); arbitrary 64-hex `catalogue_sha256` values on a standard 46-tool selection are rejected, and the standard 46-tool seals are rejected on non-default selections. Non-default selections (`catalogue` other than `unified`, `mission_handoff: true`, `attempt_maintenance`, or `read_batches: true`) with a custom 64-hex digest report `"status": "partial"` (`"catalogue_verification": "unverified-offline"`) rather than `"status": "ok"`, because exact custom seals are enforced by `verify_catalogue` at workstation startup.
 
 The selection is bound into new OAuth grants. When you first enable `--unified-v1`, or change any field later, use a fresh private OAuth state directory and authorize the client again. Grants are bound to the exact capability and are never transplanted.
 

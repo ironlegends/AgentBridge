@@ -11,6 +11,9 @@ pub(crate) use unified::unified_router;
 #[cfg(all(test, windows, feature = "qualification"))]
 #[path = "integration_qualification_tests.rs"]
 mod integration_qualification_tests;
+#[cfg(test)]
+#[path = "catalogue_metadata_tests.rs"]
+mod catalogue_metadata_tests;
 
 use agent_bridge_core::CoreDatabase;
 use agent_bridge_desktop::{DesktopConfig, DesktopFiles, DesktopProfile};
