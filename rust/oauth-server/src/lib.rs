@@ -26,8 +26,8 @@ use model::{
     Binding, Client, Code, Pending, Policy, ACCESS_TTL_MS, APPROVAL_TTL_MS,
     CLIENT_MAX, CODE_TTL_MS, GRANT_TTL_MS, PENDING_MAX, PROVISIONAL_MAX,
     PUBLIC_ROTATION_MAX, SCOPE, callback_family, digest, equal, expiry_ms,
-    now_ms, random_token, redirect_matches, token_shape, valid_grant_rotation,
-    verifier_shape,
+    normalize_client_name, now_ms, random_token, redirect_matches, token_shape,
+    valid_grant_rotation, verifier_shape,
 };
 use serde_json::{json, Map, Value};
 use std::{collections::{BTreeMap, HashMap}, path::PathBuf};
@@ -542,9 +542,10 @@ impl OAuthServer {
         };
         let redirects:Vec<String>=redirects.iter()
             .filter_map(|v|v.as_str().map(str::to_owned)).collect();
+        let client_name=normalize_client_name(obj.get("client_name"));
         let client=Client{
             redirects:redirects.clone(),provider:first,method:method.to_owned(),
-            secret_hash,created:now,expires:expiry_ms(now,APPROVAL_TTL_MS)?,
+            secret_hash,client_name,created:now,expires:expiry_ms(now,APPROVAL_TTL_MS)?,
         };
         self.provisional.insert(client_id.clone(),client);
         self.last_registration=Some(now);
@@ -612,7 +613,7 @@ impl OAuthServer {
                     resource:self.policy.resource.clone(),expires:pending.expires,
                     binding_hash:key.clone(),audience:self.policy.audience_str().into(),
                     capability:pending.binding.capability.clone(),
-                })?;
+                },client.client_name.as_deref())?;
                 self.pending.insert(key.clone(),pending.clone());
                 pending
             }
@@ -890,6 +891,7 @@ fn collection_mut<'a>(source:&'a mut Value,key:&str)->Result<&'a mut Map<String,
 pub struct LocalApprovalRequest{
     pub id:String,
     pub client_id:String,
+    pub client_name:Option<String>,
     pub provider:ConnectorClient,
     pub redirect_uri:String,
     pub resource:String,
@@ -974,8 +976,9 @@ impl LocalOwner{
         {
             return Err(OAuthError::bad("expired_or_invalid_request",400));
         }
+        let client_name=self.files.request_client_name(&doc.id,&doc.client_id)?;
         Ok(LocalApprovalRequest{
-            id:doc.id.clone(),client_id:doc.client_id.clone(),provider,
+            id:doc.id.clone(),client_id:doc.client_id.clone(),client_name,provider,
             redirect_uri:doc.redirect.clone(),resource:doc.resource.clone(),
             scope:doc.scope.clone(),expires_epoch_ms:doc.expires,
             audience:self.policy.audience,capability:doc.capability.clone(),

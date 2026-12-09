@@ -584,7 +584,8 @@ fn public_generic_loopback_rotation_restart_replay_and_revocation() {
     owner.enable_enrollment(|| true).unwrap();
     let reg_reply = register_client(&mut server, json!({
         "redirect_uris": ["http://127.0.0.1:4100/cb"],
-        "token_endpoint_auth_method": "none"
+        "token_endpoint_auth_method": "none",
+        "client_name": "  Claude Code (agent-bridge)  "
     }));
     assert_eq!(reg_reply.status, 201);
     let reg: Value = serde_json::from_slice(&reg_reply.body).unwrap();
@@ -618,6 +619,7 @@ fn public_generic_loopback_rotation_restart_replay_and_revocation() {
     assert_eq!(waiting.status, 200);
     let pending = owner.pending_requests().unwrap();
     assert_eq!(pending.len(), 1);
+    assert_eq!(pending[0].client_name.as_deref(), Some("Claude Code (agent-bridge)"));
     assert_eq!(pending[0].provider, ConnectorClient::Generic);
     assert_eq!(pending[0].provider.name(), "client");
     assert_eq!(pending[0].provider.display_label(), "AI client");
@@ -635,7 +637,66 @@ fn public_generic_loopback_rotation_restart_replay_and_revocation() {
 
     assert_eq!(server.data["clients"][&client_id]["provider"], "client");
     assert_eq!(server.data["clients"][&client_id]["method"], "none");
+    assert_eq!(server.data["clients"][&client_id]["clientName"], "Claude Code (agent-bridge)");
     assert!(server.data["clients"][&client_id].get("secretHash").is_none());
+
+    let too_long_reg = register_client(&mut server, json!({
+        "redirect_uris": ["http://127.0.0.1:4102/cb"],
+        "token_endpoint_auth_method": "none",
+        "client_name": "a".repeat(65)
+    }));
+    assert_eq!(too_long_reg.status, 201);
+    let too_long_id = serde_json::from_slice::<Value>(&too_long_reg.body).unwrap()["client_id"]
+        .as_str().unwrap().to_owned();
+    assert_eq!(
+        authorize_get(&mut server, &too_long_id, "http://127.0.0.1:4102/cb", &challenge, "mcp", RESOURCE).status,
+        200
+    );
+    let too_long_req = owner.pending_requests().unwrap().into_iter()
+        .find(|r| r.client_id == too_long_id).unwrap();
+    assert_eq!(too_long_req.client_name, None);
+
+    let ctrl_reg = register_client(&mut server, json!({
+        "redirect_uris": ["http://127.0.0.1:4103/cb"],
+        "token_endpoint_auth_method": "none",
+        "client_name": "Bad\nClient"
+    }));
+    assert_eq!(ctrl_reg.status, 201);
+    let ctrl_id = serde_json::from_slice::<Value>(&ctrl_reg.body).unwrap()["client_id"]
+        .as_str().unwrap().to_owned();
+    assert_eq!(
+        authorize_get(&mut server, &ctrl_id, "http://127.0.0.1:4103/cb", &challenge, "mcp", RESOURCE).status,
+        200
+    );
+    let ctrl_req = owner.pending_requests().unwrap().into_iter()
+        .find(|r| r.client_id == ctrl_id).unwrap();
+    assert_eq!(ctrl_req.client_name, None);
+
+    let bidi_reg = register_client(&mut server, json!({
+        "redirect_uris": ["http://127.0.0.1:4104/cb"],
+        "token_endpoint_auth_method": "none",
+        "client_name": "Claude\u{202E}Code"
+    }));
+    assert_eq!(bidi_reg.status, 201);
+    let bidi_id = serde_json::from_slice::<Value>(&bidi_reg.body).unwrap()["client_id"]
+        .as_str().unwrap().to_owned();
+    assert_eq!(
+        authorize_get(&mut server, &bidi_id, "http://127.0.0.1:4104/cb", &challenge, "mcp", RESOURCE).status,
+        200
+    );
+    let bidi_req = owner.pending_requests().unwrap().into_iter()
+        .find(|r| r.client_id == bidi_id).unwrap();
+    assert_eq!(bidi_req.client_name, None);
+
+    let mut invalid_persisted = server.data["clients"][&client_id].clone();
+    invalid_persisted["clientName"] = json!("bad\nname");
+    assert_eq!(model::Client::from_json(&invalid_persisted).unwrap().client_name, None);
+    let mut too_long_persisted = server.data["clients"][&client_id].clone();
+    too_long_persisted["clientName"] = json!("x".repeat(65));
+    assert_eq!(model::Client::from_json(&too_long_persisted).unwrap().client_name, None);
+    let mut bidi_persisted = server.data["clients"][&client_id].clone();
+    bidi_persisted["clientName"] = json!("Claude\u{202E}Code");
+    assert_eq!(model::Client::from_json(&bidi_persisted).unwrap().client_name, None);
 
     assert_eq!(form_post(&mut server, "/oauth/token", None, &[
         ("grant_type", "authorization_code"),
@@ -722,6 +783,10 @@ fn public_generic_loopback_rotation_restart_replay_and_revocation() {
 
     drop(server);
     let mut server = OAuthServer::open(config.clone()).unwrap();
+    assert_eq!(
+        server.persisted_client(&client_id).unwrap().client_name.as_deref(),
+        Some("Claude Code (agent-bridge)")
+    );
     assert!(matches!(mcp_call(&mut server, &access2), HttpAction::McpAuthorized(_)));
 
     let rotated2 = form_post(&mut server, "/oauth/token", None, &[
@@ -754,6 +819,15 @@ fn public_generic_loopback_rotation_restart_replay_and_revocation() {
     assert!(server.data["grants"].as_object().unwrap().is_empty());
     assert!(server.data["access"].as_object().unwrap().is_empty());
 
+    assert_eq!(
+        authorize_get(&mut server, &client_id, "http://127.0.0.1:4100/cb", &challenge, "mcp", RESOURCE).status,
+        200
+    );
+    let reloaded_req = owner.pending_requests().unwrap().into_iter()
+        .find(|r| r.client_id == client_id && r.redirect_uri == "http://127.0.0.1:4100/cb")
+        .unwrap();
+    assert_eq!(reloaded_req.client_name.as_deref(), Some("Claude Code (agent-bridge)"));
+
     let code_a = approve_and_get_code(&mut server, &owner, &client_id, "http://127.0.0.1:4100/cb", &verifier);
     let tok_a: Value = serde_json::from_slice(&form_post(&mut server, "/oauth/token", None, &[
         ("grant_type", "authorization_code"),
@@ -772,6 +846,7 @@ fn public_generic_loopback_rotation_restart_replay_and_revocation() {
     let second_client_id = second_reg["client_id"].as_str().unwrap().to_owned();
 
     let code_b = approve_and_get_code(&mut server, &owner, &second_client_id, "http://127.0.0.1:4101/cb", &verifier);
+    assert!(server.data["clients"][&second_client_id].get("clientName").is_none());
     let tok_b: Value = serde_json::from_slice(&form_post(&mut server, "/oauth/token", None, &[
         ("grant_type", "authorization_code"),
         ("client_id", &second_client_id),

@@ -163,7 +163,7 @@ fn oauth_owner_cli(args:&[OsString])->Result<(),RuntimeError>{
             // Their full value is deliberately visible in this local owner
             // console so the operator can compare the actual client interface.
             let list=pending.iter().map(|req|serde_json::json!({
-                "id":req.id,"client_id":req.client_id,
+                "id":req.id,"client_id":req.client_id,"client_name":req.client_name,
                 "provider":req.provider.name(),
                 "redirect_uri":req.redirect_uri,"resource":req.resource,
                 "scope":req.scope,"expires_epoch_ms":req.expires_epoch_ms,
@@ -183,11 +183,15 @@ fn oauth_owner_cli(args:&[OsString])->Result<(),RuntimeError>{
                     eprintln!("LOCAL_OAUTH_CALLBACK_MISMATCH: callback from client UI does not match requested callback");
                     return false;
                 }
+                let client_label=match req.client_name.as_deref(){
+                    Some(name)=>format!("{name} ({})",req.client_id),
+                    None=>req.client_id.clone(),
+                };
                 local_console_confirmation(&format!(
                     "Individual OAuth Request\nClient: {}\nResource: {}\n\
                      EXACT Callback: {}\nScope: {}\nExpires: {} ms Unix\n\
                      Contract: {:?}\nApprove this single request?",
-                    req.client_id,req.resource,req.redirect_uri,req.scope,req.expires_epoch_ms,req.capability,
+                    client_label,req.resource,req.redirect_uri,req.scope,req.expires_epoch_ms,req.capability,
                 ))
             })?;
             println!("{}",serde_json::json!({
