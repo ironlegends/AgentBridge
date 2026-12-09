@@ -4,8 +4,13 @@ User-visible changes are grouped by version and dated using the UTC publication 
 
 ## [Unreleased]
 
+### Added
+
+- **Web dispatch failure classes and per-provider concurrency cap:** Adds `failureClass` (`sign_in`, `consent`, `challenge`, `quota`, `inactivity`, `operator_state`, `provider_error`, or `null`) to web dispatch replies and enforces a per-host-process `maxConcurrentPerProvider` limit (default `1`, max `4`), returning `refused_provider_busy` before assignment when slots are full. Documents failure classes, targeted and emergency stops, and context-exhaustion handoff.
+
 ### Changed
 
+- **Gemini web dispatch blocking codes:** Replaces `permission_required` in `gemini.mjs` with `sign_in_required`, `consent_required`, and `challenge_required` for Google sign-in prompts, active consent buttons, `accounts.google.com`, and Google `/sorry` redirects.
 - **Approvals client names:** Pending connection requests name the client as Codex, Claude or Antigravity, from the name it declares at registration or from Antigravity's callback, and as Client otherwise. Approvals and `agent-bridge oauth approve` mark a declared name as not verified. Clients registered earlier show Client until they register again. [#87](https://github.com/ironlegends/AgentBridge/pull/87)
 
 ### Fixed
