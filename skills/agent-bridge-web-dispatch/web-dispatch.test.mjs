@@ -15,11 +15,11 @@ const RIVAL = "ctx_cccccccccccccccccccccccccccccccc";
 const HANDLE = "ctx_secret_owner_handle_9999";
 const URL = "https://gemini.google.com/app/thread12345";
 
-function makeTab({ snapshotLines, stopCount = 0, url = URL, recordSent = false, onSend = null }) {
+function makeTab({ snapshotLines, stopCount = 0, url = URL, recordSent = false, onSend = null, blockingButtons = [], onUrlRead = null }) {
   let value = "", menu = false, stops = stopCount;
   const loc = (cnt) => ({ count: async () => cnt(), nth: () => ({ isVisible: async () => cnt() > 0, isEnabled: async () => cnt() > 0 }) });
   return {
-    url: async () => url,
+    url: async () => { if (onUrlRead) onUrlRead(); return url; },
     ax: {
       get: async () => `12 button "Open mode picker, currently Neon High"\n42 text entry area (settable) Description: Enter a prompt for Gemini Value:${value ? ` ${value}` : ""}`,
       typeText: async (idx, txt) => { if (idx === 42 && txt === "@") menu = true; else if (idx === null && txt !== "Agent Bridge") value += txt; },
@@ -35,6 +35,7 @@ function makeTab({ snapshotLines, stopCount = 0, url = URL, recordSent = false, 
       getByRole: (role, opts = {}) => {
         if (role === "menuitem") return loc(() => (menu && (!opts.name || opts.name === "Agent Bridge Workstation") ? 1 : 0));
         if (role === "button" && opts.name instanceof RegExp) {
+          if (blockingButtons.some((label) => opts.name.test(label))) return loc(() => 1);
           if (opts.name.test("Interrompre la réponse")) {
             const active = stops > 0;
             if (active) stops -= 1;
@@ -112,10 +113,53 @@ test("French stop button Interrompre la réponse waits boundedly or refuses", as
   });
   assert.equal(blocked.status, "not_sent");
   assert.equal(blocked.reasonCode, "response_in_progress");
+
+  for (const [blockingButtons, expectedReason] of [
+    [["Se connecter"], "sign_in_required"],
+    [["Sign in"], "sign_in_required"],
+    [["Toujours autoriser"], "consent_required"],
+    [["Allow once"], "consent_required"],
+    [["Se connecter", "Toujours autoriser"], "sign_in_required"],
+  ]) {
+    let sentWhileBlocked = 0;
+    const res = await sendGeminiAssignment({
+      tab: makeTab({ snapshotLines: [], blockingButtons, onSend: () => { sentWhileBlocked += 1; } }),
+      threadUrl: URL, marker, message: `[${marker}] Work`, browserId: "chrome", sleep: async () => {},
+    });
+    assert.equal(res.status, "not_sent");
+    assert.equal(res.reasonCode, expectedReason);
+    assert.equal(sentWhileBlocked, 0);
+  }
+
+  for (const [badUrl, expectedReason] of [
+    ["https://accounts.google.com/v3/signin/identifier", "sign_in_required"],
+    ["https://www.google.com/sorry/index?continue=https://gemini.google.com/", "challenge_required"],
+    ["https://www.google.fr/sorry/index", "challenge_required"],
+    ["https://gemini.google.com/app/other999", "url_mismatch"],
+  ]) {
+    let urlReads = 0, sentOnBadUrl = 0;
+    const res = await sendGeminiAssignment({
+      tab: makeTab({ snapshotLines: [], url: badUrl, onUrlRead: () => { urlReads += 1; }, onSend: () => { sentOnBadUrl += 1; } }),
+      threadUrl: URL, marker, message: `[${marker}] Work`, browserId: "chrome", sleep: async () => {},
+    });
+    assert.equal(res.status, "not_sent");
+    assert.equal(res.reasonCode, expectedReason);
+    assert.equal(urlReads, 1);
+    assert.equal(sentOnBadUrl, 0);
+  }
 });
 
 test("ChatGPT error objects, detail throttles, unknown/mismatched replies, and rate-limit plain text return uncertain and block Stage 2", async () => {
-  for (const payload of [{ detail: "Too many requests" }, { error: "rate_limited" }, { threadId: "other" }, {}, "Rate limit exceeded, try again later"]) {
+  for (const [payload, expectedClass] of [
+    [{ detail: "Too many requests" }, "quota"],
+    [{ error: "rate_limited" }, "quota"],
+    [{ status: "rate_limited", message: "slow down" }, "quota"],
+    [{ code: "HTTP_429", error: "blocked" }, "quota"],
+    [{ threadId: "other" }, "provider_error"],
+    [{}, "provider_error"],
+    ["Rate limit exceeded, try again later", "quota"],
+    [{ text: "Please verify you are human", threadId: "t1" }, "challenge"],
+  ]) {
     const store = makeStore();
     let sends = 0;
     const res = await loadDispatch()({
@@ -132,6 +176,7 @@ test("ChatGPT error objects, detail throttles, unknown/mismatched replies, and r
     assert.equal(res.ok, false);
     assert.equal(res.outcome, "send_failed_or_uncertain");
     assert.equal(res.deliveryStatus, "uncertain");
+    assert.equal(res.failureClass, expectedClass);
     assert.equal(sends, 1);
     assert.equal(store.checkpoints[0]?.delivery_state, "uncertain");
   }
@@ -153,6 +198,7 @@ test("two_stage uses concise op keys without handle leakage and stops on timeout
     },
   });
   assert.equal(res.ok, true);
+  assert.equal(res.failureClass, null);
   assert.equal(res.stages.start.operationKey, `ab56-start:${SUB}:r2`);
   assert.equal(res.stages.work.operationKey, `ab56-finish:${SUB}:r3`);
   assert.match(prompts[0], new RegExp(`Appelle agent_bridge_mission_subtask_update.*\\[${res.stages.start.marker}\\]$`));
@@ -167,6 +213,7 @@ test("two_stage uses concise op keys without handle leakage and stops on timeout
     pollIntervalMs: 0, inProgressPollAttempts: 2,
   }, { ...sto.tools, mcp__codex_app__send_message_to_thread: async () => (++sCount, { isError: false, content: [{ type: "text", text: JSON.stringify({ threadId: "t3" }) }] }) });
   assert.equal(toRes.outcome, "timed_out_waiting_in_progress");
+  assert.equal(toRes.failureClass, "inactivity");
   assert.equal(sCount, 1);
 
   const swa = makeStore();
@@ -180,6 +227,7 @@ test("two_stage uses concise op keys without handle leakage and stops on timeout
     mcp__codex_app__send_message_to_thread: async () => (++aCount, swa.mutate({ status: "in_progress", assignee_context_id: RIVAL }), { isError: false, content: [{ type: "text", text: JSON.stringify({ threadId: "t4" }) }] }),
   });
   assert.equal(waRes.outcome, "stopped_assignee_changed");
+  assert.equal(waRes.failureClass, null);
   assert.equal(aCount, 1);
 });
 
@@ -229,7 +277,7 @@ function makeNeonPickerTab({
         getByRole: (role, opts = {}) => {
           const name = opts.name;
           if (role === "button" && name instanceof RegExp) {
-            if (failModelRole && !name.test("Se connecter") && !name.test("Interrompre la réponse")) throw new Error("role_unavailable");
+            if (failModelRole && !name.test("Se connecter") && !name.test("Toujours autoriser") && !name.test("Interrompre la réponse")) throw new Error("role_unavailable");
             return makeLoc(() => name.test(currentLabel), {
               onClick: () => { pickerOpen = true; events.push("open_picker"); },
             });
@@ -404,6 +452,7 @@ test("dispatch.js restricts restoreNeonHigh to two_stage chrome, sizes timeout_m
 
   const { res, sendCalls, events, store } = await runTwoStage({ responseIdleTimeoutMs: 45000, restoreNeonHigh: true }, "neon_high");
   assert.equal(res.ok, true);
+  assert.equal(res.failureClass, null);
   assert.deepEqual(events, ["send:1", "observe:start", "send:2", "observe:work"]);
   assert.match(sendCalls[0].code, /"restoreNeonHigh":true/);
   assert.ok(sendCalls[0].timeout_ms >= 75000);
@@ -438,12 +487,35 @@ test("dispatch.js restricts restoreNeonHigh to two_stage chrome, sizes timeout_m
   );
   assert.equal(relRes.ok, false);
   assert.equal(relRes.outcome, "stopped_owner_released");
+  assert.equal(relRes.failureClass, null);
   assert.equal(relRes.receiptState, "server_blocked_unassigned");
   assert.equal(relCalls.length, 1);
   assert.deepEqual(relEvents, ["send:1", "observe:start"]);
   assert.equal(relRes.stages.work, null);
   assert.equal(relStore.checkpoints.at(-1).outcome, "stopped_owner_released");
   assert.equal(relStore.checkpoints.at(-1).model_requested, "Gemini Hydrogen High");
+
+  for (const [reasonCode, expectedClass] of [
+    ["sign_in_required", "sign_in"],
+    ["consent_required", "consent"],
+    ["challenge_required", "challenge"],
+    ["response_in_progress", "inactivity"],
+    ["wrong_model", "operator_state"],
+    ["composer_missing", "provider_error"],
+  ]) {
+    const fStore = makeStore();
+    const fRes = await dispatch({
+      actorContextHandle: HANDLE, missionId: MIS, subtaskId: SUB, assigneeContextId: CTX,
+      provider: "gemini", mode: "single", pollIntervalMs: 0,
+      gemini: { tabId: "t1", threadUrl: URL, modulePath: path.join(DIR, "gemini.mjs"), browserId: "chrome" },
+    }, {
+      ...fStore.tools,
+      mcp__node_repl__js: async () => ({ isError: false, content: [{ type: "text", text: JSON.stringify({ ok: true, result: { status: "not_sent", ok: false, reasonCode } }) }] }),
+    });
+    assert.equal(fRes.ok, false);
+    assert.equal(fRes.outcome, "blocked_before_send");
+    assert.equal(fRes.failureClass, expectedClass);
+  }
 });
 
 test("two_stage enforces exact revision increments (rejects release/reassign rev2->rev5 with 0 stage-2 sends)", async () => {
@@ -609,6 +681,7 @@ test("model evidence inspects turn disclaimers only (isolates prior turn, prose,
   });
   assert.equal(res.ok, false);
   assert.equal(res.outcome, "timed_out_waiting_in_progress");
+  assert.equal(res.failureClass, "inactivity");
   assert.equal(res.receiptState, "pending_unacknowledged");
   assert.equal(res.modelRequested, "Gemini Neon High");
   assert.equal(res.uiModelEvidence.start.substitution, "explicit_fallback_banner");
@@ -697,7 +770,11 @@ test("recoverWorkStage enforces immutable mission_revision CAS, thread binding, 
   let arrived = 0, release;
   const gate = new Promise((r) => { release = r; });
   const raceTools = { ...race.tools, mcp__node_repl__js: async (a) => { const r = await race.tools.mcp__node_repl__js(a); if (a.code.includes("verifyGeminiRecoveryThread")) { if (++arrived === 2) release(); await gate; } return r; } };
-  const [r1, r2] = await Promise.all([dispatch(base, raceTools), dispatch(base, raceTools)]);
+  const p1 = dispatch(base, raceTools);
+  // Two separate hosts race on the server CAS; each host process has its own in-flight registry.
+  globalThis[Symbol.for("agent-bridge.web-dispatch.in-flight")]?.clear();
+  const p2 = dispatch(base, raceTools);
+  const [r1, r2] = await Promise.all([p1, p2]);
   assert.deepEqual([r1.outcome, r2.outcome].sort(), ["completed", "refused_recovery_claim"]);
   assert.equal(race.sent.filter((m) => m.includes("ab-dispatch:v2:work:")).length, 1);
 
@@ -725,4 +802,96 @@ test("recoverWorkStage enforces immutable mission_revision CAS, thread binding, 
     seed(st);
     assert.equal((await dispatch(base, { ...st.tools, mcp__node_repl__js: runRepl(new Map([["t1", { url: URL, tab: makeTab({ snapshotLines: [] }) }]])) })).outcome, "refused_recovery_ineligible");
   }
+});
+
+test("dispatch.js bounds concurrency per provider, isolates providers, and releases slot on completion or throw", async () => {
+  const dispatch = loadDispatch();
+  const registrySym = Symbol.for("agent-bridge.web-dispatch.in-flight");
+  for (const badMax of [0, 5, 1.5, "1"]) {
+    await assert.rejects(() => dispatch({
+      actorContextHandle: HANDLE, missionId: MIS, subtaskId: SUB, assigneeContextId: CTX,
+      provider: "chatgpt", chatgpt: { threadId: "t_bad", connectorId: "c_bad" }, maxConcurrentPerProvider: badMax,
+    }, { ...makeStore().tools, mcp__codex_app__send_message_to_thread: async () => ({}) }), /invalid_maxConcurrentPerProvider/);
+  }
+
+  const s1 = makeStore();
+  let enteredSend, releaseSend;
+  const inSend = new Promise((r) => { enteredSend = r; });
+  const gateSend = new Promise((r) => { releaseSend = r; });
+  const firstPromise = dispatch({
+    actorContextHandle: HANDLE, missionId: MIS, subtaskId: SUB, assigneeContextId: CTX,
+    provider: "chatgpt", mode: "single", chatgpt: { threadId: "t_c1", connectorId: "c1" }, pollAttempts: 0, pollIntervalMs: 0,
+  }, {
+    ...s1.tools,
+    mcp__codex_app__send_message_to_thread: async () => {
+      enteredSend();
+      await gateSend;
+      return { isError: false, content: [{ type: "text", text: JSON.stringify({ threadId: "t_c1" }) }] };
+    },
+  });
+  await inSend;
+
+  const sub2 = "sub_33333333333333333333333333333333";
+  let busyMcpCalls = 0;
+  const countWrap = (fn) => async (...args) => { busyMcpCalls += 1; return fn(...args); };
+  const sBusy = makeStore();
+  const busyRes = await dispatch({
+    actorContextHandle: HANDLE, missionId: MIS, subtaskId: sub2, assigneeContextId: CTX,
+    provider: "chatgpt", mode: "single", chatgpt: { threadId: "t_c2", connectorId: "c2" }, pollAttempts: 0, pollIntervalMs: 0,
+  }, {
+    mcp__codex_apps__agent_bridge_agent_bridge_mission_subtask_list: countWrap(sBusy.tools.mcp__codex_apps__agent_bridge_agent_bridge_mission_subtask_list),
+    mcp__codex_apps__agent_bridge_agent_bridge_mission_subtask_assign: countWrap(sBusy.tools.mcp__codex_apps__agent_bridge_agent_bridge_mission_subtask_assign),
+    mcp__codex_app__send_message_to_thread: countWrap(async () => ({})),
+  });
+  assert.deepEqual({ ok: busyRes.ok, outcome: busyRes.outcome, failureClass: busyRes.failureClass, busyMcpCalls }, {
+    ok: false, outcome: "refused_provider_busy", failureClass: null, busyMcpCalls: 0,
+  });
+
+  const sGem = makeStore();
+  const gemRes = await dispatch({
+    actorContextHandle: HANDLE, missionId: MIS, subtaskId: SUB, assigneeContextId: CTX,
+    provider: "gemini", mode: "single", pollAttempts: 0, pollIntervalMs: 0,
+    gemini: { tabId: "t1", threadUrl: URL, modulePath: path.join(DIR, "gemini.mjs"), browserId: "chrome" },
+  }, {
+    ...sGem.tools,
+    mcp__node_repl__js: async () => ({ isError: false, content: [{ type: "text", text: JSON.stringify({ ok: true, result: { status: "submitted", ok: true } }) }] }),
+  });
+  assert.equal(gemRes.ok, true);
+  assert.equal(gemRes.failureClass, null);
+
+  releaseSend();
+  const firstRes = await firstPromise;
+  assert.equal(firstRes.ok, true);
+  assert.equal(firstRes.failureClass, null);
+
+  const sAfterOk = makeStore();
+  const afterOk = await dispatch({
+    actorContextHandle: HANDLE, missionId: MIS, subtaskId: SUB, assigneeContextId: CTX,
+    provider: "chatgpt", mode: "single", chatgpt: { threadId: "t_c3", connectorId: "c3" }, pollAttempts: 0, pollIntervalMs: 0,
+  }, {
+    ...sAfterOk.tools,
+    mcp__codex_app__send_message_to_thread: async () => ({ isError: false, content: [{ type: "text", text: JSON.stringify({ threadId: "t_c3" }) }] }),
+  });
+  assert.equal(afterOk.ok, true);
+
+  const sErr = makeStore();
+  await assert.rejects(() => dispatch({
+    actorContextHandle: HANDLE, missionId: MIS, subtaskId: SUB, assigneeContextId: CTX,
+    provider: "chatgpt", mode: "single", chatgpt: { threadId: "t_err", connectorId: "c_err" }, pollAttempts: 0, pollIntervalMs: 0,
+  }, {
+    ...sErr.tools,
+    mcp__codex_apps__agent_bridge_agent_bridge_mission_subtask_list: async () => { throw new Error("boom_subtask_list"); },
+    mcp__codex_app__send_message_to_thread: async () => ({}),
+  }), /boom_subtask_list/);
+
+  const sAfterErr = makeStore();
+  const afterErr = await dispatch({
+    actorContextHandle: HANDLE, missionId: MIS, subtaskId: SUB, assigneeContextId: CTX,
+    provider: "chatgpt", mode: "single", chatgpt: { threadId: "t_c4", connectorId: "c4" }, pollAttempts: 0, pollIntervalMs: 0,
+  }, {
+    ...sAfterErr.tools,
+    mcp__codex_app__send_message_to_thread: async () => ({ isError: false, content: [{ type: "text", text: JSON.stringify({ threadId: "t_c4" }) }] }),
+  });
+  assert.equal(afterErr.ok, true);
+  assert.equal(globalThis[registrySym]?.size ?? 0, 0);
 });

@@ -21,7 +21,8 @@ const HYDROGEN_ANY_RE = /^(?:Ouvrir le s[eé]lecteur de mode,\s*actuellement\s+H
 const ANY_PICKER_BTN_RE = /^(?:Ouvrir le s[eé]lecteur de mode,\s*actuellement\b|Open mode picker,\s*currently\b)/i;
 const AX_PICKER_LINE_RE = /^\s*\d+\s+(?:pop\s+up\s+)?button((?:\s+\([^)]*\))*)\s+(?:Description:\s*(.+?)(?:,\s*(?:Secondary Actions|Actions|Value|Role Description):.*)?|"([^"]+)")\s*$/i;
 const AX_INACTIVE_RE = /\b(?:hidden|invisible|disabled|unavailable|offscreen)\b/i;
-const BLOCKING_BTN_RE = /^(?:se connecter|sign in|toujours autoriser|always allow|autoriser une fois|allow once|autoriser cet outil|allow this tool)$/i;
+const SIGN_IN_BTN_RE = /^(?:se connecter|sign in)$/i;
+const CONSENT_BTN_RE = /^(?:toujours autoriser|always allow|autoriser une fois|allow once|autoriser cet outil|allow this tool)$/i;
 const STOP_BTN_RE = /^(?:interrompre la réponse|arrêter la réponse|arrêter la génération|arrêter|stop response|stop generating|stop)$/i;
 const POST_ENTER_ATTEMPTS = 6;
 const POST_ENTER_POLL_MS = 300;
@@ -72,11 +73,33 @@ async function pollUntil(fn, attempts, delayMs, sleepFn) {
   return null;
 }
 
-async function matchesUrl(tab, threadUrl) {
+async function readTabUrl(tab) {
   try {
-    const url = typeof tab.url === 'function' ? await tab.url() : typeof tab.playwright?.url === 'function' ? await tab.playwright.url() : tab.url;
-    return url === threadUrl;
-  } catch { return false; }
+    return typeof tab.url === 'function' ? await tab.url() : typeof tab.playwright?.url === 'function' ? await tab.playwright.url() : tab.url;
+  } catch { return null; }
+}
+
+function classifyMismatchUrl(rawUrl) {
+  if (typeof rawUrl !== 'string' || !rawUrl) return 'url_mismatch';
+  try {
+    const parsed = new URL(rawUrl);
+    if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') return 'url_mismatch';
+    const host = parsed.hostname.toLowerCase();
+    if (host === 'accounts.google.com') return 'sign_in_required';
+    if (/^www\.google\.(?:[a-z]{2,}|(?:co|com)\.[a-z]{2})$/.test(host) && (parsed.pathname === '/sorry' || parsed.pathname.startsWith('/sorry/'))) {
+      return 'challenge_required';
+    }
+  } catch {}
+  return 'url_mismatch';
+}
+
+async function checkUrl(tab, threadUrl) {
+  const url = await readTabUrl(tab);
+  return url === threadUrl ? null : classifyMismatchUrl(url);
+}
+
+async function matchesUrl(tab, threadUrl) {
+  return (await readTabUrl(tab)) === threadUrl;
 }
 
 async function readComposer(tab) {
@@ -117,6 +140,16 @@ async function hasRoleElement(tab, role, name, activeOnly = false) {
     if (activeOnly) return null;
     if (typeof loc?.isVisible === 'function') return Boolean(await loc.isVisible());
   } catch {}
+  return null;
+}
+
+async function checkBlockingButtons(tab) {
+  const signIn = await hasRoleElement(tab, 'button', SIGN_IN_BTN_RE, true);
+  if (signIn === null) return 'permission_state_unavailable';
+  if (signIn) return 'sign_in_required';
+  const consent = await hasRoleElement(tab, 'button', CONSENT_BTN_RE, true);
+  if (consent === null) return 'permission_state_unavailable';
+  if (consent) return 'consent_required';
   return null;
 }
 
@@ -292,22 +325,23 @@ export async function sendGeminiAssignment(input) {
   const nowFn = typeof cfg.now === 'function' ? cfg.now : () => Date.now();
   const body = cleaned.includes(marker) ? cleaned : `${marker}\n${cleaned}`;
 
-  if (!(await matchesUrl(tab, threadUrl))) return outcome('not_sent', 'url_mismatch');
+  const urlErr = await checkUrl(tab, threadUrl);
+  if (urlErr) return outcome('not_sent', urlErr);
   if (await hasUserTurnWithMarker(tab, marker)) return outcome('submitted', 'deduped', { deduped: true, threadHash });
 
   const idleDeadline = nowFn() + waitForIdleMs;
   let initial = null;
   for (let attempt = 0; attempt < MAX_IDLE_ATTEMPTS; attempt += 1) {
     if (attempt > 0) {
-      if (!(await matchesUrl(tab, threadUrl))) return outcome('not_sent', 'url_mismatch');
+      const loopUrlErr = await checkUrl(tab, threadUrl);
+      if (loopUrlErr) return outcome('not_sent', loopUrlErr);
       if (await hasUserTurnWithMarker(tab, marker)) return outcome('submitted', 'deduped', { deduped: true, threadHash });
     }
     initial = await readComposer(tab);
     if (!initial) return outcome('not_sent', 'ax_unavailable');
 
-    const permission = await hasRoleElement(tab, 'button', BLOCKING_BTN_RE, true);
-    if (permission === null) return outcome('not_sent', 'permission_state_unavailable');
-    if (permission) return outcome('not_sent', 'permission_required');
+    const blockErr = await checkBlockingButtons(tab);
+    if (blockErr) return outcome('not_sent', blockErr);
     if (initial.idx !== null && !/Value:\s*$/.test(initial.line)) return outcome('not_sent', 'draft_present');
 
     const stopActive = await hasRoleElement(tab, 'button', STOP_BTN_RE, true);
@@ -338,10 +372,10 @@ export async function sendGeminiAssignment(input) {
     if (!restoreNeonHigh || requestedModel !== 'neon_high') return outcome('not_sent', 'wrong_model');
     const restoreErr = await restoreNeonHighEffort(tab, sleepFn);
     if (restoreErr) return outcome('not_sent', restoreErr);
-    if (!(await matchesUrl(tab, threadUrl))) return outcome('not_sent', 'url_mismatch');
-    const permAfter = await hasRoleElement(tab, 'button', BLOCKING_BTN_RE, true);
-    if (permAfter === null) return outcome('not_sent', 'permission_state_unavailable');
-    if (permAfter) return outcome('not_sent', 'permission_required');
+    const restoreUrlErr = await checkUrl(tab, threadUrl);
+    if (restoreUrlErr) return outcome('not_sent', restoreUrlErr);
+    const blockAfter = await checkBlockingButtons(tab);
+    if (blockAfter) return outcome('not_sent', blockAfter);
     const stopAfter = await hasRoleElement(tab, 'button', STOP_BTN_RE, true);
     if (stopAfter === null) return outcome('not_sent', 'stop_state_unavailable');
     if (stopAfter) return outcome('not_sent', 'response_in_progress');
@@ -361,14 +395,16 @@ export async function sendGeminiAssignment(input) {
     try { await tab.ax.typeText(initial.idx, '@'); } catch { return outcome('not_sent', 'mention_trigger_failed'); }
     if (!(await waitMenu(undefined))) return outcome('not_sent', 'connector_menu_missing');
 
-    if (!(await matchesUrl(tab, threadUrl))) return outcome('not_sent', 'url_mismatch');
+    const filterUrlErr = await checkUrl(tab, threadUrl);
+    if (filterUrlErr) return outcome('not_sent', filterUrlErr);
     try { await tab.ax.typeText(null, 'Agent Bridge'); } catch { return outcome('not_sent', 'connector_filter_failed'); }
     if (!(await waitMenu(CONNECTOR))) return outcome('not_sent', 'connector_menu_missing');
 
     try { await tab.ax.pressKey(null, 'Enter'); } catch { return outcome('not_sent', 'connector_select_failed'); }
 
     const chipRes = await pollUntil(async () => {
-      if (!(await matchesUrl(tab, threadUrl))) return { err: 'url_mismatch' };
+      const chipUrlErr = await checkUrl(tab, threadUrl);
+      if (chipUrlErr) return { err: chipUrlErr };
       const chip = await readComposer(tab);
       return chip && chip.idx !== null && CHIP_VALUE_RE.test(chip.line) ? { ok: true } : null;
     }, 6, 250, sleepFn);
@@ -380,7 +416,8 @@ export async function sendGeminiAssignment(input) {
 
     let lastReady = null;
     const bodyRes = await pollUntil(async () => {
-      if (!(await matchesUrl(tab, threadUrl))) return { err: 'url_mismatch' };
+      const bodyUrlErr = await checkUrl(tab, threadUrl);
+      if (bodyUrlErr) return { err: bodyUrlErr };
       lastReady = await readComposer(tab);
       if (lastReady && lastReady.idx !== null && CHIP_VALUE_RE.test(lastReady.line) && composerHasBodyAndMarker(lastReady.line, singleLineBody, marker)) {
         return { ok: true };
@@ -402,13 +439,15 @@ export async function sendGeminiAssignment(input) {
     try { await tab.ax.paste(initial.idx, '@'); } catch { return outcome('not_sent', 'mention_trigger_failed'); }
     try { await tab.playwright.getByRole('menuitem', { name: CONNECTOR, exact: true }).click(); } catch { return outcome('not_sent', 'connector_menu_missing'); }
 
-    if (!(await matchesUrl(tab, threadUrl))) return outcome('not_sent', 'url_mismatch');
+    const iabChipUrlErr = await checkUrl(tab, threadUrl);
+    if (iabChipUrlErr) return outcome('not_sent', iabChipUrlErr);
     const chip = await readComposer(tab);
     if (!chip || chip.idx === null || !CHIP_VALUE_RE.test(chip.line)) return outcome('not_sent', 'connector_not_selected');
 
     try { await tab.ax.paste(chip.idx, body); } catch { return outcome('not_sent', 'paste_failed'); }
 
-    if (!(await matchesUrl(tab, threadUrl))) return outcome('not_sent', 'url_mismatch');
+    const iabReadyUrlErr = await checkUrl(tab, threadUrl);
+    if (iabReadyUrlErr) return outcome('not_sent', iabReadyUrlErr);
     const ready = await readComposer(tab);
     if (!ready || ready.idx === null || !CHIP_VALUE_RE.test(ready.line)) return outcome('not_sent', 'connector_not_selected');
 
@@ -491,7 +530,8 @@ export async function verifyGeminiRecoveryThread(input) {
   if (typeof expectedThreadHash !== 'string' || !/^[0-9a-f]{64}$/.test(expectedThreadHash) || threadHash !== expectedThreadHash) {
     return { ok: false, reasonCode: 'thread_mismatch' };
   }
-  if (!(await matchesUrl(tab, threadUrl))) return { ok: false, reasonCode: 'url_mismatch' };
+  const recUrlErr = await checkUrl(tab, threadUrl);
+  if (recUrlErr) return { ok: false, reasonCode: recUrlErr };
   const userTurns = await readRecoveryUserTurns(tab);
   if (!userTurns) return { ok: false, reasonCode: 'user_turns_unavailable' };
   const workToken = workMarker ? makeMarkerTokenRe(workMarker) : null;
