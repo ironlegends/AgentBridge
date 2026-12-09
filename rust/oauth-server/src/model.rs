@@ -394,7 +394,7 @@ pub(crate) fn normalize_client_name(value: Option<&Value>) -> Option<String> {
     if raw.chars().any(char::is_control) {
         return None;
     }
-    let trimmed = raw.trim();
+    let trimmed = raw.trim_ascii();
     ((1..=64).contains(&trimmed.len()) && trimmed.bytes().all(|b| (0x20..=0x7E).contains(&b)))
         .then(|| trimmed.to_owned())
 }

@@ -6,7 +6,7 @@ User-visible changes are grouped by version and dated using the UTC publication 
 
 ### Changed
 
-- **Approvals client names:** Pending connection requests name the client as Codex, Claude or Antigravity, from the name it declares at registration or from Antigravity's callback, and as Client otherwise; clients registered earlier show Client until they register again. [#87](https://github.com/ironlegends/AgentBridge/pull/87)
+- **Approvals client names:** Pending connection requests name the client as Codex, Claude or Antigravity, from the name it declares at registration or from Antigravity's callback, and as Client otherwise. Approvals and `agent-bridge oauth approve` mark a declared name as not verified. Clients registered earlier show Client until they register again. [#87](https://github.com/ironlegends/AgentBridge/pull/87)
 
 ### Fixed
 

@@ -183,15 +183,15 @@ fn oauth_owner_cli(args:&[OsString])->Result<(),RuntimeError>{
                     eprintln!("LOCAL_OAUTH_CALLBACK_MISMATCH: callback from client UI does not match requested callback");
                     return false;
                 }
-                let client_label=match req.client_name.as_deref(){
-                    Some(name)=>format!("{name} ({})",req.client_id),
-                    None=>req.client_id.clone(),
+                let declared_name=match req.client_name.as_deref(){
+                    Some(name)=>format!("\nDeclared name: {name} (self-declared, not verified)"),
+                    None=>String::new(),
                 };
                 local_console_confirmation(&format!(
-                    "Individual OAuth Request\nClient: {}\nResource: {}\n\
+                    "Individual OAuth Request\nClient: {}{}\nResource: {}\n\
                      EXACT Callback: {}\nScope: {}\nExpires: {} ms Unix\n\
                      Contract: {:?}\nApprove this single request?",
-                    client_label,req.resource,req.redirect_uri,req.scope,req.expires_epoch_ms,req.capability,
+                    req.client_id,declared_name,req.resource,req.redirect_uri,req.scope,req.expires_epoch_ms,req.capability,
                 ))
             })?;
             println!("{}",serde_json::json!({

@@ -976,7 +976,7 @@ impl LocalOwner{
         {
             return Err(OAuthError::bad("expired_or_invalid_request",400));
         }
-        let client_name=self.files.request_client_name(&doc.id,&doc.client_id)?;
+        let client_name=self.files.request_client_name(&doc.id,&doc.client_id);
         Ok(LocalApprovalRequest{
             id:doc.id.clone(),client_id:doc.client_id.clone(),client_name,provider,
             redirect_uri:doc.redirect.clone(),resource:doc.resource.clone(),
