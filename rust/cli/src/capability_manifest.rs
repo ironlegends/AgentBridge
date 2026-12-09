@@ -52,6 +52,8 @@ pub(crate) struct UnifiedSelection {
     pub mission_handoff: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub attempt_maintenance: Option<AttemptSelection>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub remote_attempts: Option<RemoteAttemptSelection>,
     #[serde(default, skip_serializing_if = "is_false")]
     pub read_batches: bool,
     pub browser: BundleSelection,
@@ -67,6 +69,8 @@ pub(crate) struct AttemptSelection {
     pub base_commit: String,
 }
 
+pub(crate) type RemoteAttemptSelection = agent_bridge_missions::attempts::remote::RemoteScope;
+
 pub(crate) const ORIGINAL_CATALOGUE_SHA256: &str = "7603bc547b696a3c45e4cd3f5b0b98bbf0f51c9cad66bc31f5a75ae5259c349c";
 pub(crate) const DOCUMENTED_CATALOGUE_SHA256: &str = "6e3900f3fc7d8bf58aa1cf207bbb9139978c3aa002a6aef2927d2835d54a4f81";
 pub(crate) const INVITATIONS_CATALOGUE_SHA256: &str = "29006b360dc887521c61073e4612c7a76338181c44875b06d31d3dbbed57c4f1";
@@ -77,6 +81,7 @@ impl UnifiedSelection {
             && self.focused_mission_id.is_none()
             && !self.mission_handoff
             && self.attempt_maintenance.is_none()
+            && self.remote_attempts.is_none()
             && !self.read_batches
     }
 }
@@ -120,12 +125,20 @@ pub(crate) fn decode_selection(bytes: &[u8]) -> Result<UnifiedSelection, Runtime
     if selected.read_batches && !selected.catalogue.allows(crate::read_batches::TOOL_NAME) {
         return Err("Read batches require the unified or code catalogue".into());
     }
+    if selected.attempt_maintenance.is_some() && selected.remote_attempts.is_some() {
+        return Err("Attempt maintenance and remote attempts are mutually exclusive.".into());
+    }
     if let Some(attempt) = &selected.attempt_maintenance {
         if !selected.mission_handoff || !agent_bridge_missions::valid_id("mis",&attempt.mission_id)
             || !agent_bridge_missions::valid_id("sub",&attempt.subtask_id)
             || !matches!(attempt.base_commit.len(),40|64)
             || !attempt.base_commit.bytes().all(|b|b.is_ascii_digit() || (b'a'..=b'f').contains(&b)) {
             return Err("Attempt maintenance requires explicit handoff and exact mission, subtask and base.".into());
+        }
+    }
+    if let Some(remote) = &selected.remote_attempts {
+        if !selected.mission_handoff || remote.validate().is_err() {
+            return Err("Remote attempts require explicit mission handoff and 1..8 valid conversation bindings.".into());
         }
     }
     if let FileScopeSelection::AllowedRoots { roots } = &selected.file_scope {
@@ -260,18 +273,20 @@ impl QualifiedManifest {
     }
     pub(crate) fn expected_tool_names(&self)->impl Iterator<Item=&'static str> {
         let selected=self.selection.catalogue;
+        let has_attempt = self.selection.attempt_maintenance.is_some() || self.selection.remote_attempts.is_some();
         selected_tool_names(self.selection.mission_handoff)
-            .chain(self.selection.attempt_maintenance.is_some().then_some(crate::attempt_maintenance::TOOL_NAME))
+            .chain(has_attempt.then_some(crate::attempt_maintenance::TOOL_NAME))
             .chain(self.selection.read_batches.then_some(crate::read_batches::TOOL_NAME))
             .chain((selected == CatalogueSelection::MissionFocus).then_some(crate::mission_focus::SEARCH))
             .chain((selected == CatalogueSelection::MissionFocus).then_some(crate::mission_focus::CALL))
             .filter(move |name| selected.allows(name))
     }
     pub(crate) fn summary(&self)->Result<Value,RuntimeError> {
+        let has_attempt = self.selection.attempt_maintenance.is_some() || self.selection.remote_attempts.is_some();
         let mut summary=serde_json::json!({
             "identity":self.identity()?,"total_tools":self.expected_tool_names().count(),
             "families":{"desktop":27 + u32::from(self.selection.read_batches),"missions_including_status":
-                16 + u32::from(self.selection.mission_handoff) + u32::from(self.selection.attempt_maintenance.is_some()),
+                16 + u32::from(self.selection.mission_handoff) + u32::from(has_attempt),
                 "project_commands":1,"historical_utilities":2},
             "filesystem":self.selection.file_scope,"allow_import":self.selection.allow_import,
             "resources":{
@@ -294,6 +309,12 @@ impl QualifiedManifest {
             summary["components"]["attempt_maintenance"]=serde_json::json!({
                 "implementation":"attached","qualification":"pending-local-qualification",
                 "availability":"fixed-native-head-verification"
+            });
+        }
+        if self.selection.remote_attempts.is_some() {
+            summary["components"]["remote_attempts"]=serde_json::json!({
+                "implementation":"attached","qualification":"passed",
+                "availability":"worker-conversation-v1"
             });
         }
         if self.selection.read_batches {
@@ -319,6 +340,7 @@ impl QualifiedManifest {
                 ("extensions", "desktop_mcp_tool_call"),
                 ("skills", "desktop_skill_manage"),
                 ("attempt_maintenance", crate::attempt_maintenance::TOOL_NAME),
+                ("remote_attempts", crate::attempt_maintenance::TOOL_NAME),
             ] {
                 if summary["components"].get(component).is_some() && !selected.allows(witness) {
                     summary["components"][component] = serde_json::json!({"implementation":"excluded","availability":"catalogue"});
@@ -657,6 +679,84 @@ mod tests {
         assert_ne!(canonical_digest(&opt_in).unwrap(),canonical_digest(&attempts).unwrap());
         attempts["mission_handoff"]=json!(false);
         assert!(decode_selection(&serde_json::to_vec(&attempts).unwrap()).is_err());
+    }
+
+    #[test]
+    fn remote_attempts_selection_is_opt_in_exclusive_and_counts_48_tools() {
+        let old = selection();
+        let legacy = decode_selection(&serde_json::to_vec(&old).unwrap()).unwrap();
+        assert!(legacy.is_standard_unified_46());
+        assert!(legacy.remote_attempts.is_none());
+
+        let mission_id = format!("mis_{}", "1".repeat(32));
+        let valid_bindings = json!([
+            {"binding_id":"chatgpt-1","provider":"chatgpt","account_ref":"acct-a","conversation_id":"conv-1"},
+            {"binding_id":"chatgpt-1-alias","provider":"chatgpt","account_ref":"acct-a","conversation_id":"conv-1"},
+            {"binding_id":"mcp-main","provider":"mcp","account_ref":"srv-1","conversation_id":"sess-2"}
+        ]);
+
+        let mut remote = old.clone();
+        remote["mission_handoff"] = json!(true);
+        remote["remote_attempts"] = json!({"mission_id": mission_id, "bindings": valid_bindings});
+        let selected = decode_selection(&serde_json::to_vec(&remote).unwrap()).unwrap();
+        assert!(!selected.is_standard_unified_46());
+        assert_eq!(selected.remote_attempts.as_ref().unwrap().bindings.len(), 3);
+        assert_ne!(canonical_digest(&old).unwrap(), canonical_digest(&remote).unwrap());
+
+        let expected_names: std::collections::BTreeSet<_> = selected_tool_names(selected.mission_handoff)
+            .chain(selected.remote_attempts.is_some().then_some(crate::attempt_maintenance::TOOL_NAME))
+            .collect();
+        assert_eq!(expected_names.len(), 48);
+        assert!(expected_names.contains("agent_bridge_mission_handoff"));
+        assert!(expected_names.contains("agent_bridge_mission_attempt"));
+
+        // Refused without mission_handoff.
+        let mut no_handoff = remote.clone();
+        no_handoff["mission_handoff"] = json!(false);
+        assert!(decode_selection(&serde_json::to_vec(&no_handoff).unwrap()).is_err());
+
+        // Exclusive with attempt_maintenance.
+        let mut both = remote.clone();
+        both["attempt_maintenance"] = json!({
+            "mission_id": mission_id,
+            "subtask_id": format!("sub_{}", "2".repeat(32)),
+            "base_commit": "a".repeat(40)
+        });
+        assert!(decode_selection(&serde_json::to_vec(&both).unwrap()).is_err());
+
+        // Duplicate binding_id refused.
+        let mut dup = remote.clone();
+        dup["remote_attempts"]["bindings"] = json!([
+            {"binding_id":"dup","provider":"chatgpt","account_ref":"acct-a","conversation_id":"c1"},
+            {"binding_id":"dup","provider":"gemini","account_ref":"acct-b","conversation_id":"c2"}
+        ]);
+        assert!(decode_selection(&serde_json::to_vec(&dup).unwrap()).is_err());
+
+        // Unknown field on remote_attempts or binding refused.
+        let mut extra_top = remote.clone();
+        extra_top["remote_attempts"]["extra"] = json!(true);
+        assert!(decode_selection(&serde_json::to_vec(&extra_top).unwrap()).is_err());
+        let mut extra_binding = remote.clone();
+        extra_binding["remote_attempts"]["bindings"][0]["url"] = json!("https://example.invalid");
+        assert!(decode_selection(&serde_json::to_vec(&extra_binding).unwrap()).is_err());
+
+        // Invalid binding counts (0 or 9), invalid account_ref with '@', invalid provider, invalid binding_id.
+        let mut empty = remote.clone();
+        empty["remote_attempts"]["bindings"] = json!([]);
+        assert!(decode_selection(&serde_json::to_vec(&empty).unwrap()).is_err());
+        let nine: Vec<_> = (0..9).map(|i| json!({"binding_id":format!("b-{i}"),"provider":"mcp","account_ref":"a","conversation_id":"c"})).collect();
+        let mut too_many = remote.clone();
+        too_many["remote_attempts"]["bindings"] = Value::Array(nine);
+        assert!(decode_selection(&serde_json::to_vec(&too_many).unwrap()).is_err());
+        let mut bad_acct = remote.clone();
+        bad_acct["remote_attempts"]["bindings"][0]["account_ref"] = json!("user@example.invalid");
+        assert!(decode_selection(&serde_json::to_vec(&bad_acct).unwrap()).is_err());
+        let mut bad_prov = remote.clone();
+        bad_prov["remote_attempts"]["bindings"][0]["provider"] = json!("claude");
+        assert!(decode_selection(&serde_json::to_vec(&bad_prov).unwrap()).is_err());
+        let mut bad_id = remote.clone();
+        bad_id["remote_attempts"]["bindings"][0]["binding_id"] = json!("Bad_ID");
+        assert!(decode_selection(&serde_json::to_vec(&bad_id).unwrap()).is_err());
     }
 
     #[test]

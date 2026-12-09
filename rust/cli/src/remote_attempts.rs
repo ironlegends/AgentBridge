@@ -1,0 +1,702 @@
+//! Opt-in portable route for the closed remote worker attempt mandate
+//! ("worker_conversation_v1"). Pure database coordination: no OS guard,
+//! no worktree binding, no Git verification, and no network call.
+use crate::{
+    capability_manifest::RemoteAttemptSelection,
+    runtime::{RuntimeError, SharedCoreDatabase},
+    session_profile::ProfileControl,
+};
+use agent_bridge_desktop::DesktopProfile;
+use agent_bridge_gateway::{ToolCallResult, ToolDefinition, ToolDispatchError, ToolMapHandler};
+use agent_bridge_missions::{
+    attempts::{
+        remote::{CommitStage, ReconcileDecision, RemoteScope},
+        BlockReason, Coordinator, ReviewDecision,
+    },
+    AuthenticatedContext, BridgeError,
+};
+use serde_json::{json, Map, Value};
+
+pub(crate) use crate::attempt_maintenance::TOOL_NAME;
+
+fn text<'a>(fields: &'a Map<String, Value>, key: &str, max_chars: usize) -> Result<&'a str, BridgeError> {
+    fields
+        .get(key)
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty() && s.chars().count() <= max_chars)
+        .ok_or_else(|| BridgeError::new("INVALID_PAYLOAD", "Missing or invalid attempt field."))
+}
+
+fn dispatch(
+    conn: &mut agent_bridge_core::CoreDatabase,
+    scope: &RemoteScope,
+    fields: Map<String, Value>,
+) -> Result<Value, BridgeError> {
+    let action = text(&fields, "action", 64)?;
+    let expected: &[&str] = match action {
+        "get" => {
+            let has_sub = fields.contains_key("subtask_id");
+            let has_att = fields.contains_key("attempt_id");
+            if has_sub == has_att {
+                return Err(BridgeError::new(
+                    "INVALID_PAYLOAD",
+                    "Remote attempt get requires exactly one of subtask_id or attempt_id.",
+                ));
+            }
+            if has_sub {
+                &["action", "actor_context_handle", "subtask_id"]
+            } else {
+                &["action", "actor_context_handle", "attempt_id"]
+            }
+        }
+        "prepare" => &[
+            "action",
+            "actor_context_handle",
+            "subtask_id",
+            "binding_id",
+            "if_revision",
+            "idempotency_key",
+        ],
+        "claim" | "heartbeat" | "recover" => &[
+            "action",
+            "actor_context_handle",
+            "attempt_id",
+            "if_revision",
+            "idempotency_key",
+        ],
+        "block" => &[
+            "action",
+            "actor_context_handle",
+            "attempt_id",
+            "if_revision",
+            "idempotency_key",
+            "reason",
+        ],
+        "commit" => &[
+            "action",
+            "actor_context_handle",
+            "attempt_id",
+            "if_revision",
+            "idempotency_key",
+            "stage",
+        ],
+        "deposit" => &[
+            "action",
+            "actor_context_handle",
+            "attempt_id",
+            "if_revision",
+            "idempotency_key",
+            "result_ref",
+            "result_sha256",
+        ],
+        "reconcile" => &[
+            "action",
+            "actor_context_handle",
+            "attempt_id",
+            "if_revision",
+            "idempotency_key",
+            "decision",
+            "evidence_ref",
+        ],
+        "review" => &[
+            "action",
+            "actor_context_handle",
+            "attempt_id",
+            "if_revision",
+            "idempotency_key",
+            "receipt_id",
+            "decision",
+        ],
+        _ => return Err(BridgeError::new("INVALID_PAYLOAD", "Unsupported attempt action.")),
+    };
+    if fields.len() != expected.len() || fields.keys().any(|key| !expected.contains(&key.as_str())) {
+        return Err(BridgeError::new("INVALID_PAYLOAD", "Unexpected attempt argument."));
+    }
+    let actor = text(&fields, "actor_context_handle", 64)?;
+    let identity = AuthenticatedContext::authenticate(conn.connection(), actor)?;
+    let coordinator = Coordinator::default();
+    let answer = if action == "get" {
+        let observation = if fields.contains_key("subtask_id") {
+            let subtask_id = text(&fields, "subtask_id", 64)?;
+            coordinator
+                .get_remote_by_subtask(conn.connection(), actor, scope, subtask_id)?
+                .map(serde_json::to_value)
+                .transpose()
+                .map_err(|_| BridgeError::new("INTERNAL_ERROR", "Observation encoding failed."))?
+        } else {
+            let attempt_id = text(&fields, "attempt_id", 64)?;
+            Some(
+                serde_json::to_value(coordinator.get_remote_by_id(
+                    conn.connection(),
+                    actor,
+                    scope,
+                    attempt_id,
+                )?)
+                .map_err(|_| BridgeError::new("INTERNAL_ERROR", "Observation encoding failed."))?,
+            )
+        };
+        json!({"mandate": "worker_conversation_v1", "mission_id": scope.mission_id, "observation": observation})
+    } else {
+        let revision = fields
+            .get("if_revision")
+            .and_then(Value::as_i64)
+            .filter(|r| (1..=9_007_199_254_740_991).contains(r))
+            .ok_or_else(|| BridgeError::new("INVALID_PAYLOAD", "Observed safe revision required."))?;
+        let key = text(&fields, "idempotency_key", 256)?;
+        let conn = conn.connection_mut();
+        let result = if action == "prepare" {
+            let subtask_id = text(&fields, "subtask_id", 64)?;
+            let binding_id = text(&fields, "binding_id", 64)?;
+            coordinator.prepare_remote(conn, actor, scope, subtask_id, binding_id, revision, key)?
+        } else {
+            let id = text(&fields, "attempt_id", 64)?;
+            match action {
+                "claim" => coordinator.claim_remote(conn, actor, scope, id, revision, key)?,
+                "heartbeat" => coordinator.heartbeat_remote(conn, actor, scope, id, revision, key)?,
+                "recover" => coordinator.recover_remote(conn, actor, scope, id, revision, key)?,
+                "block" => {
+                    let reason = match text(&fields, "reason", 32)? {
+                        "quota" => BlockReason::Quota,
+                        "approval" => BlockReason::Approval,
+                        "unknown" => BlockReason::Unknown,
+                        _ => {
+                            return Err(BridgeError::new(
+                                "INVALID_PAYLOAD",
+                                "Unknown blocker category.",
+                            ))
+                        }
+                    };
+                    coordinator.block_remote(conn, actor, scope, id, revision, key, reason)?
+                }
+                "commit" => {
+                    let stage = match text(&fields, "stage", 32)? {
+                        "single" => CommitStage::Single,
+                        _ => {
+                            return Err(BridgeError::new(
+                                "INVALID_PAYLOAD",
+                                "Unsupported commit stage.",
+                            ))
+                        }
+                    };
+                    coordinator.commit_remote(conn, actor, scope, id, revision, key, stage)?
+                }
+                "deposit" => {
+                    let result_ref = text(&fields, "result_ref", 256)?;
+                    let result_sha256 = text(&fields, "result_sha256", 64)?;
+                    coordinator.deposit_remote(
+                        conn,
+                        actor,
+                        scope,
+                        id,
+                        revision,
+                        key,
+                        result_ref,
+                        result_sha256,
+                    )?
+                }
+                "reconcile" => {
+                    let decision = match text(&fields, "decision", 32)? {
+                        "effect_confirmed" => ReconcileDecision::EffectConfirmed,
+                        "no_effect_confirmed" => ReconcileDecision::NoEffectConfirmed,
+                        _ => {
+                            return Err(BridgeError::new(
+                                "INVALID_PAYLOAD",
+                                "Unknown reconciliation decision.",
+                            ))
+                        }
+                    };
+                    let evidence_ref = text(&fields, "evidence_ref", 256)?;
+                    coordinator.reconcile_remote(
+                        conn,
+                        actor,
+                        scope,
+                        id,
+                        revision,
+                        key,
+                        decision,
+                        evidence_ref,
+                    )?
+                }
+                "review" => {
+                    let decision = match text(&fields, "decision", 32)? {
+                        "pass" => ReviewDecision::Pass,
+                        "failed" => ReviewDecision::Failed,
+                        _ => {
+                            return Err(BridgeError::new(
+                                "INVALID_PAYLOAD",
+                                "Unknown review decision.",
+                            ))
+                        }
+                    };
+                    let receipt_id = text(&fields, "receipt_id", 64)?;
+                    coordinator.review_remote(
+                        conn,
+                        actor,
+                        scope,
+                        id,
+                        revision,
+                        key,
+                        receipt_id,
+                        decision,
+                    )?
+                }
+                _ => unreachable!(),
+            }
+        };
+        serde_json::to_value(result)
+            .map_err(|_| BridgeError::new("INTERNAL_ERROR", "Attempt receipt encoding failed."))?
+    };
+    identity.observe_attached_mission_success(
+        conn.connection(),
+        &scope.mission_id,
+        crate::client_sessions::link_activity,
+    );
+    Ok(answer)
+}
+
+pub(crate) fn attach(
+    selection: &RemoteAttemptSelection,
+    database: SharedCoreDatabase,
+    profile: ProfileControl,
+    catalogue: &mut Vec<ToolDefinition>,
+    handlers: &mut ToolMapHandler,
+) -> Result<(), RuntimeError> {
+    selection
+        .validate()
+        .map_err(|_| "REMOTE_ATTEMPT_MANDATE_INVALID")?;
+    let scope = selection.clone();
+    catalogue.push(ToolDefinition::new(
+        TOOL_NAME,
+        Some(
+            "Coordinate operator-approved remote worker conversation attempts (worker_conversation_v1). \
+             Supports get, prepare, claim, heartbeat, block, commit, recover, deposit, reconcile, and review \
+             using approved binding_id selectors only."
+                .into(),
+        ),
+        json!({
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+                "action": {
+                    "type": "string",
+                    "enum": ["get", "prepare", "claim", "heartbeat", "block", "commit", "recover", "deposit", "reconcile", "review"]
+                },
+                "actor_context_handle": {"type": "string", "minLength": 36, "maxLength": 36},
+                "subtask_id": {"type": "string", "pattern": "^sub_[0-9a-f]{32}$"},
+                "attempt_id": {"type": "string", "pattern": "^att_[0-9a-f]{32}$"},
+                "binding_id": {"type": "string", "pattern": "^[a-z0-9-]{1,64}$"},
+                "if_revision": {"type": "integer", "minimum": 1, "maximum": 9007199254740991_i64},
+                "idempotency_key": {"type": "string", "minLength": 1, "maxLength": 256},
+                "reason": {"type": "string", "enum": ["quota", "approval", "unknown"]},
+                "stage": {"type": "string", "enum": ["single"]},
+                "result_ref": {"type": "string", "minLength": 1, "maxLength": 256},
+                "result_sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+                "evidence_ref": {"type": "string", "minLength": 1, "maxLength": 256},
+                "receipt_id": {"type": "string", "pattern": "^rcpt_[0-9a-f]{32}$"},
+                "decision": {"type": "string", "enum": ["pass", "failed", "effect_confirmed", "no_effect_confirmed"]}
+            },
+            "required": ["action", "actor_context_handle"]
+        }),
+    ));
+    handlers.register(TOOL_NAME, move |fields| {
+        let action = fields.get("action").and_then(Value::as_str);
+        {
+            let active = profile
+                .read()
+                .map_err(|_| ToolDispatchError::internal("PROFILE_STATE_UNAVAILABLE"))?;
+            if *active == DesktopProfile::ReadOnly && action != Some("get") {
+                return Ok(ToolCallResult::tool_error("WRITE_ACCESS_REQUIRED"));
+            }
+        }
+        if matches!(action, Some("claim" | "commit")) && profile.emergency_shutdown_requested() {
+            return Ok(ToolCallResult::tool_error("EMERGENCY_STOP_ACTIVE"));
+        }
+        let mut db = database
+            .lock()
+            .map_err(|_| ToolDispatchError::internal("CORE_UNAVAILABLE"))?;
+        let result = dispatch(&mut db, &scope, fields);
+        Ok(match result {
+            Ok(answer) => ToolCallResult::text(answer.to_string()),
+            Err(error) => ToolCallResult::tool_error(error.code),
+        })
+    });
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use agent_bridge_core::CoreDatabase;
+    use agent_bridge_gateway::ToolHandler;
+    use agent_bridge_missions::{
+        attempts::remote::{RemoteBinding, RemoteProvider},
+        create_context, mission, subtask,
+    };
+    use std::path::PathBuf;
+    use std::sync::{Arc, Mutex};
+
+    fn call_tool(handlers: &ToolMapHandler, args: Value) -> Result<Value, String> {
+        let map = args.as_object().cloned().unwrap();
+        let res = handlers.call(TOOL_NAME, map).unwrap();
+        let encoded = serde_json::to_value(res).unwrap();
+        let text = encoded["content"][0]["text"].as_str().unwrap().to_owned();
+        if encoded["isError"] == true {
+            Err(text)
+        } else {
+            Ok(serde_json::from_str(&text).unwrap())
+        }
+    }
+
+    #[test]
+    fn remote_attempts_route_is_portable_closed_and_honors_profile_emergency_shutdown() {
+        let base = std::fs::canonicalize(std::env::temp_dir()).unwrap();
+        let base = base
+            .to_str()
+            .and_then(|s| s.strip_prefix(r"\\?\"))
+            .map(PathBuf::from)
+            .unwrap_or(base);
+        let root = base.join(format!("ab-remote-route-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+
+        let mut db = CoreDatabase::initialize_new(root.join("core.sqlite")).unwrap();
+        let owner = create_context(db.connection_mut()).unwrap();
+        let worker = create_context(db.connection_mut()).unwrap();
+        let created = agent_bridge_missions::dispatch_tool(
+            db.connection_mut(),
+            "agent_bridge_mission_create",
+            &json!({"actor_context_handle": owner.context_handle, "goal": "Route test", "idempotency_key": "rt-mis"}),
+        )
+        .unwrap();
+        let mission_id = created["mission_id"].as_str().unwrap().to_owned();
+        let invited = mission::grant_mission(
+            db.connection_mut(),
+            &owner.context_handle,
+            mission::HandoffRequest {
+                mission_id: mission_id.clone(),
+                if_revision: 1,
+                target_context_id: Some(worker.context_id.clone()),
+                target_context_handle: None,
+            },
+        )
+        .unwrap();
+        mission::attach_mission(db.connection_mut(), &worker.context_handle, &mission_id, invited.revision).unwrap();
+        let sub = subtask::create_subtask(
+            db.connection_mut(),
+            &owner.context_handle,
+            subtask::CreateSubtaskRequest {
+                mission_id: mission_id.clone(),
+                goal: "Dispatch turn".into(),
+                idempotency_key: "rt-sub".into(),
+                assignee_context_id: Some(worker.context_id.clone()),
+            },
+        )
+        .unwrap()
+        .subtask;
+        subtask::update_subtask(
+            db.connection_mut(),
+            &worker.context_handle,
+            subtask::UpdateSubtaskRequest {
+                mission_id: mission_id.clone(),
+                subtask_id: sub.subtask_id.clone(),
+                if_revision: sub.revision,
+                status: "in_progress".into(),
+                idempotency_key: "rt-start".into(),
+                summary: None,
+            },
+        )
+        .unwrap();
+
+        let sub_second = subtask::create_subtask(
+            db.connection_mut(),
+            &owner.context_handle,
+            subtask::CreateSubtaskRequest {
+                mission_id: mission_id.clone(),
+                goal: "Second dispatch turn".into(),
+                idempotency_key: "rt-sub-2".into(),
+                assignee_context_id: Some(worker.context_id.clone()),
+            },
+        )
+        .unwrap()
+        .subtask;
+        let sub_third = subtask::create_subtask(
+            db.connection_mut(),
+            &owner.context_handle,
+            subtask::CreateSubtaskRequest {
+                mission_id: mission_id.clone(),
+                goal: "Third dispatch turn".into(),
+                idempotency_key: "rt-sub-3".into(),
+                assignee_context_id: Some(worker.context_id.clone()),
+            },
+        )
+        .unwrap()
+        .subtask;
+        subtask::update_subtask(
+            db.connection_mut(),
+            &worker.context_handle,
+            subtask::UpdateSubtaskRequest {
+                mission_id: mission_id.clone(),
+                subtask_id: sub_third.subtask_id.clone(),
+                if_revision: sub_third.revision,
+                status: "in_progress".into(),
+                idempotency_key: "rt-start-3".into(),
+                summary: None,
+            },
+        )
+        .unwrap();
+
+        let shared_db: SharedCoreDatabase = Arc::new(Mutex::new(db));
+        let profile = ProfileControl::new(DesktopProfile::WorkspaceWrite);
+        let scope = RemoteScope {
+            mission_id: mission_id.clone(),
+            bindings: vec![
+                RemoteBinding {
+                    binding_id: "chatgpt-main".into(),
+                    provider: RemoteProvider::Chatgpt,
+                    account_ref: "acct-secret-ref".into(),
+                    conversation_id: "conv-secret-id".into(),
+                },
+                RemoteBinding {
+                    binding_id: "gemini-aux".into(),
+                    provider: RemoteProvider::Gemini,
+                    account_ref: "acct-secret-ref".into(),
+                    conversation_id: "notebook-secret-id".into(),
+                },
+            ],
+        };
+
+        let mut catalogue = Vec::new();
+        let mut handlers = ToolMapHandler::new();
+        attach(
+            &scope,
+            Arc::clone(&shared_db),
+            profile.clone(),
+            &mut catalogue,
+            &mut handlers,
+        )
+        .unwrap();
+        assert_eq!(catalogue.len(), 1);
+        assert_eq!(catalogue[0].name, TOOL_NAME);
+        assert_eq!(catalogue[0].input_schema["additionalProperties"], json!(false));
+
+        // Closed field/shape validation on get.
+        assert_eq!(
+            call_tool(&handlers, json!({"action": "get", "actor_context_handle": owner.context_handle})).unwrap_err(),
+            "INVALID_PAYLOAD"
+        );
+        assert_eq!(
+            call_tool(
+                &handlers,
+                json!({"action": "get", "actor_context_handle": owner.context_handle, "subtask_id": sub.subtask_id, "extra": 1})
+            )
+            .unwrap_err(),
+            "INVALID_PAYLOAD"
+        );
+
+        let mrev = {
+            let guard = shared_db.lock().unwrap();
+            mission::get_mission(guard.connection(), &owner.context_handle, &mission_id)
+                .unwrap()
+                .revision
+        };
+        let prepared = call_tool(
+            &handlers,
+            json!({
+                "action": "prepare",
+                "actor_context_handle": owner.context_handle,
+                "subtask_id": sub.subtask_id,
+                "binding_id": "chatgpt-main",
+                "if_revision": mrev,
+                "idempotency_key": "rt-prep"
+            }),
+        )
+        .unwrap();
+        let att_id = prepared["attempt"]["attempt_id"].as_str().unwrap().to_owned();
+
+        let mrev2 = {
+            let guard = shared_db.lock().unwrap();
+            mission::get_mission(guard.connection(), &owner.context_handle, &mission_id)
+                .unwrap()
+                .revision
+        };
+        let prepared2 = call_tool(
+            &handlers,
+            json!({
+                "action": "prepare",
+                "actor_context_handle": owner.context_handle,
+                "subtask_id": sub_second.subtask_id,
+                "binding_id": "gemini-aux",
+                "if_revision": mrev2,
+                "idempotency_key": "rt-prep-2"
+            }),
+        )
+        .unwrap();
+        let att2_id = prepared2["attempt"]["attempt_id"].as_str().unwrap().to_owned();
+
+        let mrev3 = {
+            let guard = shared_db.lock().unwrap();
+            mission::get_mission(guard.connection(), &owner.context_handle, &mission_id)
+                .unwrap()
+                .revision
+        };
+        let prepared3 = call_tool(
+            &handlers,
+            json!({
+                "action": "prepare",
+                "actor_context_handle": owner.context_handle,
+                "subtask_id": sub_third.subtask_id,
+                "binding_id": "gemini-aux",
+                "if_revision": mrev3,
+                "idempotency_key": "rt-prep-3"
+            }),
+        )
+        .unwrap();
+        let att3_id = prepared3["attempt"]["attempt_id"].as_str().unwrap().to_owned();
+        let cl3 = call_tool(
+            &handlers,
+            json!({
+                "action": "claim",
+                "actor_context_handle": worker.context_handle,
+                "attempt_id": att3_id,
+                "if_revision": 1,
+                "idempotency_key": "rt-cl-3"
+            }),
+        )
+        .unwrap();
+        let cm3 = call_tool(
+            &handlers,
+            json!({
+                "action": "commit",
+                "actor_context_handle": worker.context_handle,
+                "attempt_id": att3_id,
+                "if_revision": cl3["attempt"]["revision"].as_i64().unwrap(),
+                "idempotency_key": "rt-cm-3",
+                "stage": "single"
+            }),
+        )
+        .unwrap();
+        assert_eq!(cm3["send_authorized"], json!(true));
+
+        let claimed = call_tool(
+            &handlers,
+            json!({
+                "action": "claim",
+                "actor_context_handle": worker.context_handle,
+                "attempt_id": att_id,
+                "if_revision": 1,
+                "idempotency_key": "rt-cl"
+            }),
+        )
+        .unwrap();
+        let rev_after_claim = claimed["attempt"]["revision"].as_i64().unwrap();
+
+        // Latching ProfileControl emergency shutdown blocks claim and commit, while keeping get/deposit/review/block/reconcile open.
+        profile.review_authority().latch_emergency_shutdown();
+        assert_eq!(
+            call_tool(
+                &handlers,
+                json!({
+                    "action": "commit",
+                    "actor_context_handle": worker.context_handle,
+                    "attempt_id": att_id,
+                    "if_revision": rev_after_claim,
+                    "idempotency_key": "rt-cm",
+                    "stage": "single"
+                })
+            )
+            .unwrap_err(),
+            "EMERGENCY_STOP_ACTIVE"
+        );
+        assert_eq!(
+            call_tool(
+                &handlers,
+                json!({
+                    "action": "claim",
+                    "actor_context_handle": worker.context_handle,
+                    "attempt_id": att2_id,
+                    "if_revision": 1,
+                    "idempotency_key": "rt-cl-2"
+                })
+            )
+            .unwrap_err(),
+            "EMERGENCY_STOP_ACTIVE"
+        );
+
+        let dep3 = call_tool(
+            &handlers,
+            json!({
+                "action": "deposit",
+                "actor_context_handle": worker.context_handle,
+                "attempt_id": att3_id,
+                "if_revision": cm3["attempt"]["revision"].as_i64().unwrap(),
+                "idempotency_key": "rt-dep-3",
+                "result_ref": "conv://turn/1",
+                "result_sha256": "a".repeat(64)
+            }),
+        )
+        .unwrap();
+        let rcpt3 = dep3["attempt"]["deposit"]["receipt_id"].as_str().unwrap().to_owned();
+        let rev3 = call_tool(
+            &handlers,
+            json!({
+                "action": "review",
+                "actor_context_handle": owner.context_handle,
+                "attempt_id": att3_id,
+                "if_revision": dep3["attempt"]["revision"].as_i64().unwrap(),
+                "idempotency_key": "rt-rev-3",
+                "receipt_id": rcpt3,
+                "decision": "pass"
+            }),
+        )
+        .unwrap();
+        assert_eq!(rev3["attempt"]["state"], json!("reviewed_pass"));
+
+        // DB emergency stop also allows block(unknown) + reconcile(no_effect_confirmed) and get via the route.
+        {
+            let guard = shared_db.lock().unwrap();
+            agent_bridge_missions::automation::write_emergency_stop(guard.connection(), true, 100).unwrap();
+        }
+        let blocked = call_tool(
+            &handlers,
+            json!({
+                "action": "block",
+                "actor_context_handle": worker.context_handle,
+                "attempt_id": att_id,
+                "if_revision": rev_after_claim,
+                "idempotency_key": "rt-blk",
+                "reason": "unknown"
+            }),
+        )
+        .unwrap();
+        let reconciled = call_tool(
+            &handlers,
+            json!({
+                "action": "reconcile",
+                "actor_context_handle": owner.context_handle,
+                "attempt_id": att_id,
+                "if_revision": blocked["attempt"]["revision"].as_i64().unwrap(),
+                "idempotency_key": "rt-rec",
+                "decision": "no_effect_confirmed",
+                "evidence_ref": "ev://stopped"
+            }),
+        )
+        .unwrap();
+        assert_eq!(reconciled["attempt"]["state"], json!("reconciled_no_effect"));
+
+        let obs = call_tool(
+            &handlers,
+            json!({
+                "action": "get",
+                "actor_context_handle": owner.context_handle,
+                "attempt_id": att_id
+            }),
+        )
+        .unwrap();
+        let raw = obs.to_string();
+        assert!(!raw.contains(&owner.context_handle) && !raw.contains(&worker.context_handle));
+        assert!(!raw.contains("acct-secret-ref") && !raw.contains("conv-secret-id"));
+
+        drop(shared_db);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+}

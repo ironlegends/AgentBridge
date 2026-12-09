@@ -239,6 +239,7 @@ fn generate(settings_dir: &Path, options: &[OsString]) -> Result<(), RuntimeErro
         allow_import: false,
         mission_handoff: false,
         attempt_maintenance: None,
+        remote_attempts: None,
         read_batches: false,
         browser: BundleSelection {
             bundle_root: release.browser_root,
@@ -435,6 +436,7 @@ mod tests {
             allow_import: false,
             mission_handoff: false,
             attempt_maintenance: None,
+            remote_attempts: None,
             read_batches: false,
             browser: bundle("browser"),
             windows: bundle("windows"),
@@ -496,7 +498,20 @@ mod tests {
         });
         assert!(check_catalogue_seal(&attempt).is_err());
 
-        for mut custom in [narrowed, handoff, batches] {
+        let mut remote = sample_selection();
+        remote.mission_handoff = true;
+        remote.remote_attempts = Some(crate::capability_manifest::RemoteAttemptSelection {
+            mission_id: format!("mis_{}", "1".repeat(32)),
+            bindings: vec![agent_bridge_missions::attempts::remote::RemoteBinding {
+                binding_id: "b-1".into(),
+                provider: agent_bridge_missions::attempts::remote::RemoteProvider::Chatgpt,
+                account_ref: "acct-1".into(),
+                conversation_id: "conv-1".into(),
+            }],
+        });
+        assert!(check_catalogue_seal(&remote).is_err());
+
+        for mut custom in [narrowed, handoff, batches, remote] {
             custom.catalogue_sha256 = "c".repeat(64);
             assert_eq!(
                 check_catalogue_seal(&custom),

@@ -106,6 +106,9 @@ pub(crate) fn unified_router(
         crate::attempt_maintenance::attach(selection,root,settings,database_path,Arc::clone(&database),
             manifest.commands(),profile.clone(),&mut catalogue,&mut handlers)?;
     }
+    if let Some(selection)=&manifest.selection.remote_attempts {
+        crate::remote_attempts::attach(selection,Arc::clone(&database),profile.clone(),&mut catalogue,&mut handlers)?;
+    }
 
     // Narrow the exact same qualified definitions and handlers. No change
     // to any provider's argument contract or live profile check.
