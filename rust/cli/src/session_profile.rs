@@ -221,7 +221,6 @@ impl ProfileControl {
     }
 
     pub(crate) fn review_authority(&self) -> ReviewAuthority { self.review.clone() }
-    pub(crate) fn emergency_shutdown_requested(&self) -> bool { self.review.emergency_shutdown_requested() }
 
     pub(crate) fn startup_profile(&self) -> DesktopProfile { self.startup }
     pub(crate) fn shared(&self) -> Arc<RwLock<DesktopProfile>> { Arc::clone(&self.active) }
