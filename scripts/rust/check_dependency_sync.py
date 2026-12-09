@@ -12,7 +12,7 @@ import sys
 import tempfile
 from pathlib import Path
 from types import ModuleType
-from typing import Any
+from typing import Any, Literal
 
 sys.dont_write_bytecode = True
 
@@ -48,6 +48,44 @@ UNIX_REVIEWED_TARGETS: tuple[str, ...] = (
 )
 BLOCKING_ONLY_TARGETS: tuple[str, ...] = ("x86_64-pc-windows-msvc",)
 DEFAULT_TARGETS: tuple[str, ...] = (*UNIX_REVIEWED_TARGETS, *BLOCKING_ONLY_TARGETS)
+
+TargetPolicy = Literal["unix_reviewed", "blocking_only"]
+
+
+def target_policy(target: str) -> TargetPolicy:
+    """Return the explicit notice/review policy for a supported target triple."""
+    if target in UNIX_REVIEWED_TARGETS:
+        return "unix_reviewed"
+    if target in BLOCKING_ONLY_TARGETS:
+        return "blocking_only"
+    raise ValueError(
+        f"unsupported target triple (no explicit notice/review policy): {target}"
+    )
+
+
+def _validate_targets(targets: list[str]) -> list[dict[str, Any]]:
+    if not targets:
+        return [
+            _diagnostic(
+                "unsupported_target",
+                "at least one supported target triple is required",
+                hint=f"Supported targets: {', '.join(DEFAULT_TARGETS)}",
+            )
+        ]
+    diagnostics: list[dict[str, Any]] = []
+    for target in targets:
+        try:
+            target_policy(target)
+        except ValueError as exc:
+            diagnostics.append(
+                _diagnostic(
+                    "unsupported_target",
+                    str(exc),
+                    target=target,
+                    hint=f"Supported targets: {', '.join(DEFAULT_TARGETS)}",
+                )
+            )
+    return diagnostics
 
 FETCH_TIMEOUT_SECONDS = 180
 OFFLINE_FETCH_TIMEOUT_SECONDS = 60
@@ -336,9 +374,9 @@ def _check_closure(
         ]
 
     diagnostics: list[dict[str, Any]] = []
-    unix_reviewed = target in UNIX_REVIEWED_TARGETS
+    policy = target_policy(target)
     acked: set[str] = set()
-    if unix_reviewed:
+    if policy == "unix_reviewed":
         try:
             acked = UNIX_PKG.tracked_review_keys(repo, index)
         except (ValueError, KeyError, OSError, json.JSONDecodeError, subprocess.CalledProcessError) as exc:
@@ -385,7 +423,7 @@ def _check_closure(
                 ),
             )
         )
-    if unix_reviewed and unacked:
+    if policy == "unix_reviewed" and unacked:
         diagnostics.append(
             _diagnostic(
                 "unreviewed_dependency_finding",
@@ -410,7 +448,7 @@ def _check_closure(
         "missing_cached_source": len(missing_cached),
         "acknowledged_reviews": len(acknowledged),
     }
-    if not unix_reviewed:
+    if policy == "blocking_only":
         closure_summary["windows_review_items"] = len(unacked)
     return closure_summary, diagnostics
 
@@ -424,6 +462,16 @@ def run_checks(
     """Run pinned manifest, locked Cargo, notice, and Unix review matrix checks."""
     resolved_repo = repo.resolve()
     selected_targets = list(DEFAULT_TARGETS if targets is None else targets)
+    target_diags = _validate_targets(selected_targets)
+    if target_diags:
+        return {
+            "ok": False,
+            "mode": "fetch" if fetch else "offline",
+            "targets": selected_targets,
+            "manifests": [],
+            "closures": [],
+            "diagnostics": target_diags,
+        }
     child_env = dict(os.environ if env is None else env)
     child_env["PYTHONDONTWRITEBYTECODE"] = "1"
 
@@ -559,24 +607,6 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     targets = list(DEFAULT_TARGETS) if not args.targets else list(args.targets)
-    for target in targets:
-        try:
-            COMMON.parse_target(target)
-        except ValueError as exc:
-            report = {
-                "ok": False,
-                "mode": "fetch" if args.fetch else "offline",
-                "targets": targets,
-                "manifests": [],
-                "closures": [],
-                "diagnostics": [_diagnostic("notice_collection_error", str(exc), target=target)],
-            }
-            if args.json:
-                print(json.dumps(report, indent=2, ensure_ascii=False))
-            else:
-                print(_format_human_failure(report), file=sys.stderr)
-            return 1
-
     report = run_checks(args.repo, targets=targets, fetch=args.fetch)
     if args.json:
         print(json.dumps(report, indent=2, ensure_ascii=False))

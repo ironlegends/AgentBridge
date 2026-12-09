@@ -541,6 +541,60 @@ class CheckDependencySyncTests(unittest.TestCase):
         self.assertEqual(len(payload["closures"]), 6)
         self.assertEqual(payload["diagnostics"], [])
 
+    def test_target_policy_accepts_only_explicitly_supported_targets(self) -> None:
+        self.assertEqual(SYNC.target_policy("x86_64-unknown-linux-gnu"), "unix_reviewed")
+        self.assertEqual(SYNC.target_policy("aarch64-apple-darwin"), "unix_reviewed")
+        self.assertEqual(SYNC.target_policy("x86_64-pc-windows-msvc"), "blocking_only")
+        for unsupported in (
+            "x86_64-apple-darwin",
+            "aarch64-unknown-linux-gnu",
+            "not-a-triple",
+        ):
+            with self.subTest(target=unsupported), self.assertRaises(ValueError):
+                SYNC.target_policy(unsupported)
+
+    def test_cli_rejects_unsupported_unix_target_before_running_cargo(self) -> None:
+        for unsupported in (
+            "x86_64-apple-darwin",
+            "aarch64-unknown-linux-gnu",
+            "not-a-triple",
+        ):
+            stdout_buf = io.StringIO()
+            with self.subTest(target=unsupported):
+                with patch.object(SYNC.subprocess, "run") as mock_run:
+                    with contextlib.redirect_stdout(stdout_buf):
+                        rc = SYNC.main(
+                            ["--repo", str(REAL_REPO), "--target", unsupported, "--json"]
+                        )
+                mock_run.assert_not_called()
+                self.assertEqual(rc, 1)
+                payload = json.loads(stdout_buf.getvalue())
+                self.assertFalse(payload["ok"])
+                self.assertEqual(payload["closures"], [])
+                self.assertEqual(payload["manifests"], [])
+                self.assertEqual(
+                    [d["category"] for d in payload["diagnostics"]],
+                    ["unsupported_target"],
+                )
+                self.assertEqual(payload["diagnostics"][0]["target"], unsupported)
+
+    def test_run_checks_rejects_unsupported_target_even_when_mixed_with_supported(self) -> None:
+        with patch.object(SYNC.subprocess, "run") as mock_run:
+            mixed = SYNC.run_checks(
+                REAL_REPO,
+                targets=["aarch64-apple-darwin", "x86_64-apple-darwin"],
+                fetch=False,
+            )
+            empty = SYNC.run_checks(REAL_REPO, targets=[], fetch=False)
+        mock_run.assert_not_called()
+        self.assertFalse(mixed["ok"])
+        self.assertEqual(mixed["closures"], [])
+        self.assertEqual([d["category"] for d in mixed["diagnostics"]], ["unsupported_target"])
+        self.assertEqual(mixed["diagnostics"][0]["target"], "x86_64-apple-darwin")
+        self.assertFalse(empty["ok"])
+        self.assertEqual(empty["closures"], [])
+        self.assertEqual([d["category"] for d in empty["diagnostics"]], ["unsupported_target"])
+
 
 if __name__ == "__main__":
     unittest.main()
