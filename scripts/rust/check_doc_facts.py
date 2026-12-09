@@ -929,6 +929,14 @@ def _check_ci_and_docs(repo: Path) -> list[dict[str, Any]]:
                 "npm --prefix workers/browser-playwright run test:unit",
                 lambda a: a == ["npm", "--prefix", "workers/browser-playwright", "run", "test:unit"],
             ),
+            (
+                "npm --prefix scripts/js ci",
+                lambda a: a == ["npm", "--prefix", "scripts/js", "ci"],
+            ),
+            (
+                "npm --prefix scripts/js run typecheck",
+                lambda a: a == ["npm", "--prefix", "scripts/js", "run", "typecheck"],
+            ),
             ("python unittest scripts/rust", _is_python_unittest_scripts),
             ("scripts/rust/comment_ratchet.py --base-ref", _is_comment_ratchet),
             (
@@ -1026,6 +1034,8 @@ def _check_ci_and_docs(repo: Path) -> list[dict[str, Any]]:
                 "skills/agent-bridge-web-dispatch/web-dispatch.test.mjs",
                 "workers/browser-playwright",
                 "test:unit",
+                "scripts/js",
+                "typecheck",
                 "cargo build --locked -p agent-bridge --bin agent-bridge",
                 "skills/agent-bridge-web-dispatch/portable-contract.test.mjs",
                 "catalogue_metadata_tests",
@@ -1049,6 +1059,8 @@ def _check_ci_and_docs(repo: Path) -> list[dict[str, Any]]:
                 "live-profile.test.cjs",
                 "web-dispatch.test.mjs",
                 "workers/browser-playwright",
+                "scripts/js",
+                "typecheck",
                 "check_doc_facts.py",
                 "check_dependency_sync.py",
                 "catalogue_metadata_tests",

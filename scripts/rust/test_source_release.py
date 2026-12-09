@@ -60,6 +60,13 @@ EXCLUDED = (
     "native/agent-bridge-native/bin/Release/Program.cs",
     "native/agent-bridge-native/obj/generated.cs",
     "native/agent-bridge-native/.state/settings.cs",
+    "scripts/js/package.json",
+    "scripts/js/package-lock.json",
+    "scripts/js/tsconfig.base.json",
+    "scripts/js/tsconfig.ui.json",
+    "scripts/js/tsconfig.worker.json",
+    "scripts/js/tauri-globals.d.ts",
+    "scripts/js/node_modules/typescript/bin/tsc",
 )
 
 UNIFIED_INPUTS = {

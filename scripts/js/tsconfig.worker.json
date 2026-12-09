@@ -1,0 +1,15 @@
+{
+  "extends": "./tsconfig.base.json",
+  "compilerOptions": {
+    "module": "NodeNext",
+    "moduleResolution": "NodeNext",
+    "lib": ["ES2023"],
+    "typeRoots": ["./node_modules/@types"],
+    "types": ["node"]
+  },
+  "files": [
+    "./worker-action.type-test.mjs",
+    "../../workers/browser-playwright/validation.mjs",
+    "../../workers/browser-playwright/protocol.mjs"
+  ]
+}

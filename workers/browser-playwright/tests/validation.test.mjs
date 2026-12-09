@@ -31,6 +31,17 @@ test('a single observation permits waits around one mutation but rejects two mut
   ]), /one.*mutat/i);
 });
 
+test('action validation preserves and deep-clones unused fields without validating them as another variant', () => {
+  const wait = { type: 'wait', duration_ms: 0, key: 7, files: { extra: [1] }, ref: false, target_selector: 42 };
+  const [copy] = validate([wait]);
+  assert.deepEqual(copy, wait);
+  copy.files.extra.push(2);
+  assert.deepEqual(wait.files.extra, [1]);
+  assert.deepEqual(validate([{ type: 'press', key: 'Enter', files: false }]), [{ type: 'press', key: 'Enter', files: false }]);
+  assert.throws(() => validate([{ type: 'press', key: 7 }]), /key/);
+  assert.throws(() => validate([{ type: 'set_files', ref: 'e1', files: [7] }]), /files/);
+});
+
 test('DeskMCP scroll deltas, duration, text and iframe refs remain usable at their boundaries', () => {
   assert.deepEqual(validate([{ type: 'scroll', delta_x: -100000, delta_y: 100000 }]), [{ type: 'scroll', delta_x: -100000, delta_y: 100000 }]);
   assert.deepEqual(validate([{ type: 'type_text', ref: 'f1f22e333', text: 'é'.repeat(1000), delay_ms: 250 }])[0].text, 'é'.repeat(1000));
