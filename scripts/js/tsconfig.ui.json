@@ -7,6 +7,7 @@
   },
   "files": [
     "./tauri-globals.d.ts",
+    "./panel-action.type-test.js",
     "../../app/ui/app.js"
   ]
 }

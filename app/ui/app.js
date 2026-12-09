@@ -414,14 +414,9 @@
     if (!dirtyInputs.has(id)) reqInput(id).value = value;
   }
 
-  /**
-   * @template {"save_panel_settings" | "start_or_restart_gateway" | "stop_gateway" | "initialize_local_state"} K
-   * @param {K} command
-   * @param {AgentBridgeUI.TauriCommandMap[K]["args"]} [args]
-   * @param {{ clearInputs?: string[], lifecyclePhase?: AgentBridgeUI.LifecyclePhase | null }} [options]
-   * @returns {Promise<AgentBridgeUI.TauriCommandMap[K]["result"] | null>}
-   */
-  async function runPanelAction(command, args, { clearInputs = [], lifecyclePhase = null } = {}) {
+  /** @type {AgentBridgeUI.RunPanelAction} */
+  async function runPanelAction(...call) {
+    const [command, args, { clearInputs = [], lifecyclePhase = null } = {}] = call;
     if (mutationsBlocked()) return null;
     panelBusy = true;
     pendingLifecyclePhase = lifecyclePhase;
@@ -429,16 +424,21 @@
     approvalsRead++;
     renderControls();
     try {
-      const invokeDynamic = /** @type {(cmd: string, payload?: unknown) => Promise<AgentBridgeUI.PanelState | AgentBridgeUI.InitializeLocalStateResult>} */ (/** @type {unknown} */ (invoke));
-      const result = await invokeDynamic(command, args);
-      const nextState = command === "initialize_local_state"
-        ? /** @type {AgentBridgeUI.InitializeLocalStateResult} */ (result).state
-        : /** @type {AgentBridgeUI.PanelState} */ (result);
+      let result, nextState;
+      switch (command) {
+        case "initialize_local_state":
+          result = await invoke(command, args);
+          nextState = result.state;
+          break;
+        case "save_panel_settings": nextState = result = await invoke(command, args); break;
+        case "start_or_restart_gateway": nextState = result = await invoke(command, args); break;
+        case "stop_gateway": nextState = result = await invoke(command, args); break;
+      }
       if (generation !== stateGeneration || isStaleNativeSnapshot(nextState)) return null;
       clearInputs.forEach((id) => dirtyInputs.delete(id));
       stateError = "";
       renderMain(nextState);
-      return /** @type {AgentBridgeUI.TauriCommandMap[K]["result"]} */ (result);
+      return result;
     } catch (err) {
       if (generation === stateGeneration) {
         showToast(String(err));

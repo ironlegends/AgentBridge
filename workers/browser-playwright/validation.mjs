@@ -1,13 +1,7 @@
 /**
- * @typedef {'goto' | 'click' | 'hover' | 'drag' | 'fill' | 'type_text' | 'set_checked' | 'press' | 'wait' | 'wait_selector' | 'wait_url' | 'wait_text' | 'select' | 'set_files' | 'download' | 'scroll' | 'navigation'} BrowserActionType
- * @typedef {{
- *   type: BrowserActionType,
- *   selector?: string,
- *   ref?: string,
- *   source_selector?: string,
- *   source_ref?: string,
- *   target_selector?: string,
- *   target_ref?: string,
+ * @typedef {(typeof ACTION_TYPES)[number]} BrowserActionType
+ * @typedef {{ [T in BrowserActionType]: { type: T } }[BrowserActionType] &
+ *   Partial<Record<'key' | 'files' | 'selector' | 'ref' | 'source_selector' | 'source_ref' | 'target_selector' | 'target_ref', unknown>> & {
  *   url?: string,
  *   wait_until?: 'domcontentloaded' | 'load',
  *   timeout_ms?: number,
@@ -15,15 +9,14 @@
  *   text?: string,
  *   delay_ms?: number,
  *   checked?: boolean,
- *   key?: string,
  *   duration_ms?: number,
  *   state?: 'visible' | 'hidden' | 'attached' | 'detached',
  *   exact?: boolean,
- *   files?: string[],
  *   delta_x?: number,
  *   delta_y?: number,
  *   direction?: 'back' | 'forward' | 'reload',
- * }} BrowserAction
+ * }} ActionHeader
+ * @typedef {ReturnType<typeof validateActions>[number]} BrowserAction
  * @typedef {{
  *   mode: 'full' | 'find',
  *   full_page: boolean,
@@ -167,13 +160,20 @@ export const ACTION_TYPES = Object.freeze(/** @type {const} */ (['goto', 'click'
 const WAIT_TYPES = new Set(['wait', 'wait_selector', 'wait_url', 'wait_text']);
 const ACTION_KEYS = ['type', 'selector', 'ref', 'source_selector', 'source_ref', 'target_selector', 'target_ref', 'url', 'wait_until', 'timeout_ms', 'value', 'text', 'delay_ms', 'checked', 'key', 'duration_ms', 'state', 'exact', 'files', 'delta_x', 'delta_y', 'direction'];
 
-/**
- * @param {Record<string, unknown>} action
- * @param {string} [prefix]
- * @param {boolean} [optional]
- * @returns {void}
+/** @template {string} P
+ * @typedef {(Record<`${P}selector`, string> & Partial<Record<`${P}ref`, undefined>>) |
+ *           (Record<`${P}ref`, string> & Partial<Record<`${P}selector`, undefined>>)} ActionTarget
  */
-function target(action, prefix = '', optional = false) {
+
+/**
+ * @template {string} P
+ * @template {boolean} O
+ * @param {Record<string, unknown>} action
+ * @param {P} prefix
+ * @param {O} optional
+ * @returns {asserts action is ActionTarget<P> | (O extends true ? Partial<Record<`${P}selector` | `${P}ref`, undefined>> : never)}
+ */
+function target(action, prefix, optional) {
   const selector = action[`${prefix}selector`];
   const ref = action[`${prefix}ref`];
   if (selector !== undefined) string(selector, `${prefix}selector`, 1, 4096);
@@ -182,50 +182,65 @@ function target(action, prefix = '', optional = false) {
   if ((selector !== undefined) === (ref !== undefined)) fail('target', `requires exactly one of ${prefix}selector or ${prefix}ref`);
 }
 
-/**
- * @param {unknown} value
- * @returns {BrowserAction[]}
+/** @param {Record<string, unknown>} a @returns {asserts a is ActionHeader} */
+function checkActionHeader(a) {
+  choice(a.type, 'type', ACTION_TYPES);
+  keys(a, ACTION_KEYS, 'action');
+  for (const field of ['value', 'text']) if (a[field] !== undefined) string(a[field], field, 0, 65536);
+  for (const field of ['checked', 'exact']) if (a[field] !== undefined) boolean(a[field], field);
+  if (a.timeout_ms !== undefined) timeout(a.timeout_ms);
+  if (a.url !== undefined) httpUrl(a.url);
+  if (a.wait_until !== undefined) choice(a.wait_until, 'wait_until', ['domcontentloaded', 'load']);
+  if (a.state !== undefined) choice(a.state, 'state', ['visible', 'hidden', 'attached', 'detached']);
+  if (a.direction !== undefined) choice(a.direction, 'direction', ['back', 'forward', 'reload']);
+  if (a.delay_ms !== undefined) integer(a.delay_ms, 'delay_ms', 0, 250);
+  if (a.duration_ms !== undefined) integer(a.duration_ms, 'duration_ms', 0, 30000);
+  for (const field of ['delta_x', 'delta_y']) if (a[field] !== undefined) integer(a[field], field, -100000, 100000);
+}
+
+// A successful check narrows one field, but does not replace its wire value
+// (notably the spelling of a URL). Other accepted fields remain untouched.
+/** @template {string} K @template T
+ * @param {Record<string, unknown>} a @param {K} key @param {(value: unknown) => T} check
+ * @returns {asserts a is Record<K, T>}
  */
+function field(a, key, check) { check(a[key]); }
+
+/** @param {Record<string, unknown>} a @returns {asserts a is { files: string[] }} */
+function checkFiles(a) {
+  if (!Array.isArray(a.files) || a.files.length < 1 || a.files.length > 10) fail('files', 'must contain 1..10 paths');
+  for (const file of a.files) string(file, 'files', 1, 4096);
+}
+
+/** @param {Record<string, unknown>} a @returns {asserts a is { text: string, state?: 'visible' | 'hidden' }} */
+function checkWaitText(a) {
+  string(a.text, 'text', 1, 4096);
+  if (a.state !== undefined) choice(a.state, 'state', ['visible', 'hidden']);
+}
+
+/** @param {unknown} value */
 export function validateActions(value) {
   if (!Array.isArray(value) || value.length < 1 || value.length > 20) fail('actions', 'must contain 1..20 actions');
   let mutations = 0;
   const normalized = value.map((raw) => {
     const a = object(raw, 'action');
-    choice(a.type, 'type', ACTION_TYPES);
-    keys(a, ACTION_KEYS, 'action');
-    for (const field of ['value', 'text']) if (a[field] !== undefined) string(a[field], field, 0, 65536);
-    for (const field of ['checked', 'exact']) if (a[field] !== undefined) boolean(a[field], field);
-    if (a.timeout_ms !== undefined) timeout(a.timeout_ms);
-    if (a.url !== undefined) httpUrl(a.url);
-    if (a.wait_until !== undefined) choice(a.wait_until, 'wait_until', ['domcontentloaded', 'load']);
-    if (a.state !== undefined) choice(a.state, 'state', ['visible', 'hidden', 'attached', 'detached']);
-    if (a.direction !== undefined) choice(a.direction, 'direction', ['back', 'forward', 'reload']);
-    if (a.delay_ms !== undefined) integer(a.delay_ms, 'delay_ms', 0, 250);
-    if (a.duration_ms !== undefined) integer(a.duration_ms, 'duration_ms', 0, 30000);
-    for (const field of ['delta_x', 'delta_y']) if (a[field] !== undefined) integer(a[field], field, -100000, 100000);
+    checkActionHeader(a);
     switch (a.type) {
-      case 'goto': case 'wait_url': httpUrl(a.url); break;
-      case 'click': case 'hover': case 'download': case 'wait_selector': target(a); break;
-      case 'drag': target(a, 'source_'); target(a, 'target_'); break;
-      case 'fill': target(a); string(a.value, 'value', 1, 65536); break;
-      case 'type_text': target(a); string(a.text, 'text', 0, 65536); break;
-      case 'set_checked': target(a); boolean(a.checked, 'checked'); break;
-      case 'press': target(a, '', true); string(a.key, 'key', 1, 64); break;
-      case 'wait': integer(a.duration_ms, 'duration_ms', 0, 30000); break;
-      case 'wait_text':
-        string(a.text, 'text', 1, 4096);
-        if (a.state !== undefined) choice(a.state, 'state', ['visible', 'hidden']);
-        break;
-      case 'select': target(a); string(a.value, 'value', 1, 4096); break;
-      case 'set_files':
-        target(a);
-        if (!Array.isArray(a.files) || a.files.length < 1 || a.files.length > 10) fail('files', 'must contain 1..10 paths');
-        for (const file of a.files) string(file, 'files', 1, 4096);
-        break;
-      case 'navigation': choice(a.direction, 'direction', ['back', 'forward', 'reload']); break;
+      case 'goto': case 'wait_url': field(a, 'url', httpUrl); break;
+      case 'click': case 'hover': case 'download': case 'wait_selector': target(a, '', false); break;
+      case 'drag': target(a, 'source_', false); target(a, 'target_', false); break;
+      case 'fill': target(a, '', false); field(a, 'value', v => string(v, 'value', 1, 65536)); break;
+      case 'type_text': target(a, '', false); field(a, 'text', v => string(v, 'text', 0, 65536)); break;
+      case 'set_checked': target(a, '', false); field(a, 'checked', v => boolean(v, 'checked')); break;
+      case 'press': target(a, '', true); field(a, 'key', v => string(v, 'key', 1, 64)); break;
+      case 'wait': field(a, 'duration_ms', v => integer(v, 'duration_ms', 0, 30000)); break;
+      case 'wait_text': checkWaitText(a); break;
+      case 'select': target(a, '', false); field(a, 'value', v => string(v, 'value', 1, 4096)); break;
+      case 'set_files': target(a, '', false); checkFiles(a); break;
+      case 'navigation': field(a, 'direction', v => choice(v, 'direction', ['back', 'forward', 'reload'])); break;
     }
-    if (!WAIT_TYPES.has(/** @type {BrowserActionType} */ (a.type))) mutations++;
-    return /** @type {BrowserAction} */ (structuredClone(a));
+    if (!WAIT_TYPES.has(a.type)) mutations++;
+    return structuredClone(a);
   });
   if (normalized.some(a => a.type === 'download') && normalized.length !== 1) fail('download', 'must be the only action');
   if (mutations > 1) fail('actions', 'permit at most one state mutation per observation');

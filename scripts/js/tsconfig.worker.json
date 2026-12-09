@@ -8,6 +8,7 @@
     "types": ["node"]
   },
   "files": [
+    "./worker-action.type-test.mjs",
     "../../workers/browser-playwright/validation.mjs",
     "../../workers/browser-playwright/protocol.mjs"
   ]

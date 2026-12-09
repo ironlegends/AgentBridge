@@ -797,7 +797,8 @@ declare namespace AgentBridgeUI {
       result: InitializeLocalStateResult;
     };
     start_or_restart_gateway: {
-      args: { intent?: GatewayIntent };
+      // The native Option defaults to Start, not Restart, when omitted or null.
+      args: { intent?: GatewayIntent | null } | undefined;
       result: PanelState;
     };
     stop_gateway: {
@@ -931,17 +932,24 @@ declare namespace AgentBridgeUI {
   }
 
   type CommandName = keyof TauriCommandMap;
+  type InvokeCall<K extends CommandName = CommandName> = {
+    [C in K]: undefined extends TauriCommandMap[C]["args"]
+      ? [command: C, args?: TauriCommandMap[C]["args"]]
+      : [command: C, args: TauriCommandMap[C]["args"]]
+  }[K];
+  type PanelActionCall = [
+    ...InvokeCall<"save_panel_settings" | "start_or_restart_gateway" | "stop_gateway" | "initialize_local_state">,
+    options?: { clearInputs?: string[]; lifecyclePhase?: LifecyclePhase | null }
+  ];
+  type RunPanelAction = <C extends PanelActionCall>(...call: C) =>
+    Promise<TauriCommandMap[C[0]]["result"] | null>;
 }
 
 interface Window {
   __TAURI__: {
     core: {
-      invoke: <K extends AgentBridgeUI.CommandName>(
-        command: K,
-        ...args: AgentBridgeUI.TauriCommandMap[K]["args"] extends undefined
-          ? []
-          : [args: AgentBridgeUI.TauriCommandMap[K]["args"]]
-      ) => Promise<AgentBridgeUI.TauriCommandMap[K]["result"]>;
+      invoke: <C extends AgentBridgeUI.InvokeCall>(...call: C) =>
+        Promise<AgentBridgeUI.TauriCommandMap[C[0]]["result"]>;
     };
     window: {
       getCurrentWindow: () => {
