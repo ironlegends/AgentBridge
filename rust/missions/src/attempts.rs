@@ -622,6 +622,10 @@ pub(crate) fn require_cancellable(conn: &Connection, mission: &str, subtask: &st
     Ok(())
 }
 
+pub(crate) fn require_mission_closable(conn: &Connection, mission: &str) -> Result<()> {
+    remote::require_mission_closable(conn, mission)
+}
+
 
 #[cfg(test)]
 mod tests {
@@ -1036,15 +1040,32 @@ mod tests {
         let mrev = fetch_mission(f.conn(), &scope.mission_id).unwrap().revision;
         let a3 = c1.prepare_remote(f.conn(), &owner, &scope, &sub_other, "conv-case-diff", mrev, "p3").unwrap().attempt;
 
-        // Two separate connections (simulated processes) contend on the same conversation via equivalent bindings.
-        let mut conn2 = f.open_second_conn();
-        let win = c1.claim_remote(f.conn(), &w1, &scope, &a1.attempt_id, 1, "c1").unwrap();
-        assert_eq!(win.attempt.state, remote::RemoteState::Claimed);
-        assert!(win.attempt.claim_instance_id.as_deref().is_some_and(|s| valid_id("cli", s)));
-        let lose = c2.claim_remote(&mut conn2, &w2, &scope, &a2.attempt_id, 1, "c2").unwrap_err();
-        assert_eq!(lose.code, "RESOURCE_BUSY");
+        let db_path = f.root.join("core.sqlite");
+        let barrier = std::sync::Arc::new(std::sync::Barrier::new(2));
+        let results: Vec<Result<remote::RemoteMutation>> = std::thread::scope(|s| {
+            let h1 = s.spawn(|| {
+                let mut conn = Connection::open(&db_path).unwrap();
+                conn.busy_timeout(Duration::from_secs(3)).unwrap();
+                barrier.wait();
+                c1.claim_remote(&mut conn, &w1, &scope, &a1.attempt_id, 1, "c1")
+            });
+            let h2 = s.spawn(|| {
+                let mut conn = Connection::open(&db_path).unwrap();
+                conn.busy_timeout(Duration::from_secs(3)).unwrap();
+                barrier.wait();
+                c2.claim_remote(&mut conn, &w2, &scope, &a2.attempt_id, 1, "c2")
+            });
+            vec![h1.join().unwrap(), h2.join().unwrap()]
+        });
+        let wins: Vec<_> = results.iter().filter_map(|r| r.as_ref().ok()).collect();
+        let losses: Vec<_> = results.iter().filter_map(|r| r.as_ref().err()).collect();
+        assert_eq!(wins.len(), 1);
+        assert_eq!(losses.len(), 1);
+        assert_eq!(wins[0].attempt.state, remote::RemoteState::Claimed);
+        assert!(wins[0].attempt.claim_instance_id.as_deref().is_some_and(|s| valid_id("cli", s)));
+        assert_eq!(losses[0].code, "RESOURCE_BUSY");
 
-        // Different conversation (case-different or different provider) succeeds concurrently on second connection.
+        let mut conn2 = f.open_second_conn();
         let other = c2.claim_remote(&mut conn2, &w2, &scope, &a3.attempt_id, 1, "c3").unwrap();
         assert_eq!(other.attempt.state, remote::RemoteState::Claimed);
     }
@@ -1096,6 +1117,60 @@ mod tests {
             "ATTEMPT_RECONCILIATION_REQUIRED"
         );
 
+        let other_id = f.other_worker.context_id.clone();
+        let m2_created = crate::dispatch_tool(
+            f.conn(),
+            "agent_bridge_mission_create",
+            &json!({"actor_context_handle": owner, "goal": "Second mission", "idempotency_key": "m2-create"}),
+        ).unwrap();
+        let mission2_id = m2_created["mission_id"].as_str().unwrap().to_owned();
+        let inv2 = mission::grant_mission(f.conn(), &owner, mission::HandoffRequest {
+            mission_id: mission2_id.clone(),
+            if_revision: 1,
+            target_context_id: Some(other_id.clone()),
+            target_context_handle: None,
+        }).unwrap();
+        mission::attach_mission(f.conn(), &other, &mission2_id, inv2.revision).unwrap();
+        let m2_sub_alpha = subtask::create_subtask(f.conn(), &owner, subtask::CreateSubtaskRequest {
+            mission_id: mission2_id.clone(),
+            goal: "Cross-mission alpha".into(),
+            idempotency_key: "m2-sub-alpha".into(),
+            assignee_context_id: Some(other_id.clone()),
+        }).unwrap().subtask.subtask_id;
+        let m2_sub_gem = subtask::create_subtask(f.conn(), &owner, subtask::CreateSubtaskRequest {
+            mission_id: mission2_id.clone(),
+            goal: "Cross-mission gemini".into(),
+            idempotency_key: "m2-sub-gem".into(),
+            assignee_context_id: Some(other_id),
+        }).unwrap().subtask.subtask_id;
+        let scope_m2 = remote::RemoteScope {
+            mission_id: mission2_id.clone(),
+            bindings: vec![
+                remote::RemoteBinding {
+                    binding_id: "m2-alpha".into(),
+                    provider: remote::RemoteProvider::Chatgpt,
+                    account_ref: "Acct-Alpha".into(),
+                    conversation_id: "Thread-001".into(),
+                },
+                remote::RemoteBinding {
+                    binding_id: "m2-gem".into(),
+                    provider: remote::RemoteProvider::Gemini,
+                    account_ref: "acct-beta".into(),
+                    conversation_id: "notebook-9".into(),
+                },
+            ],
+        };
+        let m2_rev = fetch_mission(f.conn(), &mission2_id).unwrap().revision;
+        let m2_att_alpha = c2.prepare_remote(f.conn(), &owner, &scope_m2, &m2_sub_alpha, "m2-alpha", m2_rev, "m2-p1").unwrap().attempt;
+        let m2_rev = fetch_mission(f.conn(), &mission2_id).unwrap().revision;
+        let m2_att_gem = c2.prepare_remote(f.conn(), &owner, &scope_m2, &m2_sub_gem, "m2-gem", m2_rev, "m2-p2").unwrap().attempt;
+
+        // Cross-mission hold: Running in mission 1 blocks mission 2 on the same conversation.
+        assert_eq!(
+            c2.claim_remote(f.conn(), &other, &scope_m2, &m2_att_alpha.attempt_id, 1, "m2-cl-running").unwrap_err().code,
+            "ATTEMPT_RECONCILIATION_REQUIRED"
+        );
+
         // Cancellable refused while Running.
         let t1 = read_subtask(f.conn(), &scope.mission_id, &sub1).unwrap().unwrap();
         assert_eq!(
@@ -1119,6 +1194,30 @@ mod tests {
             c2.claim_remote(f.conn(), &worker, &scope, &prep.attempt_id, recovered.attempt.revision, "rearm-unknown").unwrap_err().code,
             "ATTEMPT_RECONCILIATION_REQUIRED"
         );
+        // Cross-mission hold persists in Unknown; cancelling Unknown subtask and closing mission are refused.
+        assert_eq!(
+            c2.claim_remote(f.conn(), &other, &scope_m2, &m2_att_alpha.attempt_id, 1, "m2-cl-unknown").unwrap_err().code,
+            "ATTEMPT_RECONCILIATION_REQUIRED"
+        );
+        assert_eq!(
+            subtask::update_subtask(f.conn(), &owner, subtask::UpdateSubtaskRequest {
+                mission_id: scope.mission_id.clone(),
+                subtask_id: sub1.clone(),
+                if_revision: t1.revision,
+                status: "cancelled".into(),
+                idempotency_key: "cancel-unknown".into(),
+                summary: Some("try cancel unknown".into()),
+            }).unwrap_err().code,
+            "ATTEMPT_RECONCILIATION_REQUIRED"
+        );
+        let m1_rev = fetch_mission(f.conn(), &scope.mission_id).unwrap().revision;
+        assert!(mission::transition_mission(f.conn(), &owner, mission::TransitionMissionRequest {
+            mission_id: scope.mission_id.clone(),
+            to_status: "cancelled".into(),
+            if_revision: m1_rev,
+            operation_id: new_id("op"),
+            idempotency_key: "close-while-unknown".into(),
+        }).is_err());
 
         // Owner releases sub1 via blocked; follow-up subtask on same conversation cannot claim while hold stands.
         subtask::update_subtask(f.conn(), &worker, subtask::UpdateSubtaskRequest {
@@ -1144,7 +1243,7 @@ mod tests {
             "ATTEMPT_TRANSITION_REFUSED"
         );
 
-        // Reconcile(no_effect_confirmed) closes terminally, lifts hold, never returns to prepared/claimed, and unblocks followup.
+        // Reconcile(no_effect_confirmed) closes terminally, lifts hold, never returns to prepared/claimed, and unblocks followup + mission 2 + cancellation.
         let closed = c2.reconcile_remote(f.conn(), &owner, &scope, &prep.attempt_id, recovered.attempt.revision, "rec-no-eff", remote::ReconcileDecision::NoEffectConfirmed, "ev://no-send").unwrap();
         assert_eq!(closed.attempt.state, remote::RemoteState::ReconciledNoEffect);
         assert_eq!(closed.handoff_receipt.as_ref().unwrap().decision, remote::HandoffDecision::Close);
@@ -1157,8 +1256,27 @@ mod tests {
         assert!(!obs.reconciliation_required);
         assert_eq!(obs.handoff_receipts.len(), 2);
 
+        let t1 = read_subtask(f.conn(), &scope.mission_id, &sub1).unwrap().unwrap();
+        assert_eq!(
+            subtask::update_subtask(f.conn(), &owner, subtask::UpdateSubtaskRequest {
+                mission_id: scope.mission_id.clone(),
+                subtask_id: sub1.clone(),
+                if_revision: t1.revision,
+                status: "cancelled".into(),
+                idempotency_key: "cancel-after-reconcile".into(),
+                summary: Some("No effect confirmed".into()),
+            }).unwrap().subtask.status,
+            "cancelled"
+        );
+
+        let m2_claimed = c2.claim_remote(f.conn(), &other, &scope_m2, &m2_att_alpha.attempt_id, 1, "m2-cl-ok").unwrap();
+        assert_eq!(m2_claimed.attempt.state, remote::RemoteState::Claimed);
+        c2.block_remote(f.conn(), &other, &scope_m2, &m2_att_alpha.attempt_id, m2_claimed.attempt.revision, "m2-blk", BlockReason::Quota).unwrap();
+
         let followup_claimed = c2.claim_remote(f.conn(), &other, &scope, &followup.attempt_id, 1, "claim-followup-ok").unwrap();
         assert_eq!(followup_claimed.attempt.state, remote::RemoteState::Claimed);
+        let followup_blk = c2.block_remote(f.conn(), &other, &scope, &followup.attempt_id, followup_claimed.attempt.revision, "f-blk", BlockReason::Quota).unwrap();
+        assert_eq!(followup_blk.attempt.state, remote::RemoteState::BlockedQuota);
 
         // Also verify deposit on Unknown records candidate_deposit while remaining Unknown, then reconcile(effect_confirmed) -> AwaitingReview.
         let mrev = fetch_mission(f.conn(), &scope.mission_id).unwrap().revision;
@@ -1178,7 +1296,11 @@ mod tests {
         let confirmed = c2.reconcile_remote(f.conn(), &owner, &scope, &a3.attempt_id, cand.attempt.revision, "rec-conf", remote::ReconcileDecision::EffectConfirmed, "ev://turn/42").unwrap();
         assert_eq!(confirmed.attempt.state, remote::RemoteState::AwaitingReview);
         assert!(confirmed.attempt.deposit.is_some());
-        // Cancelling AwaitingReview is refused; Unknown was cancellable while retaining hold.
+        // Cross-mission hold persists in AwaitingReview; cancelling AwaitingReview is refused.
+        assert_eq!(
+            c2.claim_remote(f.conn(), &other, &scope_m2, &m2_att_gem.attempt_id, 1, "m2-cl-await").unwrap_err().code,
+            "ATTEMPT_RECONCILIATION_REQUIRED"
+        );
         let t3 = read_subtask(f.conn(), &scope.mission_id, &sub_other).unwrap().unwrap();
         assert_eq!(
             subtask::update_subtask(f.conn(), &owner, subtask::UpdateSubtaskRequest {
@@ -1186,6 +1308,30 @@ mod tests {
                 status: "cancelled".into(), idempotency_key: "cancel-await".into(), summary: Some("no".into()),
             }).unwrap_err().code,
             "ATTEMPT_RECONCILIATION_REQUIRED"
+        );
+        // After review(pass) and resolving subtasks, mission 2 can claim and mission 1 can close.
+        let rcpt3 = confirmed.attempt.deposit.as_ref().unwrap().receipt_id.clone();
+        c2.review_remote(f.conn(), &owner, &scope, &a3.attempt_id, confirmed.attempt.revision, "rev3", &rcpt3, ReviewDecision::Pass).unwrap();
+        assert_eq!(c2.claim_remote(f.conn(), &other, &scope_m2, &m2_att_gem.attempt_id, 1, "m2-cl-gem-ok").unwrap().attempt.state, remote::RemoteState::Claimed);
+        let t2 = read_subtask(f.conn(), &scope.mission_id, &sub2).unwrap().unwrap();
+        subtask::update_subtask(f.conn(), &owner, subtask::UpdateSubtaskRequest {
+            mission_id: scope.mission_id.clone(), subtask_id: sub2.clone(), if_revision: t2.revision,
+            status: "cancelled".into(), idempotency_key: "cancel-sub2".into(), summary: Some("done".into()),
+        }).unwrap();
+        subtask::update_subtask(f.conn(), &other, subtask::UpdateSubtaskRequest {
+            mission_id: scope.mission_id.clone(), subtask_id: sub_other.clone(), if_revision: t3.revision,
+            status: "completed".into(), idempotency_key: "complete-sub3".into(), summary: Some("done".into()),
+        }).unwrap();
+        let m1_rev = fetch_mission(f.conn(), &scope.mission_id).unwrap().revision;
+        assert_eq!(
+            mission::transition_mission(f.conn(), &owner, mission::TransitionMissionRequest {
+                mission_id: scope.mission_id.clone(),
+                to_status: "cancelled".into(),
+                if_revision: m1_rev,
+                operation_id: new_id("op"),
+                idempotency_key: "close-m1-ok".into(),
+            }).unwrap().status,
+            "cancelled"
         );
     }
 
@@ -1332,6 +1478,71 @@ mod tests {
         assert_eq!(
             c.review_remote(f.conn(), &owner, &scope, &own_att.attempt_id, own_dep.attempt.revision, "own-self-rev", &own_rcpt, ReviewDecision::Pass).unwrap_err().code,
             "SECURITY_DENIED"
+        );
+
+        let other = f.other_worker.context_handle.clone();
+        let other_id = f.other_worker.context_id.clone();
+        let worker_id = f.worker.context_id.clone();
+        let b3_sub = subtask::create_subtask(f.conn(), &owner, subtask::CreateSubtaskRequest {
+            mission_id: scope.mission_id.clone(), goal: "Reassign unknown deposit".into(),
+            idempotency_key: "b3-sub".into(), assignee_context_id: Some(worker_id.clone()),
+        }).unwrap().subtask;
+        let b3_sub = subtask::update_subtask(f.conn(), &worker, subtask::UpdateSubtaskRequest {
+            mission_id: scope.mission_id.clone(), subtask_id: b3_sub.subtask_id.clone(),
+            if_revision: b3_sub.revision, status: "in_progress".into(), idempotency_key: "b3-start".into(), summary: None,
+        }).unwrap().subtask;
+        let mrev = fetch_mission(f.conn(), &scope.mission_id).unwrap().revision;
+        let b3_att = c.prepare_remote(f.conn(), &owner, &scope, &b3_sub.subtask_id, "conv-primary", mrev, "b3-prep").unwrap().attempt;
+        let b3_cl = c.claim_remote(f.conn(), &worker, &scope, &b3_att.attempt_id, 1, "b3-cl").unwrap();
+        let b3_cm = c.commit_remote(f.conn(), &worker, &scope, &b3_att.attempt_id, b3_cl.attempt.revision, "b3-cm", remote::CommitStage::Single).unwrap();
+        subtask::update_subtask(f.conn(), &owner, subtask::UpdateSubtaskRequest {
+            mission_id: scope.mission_id.clone(), subtask_id: b3_sub.subtask_id.clone(),
+            if_revision: b3_sub.revision, status: "blocked".into(), idempotency_key: "b3-rel".into(), summary: Some("Worker lost".into()),
+        }).unwrap();
+        f.clock.advance(31);
+        let b3_uk = c.recover_remote(f.conn(), &owner, &scope, &b3_att.attempt_id, b3_cm.attempt.revision, "b3-rec").unwrap();
+        let b3_sub = read_subtask(f.conn(), &scope.mission_id, &b3_sub.subtask_id).unwrap().unwrap();
+        let b3_sub = subtask::assign_subtask(f.conn(), &owner, subtask::AssignSubtaskRequest {
+            mission_id: scope.mission_id.clone(), subtask_id: b3_sub.subtask_id.clone(),
+            assignee_context_id: other_id.clone(), if_revision: b3_sub.revision, idempotency_key: "b3-assign".into(),
+        }).unwrap().subtask;
+        let b3_sub = subtask::update_subtask(f.conn(), &other, subtask::UpdateSubtaskRequest {
+            mission_id: scope.mission_id.clone(), subtask_id: b3_sub.subtask_id.clone(),
+            if_revision: b3_sub.revision, status: "in_progress".into(), idempotency_key: "b3-start2".into(), summary: None,
+        }).unwrap().subtask;
+        assert_eq!(
+            c.deposit_remote(f.conn(), &worker, &scope, &b3_att.attempt_id, b3_uk.attempt.revision, "b3-old-dep", "conv://lost/1", &"a".repeat(64)).unwrap_err().code,
+            "SECURITY_DENIED"
+        );
+        let b3_dep = c.deposit_remote(f.conn(), &other, &scope, &b3_att.attempt_id, b3_uk.attempt.revision, "b3-rec-dep", "conv://recovered/1", &"b".repeat(64)).unwrap();
+        assert_eq!(b3_dep.attempt.state, remote::RemoteState::Unknown);
+        assert_eq!(b3_dep.send_authorized, None);
+        let cand = b3_dep.attempt.candidate_deposit.as_ref().unwrap();
+        assert_eq!(cand.depositor_context_id, other_id);
+        let dep_hr = b3_dep.handoff_receipt.as_ref().unwrap();
+        assert_eq!(dep_hr.from.context_id.as_deref(), Some(worker_id.as_str()));
+        assert_eq!(dep_hr.to.context_id.as_deref(), Some(other_id.as_str()));
+        assert_eq!(dep_hr.effect_state, remote::EffectState::Unknown);
+        assert_eq!(dep_hr.decision, remote::HandoffDecision::ObserveOnly);
+        assert_eq!(dep_hr.evidence_refs, vec!["conv://recovered/1".to_owned()]);
+        let b3_conf = c.reconcile_remote(f.conn(), &owner, &scope, &b3_att.attempt_id, b3_dep.attempt.revision, "b3-conf", remote::ReconcileDecision::EffectConfirmed, "ev://recovered/1").unwrap();
+        assert_eq!(b3_conf.attempt.state, remote::RemoteState::AwaitingReview);
+        assert_eq!(
+            c.review_remote(f.conn(), &other, &scope, &b3_att.attempt_id, b3_conf.attempt.revision, "b3-rev-dep", &cand.receipt_id, ReviewDecision::Pass).unwrap_err().code,
+            "SECURITY_DENIED"
+        );
+        assert_eq!(
+            c.review_remote(f.conn(), &worker, &scope, &b3_att.attempt_id, b3_conf.attempt.revision, "b3-rev-old", &cand.receipt_id, ReviewDecision::Pass).unwrap_err().code,
+            "SECURITY_DENIED"
+        );
+        let b3_pass = c.review_remote(f.conn(), &owner, &scope, &b3_att.attempt_id, b3_conf.attempt.revision, "b3-rev-owner", &cand.receipt_id, ReviewDecision::Pass).unwrap();
+        assert_eq!(b3_pass.attempt.state, remote::RemoteState::ReviewedPass);
+        assert_eq!(
+            subtask::update_subtask(f.conn(), &other, subtask::UpdateSubtaskRequest {
+                mission_id: scope.mission_id.clone(), subtask_id: b3_sub.subtask_id,
+                if_revision: b3_sub.revision, status: "completed".into(), idempotency_key: "b3-done".into(), summary: Some("Recovered".into()),
+            }).unwrap().subtask.status,
+            "completed"
         );
     }
 

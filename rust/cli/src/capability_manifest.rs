@@ -313,7 +313,7 @@ impl QualifiedManifest {
         }
         if self.selection.remote_attempts.is_some() {
             summary["components"]["remote_attempts"]=serde_json::json!({
-                "implementation":"attached","qualification":"passed",
+                "implementation":"attached","qualification":"pending-local-qualification",
                 "availability":"worker-conversation-v1"
             });
         }
@@ -885,9 +885,21 @@ mod tests {
         assert_eq!(narrow.expected_tool_names().count(),19);
         assert_eq!(narrow.summary().unwrap()["catalogue"],"core");
         assert_eq!(narrow.summary().unwrap()["components"]["extensions"]["implementation"],"excluded");
-        std::fs::write(&path,original).unwrap();
+        std::fs::write(&path,&original).unwrap();
         assert!(narrow.verify().is_err());
         fixture.manifest.verify().unwrap();
+
+        let mut remote_raw:Value=serde_json::from_slice(&original).unwrap();
+        remote_raw["mission_handoff"]=json!(true);
+        remote_raw["remote_attempts"]=json!({
+            "mission_id":format!("mis_{}","1".repeat(32)),
+            "bindings":[{"binding_id":"b-1","provider":"chatgpt","account_ref":"acct-a","conversation_id":"conv-1"}]
+        });
+        std::fs::write(&path,remote_raw.to_string()).unwrap();
+        let remote=QualifiedManifest::load(&fixture.root.join("settings"),fixture.manifest.context.clone()).unwrap();
+        assert_eq!(remote.expected_tool_names().count(),48);
+        assert_eq!(remote.summary().unwrap()["components"]["remote_attempts"]["qualification"],"pending-local-qualification");
+        std::fs::write(&path,&original).unwrap();
     }
 
     #[test]

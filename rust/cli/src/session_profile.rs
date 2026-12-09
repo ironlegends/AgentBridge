@@ -231,6 +231,13 @@ impl ProfileControl {
     pub(crate) fn read(&self) -> Result<RwLockReadGuard<'_, DesktopProfile>, RuntimeError> {
         self.active.read().map_err(|_| "PROFILE_STATE_UNAVAILABLE".into())
     }
+    pub(crate) fn is_read_only_nonblocking(&self) -> Result<bool, RuntimeError> {
+        match self.active.try_read() {
+            Ok(active) => Ok(*active == DesktopProfile::ReadOnly),
+            Err(TryLockError::WouldBlock) => Ok(true),
+            Err(_) => Err("PROFILE_STATE_UNAVAILABLE".into()),
+        }
+    }
     pub(crate) fn read_revision(&self) -> Result<(RwLockReadGuard<'_, DesktopProfile>, u64), RuntimeError> {
         let active = self.read()?;
         let revision = self.revision.load(Ordering::Relaxed);

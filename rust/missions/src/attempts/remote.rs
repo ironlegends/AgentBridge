@@ -837,11 +837,30 @@ impl<C: Clock + Clone> Coordinator<C> {
         revision: i64,
         key: &str,
     ) -> Result<RemoteMutation> {
+        self.claim_remote_guarded(conn, handle, scope, id, revision, key, || false)
+    }
+
+    pub fn claim_remote_guarded(
+        &self,
+        conn: &mut Connection,
+        handle: &str,
+        scope: &RemoteScope,
+        id: &str,
+        revision: i64,
+        key: &str,
+        stop_requested: impl Fn() -> bool,
+    ) -> Result<RemoteMutation> {
         scope.validate()?;
         let key = remote_request_key(key)?;
         require_id("att", id)?;
         write(conn, |tx| {
             require_not_emergency_stopped(tx)?;
+            if stop_requested() {
+                return Err(BridgeError::new(
+                    EMERGENCY_STOP_CODE,
+                    "Emergency stop is active.",
+                ));
+            }
             let hash = require_context(tx, handle)?;
             membership(tx, &scope.mission_id, &hash, false)?;
             let actor = public_actor(tx, &hash)?;
@@ -1088,11 +1107,32 @@ impl<C: Clock + Clone> Coordinator<C> {
         key: &str,
         stage: CommitStage,
     ) -> Result<RemoteMutation> {
+        self.commit_remote_guarded(conn, handle, scope, id, revision, key, stage, || false)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn commit_remote_guarded(
+        &self,
+        conn: &mut Connection,
+        handle: &str,
+        scope: &RemoteScope,
+        id: &str,
+        revision: i64,
+        key: &str,
+        stage: CommitStage,
+        stop_requested: impl Fn() -> bool,
+    ) -> Result<RemoteMutation> {
         scope.validate()?;
         let key = remote_request_key(key)?;
         require_id("att", id)?;
         write(conn, |tx| {
             require_not_emergency_stopped(tx)?;
+            if stop_requested() {
+                return Err(BridgeError::new(
+                    EMERGENCY_STOP_CODE,
+                    "Emergency stop is active.",
+                ));
+            }
             let hash = require_context(tx, handle)?;
             membership(tx, &scope.mission_id, &hash, false)?;
             let actor = public_actor(tx, &hash)?;
@@ -1139,6 +1179,12 @@ impl<C: Clock + Clone> Coordinator<C> {
             self.require_remote_claimant(tx, &stored, &actor)?;
             if has_other_unresolved_hold(tx, id, &plan.resource_sha256)? {
                 return Err(uncertain());
+            }
+            if stop_requested() {
+                return Err(BridgeError::new(
+                    EMERGENCY_STOP_CODE,
+                    "Emergency stop is active.",
+                ));
             }
             stored.attempt.state = RemoteState::Running;
             stored.attempt.committed_stage = Some(stage);
@@ -1273,10 +1319,7 @@ impl<C: Clock + Clone> Coordinator<C> {
             |tx, s, actor| {
                 let task = read_subtask(tx, &s.attempt.plan.mission_id, &s.attempt.plan.subtask_id)?
                     .ok_or_else(|| denied("Approved subtask is missing."))?;
-                if task.status != "in_progress"
-                    || task.assignee_context_id.as_deref() != Some(actor)
-                    || s.attempt.worker_context_id.as_deref() != Some(actor)
-                {
+                if task.status != "in_progress" || task.assignee_context_id.as_deref() != Some(actor) {
                     return Err(denied(
                         "Current in-progress assignment to the caller is required for deposit.",
                     ));
@@ -1291,16 +1334,48 @@ impl<C: Clock + Clone> Coordinator<C> {
                 };
                 match s.attempt.state {
                     RemoteState::Running => {
+                        if s.attempt.worker_context_id.as_deref() != Some(actor) {
+                            return Err(denied(
+                                "Current in-progress assignment to the caller is required for deposit.",
+                            ));
+                        }
                         self.release_remote(tx, s)?;
                         s.attempt.deposit = Some(deposit);
                         s.attempt.state = RemoteState::AwaitingReview;
+                        Ok((None, None))
                     }
                     RemoteState::Unknown => {
                         s.attempt.candidate_deposit = Some(deposit);
+                        if s.attempt.worker_context_id.as_deref() != Some(actor) {
+                            let from_worker = s.attempt.worker_context_id.clone();
+                            let stage = s.attempt.committed_stage;
+                            s.responsible_context_id = Some(actor.to_owned());
+                            s.responsible_claim_instance_id = None;
+                            Ok((
+                                None,
+                                Some(HandoffSpec {
+                                    from: HandoffParty {
+                                        context_id: from_worker,
+                                        claim_instance_id: None,
+                                    },
+                                    to: HandoffParty {
+                                        context_id: Some(actor.to_owned()),
+                                        claim_instance_id: None,
+                                    },
+                                    subtask_revision: task.revision,
+                                    stage,
+                                    effect_state: EffectState::Unknown,
+                                    evidence_refs: vec![result_ref.to_owned()],
+                                    decision: HandoffDecision::ObserveOnly,
+                                    accepted_by: actor.to_owned(),
+                                }),
+                            ))
+                        } else {
+                            Ok((None, None))
+                        }
                     }
-                    _ => return Err(transition()),
+                    _ => Err(transition()),
                 }
-                Ok((None, None))
             },
         )
     }
@@ -1595,16 +1670,33 @@ pub(super) fn require_cancellable(conn: &Connection, mission: &str, subtask: &st
     if let Some(id) = find_remote_attempt(conn, mission, subtask)? {
         let stored = load_remote(conn, mission, &id)?;
         let state = stored.attempt.state;
-        if matches!(state, RemoteState::Running | RemoteState::AwaitingReview)
+        if state.is_unresolved_hold()
             || (state == RemoteState::Claimed
                 && Coordinator::with_clock(agent_bridge_leases::SystemClock)
                     .current_remote(conn, &stored)?)
         {
             return Err(BridgeError::new(
                 "ATTEMPT_RECONCILIATION_REQUIRED",
-                "Resolve the claimed attempt and any pending review before cancelling its subtask.",
+                "Reconcile or resolve the remote attempt before cancelling its subtask.",
             ));
         }
+    }
+    Ok(())
+}
+
+pub(super) fn require_mission_closable(conn: &Connection, mission: &str) -> Result<()> {
+    let unresolved: bool = conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM executions e JOIN operations o ON o.operation_id=e.operation_id \
+         WHERE o.mission_id=?1 AND o.tool_name=?2 \
+           AND e.state IN ('ab_attempt_running','ab_attempt_unknown','ab_attempt_awaiting_review'))",
+        params![mission, REMOTE_PREPARE],
+        |r| r.get(0),
+    )?;
+    if unresolved {
+        return Err(BridgeError::new(
+            "ATTEMPT_RECONCILIATION_REQUIRED",
+            "Reconcile or review unresolved remote attempts before closing the mission.",
+        ));
     }
     Ok(())
 }

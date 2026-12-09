@@ -31,6 +31,7 @@ fn dispatch(
     conn: &mut agent_bridge_core::CoreDatabase,
     scope: &RemoteScope,
     fields: Map<String, Value>,
+    profile: &ProfileControl,
 ) -> Result<Value, BridgeError> {
     let action = text(&fields, "action", 64)?;
     let expected: &[&str] = match action {
@@ -151,7 +152,15 @@ fn dispatch(
         } else {
             let id = text(&fields, "attempt_id", 64)?;
             match action {
-                "claim" => coordinator.claim_remote(conn, actor, scope, id, revision, key)?,
+                "claim" => coordinator.claim_remote_guarded(
+                    conn,
+                    actor,
+                    scope,
+                    id,
+                    revision,
+                    key,
+                    || profile.emergency_shutdown_requested(),
+                )?,
                 "heartbeat" => coordinator.heartbeat_remote(conn, actor, scope, id, revision, key)?,
                 "recover" => coordinator.recover_remote(conn, actor, scope, id, revision, key)?,
                 "block" => {
@@ -178,7 +187,16 @@ fn dispatch(
                             ))
                         }
                     };
-                    coordinator.commit_remote(conn, actor, scope, id, revision, key, stage)?
+                    coordinator.commit_remote_guarded(
+                        conn,
+                        actor,
+                        scope,
+                        id,
+                        revision,
+                        key,
+                        stage,
+                        || profile.emergency_shutdown_requested(),
+                    )?
                 }
                 "deposit" => {
                     let result_ref = text(&fields, "result_ref", 256)?;
@@ -261,6 +279,18 @@ pub(crate) fn attach(
     catalogue: &mut Vec<ToolDefinition>,
     handlers: &mut ToolMapHandler,
 ) -> Result<(), RuntimeError> {
+    attach_inner(selection, database, profile, catalogue, handlers, || {}, || {})
+}
+
+fn attach_inner(
+    selection: &RemoteAttemptSelection,
+    database: SharedCoreDatabase,
+    profile: ProfileControl,
+    catalogue: &mut Vec<ToolDefinition>,
+    handlers: &mut ToolMapHandler,
+    on_before_db_lock: impl Fn() + Send + Sync + 'static,
+    on_after_dispatch: impl Fn() + Send + Sync + 'static,
+) -> Result<(), RuntimeError> {
     selection
         .validate()
         .map_err(|_| "REMOTE_ATTEMPT_MANDATE_INVALID")?;
@@ -300,25 +330,50 @@ pub(crate) fn attach(
     ));
     handlers.register(TOOL_NAME, move |fields| {
         let action = fields.get("action").and_then(Value::as_str);
-        {
+        let is_get = action == Some("get");
+        let is_claim_or_commit = matches!(action, Some("claim" | "commit"));
+        let is_commit = action == Some("commit");
+        if !is_get {
             let active = profile
                 .read()
                 .map_err(|_| ToolDispatchError::internal("PROFILE_STATE_UNAVAILABLE"))?;
-            if *active == DesktopProfile::ReadOnly && action != Some("get") {
+            if *active == DesktopProfile::ReadOnly {
                 return Ok(ToolCallResult::tool_error("WRITE_ACCESS_REQUIRED"));
             }
         }
-        if matches!(action, Some("claim" | "commit")) && profile.emergency_shutdown_requested() {
+        if is_claim_or_commit && profile.emergency_shutdown_requested() {
             return Ok(ToolCallResult::tool_error("EMERGENCY_STOP_ACTIVE"));
         }
-        let mut db = database
-            .lock()
-            .map_err(|_| ToolDispatchError::internal("CORE_UNAVAILABLE"))?;
-        let result = dispatch(&mut db, &scope, fields);
-        Ok(match result {
-            Ok(answer) => ToolCallResult::text(answer.to_string()),
-            Err(error) => ToolCallResult::tool_error(error.code),
-        })
+        on_before_db_lock();
+        let result = {
+            let mut db = database
+                .lock()
+                .map_err(|_| ToolDispatchError::internal("CORE_UNAVAILABLE"))?;
+            if !is_get {
+                let read_only = profile
+                    .is_read_only_nonblocking()
+                    .map_err(|_| ToolDispatchError::internal("PROFILE_STATE_UNAVAILABLE"))?;
+                if read_only {
+                    return Ok(ToolCallResult::tool_error("WRITE_ACCESS_REQUIRED"));
+                }
+            }
+            dispatch(&mut db, &scope, fields, &profile)
+        };
+        on_after_dispatch();
+        let mut answer = match result {
+            Ok(answer) => answer,
+            Err(error) => return Ok(ToolCallResult::tool_error(error.code)),
+        };
+        if is_commit && answer.get("send_authorized") == Some(&Value::Bool(true)) {
+            let read_only = match profile.read() {
+                Ok(active) => *active == DesktopProfile::ReadOnly,
+                Err(_) => true,
+            };
+            if profile.emergency_shutdown_requested() || read_only {
+                answer["send_authorized"] = Value::Bool(false);
+            }
+        }
+        Ok(ToolCallResult::text(answer.to_string()))
     });
     Ok(())
 }
@@ -695,6 +750,233 @@ mod tests {
         let raw = obs.to_string();
         assert!(!raw.contains(&owner.context_handle) && !raw.contains(&worker.context_handle));
         assert!(!raw.contains("acct-secret-ref") && !raw.contains("conv-secret-id"));
+
+        // B2 deterministic race: emergency shutdown or ReadOnly latched while waiting on database mutex.
+        let race_sub = subtask::create_subtask(
+            shared_db.lock().unwrap().connection_mut(),
+            &owner.context_handle,
+            subtask::CreateSubtaskRequest {
+                mission_id: mission_id.clone(),
+                goal: "Race test".into(),
+                idempotency_key: "rt-race-sub".into(),
+                assignee_context_id: Some(worker.context_id.clone()),
+            },
+        )
+        .unwrap()
+        .subtask;
+        let race_mrev = {
+            let guard = shared_db.lock().unwrap();
+            mission::get_mission(guard.connection(), &owner.context_handle, &mission_id)
+                .unwrap()
+                .revision
+        };
+        let race_prep = call_tool(
+            &handlers,
+            json!({
+                "action": "prepare",
+                "actor_context_handle": owner.context_handle,
+                "subtask_id": race_sub.subtask_id,
+                "binding_id": "gemini-aux",
+                "if_revision": race_mrev,
+                "idempotency_key": "rt-race-prep"
+            }),
+        )
+        .unwrap();
+        let race_att_id = race_prep["attempt"]["attempt_id"].as_str().unwrap().to_owned();
+
+        let race_profile = ProfileControl::new(DesktopProfile::WorkspaceWrite);
+        let barrier_before = Arc::new(std::sync::Barrier::new(2));
+        let mut race_cat = Vec::new();
+        let mut race_handlers = ToolMapHandler::new();
+        let b_clone = Arc::clone(&barrier_before);
+        attach_inner(
+            &scope,
+            Arc::clone(&shared_db),
+            race_profile.clone(),
+            &mut race_cat,
+            &mut race_handlers,
+            move || {
+                b_clone.wait();
+            },
+            || {},
+        )
+        .unwrap();
+
+        let race_claim = {
+            let db_guard = shared_db.lock().unwrap();
+            let race_handlers_ref = &race_handlers;
+            let worker_handle = worker.context_handle.clone();
+            let att = race_att_id.clone();
+            std::thread::scope(|s| {
+                let h = s.spawn(move || {
+                    call_tool(
+                        race_handlers_ref,
+                        json!({
+                            "action": "claim",
+                            "actor_context_handle": worker_handle,
+                            "attempt_id": att,
+                            "if_revision": 1,
+                            "idempotency_key": "rt-race-cl"
+                        }),
+                    )
+                });
+                barrier_before.wait();
+                race_profile.review_authority().latch_emergency_shutdown();
+                drop(db_guard);
+                h.join().unwrap()
+            })
+        };
+        assert_eq!(race_claim.unwrap_err(), "EMERGENCY_STOP_ACTIVE");
+
+        // Fresh profile for ReadOnly race and commit races.
+        let ro_profile = ProfileControl::new(DesktopProfile::WorkspaceWrite);
+        let ro_barrier = Arc::new(std::sync::Barrier::new(2));
+        let mut ro_cat = Vec::new();
+        let mut ro_handlers = ToolMapHandler::new();
+        let clean_profile = ProfileControl::new(DesktopProfile::WorkspaceWrite);
+        let mut clean_cat = Vec::new();
+        let mut clean_handlers = ToolMapHandler::new();
+        attach(&scope, Arc::clone(&shared_db), clean_profile, &mut clean_cat, &mut clean_handlers).unwrap();
+        {
+            let guard = shared_db.lock().unwrap();
+            agent_bridge_missions::automation::write_emergency_stop(guard.connection(), false, 101).unwrap();
+        }
+        let cl_ok = call_tool(
+            &clean_handlers,
+            json!({
+                "action": "claim",
+                "actor_context_handle": worker.context_handle,
+                "attempt_id": race_att_id,
+                "if_revision": 1,
+                "idempotency_key": "rt-clean-cl"
+            }),
+        )
+        .unwrap();
+        let cl_rev = cl_ok["attempt"]["revision"].as_i64().unwrap();
+
+        let ro_b_clone = Arc::clone(&ro_barrier);
+        attach_inner(
+            &scope,
+            Arc::clone(&shared_db),
+            ro_profile.clone(),
+            &mut ro_cat,
+            &mut ro_handlers,
+            move || {
+                ro_b_clone.wait();
+            },
+            || {},
+        )
+        .unwrap();
+        let ro_commit = {
+            let db_guard = shared_db.lock().unwrap();
+            let ro_ref = &ro_handlers;
+            let worker_handle = worker.context_handle.clone();
+            let att = race_att_id.clone();
+            std::thread::scope(|s| {
+                let h = s.spawn(move || {
+                    call_tool(
+                        ro_ref,
+                        json!({
+                            "action": "commit",
+                            "actor_context_handle": worker_handle,
+                            "attempt_id": att,
+                            "if_revision": cl_rev,
+                            "idempotency_key": "rt-ro-cm",
+                            "stage": "single"
+                        }),
+                    )
+                });
+                ro_barrier.wait();
+                ro_profile.set(DesktopProfile::ReadOnly).unwrap();
+                drop(db_guard);
+                h.join().unwrap()
+            })
+        };
+        assert_eq!(ro_commit.unwrap_err(), "WRITE_ACCESS_REQUIRED");
+
+        // Commit blocked by emergency shutdown latched while holding DB mutex.
+        let stop_profile = ProfileControl::new(DesktopProfile::WorkspaceWrite);
+        let stop_barrier = Arc::new(std::sync::Barrier::new(2));
+        let stop_b_clone = Arc::clone(&stop_barrier);
+        let mut stop_cat = Vec::new();
+        let mut stop_handlers = ToolMapHandler::new();
+        attach_inner(
+            &scope,
+            Arc::clone(&shared_db),
+            stop_profile.clone(),
+            &mut stop_cat,
+            &mut stop_handlers,
+            move || {
+                stop_b_clone.wait();
+            },
+            || {},
+        )
+        .unwrap();
+        let stop_commit = {
+            let db_guard = shared_db.lock().unwrap();
+            let stop_ref = &stop_handlers;
+            let worker_handle = worker.context_handle.clone();
+            let att = race_att_id.clone();
+            std::thread::scope(|s| {
+                let h = s.spawn(move || {
+                    call_tool(
+                        stop_ref,
+                        json!({
+                            "action": "commit",
+                            "actor_context_handle": worker_handle,
+                            "attempt_id": att,
+                            "if_revision": cl_rev,
+                            "idempotency_key": "rt-stop-cm",
+                            "stage": "single"
+                        }),
+                    )
+                });
+                stop_barrier.wait();
+                stop_profile.review_authority().latch_emergency_shutdown();
+                drop(db_guard);
+                h.join().unwrap()
+            })
+        };
+        assert_eq!(stop_commit.unwrap_err(), "EMERGENCY_STOP_ACTIVE");
+        let after_stop = call_tool(
+            &clean_handlers,
+            json!({"action": "get", "actor_context_handle": owner.context_handle, "attempt_id": race_att_id}),
+        )
+        .unwrap();
+        assert_eq!(after_stop["observation"]["attempt"]["state"], json!("claimed"));
+
+        // Emergency shutdown latched after SQLite commit but before reply downgrades send_authorized to false.
+        let post_profile = ProfileControl::new(DesktopProfile::WorkspaceWrite);
+        let post_hook_profile = post_profile.clone();
+        let mut post_cat = Vec::new();
+        let mut post_handlers = ToolMapHandler::new();
+        attach_inner(
+            &scope,
+            Arc::clone(&shared_db),
+            post_profile,
+            &mut post_cat,
+            &mut post_handlers,
+            || {},
+            move || {
+                post_hook_profile.review_authority().latch_emergency_shutdown();
+            },
+        )
+        .unwrap();
+        let post_commit = call_tool(
+            &post_handlers,
+            json!({
+                "action": "commit",
+                "actor_context_handle": worker.context_handle,
+                "attempt_id": race_att_id,
+                "if_revision": cl_rev,
+                "idempotency_key": "rt-post-cm",
+                "stage": "single"
+            }),
+        )
+        .unwrap();
+        assert_eq!(post_commit["send_authorized"], json!(false));
+        assert_eq!(post_commit["replayed"], json!(false));
+        assert_eq!(post_commit["attempt"]["state"], json!("running"));
 
         drop(shared_db);
         let _ = std::fs::remove_dir_all(&root);
