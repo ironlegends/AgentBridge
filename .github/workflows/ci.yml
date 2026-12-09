@@ -40,10 +40,15 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
         with:
-          key: quick-v1
+          key: quick-v2
+          workspaces: |
+            . -> target
+            app/src-tauri -> target
       - uses: actions/setup-node@v7
         with:
           node-version: "26"
+      - name: Verify locked Rust lockfiles, dependency notices, and Unix review matrix
+        run: python3 scripts/rust/check_dependency_sync.py --repo . --fetch
       - name: Compile workspace tests (locked)
         run: cargo test --no-run --locked --workspace
       - name: Run portable workspace crates (locked, CLI native tests reserved for full qualification)
