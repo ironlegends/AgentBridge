@@ -1274,3 +1274,207 @@ fn persisted_state_validator_rejects_invalid_public_and_confidential_records() {
         assert!(OAuthServer::open(cfg).is_err(), "invalid persisted state case {idx} must fail closed");
     }
 }
+
+#[test]
+fn protocol_matrix_advertised_metadata_confidential_and_public_flows() {
+    use base64::{engine::general_purpose::STANDARD, Engine as _};
+
+    fn basic_header(id: &str, secret: &str) -> String {
+        format!("Basic {}", STANDARD.encode(format!("{id}:{secret}")))
+    }
+
+    let root = TemporaryState::new();
+    let config = OAuthConfig {
+        state_dir: root.0.clone(),
+        public_origin: ORIGIN.into(),
+        audience: Audience::Workstation,
+    };
+    let mut server = OAuthServer::open(config.clone()).unwrap();
+    let owner = LocalOwner::open(config).unwrap();
+    owner.enable_enrollment(|| true).unwrap();
+
+    let meta_reply = send_http(&mut server, HttpRequest {
+        method: "GET",
+        target: "/.well-known/oauth-authorization-server",
+        origin: None,
+        authorization: None,
+        content_type: None,
+        body: b"",
+    });
+    assert_eq!(meta_reply.status, 200);
+    let meta: Value = serde_json::from_slice(&meta_reply.body).unwrap();
+    assert_eq!(
+        meta["token_endpoint_auth_methods_supported"],
+        json!(["client_secret_post", "client_secret_basic"])
+    );
+    assert_eq!(meta["code_challenge_methods_supported"], json!(["S256"]));
+    assert_eq!(meta["authorization_response_iss_parameter_supported"], json!(true));
+
+    let verifier = "V".repeat(43);
+
+    for (redirect_uri, prefix) in [
+        ("https://chatgpt.com/connector_platform_oauth_redirect", "chatgpt_"),
+        ("https://oauth-redirect.googleusercontent.com/r/protocol-matrix", "gemini_"),
+    ] {
+        let none_reply = register_client(&mut server, json!({
+            "redirect_uris": [redirect_uri],
+            "token_endpoint_auth_method": "none"
+        }));
+        assert_eq!(none_reply.status, 400);
+        let none_err: Value = serde_json::from_slice(&none_reply.body).unwrap();
+        assert_eq!(none_err["error"], "confidential_client_required");
+
+        let post_reg_reply = register_client(&mut server, json!({
+            "redirect_uris": [redirect_uri],
+            "token_endpoint_auth_method": "client_secret_post"
+        }));
+        assert_eq!(post_reg_reply.status, 201);
+        let post_reg: Value = serde_json::from_slice(&post_reg_reply.body).unwrap();
+        let post_id = post_reg["client_id"].as_str().unwrap().to_owned();
+        let post_secret = post_reg["client_secret"].as_str().unwrap().to_owned();
+        assert!(post_id.starts_with(prefix));
+        assert_eq!(post_reg["token_endpoint_auth_method"], "client_secret_post");
+
+        let post_code = approve_and_get_code(&mut server, &owner, &post_id, redirect_uri, &verifier);
+        let post_basic = basic_header(&post_id, &post_secret);
+        let cross_basic = form_post(&mut server, "/oauth/token", Some(&post_basic), &[
+            ("grant_type", "authorization_code"),
+            ("redirect_uri", redirect_uri),
+            ("code", &post_code),
+            ("code_verifier", &verifier),
+        ]);
+        assert_eq!(cross_basic.status, 401);
+        assert_eq!(serde_json::from_slice::<Value>(&cross_basic.body).unwrap()["error"], "invalid_client");
+
+        let post_token_reply = form_post(&mut server, "/oauth/token", None, &[
+            ("grant_type", "authorization_code"),
+            ("client_id", &post_id),
+            ("client_secret", &post_secret),
+            ("redirect_uri", redirect_uri),
+            ("code", &post_code),
+            ("code_verifier", &verifier),
+        ]);
+        assert_eq!(post_token_reply.status, 200);
+        let post_tokens: Value = serde_json::from_slice(&post_token_reply.body).unwrap();
+        assert!(matches!(
+            mcp_call(&mut server, post_tokens["access_token"].as_str().unwrap()),
+            HttpAction::McpAuthorized(_)
+        ));
+        let post_refresh_reply = form_post(&mut server, "/oauth/token", None, &[
+            ("grant_type", "refresh_token"),
+            ("client_id", &post_id),
+            ("client_secret", &post_secret),
+            ("refresh_token", post_tokens["refresh_token"].as_str().unwrap()),
+        ]);
+        assert_eq!(post_refresh_reply.status, 200);
+
+        let basic_payload = if prefix == "chatgpt_" {
+            json!({ "redirect_uris": [redirect_uri] })
+        } else {
+            json!({
+                "redirect_uris": [redirect_uri],
+                "token_endpoint_auth_method": "client_secret_basic"
+            })
+        };
+        let basic_reg_reply = register_client(&mut server, basic_payload);
+        assert_eq!(basic_reg_reply.status, 201);
+        let basic_reg: Value = serde_json::from_slice(&basic_reg_reply.body).unwrap();
+        let basic_id = basic_reg["client_id"].as_str().unwrap().to_owned();
+        let basic_secret = basic_reg["client_secret"].as_str().unwrap().to_owned();
+        assert!(basic_id.starts_with(prefix));
+        assert_eq!(basic_reg["token_endpoint_auth_method"], "client_secret_basic");
+
+        let basic_code = approve_and_get_code(&mut server, &owner, &basic_id, redirect_uri, &verifier);
+        let basic_auth = basic_header(&basic_id, &basic_secret);
+        if prefix == "chatgpt_" {
+            let cross_post = form_post(&mut server, "/oauth/token", None, &[
+                ("grant_type", "authorization_code"),
+                ("client_id", &basic_id),
+                ("client_secret", &basic_secret),
+                ("redirect_uri", redirect_uri),
+                ("code", &basic_code),
+                ("code_verifier", &verifier),
+            ]);
+            assert_eq!(cross_post.status, 401);
+            assert_eq!(serde_json::from_slice::<Value>(&cross_post.body).unwrap()["error"], "invalid_client");
+
+            let mixed_auth = form_post(&mut server, "/oauth/token", Some(&basic_auth), &[
+                ("grant_type", "authorization_code"),
+                ("client_id", &basic_id),
+                ("redirect_uri", redirect_uri),
+                ("code", &basic_code),
+                ("code_verifier", &verifier),
+            ]);
+            assert_eq!(mixed_auth.status, 401);
+            assert_eq!(serde_json::from_slice::<Value>(&mixed_auth.body).unwrap()["error"], "invalid_client");
+        }
+
+        let basic_token_reply = form_post(&mut server, "/oauth/token", Some(&basic_auth), &[
+            ("grant_type", "authorization_code"),
+            ("redirect_uri", redirect_uri),
+            ("code", &basic_code),
+            ("code_verifier", &verifier),
+        ]);
+        assert_eq!(basic_token_reply.status, 200);
+        let basic_tokens: Value = serde_json::from_slice(&basic_token_reply.body).unwrap();
+        assert!(matches!(
+            mcp_call(&mut server, basic_tokens["access_token"].as_str().unwrap()),
+            HttpAction::McpAuthorized(_)
+        ));
+        let basic_refresh_reply = form_post(&mut server, "/oauth/token", Some(&basic_auth), &[
+            ("grant_type", "refresh_token"),
+            ("refresh_token", basic_tokens["refresh_token"].as_str().unwrap()),
+        ]);
+        assert_eq!(basic_refresh_reply.status, 200);
+    }
+
+    for (registered_redirect, authorized_redirect) in [
+        ("http://127.0.0.1:4100/cb", "http://127.0.0.1:4255/cb"),
+        ("http://[::1]:4100/cb", "http://[::1]:4255/cb"),
+    ] {
+        let reg_reply = register_client(&mut server, json!({
+            "redirect_uris": [registered_redirect],
+            "token_endpoint_auth_method": "none"
+        }));
+        assert_eq!(reg_reply.status, 201);
+        let reg: Value = serde_json::from_slice(&reg_reply.body).unwrap();
+        let client_id = reg["client_id"].as_str().unwrap().to_owned();
+        assert!(client_id.starts_with("client_"));
+        assert_eq!(reg["token_endpoint_auth_method"], "none");
+        assert!(reg.get("client_secret").is_none());
+
+        let code = approve_and_get_code(&mut server, &owner, &client_id, authorized_redirect, &verifier);
+        let rejected_secret = form_post(&mut server, "/oauth/token", None, &[
+            ("grant_type", "authorization_code"),
+            ("client_id", &client_id),
+            ("client_secret", "unexpected-secret"),
+            ("redirect_uri", authorized_redirect),
+            ("code", &code),
+            ("code_verifier", &verifier),
+        ]);
+        assert_eq!(rejected_secret.status, 401);
+        assert_eq!(serde_json::from_slice::<Value>(&rejected_secret.body).unwrap()["error"], "invalid_client");
+
+        let token_reply = form_post(&mut server, "/oauth/token", None, &[
+            ("grant_type", "authorization_code"),
+            ("client_id", &client_id),
+            ("redirect_uri", authorized_redirect),
+            ("code", &code),
+            ("code_verifier", &verifier),
+        ]);
+        assert_eq!(token_reply.status, 200);
+        let tokens: Value = serde_json::from_slice(&token_reply.body).unwrap();
+        let access = tokens["access_token"].as_str().unwrap();
+        let refresh = tokens["refresh_token"].as_str().unwrap();
+        assert!(matches!(mcp_call(&mut server, access), HttpAction::McpAuthorized(_)));
+
+        let refresh_reply = form_post(&mut server, "/oauth/token", None, &[
+            ("grant_type", "refresh_token"),
+            ("client_id", &client_id),
+            ("refresh_token", refresh),
+        ]);
+        assert_eq!(refresh_reply.status, 200);
+        let rotated: Value = serde_json::from_slice(&refresh_reply.body).unwrap();
+        assert_ne!(rotated["refresh_token"].as_str().unwrap(), refresh);
+    }
+}

@@ -41,10 +41,19 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           key: quick-v1
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "26"
       - name: Compile workspace tests (locked)
         run: cargo test --no-run --locked --workspace
       - name: Run portable workspace crates (locked, CLI native tests reserved for full qualification)
         run: cargo test --locked --workspace --exclude agent-bridge
+      - name: Build CLI binary for portable dispatch contract checks (locked)
+        run: cargo build --locked -p agent-bridge --bin agent-bridge
+      - name: Verify portable dispatch contract against real stdio server
+        env:
+          AGENT_BRIDGE_BIN: target/debug/agent-bridge
+        run: node --test skills/agent-bridge-web-dispatch/portable-contract.test.mjs
 
   test-and-build:
     name: Build & Test (${{ matrix.os }})
@@ -319,6 +328,10 @@ jobs:
         with:
           python-version: "3.13"
 
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "26"
+
       - name: Install Python development checks
         run: python -m pip install -r scripts/rust/requirements-dev.txt
 
@@ -329,6 +342,12 @@ jobs:
 
       - name: Verify native desktop frontend state transitions
         run: node --test app/tests/live-profile.test.cjs
+
+      - name: Verify web-dispatch unit tests
+        run: node --test skills/agent-bridge-web-dispatch/web-dispatch.test.mjs
+
+      - name: Verify browser worker protocol and validation tests
+        run: npm --prefix workers/browser-playwright run test:unit
 
       - name: Verify Rust comment ratchet
         shell: bash
