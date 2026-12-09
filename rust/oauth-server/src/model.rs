@@ -385,8 +385,18 @@ pub(crate) struct Client {
     pub provider: ConnectorClient,
     pub method: String,
     pub secret_hash: Option<String>,
+    pub client_name: Option<String>,
     pub created: i64,
     pub expires: i64,
+}
+pub(crate) fn normalize_client_name(value: Option<&Value>) -> Option<String> {
+    let raw = value?.as_str()?;
+    if raw.chars().any(char::is_control) {
+        return None;
+    }
+    let trimmed = raw.trim_ascii();
+    ((1..=64).contains(&trimmed.len()) && trimmed.bytes().all(|b| (0x20..=0x7E).contains(&b)))
+        .then(|| trimmed.to_owned())
 }
 impl Client {
     pub fn is_public(&self) -> bool {
@@ -424,11 +434,12 @@ impl Client {
             }
             _ => return None,
         };
+        let client_name = normalize_client_name(obj.get("clientName"));
         // Historic persistent client expires is its provisional TTL, not a
         // revocation flag. The C# compatibility inspector accepts omission.
         let created = obj.get("created").and_then(Value::as_i64).unwrap_or(0);
         let expires = obj.get("expires").and_then(Value::as_i64).unwrap_or(0);
-        Some(Self { redirects, provider, method, secret_hash, created, expires })
+        Some(Self { redirects, provider, method, secret_hash, client_name, created, expires })
     }
     pub fn json(&self) -> Value {
         let mut map = serde_json::Map::new();
@@ -437,6 +448,9 @@ impl Client {
         map.insert("method".into(), json!(self.method));
         if let Some(secret_hash) = &self.secret_hash {
             map.insert("secretHash".into(), json!(secret_hash));
+        }
+        if let Some(client_name) = &self.client_name {
+            map.insert("clientName".into(), json!(client_name));
         }
         map.insert("created".into(), json!(self.created));
         map.insert("expires".into(), json!(self.expires));

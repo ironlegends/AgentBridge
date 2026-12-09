@@ -2350,3 +2350,64 @@ test("native Git pending restore and publication are invalidated by a same-profi
     assert.equal(ui.select('[id="gitCreateCpBtn"]')[0].disabled, false);
   }
 });
+
+test("Approvals names generic OAuth clients and marks declared names as not verified", async () => {
+  const data = panel("read-only");
+  const oauth = {
+    configured: true,
+    origin: "https://example.invalid",
+    pending: [
+      {
+        id: "req-claude",
+        provider: "client",
+        clientId: "client_claude",
+        clientName: "Claude Code (agent-bridge)",
+        redirectUri: "http://localhost:5101/callback",
+        resource: "https://example.invalid/mcp",
+      },
+      {
+        id: "req-codex",
+        provider: "client",
+        clientId: "client_codex",
+        clientName: "codex-mcp-client",
+        redirectUri: "http://localhost:5102/callback",
+        resource: "https://example.invalid/mcp",
+      },
+      {
+        id: "req-antigravity",
+        provider: "client",
+        clientId: "client_antigravity",
+        redirectUri: "https://antigravity.google/oauth-callback",
+        resource: "https://example.invalid/mcp",
+      },
+      {
+        id: "req-chatgpt",
+        provider: "chatgpt",
+        clientId: "chatgpt_client",
+        redirectUri: "https://chatgpt.com/connector_platform_oauth_redirect",
+        resource: "https://example.invalid/mcp",
+      },
+    ],
+  };
+  const ui = await ready(data);
+  await showApprovals(ui, data, oauth);
+  const blocks = ui.el("approvalsBody").innerHTML.split('<div class="request-block">').slice(1);
+  assert.equal(blocks.length, 4);
+  const expected = [
+    { label: "Claude", notice: true },
+    { label: "Codex", notice: true },
+    { label: "Antigravity", notice: true },
+    { label: "ChatGPT", notice: false },
+  ];
+  for (let i = 0; i < expected.length; i++) {
+    assert.ok(
+      blocks[i].includes('<div class="set-row request-head"><span class="set-title">' + expected[i].label + "</span>"),
+      "Expected header " + expected[i].label,
+    );
+    assert.equal(
+      blocks[i].includes('<div class="item-meta">Name declared by the client, not verified.</div>'),
+      expected[i].notice,
+      "Unexpected notice state for " + expected[i].label,
+    );
+  }
+});

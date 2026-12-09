@@ -1071,6 +1071,26 @@ input[type="checkbox"]:focus-visible {
   border-top: 1px solid var(--border);
 }
 
+.request-head {
+  flex-wrap: wrap;
+  row-gap: var(--s1);
+}
+
+.request-head .set-title {
+  flex-shrink: 0;
+  max-width: 100%;
+}
+
+.request-head .pill {
+  display: block;
+  flex-shrink: 1;
+  min-width: 0;
+  max-width: 100%;
+  border-radius: var(--radius-sm);
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+
 .pill-group {
   display: inline-flex;
   gap: var(--s1);

@@ -419,7 +419,7 @@ pub fn reload_extensions(runtime: &AppRuntime) -> Result<Value, String> {
 
 fn map_attached_oauth(value: Value) -> Value {
     let pending = value["pending"].as_array().map(|rows| rows.iter().map(|row| json!({
-        "id": row["id"], "clientId": row["client_id"], "provider": row["provider"],
+        "id": row["id"], "clientId": row["client_id"], "clientName": row["client_name"], "provider": row["provider"],
         "redirectUri": row["redirect_uri"], "resource": row["resource"], "scope": row["scope"],
         "expiresEpochMs": row["expires_epoch_ms"], "audience": row["audience"],
         "capability": row.get("capability").cloned().unwrap_or_else(|| json!({"kind":"legacy"})),
@@ -972,6 +972,7 @@ pub fn get_oauth_pending(runtime: &AppRuntime) -> Result<Value, String> {
                     json!({
                         "id": req.id,
                         "clientId": req.client_id,
+                        "clientName": req.client_name,
                         "provider": req.provider.name(),
                         "redirectUri": req.redirect_uri,
                         "resource": req.resource,

@@ -361,7 +361,7 @@ For coordinating existing Mission subtasks with already-filed ChatGPT Web or Gem
    - Claude Code: run `claude mcp add --transport http agent-bridge <https-workstation-origin>/mcp`, then run `/mcp` in a session to authenticate.
    - Codex: run `codex mcp add agent-bridge --url <https-workstation-origin>/mcp`, then run `codex mcp login agent-bridge`.
 3. The client registers as a public client and opens the authorization page in your browser, which states that local approval is required.
-4. In **Approvals** → **Web connections** (or via `agent-bridge oauth requests` and `agent-bridge oauth approve`), verify `AI client`, the `client_id` (`client_...`), and the callback. Paste the exact callback (the decoded `redirect_uri` parameter from the authorization URL, for example `http://localhost:PORT/callback`), then click **Approve connection**.
+4. In **Approvals** → **Web connections** (or via `agent-bridge oauth requests` and `agent-bridge oauth approve`), verify the client name (`Codex`, `Claude` or `Antigravity`, otherwise `Client`), the `client_id` (`client_...`), and the callback. Paste the exact callback (the decoded `redirect_uri` parameter from the authorization URL, for example `http://localhost:PORT/callback`), then click **Approve connection**. The client declares this name itself at registration, so it does not prove which app is asking: the pasted callback is what binds the approval.
 5. Refresh the browser page, which returns to the client's loopback callback.
 6. If the client loses its registration, reopen the enrollment window.
 

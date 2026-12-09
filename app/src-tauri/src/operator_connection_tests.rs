@@ -147,7 +147,7 @@ fn fixture_route(state: &mut MockState, method: &str, path: &str, body: Value) -
         })),
         ("GET", "/api/oauth") => (200, json!({
             "configured": true, "public_origin": "https://example.invalid", "audience": "Workstation",
-            "pending": [{ "id": "fixture-request", "client_id": "chatgpt_fixture", "provider": "chatgpt",
+            "pending": [{ "id": "fixture-request", "client_id": "chatgpt_fixture", "client_name": "ChatGPT", "provider": "chatgpt",
                 "redirect_uri": "https://chatgpt.com/connector_platform_oauth_redirect" }],
         })),
         ("POST", "/api/oauth/enroll") => {
@@ -437,6 +437,7 @@ fn attached_screens_use_operator_apis_and_theme_does_not_replace_local_runtime_s
     assert_eq!(missions["missions"][0]["mission_id"], "live-mission");
     let oauth = backend::get_oauth_pending(&runtime).unwrap();
     assert_eq!(oauth["pending"][0]["clientId"], "chatgpt_fixture");
+    assert_eq!(oauth["pending"][0]["clientName"], "ChatGPT");
     assert_eq!(oauth["origin"], "https://example.invalid");
     assert_eq!(backend::get_skills_overview(&runtime).unwrap()["skills"][0]["name"], "fixture-skill");
     let diagnostics = backend::get_diagnostics(&runtime).unwrap();

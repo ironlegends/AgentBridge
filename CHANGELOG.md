@@ -4,6 +4,14 @@ User-visible changes are grouped by version and dated using the UTC publication 
 
 ## [Unreleased]
 
+### Changed
+
+- **Approvals client names:** Pending connection requests name the client as Codex, Claude or Antigravity, from the name it declares at registration or from Antigravity's callback, and as Client otherwise. Approvals and `agent-bridge oauth approve` mark a declared name as not verified. Clients registered earlier show Client until they register again. [#87](https://github.com/ironlegends/AgentBridge/pull/87)
+
+### Fixed
+
+- **Approvals request header wrapping:** Pending OAuth request headers now wrap long client IDs below the client name and inside the card on narrow desktop windows without horizontal overflow. [#87](https://github.com/ironlegends/AgentBridge/pull/87)
+
 ## [2.7.0] - 2026-12-08
 
 Ships graphical packages for Windows x64, macOS Apple Silicon (ARM64), and Linux x64 (Ubuntu 24.04). See the signed [GitHub release](https://github.com/ironlegends/AgentBridge/releases/tag/v2.7.0) for published assets, checksums, and platform qualification evidence.
