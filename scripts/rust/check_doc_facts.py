@@ -438,7 +438,35 @@ def _check_crate_and_catalogue_counts(repo: Path, facts: dict[str, Any]) -> list
 
 
 SHELL_CONTROL_TOKENS: frozenset[str] = frozenset(
-    {"&&", "||", ";", "|", "&", "(", ")", "<", ">", ">>"}
+    {"&&", "||", ";", "|", "&", "(", ")", "<", ">", ">>", "<<"}
+)
+DISALLOWED_SHELL_LEADERS: frozenset[str] = frozenset(
+    {
+        "if",
+        "then",
+        "elif",
+        "else",
+        "fi",
+        "for",
+        "while",
+        "until",
+        "do",
+        "done",
+        "case",
+        "esac",
+        "function",
+        "select",
+        "exit",
+        "return",
+        "exec",
+        "eval",
+        "trap",
+        "set",
+        "break",
+        "continue",
+        "{",
+        "}",
+    }
 )
 
 
@@ -466,17 +494,16 @@ def _strip_yaml_comment(raw: str) -> str:
     return cleaned
 
 
-def _tokenize_simple_shell_commands(script_lines: list[str]) -> list[list[str]]:
+def _tokenize_unconditional_shell_block(script_lines: list[str]) -> list[list[str]]:
     logical_lines: list[str] = []
     pending = ""
     for raw in script_lines:
         stripped = raw.strip()
         if not stripped or stripped.startswith("#"):
             if pending:
-                logical_lines.append(pending)
-                pending = ""
+                return []
             continue
-        if stripped.endswith("\\") and not stripped.startswith("#"):
+        if stripped.endswith("\\"):
             part = stripped[:-1].rstrip()
             pending = f"{pending} {part}".strip() if pending else part
             continue
@@ -484,19 +511,47 @@ def _tokenize_simple_shell_commands(script_lines: list[str]) -> list[list[str]]:
         pending = ""
         logical_lines.append(combined)
     if pending:
-        logical_lines.append(pending)
+        return []
 
     commands: list[list[str]] = []
     for line in logical_lines:
+        if re.fullmatch(
+            r"if\s+\[\[[^;]+\]\];\s*then\s+[A-Za-z_][A-Za-z0-9_]*=[^;\s]+;\s*fi",
+            line,
+        ):
+            continue
+        if line.endswith(">/dev/null"):
+            prefix = line[: -len(">/dev/null")].rstrip()
+            try:
+                lexer = shlex.shlex(prefix, posix=True, punctuation_chars=True)
+                lexer.whitespace_split = True
+                lexer.commenters = "#"
+                prefix_tokens = list(lexer)
+            except ValueError:
+                return []
+            if (
+                len(prefix_tokens) >= 2
+                and prefix_tokens[:2] == ["git", "rev-parse"]
+                and not any(tok in SHELL_CONTROL_TOKENS for tok in prefix_tokens)
+            ):
+                continue
+            return []
         try:
             lexer = shlex.shlex(line, posix=True, punctuation_chars=True)
             lexer.whitespace_split = True
             lexer.commenters = "#"
             tokens = list(lexer)
         except ValueError:
+            return []
+        if not tokens:
             continue
-        if not tokens or any(tok in SHELL_CONTROL_TOKENS for tok in tokens):
+        if any(tok in SHELL_CONTROL_TOKENS or "<<" in tok for tok in tokens):
+            return []
+        if len(tokens) == 1 and re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*=.*", tokens[0]):
             continue
+        leader = tokens[0]
+        if leader in DISALLOWED_SHELL_LEADERS or leader.endswith("()"):
+            return []
         commands.append(tokens)
     return commands
 
@@ -504,24 +559,33 @@ def _tokenize_simple_shell_commands(script_lines: list[str]) -> list[list[str]]:
 def _parse_single_step(step_lines: list[str]) -> dict[str, Any]:
     step_if: str | None = None
     continue_on_error: str | None = None
+    step_shell: str | None = None
+    unsupported = False
+    run_count = 0
     script_lines: list[str] = []
     i = 0
     while i < len(step_lines):
         line = step_lines[i]
-        m_cond = re.match(r"^        (if|continue-on-error):\s*(.*)$", line)
+        m_cond = re.match(r"^        (if|continue-on-error|shell):\s*(.*)$", line)
         if m_cond:
+            key = m_cond.group(1)
             val = _strip_yaml_comment(m_cond.group(2))
-            if m_cond.group(1) == "if":
-                step_if = val
+            if key == "if":
+                step_if = val if val else "<multiline>"
+            elif key == "continue-on-error":
+                continue_on_error = val if val else "<multiline>"
             else:
-                continue_on_error = val
+                step_shell = val if val else "<multiline>"
             i += 1
             continue
-        m_run = re.match(r"^(\s*)run:\s*(.*)$", line)
-        if m_run and not line.lstrip().startswith("#"):
+        m_run = re.match(r"^(        )run:\s*(.*)$", line)
+        if m_run:
+            run_count += 1
+            if run_count > 1:
+                unsupported = True
             run_indent = len(m_run.group(1))
             rhs = m_run.group(2).strip()
-            if rhs in {"|", "|-", ">", ">-"}:
+            if rhs in {"|", "|-", "|+"}:
                 i += 1
                 while i < len(step_lines):
                     sub = step_lines[i]
@@ -534,14 +598,46 @@ def _parse_single_step(step_lines: list[str]) -> dict[str, Any]:
                     script_lines.append(sub)
                     i += 1
                 continue
+            if rhs.startswith((">", "|")):
+                unsupported = True
+                i += 1
+                while i < len(step_lines):
+                    sub = step_lines[i]
+                    if not sub.strip():
+                        i += 1
+                        continue
+                    sub_indent = len(sub) - len(sub.lstrip(" "))
+                    if sub_indent <= run_indent:
+                        break
+                    i += 1
+                continue
             rhs_clean = _strip_yaml_comment(rhs)
-            if rhs_clean:
+            i += 1
+            has_plain_cont = False
+            while i < len(step_lines):
+                sub = step_lines[i]
+                if not sub.strip():
+                    i += 1
+                    continue
+                sub_indent = len(sub) - len(sub.lstrip(" "))
+                if sub_indent <= run_indent:
+                    break
+                if not sub.lstrip().startswith("#"):
+                    has_plain_cont = True
+                i += 1
+            if has_plain_cont or not rhs_clean:
+                unsupported = True
+            else:
                 script_lines.append(rhs_clean)
+            continue
         i += 1
+    commands = [] if unsupported else _tokenize_unconditional_shell_block(script_lines)
     return {
         "if": step_if,
         "continue_on_error": continue_on_error,
-        "commands": _tokenize_simple_shell_commands(script_lines),
+        "shell": step_shell,
+        "unsupported": unsupported,
+        "commands": commands,
     }
 
 
@@ -574,33 +670,50 @@ def _extract_job_steps(workflow_text: str) -> dict[str, dict[str, Any]]:
     result: dict[str, dict[str, Any]] = {}
     for job_name, jlines in job_blocks.items():
         job_if: str | None = None
-        steps_idx: int | None = None
-        for idx, line in enumerate(jlines):
-            if steps_idx is None:
-                m_job_if = re.match(r"^    if:\s*(.*)$", line)
-                if m_job_if:
-                    job_if = _strip_yaml_comment(m_job_if.group(1))
-                elif re.match(r"^    steps:\s*(?:#.*)?$", line):
-                    steps_idx = idx + 1
-        if steps_idx is None:
-            continue
+        job_if_count = 0
+        job_continue_on_error: str | None = None
+        saw_steps = False
+        in_steps = False
         raw_steps: list[list[str]] = []
         current_step: list[str] | None = None
-        for line in jlines[steps_idx:]:
-            if re.match(r"^    [A-Za-z0-9_-]+:", line):
-                break
-            m_step = re.match(r"^      -\s*(.*)$", line)
-            if m_step:
+        for line in jlines:
+            m_job_key = re.match(r"^    ([A-Za-z0-9_-]+):\s*(.*)$", line)
+            if m_job_key:
                 if current_step is not None:
                     raw_steps.append(current_step)
-                rest = m_step.group(1)
-                current_step = [f"        {rest}"] if rest else []
-            elif current_step is not None:
-                current_step.append(line)
+                    current_step = None
+                in_steps = False
+                key = m_job_key.group(1)
+                raw_val = m_job_key.group(2)
+                if key == "if":
+                    job_if_count += 1
+                    cleaned = _strip_yaml_comment(raw_val)
+                    job_if = cleaned if cleaned else "<multiline>"
+                    if job_if_count > 1:
+                        job_if = "<duplicate>"
+                elif key == "continue-on-error":
+                    cleaned = _strip_yaml_comment(raw_val)
+                    job_continue_on_error = cleaned if cleaned else "<multiline>"
+                elif key == "steps":
+                    saw_steps = True
+                    in_steps = True
+                continue
+            if in_steps:
+                m_step = re.match(r"^      -\s*(.*)$", line)
+                if m_step:
+                    if current_step is not None:
+                        raw_steps.append(current_step)
+                    rest = m_step.group(1)
+                    current_step = [f"        {rest}"] if rest else []
+                elif current_step is not None:
+                    current_step.append(line)
         if current_step is not None:
             raw_steps.append(current_step)
+        if not saw_steps:
+            continue
         result[job_name] = {
             "if": job_if,
+            "continue_on_error": job_continue_on_error,
             "steps": [_parse_single_step(s) for s in raw_steps],
         }
     return result
@@ -615,8 +728,129 @@ def _has_flag_pair(argv: list[str], flag: str, value: str) -> bool:
     return False
 
 
+def _consume_options(
+    args: list[str],
+    *,
+    valued_flags: set[str],
+    bool_flags: set[str],
+) -> list[str] | None:
+    positional: list[str] = []
+    i = 0
+    while i < len(args):
+        tok = args[i]
+        if tok in valued_flags:
+            if i + 1 >= len(args):
+                return None
+            i += 2
+            continue
+        if "=" in tok and tok.split("=", 1)[0] in valued_flags:
+            i += 1
+            continue
+        if tok in bool_flags:
+            i += 1
+            continue
+        if tok.startswith("-"):
+            return None
+        positional.append(tok)
+        i += 1
+    return positional
+
+
 def _is_step_active(step: dict[str, Any]) -> bool:
-    return step["if"] is None and step["continue_on_error"] in {None, "false"}
+    return (
+        not step["unsupported"]
+        and step["if"] is None
+        and step["continue_on_error"] in {None, "false"}
+        and step["shell"] in {None, "bash", "sh"}
+    )
+
+
+def _is_ty_check(argv: list[str]) -> bool:
+    if argv[:2] != ["ty", "check"]:
+        return False
+    if not _has_flag_pair(argv[2:], "--baseline", "scripts/rust/ty-baseline.json"):
+        return False
+    positional = _consume_options(
+        argv[2:],
+        valued_flags={"--python-version", "--python-platform", "--baseline"},
+        bool_flags=set(),
+    )
+    return positional == ["scripts/rust"]
+
+
+def _is_python_unittest_scripts(argv: list[str]) -> bool:
+    if not argv or argv[0] not in {"python3", "python"} or argv[1:4] != ["-m", "unittest", "discover"]:
+        return False
+    if not _has_flag_pair(argv[4:], "-s", "scripts/rust") or not _has_flag_pair(argv[4:], "-p", "test_*.py"):
+        return False
+    return (
+        _consume_options(
+            argv[4:],
+            valued_flags={"-s", "-p"},
+            bool_flags={"-v", "--verbose", "-f", "--failfast"},
+        )
+        == []
+    )
+
+
+def _is_comment_ratchet(argv: list[str]) -> bool:
+    if not argv or argv[0] not in {"python3", "python"} or len(argv) < 3 or argv[1] != "scripts/rust/comment_ratchet.py":
+        return False
+    return (len(argv) == 4 and argv[2] == "--base-ref" and bool(argv[3])) or (
+        len(argv) == 3 and argv[2].startswith("--base-ref=") and len(argv[2]) > len("--base-ref=")
+    )
+
+
+def _is_source_release(argv: list[str]) -> bool:
+    if not argv or argv[0] not in {"python3", "python"} or len(argv) < 4 or argv[1] != "scripts/rust/source-release.py":
+        return False
+    if not _has_flag_pair(argv[2:], "--repo", "."):
+        return False
+    return _consume_options(argv[2:], valued_flags={"--repo", "--out-dir"}, bool_flags=set()) == []
+
+
+def _is_dep_sync(argv: list[str]) -> bool:
+    if not argv or argv[0] not in {"python3", "python"} or len(argv) < 5 or argv[1] != "scripts/rust/check_dependency_sync.py":
+        return False
+    if not _has_flag_pair(argv[2:], "--repo", ".") or "--fetch" not in argv[2:]:
+        return False
+    return _consume_options(argv[2:], valued_flags={"--repo"}, bool_flags={"--fetch"}) == []
+
+
+def _is_active_cargo_catalogue_test(argv: list[str]) -> bool:
+    if argv[:2] != ["cargo", "test"]:
+        return False
+    rest = argv[2:]
+    if rest.count("--") != 1:
+        return False
+    sep = rest.index("--")
+    cargo_args = rest[:sep]
+    test_args = rest[sep + 1 :]
+    if "--locked" not in cargo_args or "--lib" not in cargo_args:
+        return False
+    if not (
+        _has_flag_pair(cargo_args, "-p", "agent-bridge")
+        or _has_flag_pair(cargo_args, "--package", "agent-bridge")
+    ):
+        return False
+    if (
+        _consume_options(
+            cargo_args,
+            valued_flags={"-p", "--package"},
+            bool_flags={"--locked", "--offline", "--lib", "-q", "--quiet", "-v", "--verbose"},
+        )
+        != []
+    ):
+        return False
+    test_pos = _consume_options(
+        test_args,
+        valued_flags={"--test-threads"},
+        bool_flags={"--nocapture", "--show-output"},
+    )
+    return test_pos is not None and set(test_pos) == {
+        "catalogue_metadata_tests",
+        "catalogue_selection::tests",
+    }
 
 
 def _check_ci_and_docs(repo: Path) -> list[dict[str, Any]]:
@@ -633,105 +867,53 @@ def _check_ci_and_docs(repo: Path) -> list[dict[str, Any]]:
     }
     required_in_job: dict[str, tuple[tuple[str, Callable[[list[str]], bool]], ...]] = {
         "hygiene-and-source-archive": (
-            ("ruff check .", lambda a: a[:2] == ["ruff", "check"] and "." in a[2:]),
-            (
-                "ty check ... scripts/rust",
-                lambda a: a[:2] == ["ty", "check"] and "--baseline" in a[2:] and "scripts/rust" in a[2:],
-            ),
+            ("ruff check .", lambda a: a == ["ruff", "check", "."]),
+            ("ty check ... scripts/rust", _is_ty_check),
             (
                 "node --test app/tests/live-profile.test.cjs",
-                lambda a: a[:1] == ["node"] and "--test" in a[1:] and "app/tests/live-profile.test.cjs" in a[1:],
+                lambda a: a == ["node", "--test", "app/tests/live-profile.test.cjs"],
             ),
             (
                 "node --test skills/agent-bridge-web-dispatch/web-dispatch.test.mjs",
-                lambda a: (
-                    a[:1] == ["node"]
-                    and "--test" in a[1:]
-                    and "skills/agent-bridge-web-dispatch/web-dispatch.test.mjs" in a[1:]
-                ),
+                lambda a: a == ["node", "--test", "skills/agent-bridge-web-dispatch/web-dispatch.test.mjs"],
             ),
             (
                 "npm --prefix workers/browser-playwright run test:unit",
-                lambda a: (
-                    a[:1] == ["npm"]
-                    and _has_flag_pair(a, "--prefix", "workers/browser-playwright")
-                    and _has_flag_pair(a, "run", "test:unit")
-                ),
+                lambda a: a == ["npm", "--prefix", "workers/browser-playwright", "run", "test:unit"],
             ),
-            (
-                "python unittest scripts/rust",
-                lambda a: (
-                    bool(a) and a[0] in {"python3", "python"}
-                    and a[1:4] == ["-m", "unittest", "discover"]
-                    and _has_flag_pair(a, "-s", "scripts/rust")
-                ),
-            ),
-            (
-                "scripts/rust/comment_ratchet.py --base-ref",
-                lambda a: (
-                    bool(a) and a[0] in {"python3", "python"}
-                    and len(a) >= 4
-                    and a[1] == "scripts/rust/comment_ratchet.py"
-                    and any(tok == "--base-ref" or tok.startswith("--base-ref=") for tok in a[2:])
-                ),
-            ),
+            ("python unittest scripts/rust", _is_python_unittest_scripts),
+            ("scripts/rust/comment_ratchet.py --base-ref", _is_comment_ratchet),
             (
                 "scripts/rust/repository_hygiene.py --repo .",
                 lambda a: (
-                    bool(a) and a[0] in {"python3", "python"}
-                    and len(a) >= 2
-                    and a[1] == "scripts/rust/repository_hygiene.py"
-                    and _has_flag_pair(a, "--repo", ".")
+                    bool(a)
+                    and a[0] in {"python3", "python"}
+                    and a[1:] == ["scripts/rust/repository_hygiene.py", "--repo", "."]
                 ),
             ),
             (
                 "scripts/rust/check_doc_facts.py --repo .",
                 lambda a: (
-                    bool(a) and a[0] in {"python3", "python"}
-                    and len(a) >= 2
-                    and a[1] == "scripts/rust/check_doc_facts.py"
-                    and _has_flag_pair(a, "--repo", ".")
+                    bool(a)
+                    and a[0] in {"python3", "python"}
+                    and a[1:]
+                    in (
+                        ["scripts/rust/check_doc_facts.py", "--repo", "."],
+                        ["scripts/rust/check_doc_facts.py", "--repo", ".", "--json"],
+                    )
                 ),
             ),
-            (
-                "scripts/rust/source-release.py --repo .",
-                lambda a: (
-                    bool(a) and a[0] in {"python3", "python"}
-                    and len(a) >= 2
-                    and a[1] == "scripts/rust/source-release.py"
-                    and _has_flag_pair(a, "--repo", ".")
-                ),
-            ),
+            ("scripts/rust/source-release.py --repo .", _is_source_release),
         ),
         "quick-rust": (
+            ("scripts/rust/check_dependency_sync.py --repo . --fetch", _is_dep_sync),
             (
-                "scripts/rust/check_dependency_sync.py --repo . --fetch",
-                lambda a: (
-                    bool(a) and a[0] in {"python3", "python"}
-                    and len(a) >= 2
-                    and a[1] == "scripts/rust/check_dependency_sync.py"
-                    and _has_flag_pair(a, "--repo", ".")
-                    and "--fetch" in a[2:]
-                ),
-            ),
-            (
-                "cargo test --locked -p agent-bridge --lib catalogue_metadata_tests catalogue_selection::tests",
-                lambda a: (
-                    a[:2] == ["cargo", "test"]
-                    and "--locked" in a
-                    and _has_flag_pair(a, "-p", "agent-bridge")
-                    and "--lib" in a
-                    and "catalogue_metadata_tests" in a
-                    and "catalogue_selection::tests" in a
-                ),
+                "cargo test --locked -p agent-bridge --lib -- catalogue_metadata_tests catalogue_selection::tests",
+                _is_active_cargo_catalogue_test,
             ),
             (
                 "node --test skills/agent-bridge-web-dispatch/portable-contract.test.mjs",
-                lambda a: (
-                    a[:1] == ["node"]
-                    and "--test" in a[1:]
-                    and "skills/agent-bridge-web-dispatch/portable-contract.test.mjs" in a[1:]
-                ),
+                lambda a: a == ["node", "--test", "skills/agent-bridge-web-dispatch/portable-contract.test.mjs"],
             ),
         ),
     }
@@ -747,6 +929,15 @@ def _check_ci_and_docs(repo: Path) -> list[dict[str, Any]]:
             )
             continue
         job = jobs[job_name]
+        if job["continue_on_error"] not in {None, "false"}:
+            diagnostics.append(
+                _diag(
+                    "ci_workflow_mismatch",
+                    f"{ci_path}: job '{job_name}' sets continue-on-error={job['continue_on_error']!r}",
+                    path=ci_path,
+                )
+            )
+            continue
         if job["if"] not in allowed_job_ifs[job_name]:
             diagnostics.append(
                 _diag(

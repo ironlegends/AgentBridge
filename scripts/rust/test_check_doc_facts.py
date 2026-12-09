@@ -276,12 +276,17 @@ class CheckDocFactsTests(unittest.TestCase):
                 [d["category"] for d in report["diagnostics"]], ["ci_workflow_mismatch"]
             )
 
-        # 4. Inline trailing comment, step-level `if: false`, `echo` wrapper, and `continue-on-error: true`
+        # 4. Inline trailing comment, step-level `if: false`, `echo` wrapper, `continue-on-error: true`,
+        # folded YAML `>`, conditional shell block `if false; then ... fi`, early exit, and non-bash shell
         disabled_variants = (
             f"run: echo disabled # node --test {token}",
             f"if: false\n        run: node --test {token}",
             f"run: echo node --test {token}",
             f"continue-on-error: true\n        run: node --test {token}",
+            f"run: >\n          echo disabled\n          node --test {token}",
+            f"run: |\n          if false; then\n            node --test {token}\n          fi",
+            f"run: |\n          exit 0\n          node --test {token}",
+            f"shell: pwsh\n        run: node --test {token}",
         )
         for replacement in disabled_variants:
             with self.subTest(replacement=replacement), tempfile.TemporaryDirectory() as tmp:
@@ -300,7 +305,48 @@ class CheckDocFactsTests(unittest.TestCase):
                     ["ci_workflow_mismatch"],
                 )
 
-        # 5. Unrecognized workflow structure
+        # 5. Job-level `if: false` placed AFTER `steps:` in quick-rust MUST fail.
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = _copy_fixture_repo(Path(tmp))
+            ci = repo / ".github/workflows/ci.yml"
+            text = ci.read_text(encoding="utf-8").replace(
+                "    if: needs.hygiene-and-source-archive.outputs.lane == 'quick'\n",
+                "",
+                1,
+            )
+            text = text.replace(
+                f"        run: node --test {token}\n",
+                f"        run: node --test {token}\n    if: false\n",
+                1,
+            )
+            ci.write_text(text, encoding="utf-8")
+            report = DOC_FACTS.run_checks(repo)
+            self.assertFalse(report["ok"])
+            self.assertEqual(
+                [d["category"] for d in report["diagnostics"]],
+                ["ci_workflow_mismatch"],
+            )
+
+        # 6. Cargo flags that suppress test execution (`--no-run`, `--list`) MUST fail.
+        cargo_orig = "cargo test --locked -p agent-bridge --lib -- catalogue_metadata_tests catalogue_selection::tests"
+        for cargo_bad in (
+            "cargo test --no-run --locked -p agent-bridge --lib -- catalogue_metadata_tests catalogue_selection::tests",
+            "cargo test --locked -p agent-bridge --lib -- --list catalogue_metadata_tests catalogue_selection::tests",
+        ):
+            with self.subTest(cargo_bad=cargo_bad), tempfile.TemporaryDirectory() as tmp:
+                repo = _copy_fixture_repo(Path(tmp))
+                ci = repo / ".github/workflows/ci.yml"
+                src = ci.read_text(encoding="utf-8")
+                self.assertIn(cargo_orig, src)
+                ci.write_text(src.replace(cargo_orig, cargo_bad, 1), encoding="utf-8")
+                report = DOC_FACTS.run_checks(repo)
+                self.assertFalse(report["ok"])
+                self.assertEqual(
+                    [d["category"] for d in report["diagnostics"]],
+                    ["ci_workflow_mismatch"],
+                )
+
+        # 7. Unrecognized workflow structure
         with tempfile.TemporaryDirectory() as tmp:
             repo = _copy_fixture_repo(Path(tmp))
             ci = repo / ".github/workflows/ci.yml"
