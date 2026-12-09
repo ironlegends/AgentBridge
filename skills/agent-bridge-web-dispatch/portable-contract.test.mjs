@@ -17,6 +17,10 @@ import {
 } from "./portable.mjs";
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
+const DB_INIT_TIMEOUT_MS = 15_000;
+const RPC_TIMEOUT_MS = 10_000;
+const SHUTDOWN_TIMEOUT_MS = 5_000;
+const KILL_WAIT_MS = 2_000;
 
 function resolveBinary() {
   const configured = process.env.AGENT_BRIDGE_BIN;
@@ -58,12 +62,24 @@ class StdioServer {
   #waiters = [];
   #nextId = 0;
   #exited = null;
+  #settled = false;
+  #rpcTimeoutMs;
+  #shutdownTimeoutMs;
+  #killWaitMs;
 
-  constructor(bin, dbPath) {
-    this.#child = spawn(bin, ["stdio", dbPath], {
+  constructor(command, args, {
+    rpcTimeoutMs = RPC_TIMEOUT_MS,
+    shutdownTimeoutMs = SHUTDOWN_TIMEOUT_MS,
+    killWaitMs = KILL_WAIT_MS,
+  } = {}) {
+    this.#rpcTimeoutMs = rpcTimeoutMs;
+    this.#shutdownTimeoutMs = shutdownTimeoutMs;
+    this.#killWaitMs = killWaitMs;
+    this.#child = spawn(command, args, {
       cwd: REPO_ROOT,
       stdio: ["pipe", "pipe", "pipe"],
     });
+    this.#child.stdin.on("error", () => {});
     this.#child.stderr.setEncoding("utf8");
     this.#child.stderr.on("data", (chunk) => {
       this.#stderrChunks.push(chunk);
@@ -87,12 +103,57 @@ class StdioServer {
       }
     });
     this.#exited = new Promise((resolve, reject) => {
-      this.#child.once("error", reject);
-      this.#child.once("exit", (code, signal) => resolve({ code, signal }));
+      this.#child.once("error", (err) => {
+        this.#settled = true;
+        reject(err);
+      });
+      this.#child.once("exit", (code, signal) => {
+        this.#settled = true;
+        resolve({ code, signal });
+      });
     });
   }
 
-  async rpc(method, params) {
+  get terminated() {
+    return this.#settled || this.#child.exitCode !== null || this.#child.signalCode !== null;
+  }
+
+  async #waitExit(timeoutMs) {
+    let timer;
+    try {
+      const outcome = await Promise.race([
+        this.#exited.then((result) => ({ exited: true, result })),
+        new Promise((resolve) => {
+          timer = setTimeout(() => resolve({ exited: false }), timeoutMs);
+          timer.unref?.();
+        }),
+      ]);
+      return outcome;
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  #terminateChild() {
+    if (this.terminated) return;
+    try {
+      this.#child.kill("SIGKILL");
+    } catch {
+      // Ignore termination errors when the child already exited.
+    }
+  }
+
+  #destroyStreams() {
+    for (const stream of [this.#child.stdin, this.#child.stdout, this.#child.stderr]) {
+      try {
+        stream?.destroy();
+      } catch {
+        // Ignore stream destruction errors during cleanup.
+      }
+    }
+  }
+
+  async rpc(method, params, timeoutMs = this.#rpcTimeoutMs) {
     const id = ++this.#nextId;
     const payload = params === undefined
       ? { jsonrpc: "2.0", id, method }
@@ -102,7 +163,8 @@ class StdioServer {
         const pos = this.#waiters.findIndex((entry) => entry.id === id);
         if (pos !== -1) this.#waiters.splice(pos, 1);
         reject(new Error(`timeout waiting for RPC ${method} (${id}); stderr=${this.#stderrChunks.join("")}`));
-      }, 10_000);
+      }, timeoutMs);
+      timer.unref?.();
       this.#waiters.push({
         id,
         resolve: (msg) => {
@@ -143,9 +205,27 @@ class StdioServer {
     return this.rpc("tools/call", { name, arguments: args ?? {} });
   }
 
-  async close() {
-    this.#child.stdin.end();
-    const { code, signal } = await this.#exited;
+  async close({ force = false } = {}) {
+    try {
+      this.#child.stdin.end();
+    } catch {
+      // Ignore if stdin was already closed or destroyed.
+    }
+    if (force) {
+      this.#terminateChild();
+      await this.#waitExit(this.#killWaitMs).catch(() => {});
+      this.#destroyStreams();
+      return;
+    }
+    const outcome = await this.#waitExit(this.#shutdownTimeoutMs);
+    if (!outcome.exited) {
+      this.#terminateChild();
+      await this.#waitExit(this.#killWaitMs).catch(() => {});
+      this.#destroyStreams();
+      throw new Error(`timeout waiting for stdio server exit; stderr=${this.#stderrChunks.join("")}`);
+    }
+    this.#destroyStreams();
+    const { code, signal } = outcome.result;
     assert.equal(signal, null, `stdio terminated by signal ${signal}; stderr=${this.#stderrChunks.join("")}`);
     assert.equal(code, 0, `stdio exited with code ${code}; stderr=${this.#stderrChunks.join("")}`);
   }
@@ -157,8 +237,12 @@ async function withStdioServer(run) {
   const dbPath = path.join(dir, "missions.sqlite");
   let server;
   try {
-    execFileSync(bin, ["db", "init", dbPath], { cwd: REPO_ROOT, encoding: "utf8" });
-    server = new StdioServer(bin, dbPath);
+    execFileSync(bin, ["db", "init", dbPath], {
+      cwd: REPO_ROOT,
+      encoding: "utf8",
+      timeout: DB_INIT_TIMEOUT_MS,
+    });
+    server = new StdioServer(bin, ["stdio", dbPath]);
     await server.initialize();
     const callTool = (req) => server.callTool(req);
     await run(callTool);
@@ -166,11 +250,7 @@ async function withStdioServer(run) {
     server = null;
   } finally {
     if (server) {
-      try {
-        await server.close();
-      } catch {
-        // Ignore secondary cleanup error if the test body already threw.
-      }
+      await server.close({ force: true });
     }
     fs.rmSync(dir, { recursive: true, force: true });
   }
@@ -505,5 +585,109 @@ test("coordinatorAssignAndWait converges on completion, enforces bounded timeout
     assert.equal(timedOut.kind, "timeout");
     assert.equal(timedOut.attempts, 2);
     assert.equal(timedOut.subtask.status, "pending");
+  });
+});
+
+test("stdio harness bounds hung RPC and terminates unresponsive child during cleanup", async () => {
+  const server = new StdioServer(
+    process.execPath,
+    ["-e", "process.stdin.resume(); setInterval(() => {}, 60_000);"],
+    { rpcTimeoutMs: 150, shutdownTimeoutMs: 150, killWaitMs: 2_000 },
+  );
+  try {
+    await assert.rejects(() => server.initialize(), /timeout waiting for RPC initialize/);
+    await assert.rejects(() => server.close(), /timeout waiting for stdio server exit/);
+    assert.equal(server.terminated, true);
+  } finally {
+    await server.close({ force: true });
+  }
+});
+
+test("portable module reconciles real server replayed=true receipts instead of returning assigned or execute", async () => {
+  await withStdioServer(async (callTool) => {
+    const owner = await createActor(callTool);
+    const worker = await createActor(callTool);
+    const mission = await createMission(callTool, owner, "Replayed receipt guard", "mission-replay-1");
+    await grantMission(callTool, owner, mission.mission_id, mission.revision, worker.context_id);
+    await workerJoin(callTool, { actor: worker, mission_id: mission.mission_id });
+    const subtaskId = (await createSubtask(callTool, owner, mission.mission_id, "Replay subtask", "subtask-replay-1")).subtask.subtask_id;
+
+    let assignInjected = false;
+    let assignServerReply = null;
+    const replayAssignWrapped = async (req) => {
+      const reply = await callTool(req);
+      if (req.name === "agent_bridge_mission_subtask_list" && !assignInjected) {
+        assignInjected = true;
+        const firstAssign = await callTool({
+          name: "agent_bridge_mission_subtask_assign",
+          arguments: {
+            actor_context_handle: owner.context_handle,
+            mission_id: mission.mission_id,
+            subtask_id: subtaskId,
+            if_revision: 1,
+            assignee_context_id: worker.context_id,
+            idempotency_key: `portable:assign:${subtaskId}:1:${worker.context_id}`,
+          },
+        });
+        const firstPayload = parsePayload(firstAssign);
+        assert.equal(firstPayload.replayed, false);
+        assert.equal(firstPayload.subtask.revision, 2);
+      } else if (req.name === "agent_bridge_mission_subtask_assign") {
+        assignServerReply = parsePayload(reply);
+      }
+      return reply;
+    };
+
+    const assignOutcome = await coordinatorAssign(replayAssignWrapped, {
+      actor: owner,
+      mission_id: mission.mission_id,
+      subtask_id: subtaskId,
+      assignee_context_id: worker.context_id,
+    });
+    assert.equal(assignInjected, true);
+    assert.equal(assignServerReply?.replayed, true);
+    assert.equal(assignOutcome.kind, "reconcile");
+    assert.equal(assignOutcome.receipt?.replayed, true);
+    assert.equal(assignOutcome.subtask.status, "pending");
+    assert.equal(assignOutcome.subtask.assignee_context_id, worker.context_id);
+    assert.equal(assignOutcome.subtask.revision, 2);
+
+    let pickupInjected = false;
+    let pickupServerReply = null;
+    const replayPickupWrapped = async (req) => {
+      const reply = await callTool(req);
+      if (req.name === "agent_bridge_mission_subtask_list" && !pickupInjected) {
+        pickupInjected = true;
+        const firstPickup = await callTool({
+          name: "agent_bridge_mission_subtask_update",
+          arguments: {
+            actor_context_handle: worker.context_handle,
+            mission_id: mission.mission_id,
+            subtask_id: subtaskId,
+            if_revision: 2,
+            status: "in_progress",
+            idempotency_key: `portable:start:${subtaskId}:2:${worker.context_id}`,
+          },
+        });
+        const firstPayload = parsePayload(firstPickup);
+        assert.equal(firstPayload.replayed, false);
+        assert.equal(firstPayload.subtask.revision, 3);
+      } else if (req.name === "agent_bridge_mission_subtask_update") {
+        pickupServerReply = parsePayload(reply);
+      }
+      return reply;
+    };
+
+    const pickupOutcome = await workerPickup(replayPickupWrapped, {
+      actor: worker,
+      mission_id: mission.mission_id,
+    });
+    assert.equal(pickupInjected, true);
+    assert.equal(pickupServerReply?.replayed, true);
+    assert.equal(pickupOutcome.kind, "reconcile");
+    assert.equal(pickupOutcome.receipt?.replayed, true);
+    assert.equal(pickupOutcome.subtask.status, "in_progress");
+    assert.equal(pickupOutcome.subtask.assignee_context_id, worker.context_id);
+    assert.equal(pickupOutcome.subtask.revision, 3);
   });
 });
