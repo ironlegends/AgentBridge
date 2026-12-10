@@ -496,6 +496,9 @@ pub fn transition_mission(
         {
             return Err(BridgeError::new("INVALID_TRANSITION", "Resolve the mission's open subtasks first."));
         }
+        if matches!(request.to_status.as_str(), "completed" | "cancelled") {
+            crate::attempts::require_mission_closable(tx, &request.mission_id)?;
+        }
         let timestamp = now();
         let changed = tx.execute(
             "UPDATE missions SET status=?1,current_revision=current_revision+1,updated_at=?2 \
