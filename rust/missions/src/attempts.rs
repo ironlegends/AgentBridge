@@ -902,104 +902,50 @@ mod tests {
         clock: TestClock,
     }
     impl RemoteFixture {
+        fn rb(id: &str, provider: remote::RemoteProvider, acct: &str, conv: &str) -> remote::RemoteBinding {
+            remote::RemoteBinding { binding_id: id.into(), provider, account_ref: acct.into(), conversation_id: conv.into() }
+        }
         fn new() -> Self {
             let base = std::fs::canonicalize(std::env::temp_dir()).unwrap();
-            let base = base
-                .to_str()
-                .and_then(|s| s.strip_prefix(r"\\?\"))
-                .map(PathBuf::from)
-                .unwrap_or(base);
+            let base = base.to_str().and_then(|s| s.strip_prefix(r"\\?\")).map(PathBuf::from).unwrap_or(base);
             let root = base.join(format!("ab-remote-attempts-{}", new_guid_n()));
             std::fs::create_dir(&root).unwrap();
             let mut db = CoreDatabase::initialize_new(root.join("core.sqlite")).unwrap();
             let conn = db.connection_mut();
-            let owner = create_context(conn).unwrap();
-            let worker = create_context(conn).unwrap();
-            let other_worker = create_context(conn).unwrap();
-            let created = crate::dispatch_tool(
-                conn,
-                "agent_bridge_mission_create",
-                &json!({"actor_context_handle": owner.context_handle, "goal": "Remote mandate", "idempotency_key": "r-mis"}),
-            )
-            .unwrap();
+            let (owner, worker, other_worker) = (create_context(conn).unwrap(), create_context(conn).unwrap(), create_context(conn).unwrap());
+            let created = crate::dispatch_tool(conn, "agent_bridge_mission_create", &json!({
+                "actor_context_handle": owner.context_handle, "goal": "Remote mandate", "idempotency_key": "r-mis"
+            })).unwrap();
             let mission_id = created["mission_id"].as_str().unwrap().to_owned();
-            for member in [&worker, &other_worker] {
-                let invited = mission::grant_mission(
-                    conn,
-                    &owner.context_handle,
-                    mission::HandoffRequest {
-                        mission_id: mission_id.clone(),
-                        if_revision: fetch_mission(conn, &mission_id).unwrap().revision,
-                        target_context_id: Some(member.context_id.clone()),
-                        target_context_handle: None,
-                    },
-                )
-                .unwrap();
-                mission::attach_mission(conn, &member.context_handle, &mission_id, invited.revision).unwrap();
+            for m in [&worker, &other_worker] {
+                let rev = fetch_mission(conn, &mission_id).unwrap().revision;
+                let inv = mission::grant_mission(conn, &owner.context_handle, mission::HandoffRequest {
+                    mission_id: mission_id.clone(), if_revision: rev, target_context_id: Some(m.context_id.clone()), target_context_handle: None,
+                }).unwrap();
+                mission::attach_mission(conn, &m.context_handle, &mission_id, inv.revision).unwrap();
             }
             let make_sub = |conn: &mut Connection, assignee: &str, key: &str| {
-                subtask::create_subtask(
-                    conn,
-                    &owner.context_handle,
-                    subtask::CreateSubtaskRequest {
-                        mission_id: mission_id.clone(),
-                        goal: format!("Remote subtask {key}"),
-                        idempotency_key: format!("sub-{key}"),
-                        assignee_context_id: Some(assignee.to_owned()),
-                    },
-                )
-                .unwrap()
-                .subtask
-                .subtask_id
+                subtask::create_subtask(conn, &owner.context_handle, subtask::CreateSubtaskRequest {
+                    mission_id: mission_id.clone(), goal: format!("Remote subtask {key}"),
+                    idempotency_key: format!("sub-{key}"), assignee_context_id: Some(assignee.to_owned()),
+                }).unwrap().subtask.subtask_id
             };
             let sub1 = make_sub(conn, &worker.context_id, "one");
             let sub2 = make_sub(conn, &other_worker.context_id, "two");
             let sub_other = make_sub(conn, &other_worker.context_id, "other");
             let scope = remote::RemoteScope {
-                mission_id: mission_id.clone(),
+                mission_id,
                 bindings: vec![
-                    remote::RemoteBinding {
-                        binding_id: "conv-primary".into(),
-                        provider: remote::RemoteProvider::Chatgpt,
-                        account_ref: "Acct-Alpha".into(),
-                        conversation_id: "Thread-001".into(),
-                    },
-                    remote::RemoteBinding {
-                        binding_id: "conv-alias".into(),
-                        provider: remote::RemoteProvider::Chatgpt,
-                        account_ref: "Acct-Alpha".into(),
-                        conversation_id: "Thread-001".into(),
-                    },
-                    remote::RemoteBinding {
-                        binding_id: "conv-case-diff".into(),
-                        provider: remote::RemoteProvider::Chatgpt,
-                        account_ref: "acct-alpha".into(),
-                        conversation_id: "thread-001".into(),
-                    },
-                    remote::RemoteBinding {
-                        binding_id: "conv-gemini".into(),
-                        provider: remote::RemoteProvider::Gemini,
-                        account_ref: "acct-beta".into(),
-                        conversation_id: "notebook-9".into(),
-                    },
+                    Self::rb("conv-primary", remote::RemoteProvider::Chatgpt, "Acct-Alpha", "Thread-001"),
+                    Self::rb("conv-alias", remote::RemoteProvider::Chatgpt, "Acct-Alpha", "Thread-001"),
+                    Self::rb("conv-case-diff", remote::RemoteProvider::Chatgpt, "acct-alpha", "thread-001"),
+                    Self::rb("conv-gemini", remote::RemoteProvider::Gemini, "acct-beta", "notebook-9"),
                 ],
             };
-            Self {
-                root,
-                db: Some(db),
-                owner,
-                worker,
-                other_worker,
-                sub1,
-                sub2,
-                sub_other,
-                scope,
-                clock: TestClock::new(),
-            }
+            Self { root, db: Some(db), owner, worker, other_worker, sub1, sub2, sub_other, scope, clock: TestClock::new() }
         }
-        fn conn(&mut self) -> &mut Connection {
-            self.db.as_mut().unwrap().connection_mut()
-        }
+        fn conn(&mut self) -> &mut Connection { self.db.as_mut().unwrap().connection_mut() }
+        fn coord(&self) -> Coordinator<TestClock> { Coordinator::with_clock(self.clock.clone()) }
         fn open_second_conn(&self) -> Connection {
             let conn = Connection::open(self.root.join("core.sqlite")).unwrap();
             conn.busy_timeout(Duration::from_secs(3)).unwrap();
@@ -1009,39 +955,57 @@ mod tests {
             drop(self.db.take());
             self.db = Some(CoreDatabase::open_existing(self.root.join("core.sqlite")).unwrap());
         }
+        fn prep(&mut self, scope: &remote::RemoteScope, sub: &str, bind: &str, key: &str) -> remote::RemoteAttempt {
+            let (c, owner) = (self.coord(), self.owner.context_handle.clone());
+            let mrev = fetch_mission(self.conn(), &scope.mission_id).unwrap().revision;
+            c.prepare_remote(self.conn(), &owner, scope, sub, bind, mrev, key).unwrap().attempt
+        }
+        fn mk_sub(&mut self, mission: &str, assignee: &str, goal: &str, key: &str) -> subtask::MissionSubtask {
+            let owner = self.owner.context_handle.clone();
+            subtask::create_subtask(self.conn(), &owner, subtask::CreateSubtaskRequest {
+                mission_id: mission.into(), goal: goal.into(), idempotency_key: key.into(), assignee_context_id: Some(assignee.into()),
+            }).unwrap().subtask
+        }
+        fn set_sub(&mut self, actor: &str, mission: &str, sub: &str, status: &str, key: &str, summary: Option<&str>) -> Result<subtask::SubtaskMutation> {
+            let cur = read_subtask(self.conn(), mission, sub).unwrap().unwrap();
+            self.set_sub_at(actor, &cur, status, key, summary)
+        }
+        fn set_sub_at(&mut self, actor: &str, task: &subtask::MissionSubtask, status: &str, key: &str, summary: Option<&str>) -> Result<subtask::SubtaskMutation> {
+            subtask::update_subtask(self.conn(), actor, subtask::UpdateSubtaskRequest {
+                mission_id: task.mission_id.clone(), subtask_id: task.subtask_id.clone(), if_revision: task.revision,
+                status: status.into(), idempotency_key: key.into(), summary: summary.map(str::to_owned),
+            })
+        }
+        fn close_m(&mut self, mission: &str, to_status: &str, key: &str) -> Result<MissionDto> {
+            let owner = self.owner.context_handle.clone();
+            let rev = fetch_mission(self.conn(), mission).unwrap().revision;
+            mission::transition_mission(self.conn(), &owner, mission::TransitionMissionRequest {
+                mission_id: mission.into(), to_status: to_status.into(), if_revision: rev, operation_id: new_id("op"), idempotency_key: key.into(),
+            })
+        }
     }
     impl Drop for RemoteFixture {
-        fn drop(&mut self) {
-            drop(self.db.take());
-            let _ = std::fs::remove_dir_all(&self.root);
-        }
+        fn drop(&mut self) { drop(self.db.take()); let _ = std::fs::remove_dir_all(&self.root); }
     }
 
     #[test]
     fn remote_attempts_contention_across_two_connections_and_case_sensitive_digest() {
         let mut f = RemoteFixture::new();
-        let c1 = Coordinator::with_clock(f.clock.clone());
-        let c2 = Coordinator::with_clock(f.clock.clone());
-        let owner = f.owner.context_handle.clone();
-        let w1 = f.worker.context_handle.clone();
-        let w2 = f.other_worker.context_handle.clone();
+        let (c1, c2) = (f.coord(), f.coord());
+        let (w1, w2) = (f.worker.context_handle.clone(), f.other_worker.context_handle.clone());
         let (sub1, sub2, sub_other) = (f.sub1.clone(), f.sub2.clone(), f.sub_other.clone());
         let scope = f.scope.clone();
 
-        // Equivalent bindings produce identical resource keys; case-only change produces a distinct key.
         assert_eq!(scope.bindings[0].resource_key(), scope.bindings[1].resource_key());
         assert_ne!(scope.bindings[0].resource_key(), scope.bindings[2].resource_key());
         assert!(scope.bindings[0].resource_key().starts_with("service:worker-conversation-v1:"));
 
-        let mrev = fetch_mission(f.conn(), &scope.mission_id).unwrap().revision;
-        let a1 = c1.prepare_remote(f.conn(), &owner, &scope, &sub1, "conv-primary", mrev, "p1").unwrap().attempt;
-        let mrev = fetch_mission(f.conn(), &scope.mission_id).unwrap().revision;
-        let a2 = c1.prepare_remote(f.conn(), &owner, &scope, &sub2, "conv-alias", mrev, "p2").unwrap().attempt;
-        let mrev = fetch_mission(f.conn(), &scope.mission_id).unwrap().revision;
-        let a3 = c1.prepare_remote(f.conn(), &owner, &scope, &sub_other, "conv-case-diff", mrev, "p3").unwrap().attempt;
+        let a1 = f.prep(&scope, &sub1, "conv-primary", "p1");
+        let a2 = f.prep(&scope, &sub2, "conv-alias", "p2");
+        let a3 = f.prep(&scope, &sub_other, "conv-case-diff", "p3");
 
         let db_path = f.root.join("core.sqlite");
-        let barrier = std::sync::Arc::new(std::sync::Barrier::new(2));
+        let barrier = Arc::new(std::sync::Barrier::new(2));
         let results: Vec<Result<remote::RemoteMutation>> = std::thread::scope(|s| {
             let h1 = s.spawn(|| {
                 let mut conn = Connection::open(&db_path).unwrap();
@@ -1059,30 +1023,24 @@ mod tests {
         });
         let wins: Vec<_> = results.iter().filter_map(|r| r.as_ref().ok()).collect();
         let losses: Vec<_> = results.iter().filter_map(|r| r.as_ref().err()).collect();
-        assert_eq!(wins.len(), 1);
-        assert_eq!(losses.len(), 1);
+        assert_eq!((wins.len(), losses.len()), (1, 1));
         assert_eq!(wins[0].attempt.state, remote::RemoteState::Claimed);
         assert!(wins[0].attempt.claim_instance_id.as_deref().is_some_and(|s| valid_id("cli", s)));
         assert_eq!(losses[0].code, "RESOURCE_BUSY");
 
         let mut conn2 = f.open_second_conn();
-        let other = c2.claim_remote(&mut conn2, &w2, &scope, &a3.attempt_id, 1, "c3").unwrap();
-        assert_eq!(other.attempt.state, remote::RemoteState::Claimed);
+        assert_eq!(c2.claim_remote(&mut conn2, &w2, &scope, &a3.attempt_id, 1, "c3").unwrap().attempt.state, remote::RemoteState::Claimed);
     }
 
     #[test]
     fn remote_attempts_commit_hold_survives_expiry_reopen_release_and_followup() {
         let mut f = RemoteFixture::new();
-        let c = Coordinator::with_clock(f.clock.clone());
-        let owner = f.owner.context_handle.clone();
-        let worker = f.worker.context_handle.clone();
-        let other = f.other_worker.context_handle.clone();
+        let c = f.coord();
+        let (owner, worker, other) = (f.owner.context_handle.clone(), f.worker.context_handle.clone(), f.other_worker.context_handle.clone());
         let (sub1, sub2, sub_other) = (f.sub1.clone(), f.sub2.clone(), f.sub_other.clone());
         let scope = f.scope.clone();
 
-        let mrev = fetch_mission(f.conn(), &scope.mission_id).unwrap().revision;
-        let prep = c.prepare_remote(f.conn(), &owner, &scope, &sub1, "conv-primary", mrev, "prep-1").unwrap().attempt;
-        // Remote mandate accepts pending subtask before first send.
+        let prep = f.prep(&scope, &sub1, "conv-primary", "prep-1");
         let claimed = c.claim_remote(f.conn(), &worker, &scope, &prep.attempt_id, 1, "claim-1").unwrap();
         assert_eq!(claimed.attempt.state, remote::RemoteState::Claimed);
 
@@ -1091,183 +1049,73 @@ mod tests {
         assert_eq!(committed.send_authorized, Some(true));
         assert_eq!(committed.attempt.state, remote::RemoteState::Running);
 
-        // Replay returns send_authorized: false.
         let replayed = c.commit_remote(f.conn(), &worker, &scope, &prep.attempt_id, claimed.attempt.revision, "commit-1", remote::CommitStage::Single).unwrap();
         assert!(replayed.replayed);
         assert_eq!(replayed.send_authorized, Some(false));
 
-        // After lease expiry + reopen + new Coordinator, claim and commit are refused (same or new key).
         f.clock.advance(31);
         f.reopen();
-        let c2 = Coordinator::with_clock(f.clock.clone());
-        assert_eq!(
-            c2.claim_remote(f.conn(), &worker, &scope, &prep.attempt_id, 1, "claim-1").unwrap_err().code,
-            "ATTEMPT_RECONCILIATION_REQUIRED"
-        );
-        assert_eq!(
-            c2.claim_remote(f.conn(), &worker, &scope, &prep.attempt_id, committed.attempt.revision, "reclaim-after-commit").unwrap_err().code,
-            "ATTEMPT_RECONCILIATION_REQUIRED"
-        );
-        assert_eq!(
-            c2.commit_remote(f.conn(), &worker, &scope, &prep.attempt_id, claimed.attempt.revision, "commit-1", remote::CommitStage::Single).unwrap_err().code,
-            "ATTEMPT_RECONCILIATION_REQUIRED"
-        );
-        assert_eq!(
-            c2.commit_remote(f.conn(), &worker, &scope, &prep.attempt_id, committed.attempt.revision, "commit-2", remote::CommitStage::Single).unwrap_err().code,
-            "ATTEMPT_RECONCILIATION_REQUIRED"
-        );
+        let c2 = f.coord();
+        for (rev, key, is_commit) in [
+            (1, "claim-1", false), (committed.attempt.revision, "reclaim-after-commit", false),
+            (claimed.attempt.revision, "commit-1", true), (committed.attempt.revision, "commit-2", true),
+        ] {
+            let err = if is_commit {
+                c2.commit_remote(f.conn(), &worker, &scope, &prep.attempt_id, rev, key, remote::CommitStage::Single).unwrap_err()
+            } else {
+                c2.claim_remote(f.conn(), &worker, &scope, &prep.attempt_id, rev, key).unwrap_err()
+            };
+            assert_eq!(err.code, "ATTEMPT_RECONCILIATION_REQUIRED");
+        }
 
         let other_id = f.other_worker.context_id.clone();
-        let m2_created = crate::dispatch_tool(
-            f.conn(),
-            "agent_bridge_mission_create",
-            &json!({"actor_context_handle": owner, "goal": "Second mission", "idempotency_key": "m2-create"}),
-        ).unwrap();
-        let mission2_id = m2_created["mission_id"].as_str().unwrap().to_owned();
+        let m2_id = crate::dispatch_tool(f.conn(), "agent_bridge_mission_create", &json!({
+            "actor_context_handle": owner, "goal": "Second mission", "idempotency_key": "m2-create"
+        })).unwrap()["mission_id"].as_str().unwrap().to_owned();
         let inv2 = mission::grant_mission(f.conn(), &owner, mission::HandoffRequest {
-            mission_id: mission2_id.clone(),
-            if_revision: 1,
-            target_context_id: Some(other_id.clone()),
-            target_context_handle: None,
+            mission_id: m2_id.clone(), if_revision: 1, target_context_id: Some(other_id.clone()), target_context_handle: None,
         }).unwrap();
-        mission::attach_mission(f.conn(), &other, &mission2_id, inv2.revision).unwrap();
-        let m2_sub_alpha = subtask::create_subtask(f.conn(), &owner, subtask::CreateSubtaskRequest {
-            mission_id: mission2_id.clone(),
-            goal: "Cross-mission alpha".into(),
-            idempotency_key: "m2-sub-alpha".into(),
-            assignee_context_id: Some(other_id.clone()),
-        }).unwrap().subtask.subtask_id;
-        let m2_sub_gem = subtask::create_subtask(f.conn(), &owner, subtask::CreateSubtaskRequest {
-            mission_id: mission2_id.clone(),
-            goal: "Cross-mission gemini".into(),
-            idempotency_key: "m2-sub-gem".into(),
-            assignee_context_id: Some(other_id),
-        }).unwrap().subtask.subtask_id;
+        mission::attach_mission(f.conn(), &other, &m2_id, inv2.revision).unwrap();
+        let m2_sub_alpha = f.mk_sub(&m2_id, &other_id, "Cross-mission alpha", "m2-sub-alpha").subtask_id;
+        let m2_sub_gem = f.mk_sub(&m2_id, &other_id, "Cross-mission gemini", "m2-sub-gem").subtask_id;
         let scope_m2 = remote::RemoteScope {
-            mission_id: mission2_id.clone(),
+            mission_id: m2_id,
             bindings: vec![
-                remote::RemoteBinding {
-                    binding_id: "m2-alpha".into(),
-                    provider: remote::RemoteProvider::Chatgpt,
-                    account_ref: "Acct-Alpha".into(),
-                    conversation_id: "Thread-001".into(),
-                },
-                remote::RemoteBinding {
-                    binding_id: "m2-gem".into(),
-                    provider: remote::RemoteProvider::Gemini,
-                    account_ref: "acct-beta".into(),
-                    conversation_id: "notebook-9".into(),
-                },
+                RemoteFixture::rb("m2-alpha", remote::RemoteProvider::Chatgpt, "Acct-Alpha", "Thread-001"),
+                RemoteFixture::rb("m2-gem", remote::RemoteProvider::Gemini, "acct-beta", "notebook-9"),
             ],
         };
-        let m2_rev = fetch_mission(f.conn(), &mission2_id).unwrap().revision;
-        let m2_att_alpha = c2.prepare_remote(f.conn(), &owner, &scope_m2, &m2_sub_alpha, "m2-alpha", m2_rev, "m2-p1").unwrap().attempt;
-        let m2_rev = fetch_mission(f.conn(), &mission2_id).unwrap().revision;
-        let m2_att_gem = c2.prepare_remote(f.conn(), &owner, &scope_m2, &m2_sub_gem, "m2-gem", m2_rev, "m2-p2").unwrap().attempt;
+        let m2_att_alpha = f.prep(&scope_m2, &m2_sub_alpha, "m2-alpha", "m2-p1");
+        let m2_att_gem = f.prep(&scope_m2, &m2_sub_gem, "m2-gem", "m2-p2");
 
-        // Cross-mission hold: Running in mission 1 blocks mission 2 on the same conversation.
-        assert_eq!(
-            c2.claim_remote(f.conn(), &other, &scope_m2, &m2_att_alpha.attempt_id, 1, "m2-cl-running").unwrap_err().code,
-            "ATTEMPT_RECONCILIATION_REQUIRED"
-        );
-
-        // Cancellable refused while Running.
+        assert_eq!(c2.claim_remote(f.conn(), &other, &scope_m2, &m2_att_alpha.attempt_id, 1, "m2-cl-running").unwrap_err().code, "ATTEMPT_RECONCILIATION_REQUIRED");
         let t1 = read_subtask(f.conn(), &scope.mission_id, &sub1).unwrap().unwrap();
-        assert_eq!(
-            subtask::update_subtask(f.conn(), &owner, subtask::UpdateSubtaskRequest {
-                mission_id: scope.mission_id.clone(),
-                subtask_id: sub1.clone(),
-                if_revision: t1.revision,
-                status: "cancelled".into(),
-                idempotency_key: "cancel-running".into(),
-                summary: Some("try cancel".into()),
-            }).unwrap_err().code,
-            "ATTEMPT_RECONCILIATION_REQUIRED"
-        );
+        assert_eq!(f.set_sub_at(&owner, &t1, "cancelled", "cancel-running", Some("try cancel")).unwrap_err().code, "ATTEMPT_RECONCILIATION_REQUIRED");
 
-        // Recover to Unknown writes a handoff receipt; hold remains; Unknown never re-arms.
         let recovered = c2.recover_remote(f.conn(), &owner, &scope, &prep.attempt_id, committed.attempt.revision, "rec-1").unwrap();
         assert_eq!(recovered.attempt.state, remote::RemoteState::Unknown);
         assert_eq!(recovered.handoff_receipt.as_ref().unwrap().effect_state, remote::EffectState::Unknown);
         assert_eq!(recovered.handoff_receipt.as_ref().unwrap().decision, remote::HandoffDecision::ObserveOnly);
-        assert_eq!(
-            c2.claim_remote(f.conn(), &worker, &scope, &prep.attempt_id, recovered.attempt.revision, "rearm-unknown").unwrap_err().code,
-            "ATTEMPT_RECONCILIATION_REQUIRED"
-        );
-        // Cross-mission hold persists in Unknown; cancelling Unknown subtask and closing mission are refused.
-        assert_eq!(
-            c2.claim_remote(f.conn(), &other, &scope_m2, &m2_att_alpha.attempt_id, 1, "m2-cl-unknown").unwrap_err().code,
-            "ATTEMPT_RECONCILIATION_REQUIRED"
-        );
-        assert_eq!(
-            subtask::update_subtask(f.conn(), &owner, subtask::UpdateSubtaskRequest {
-                mission_id: scope.mission_id.clone(),
-                subtask_id: sub1.clone(),
-                if_revision: t1.revision,
-                status: "cancelled".into(),
-                idempotency_key: "cancel-unknown".into(),
-                summary: Some("try cancel unknown".into()),
-            }).unwrap_err().code,
-            "ATTEMPT_RECONCILIATION_REQUIRED"
-        );
-        let m1_rev = fetch_mission(f.conn(), &scope.mission_id).unwrap().revision;
-        assert!(mission::transition_mission(f.conn(), &owner, mission::TransitionMissionRequest {
-            mission_id: scope.mission_id.clone(),
-            to_status: "cancelled".into(),
-            if_revision: m1_rev,
-            operation_id: new_id("op"),
-            idempotency_key: "close-while-unknown".into(),
-        }).is_err());
+        assert_eq!(c2.claim_remote(f.conn(), &worker, &scope, &prep.attempt_id, recovered.attempt.revision, "rearm-unknown").unwrap_err().code, "ATTEMPT_RECONCILIATION_REQUIRED");
+        assert_eq!(c2.claim_remote(f.conn(), &other, &scope_m2, &m2_att_alpha.attempt_id, 1, "m2-cl-unknown").unwrap_err().code, "ATTEMPT_RECONCILIATION_REQUIRED");
+        assert_eq!(f.set_sub_at(&owner, &t1, "cancelled", "cancel-unknown", Some("try cancel unknown")).unwrap_err().code, "ATTEMPT_RECONCILIATION_REQUIRED");
+        assert!(f.close_m(&scope.mission_id, "cancelled", "close-while-unknown").is_err());
 
-        // Owner releases sub1 via blocked; follow-up subtask on same conversation cannot claim while hold stands.
-        subtask::update_subtask(f.conn(), &worker, subtask::UpdateSubtaskRequest {
-            mission_id: scope.mission_id.clone(), subtask_id: sub1.clone(), if_revision: t1.revision,
-            status: "in_progress".into(), idempotency_key: "start-sub1".into(), summary: None,
-        }).unwrap();
-        let t1 = read_subtask(f.conn(), &scope.mission_id, &sub1).unwrap().unwrap();
-        subtask::update_subtask(f.conn(), &owner, subtask::UpdateSubtaskRequest {
-            mission_id: scope.mission_id.clone(), subtask_id: sub1.clone(), if_revision: t1.revision,
-            status: "blocked".into(), idempotency_key: "owner-release".into(), summary: Some("Released".into()),
-        }).unwrap();
+        f.set_sub_at(&worker, &t1, "in_progress", "start-sub1", None).unwrap();
+        f.set_sub(&owner, &scope.mission_id, &sub1, "blocked", "owner-release", Some("Released")).unwrap();
 
-        let mrev = fetch_mission(f.conn(), &scope.mission_id).unwrap().revision;
-        let followup = c2.prepare_remote(f.conn(), &owner, &scope, &sub2, "conv-alias", mrev, "prep-followup").unwrap().attempt;
-        assert_eq!(
-            c2.claim_remote(f.conn(), &other, &scope, &followup.attempt_id, 1, "claim-followup-held").unwrap_err().code,
-            "ATTEMPT_RECONCILIATION_REQUIRED"
-        );
+        let followup = f.prep(&scope, &sub2, "conv-alias", "prep-followup");
+        assert_eq!(c2.claim_remote(f.conn(), &other, &scope, &followup.attempt_id, 1, "claim-followup-held").unwrap_err().code, "ATTEMPT_RECONCILIATION_REQUIRED");
+        assert_eq!(c2.reconcile_remote(f.conn(), &owner, &scope, &prep.attempt_id, recovered.attempt.revision, "rec-eff-empty", remote::ReconcileDecision::EffectConfirmed, "ev://none").unwrap_err().code, "ATTEMPT_TRANSITION_REFUSED");
 
-        // Reconcile(effect_confirmed) requires a candidate deposit first.
-        assert_eq!(
-            c2.reconcile_remote(f.conn(), &owner, &scope, &prep.attempt_id, recovered.attempt.revision, "rec-eff-empty", remote::ReconcileDecision::EffectConfirmed, "ev://none").unwrap_err().code,
-            "ATTEMPT_TRANSITION_REFUSED"
-        );
-
-        // Reconcile(no_effect_confirmed) closes terminally, lifts hold, never returns to prepared/claimed, and unblocks followup + mission 2 + cancellation.
         let closed = c2.reconcile_remote(f.conn(), &owner, &scope, &prep.attempt_id, recovered.attempt.revision, "rec-no-eff", remote::ReconcileDecision::NoEffectConfirmed, "ev://no-send").unwrap();
         assert_eq!(closed.attempt.state, remote::RemoteState::ReconciledNoEffect);
         assert_eq!(closed.handoff_receipt.as_ref().unwrap().decision, remote::HandoffDecision::Close);
-        assert_eq!(
-            c2.claim_remote(f.conn(), &owner, &scope, &prep.attempt_id, closed.attempt.revision, "claim-closed").unwrap_err().code,
-            "ATTEMPT_TRANSITION_REFUSED"
-        );
+        assert_eq!(c2.claim_remote(f.conn(), &owner, &scope, &prep.attempt_id, closed.attempt.revision, "claim-closed").unwrap_err().code, "ATTEMPT_TRANSITION_REFUSED");
         let obs = c2.get_remote_by_id(f.conn(), &owner, &scope, &prep.attempt_id).unwrap();
-        assert!(!obs.hold_active);
-        assert!(!obs.reconciliation_required);
-        assert_eq!(obs.handoff_receipts.len(), 2);
+        assert!(!obs.hold_active && !obs.reconciliation_required && obs.handoff_receipts.len() == 2);
 
-        let t1 = read_subtask(f.conn(), &scope.mission_id, &sub1).unwrap().unwrap();
-        assert_eq!(
-            subtask::update_subtask(f.conn(), &owner, subtask::UpdateSubtaskRequest {
-                mission_id: scope.mission_id.clone(),
-                subtask_id: sub1.clone(),
-                if_revision: t1.revision,
-                status: "cancelled".into(),
-                idempotency_key: "cancel-after-reconcile".into(),
-                summary: Some("No effect confirmed".into()),
-            }).unwrap().subtask.status,
-            "cancelled"
-        );
+        assert_eq!(f.set_sub(&owner, &scope.mission_id, &sub1, "cancelled", "cancel-after-reconcile", Some("No effect confirmed")).unwrap().subtask.status, "cancelled");
 
         let m2_claimed = c2.claim_remote(f.conn(), &other, &scope_m2, &m2_att_alpha.attempt_id, 1, "m2-cl-ok").unwrap();
         assert_eq!(m2_claimed.attempt.state, remote::RemoteState::Claimed);
@@ -1278,14 +1126,8 @@ mod tests {
         let followup_blk = c2.block_remote(f.conn(), &other, &scope, &followup.attempt_id, followup_claimed.attempt.revision, "f-blk", BlockReason::Quota).unwrap();
         assert_eq!(followup_blk.attempt.state, remote::RemoteState::BlockedQuota);
 
-        // Also verify deposit on Unknown records candidate_deposit while remaining Unknown, then reconcile(effect_confirmed) -> AwaitingReview.
-        let mrev = fetch_mission(f.conn(), &scope.mission_id).unwrap().revision;
-        let a3 = c2.prepare_remote(f.conn(), &owner, &scope, &sub_other, "conv-gemini", mrev, "prep-3").unwrap().attempt;
-        let t3 = read_subtask(f.conn(), &scope.mission_id, &sub_other).unwrap().unwrap();
-        subtask::update_subtask(f.conn(), &other, subtask::UpdateSubtaskRequest {
-            mission_id: scope.mission_id.clone(), subtask_id: sub_other.clone(), if_revision: t3.revision,
-            status: "in_progress".into(), idempotency_key: "start-sub3".into(), summary: None,
-        }).unwrap();
+        let a3 = f.prep(&scope, &sub_other, "conv-gemini", "prep-3");
+        f.set_sub(&other, &scope.mission_id, &sub_other, "in_progress", "start-sub3", None).unwrap();
         let cl3 = c2.claim_remote(f.conn(), &other, &scope, &a3.attempt_id, 1, "cl3").unwrap();
         let cm3 = c2.commit_remote(f.conn(), &other, &scope, &a3.attempt_id, cl3.attempt.revision, "cm3", remote::CommitStage::Single).unwrap();
         f.clock.advance(31);
@@ -1296,124 +1138,71 @@ mod tests {
         let confirmed = c2.reconcile_remote(f.conn(), &owner, &scope, &a3.attempt_id, cand.attempt.revision, "rec-conf", remote::ReconcileDecision::EffectConfirmed, "ev://turn/42").unwrap();
         assert_eq!(confirmed.attempt.state, remote::RemoteState::AwaitingReview);
         assert!(confirmed.attempt.deposit.is_some());
-        // Cross-mission hold persists in AwaitingReview; cancelling AwaitingReview is refused.
-        assert_eq!(
-            c2.claim_remote(f.conn(), &other, &scope_m2, &m2_att_gem.attempt_id, 1, "m2-cl-await").unwrap_err().code,
-            "ATTEMPT_RECONCILIATION_REQUIRED"
-        );
+
+        assert_eq!(c2.claim_remote(f.conn(), &other, &scope_m2, &m2_att_gem.attempt_id, 1, "m2-cl-await").unwrap_err().code, "ATTEMPT_RECONCILIATION_REQUIRED");
         let t3 = read_subtask(f.conn(), &scope.mission_id, &sub_other).unwrap().unwrap();
-        assert_eq!(
-            subtask::update_subtask(f.conn(), &owner, subtask::UpdateSubtaskRequest {
-                mission_id: scope.mission_id.clone(), subtask_id: sub_other.clone(), if_revision: t3.revision,
-                status: "cancelled".into(), idempotency_key: "cancel-await".into(), summary: Some("no".into()),
-            }).unwrap_err().code,
-            "ATTEMPT_RECONCILIATION_REQUIRED"
-        );
-        // After review(pass) and resolving subtasks, mission 2 can claim and mission 1 can close.
+        assert_eq!(f.set_sub_at(&owner, &t3, "cancelled", "cancel-await", Some("no")).unwrap_err().code, "ATTEMPT_RECONCILIATION_REQUIRED");
+
         let rcpt3 = confirmed.attempt.deposit.as_ref().unwrap().receipt_id.clone();
         c2.review_remote(f.conn(), &owner, &scope, &a3.attempt_id, confirmed.attempt.revision, "rev3", &rcpt3, ReviewDecision::Pass).unwrap();
         assert_eq!(c2.claim_remote(f.conn(), &other, &scope_m2, &m2_att_gem.attempt_id, 1, "m2-cl-gem-ok").unwrap().attempt.state, remote::RemoteState::Claimed);
-        let t2 = read_subtask(f.conn(), &scope.mission_id, &sub2).unwrap().unwrap();
-        subtask::update_subtask(f.conn(), &owner, subtask::UpdateSubtaskRequest {
-            mission_id: scope.mission_id.clone(), subtask_id: sub2.clone(), if_revision: t2.revision,
-            status: "cancelled".into(), idempotency_key: "cancel-sub2".into(), summary: Some("done".into()),
-        }).unwrap();
-        subtask::update_subtask(f.conn(), &other, subtask::UpdateSubtaskRequest {
-            mission_id: scope.mission_id.clone(), subtask_id: sub_other.clone(), if_revision: t3.revision,
-            status: "completed".into(), idempotency_key: "complete-sub3".into(), summary: Some("done".into()),
-        }).unwrap();
-        let m1_rev = fetch_mission(f.conn(), &scope.mission_id).unwrap().revision;
-        assert_eq!(
-            mission::transition_mission(f.conn(), &owner, mission::TransitionMissionRequest {
-                mission_id: scope.mission_id.clone(),
-                to_status: "cancelled".into(),
-                if_revision: m1_rev,
-                operation_id: new_id("op"),
-                idempotency_key: "close-m1-ok".into(),
-            }).unwrap().status,
-            "cancelled"
-        );
+        f.set_sub(&owner, &scope.mission_id, &sub2, "cancelled", "cancel-sub2", Some("done")).unwrap();
+        f.set_sub_at(&other, &t3, "completed", "complete-sub3", Some("done")).unwrap();
+        assert_eq!(f.close_m(&scope.mission_id, "cancelled", "close-m1-ok").unwrap().status, "cancelled");
     }
 
     #[test]
     fn remote_attempts_identities_takeover_assignment_change_and_no_secret_leak() {
         let mut f = RemoteFixture::new();
-        let c = Coordinator::with_clock(f.clock.clone());
-        let owner = f.owner.context_handle.clone();
-        let worker = f.worker.context_handle.clone();
-        let other = f.other_worker.context_handle.clone();
-        let sub1 = f.sub1.clone();
-        let scope = f.scope.clone();
+        let c = f.coord();
+        let (owner, worker, other) = (f.owner.context_handle.clone(), f.worker.context_handle.clone(), f.other_worker.context_handle.clone());
+        let (sub1, scope) = (f.sub1.clone(), f.scope.clone());
 
         let mrev = fetch_mission(f.conn(), &scope.mission_id).unwrap().revision;
-        assert_eq!(
-            c.prepare_remote(f.conn(), &owner, &scope, &sub1, "missing-binding", mrev, "bad-bind").unwrap_err().code,
-            "SECURITY_DENIED"
-        );
+        assert_eq!(c.prepare_remote(f.conn(), &owner, &scope, &sub1, "missing-binding", mrev, "bad-bind").unwrap_err().code, "SECURITY_DENIED");
         let prep = c.prepare_remote(f.conn(), &owner, &scope, &sub1, "conv-primary", mrev, "prep").unwrap().attempt;
         let cl1 = c.claim_remote(f.conn(), &worker, &scope, &prep.attempt_id, 1, "cl1").unwrap();
-        // Stale revision rejected.
-        assert_eq!(
-            c.heartbeat_remote(f.conn(), &worker, &scope, &prep.attempt_id, 1, "stale-rev").unwrap_err().code,
-            "CONFLICT_REVISION"
-        );
-        // Expiry + takeover by owner emits handoff receipt and invalidates old claimant.
+        assert_eq!(c.heartbeat_remote(f.conn(), &worker, &scope, &prep.attempt_id, 1, "stale-rev").unwrap_err().code, "CONFLICT_REVISION");
+
+        #[derive(Clone)]
+        struct TickingClock(TestClock);
+        impl Clock for TickingClock {
+            fn utc_now(&self) -> UtcTimestamp { self.0.advance(1); self.0.utc_now() }
+        }
         f.clock.advance(31);
-        let cl2 = c.claim_remote(f.conn(), &owner, &scope, &prep.attempt_id, cl1.attempt.revision, "cl2-takeover").unwrap();
+        let ticking = Coordinator::with_clock(TickingClock(f.clock.clone()));
+        let cl2 = ticking.claim_remote(f.conn(), &owner, &scope, &prep.attempt_id, cl1.attempt.revision, "cl2-takeover").unwrap();
         assert_ne!(cl1.attempt.claim_instance_id, cl2.attempt.claim_instance_id);
         let hr = cl2.handoff_receipt.as_ref().unwrap();
-        assert_eq!(hr.effect_state, remote::EffectState::NotCommitted);
-        assert_eq!(hr.decision, remote::HandoffDecision::ContinueUncommitted);
-        assert_eq!(hr.from.claim_instance_id, cl1.attempt.claim_instance_id);
-        assert_eq!(hr.to.claim_instance_id, cl2.attempt.claim_instance_id);
-        assert_eq!(
-            c.commit_remote(f.conn(), &worker, &scope, &prep.attempt_id, cl2.attempt.revision, "old-claimant", remote::CommitStage::Single).unwrap_err().code,
-            "SECURITY_DENIED"
-        );
+        let updated: String = f.conn().query_row("SELECT updated_utc FROM executions WHERE execution_id=?1", [&prep.attempt_id], |row| row.get(0)).unwrap();
+        assert_eq!(cl2.attempt.heartbeat_at, Some(hr.accepted_at));
+        assert_eq!(updated, hr.accepted_at.to_iso8601_o());
+        assert_eq!((hr.effect_state, hr.decision), (remote::EffectState::NotCommitted, remote::HandoffDecision::ContinueUncommitted));
+        assert_eq!((&hr.from.claim_instance_id, &hr.to.claim_instance_id), (&cl1.attempt.claim_instance_id, &cl2.attempt.claim_instance_id));
+        assert_eq!(c.commit_remote(f.conn(), &worker, &scope, &prep.attempt_id, cl2.attempt.revision, "old-claimant", remote::CommitStage::Single).unwrap_err().code, "SECURITY_DENIED");
 
-        // Subtask revision/assignment change between claim and commit -> ASSIGNMENT_CHANGED.
-        let t1 = read_subtask(f.conn(), &scope.mission_id, &sub1).unwrap().unwrap();
-        subtask::update_subtask(f.conn(), &worker, subtask::UpdateSubtaskRequest {
-            mission_id: scope.mission_id.clone(), subtask_id: sub1.clone(), if_revision: t1.revision,
-            status: "in_progress".into(), idempotency_key: "sub1-start".into(), summary: None,
-        }).unwrap();
-        assert_eq!(
-            c.commit_remote(f.conn(), &owner, &scope, &prep.attempt_id, cl2.attempt.revision, "after-sub-change", remote::CommitStage::Single).unwrap_err().code,
-            "ASSIGNMENT_CHANGED"
-        );
+        f.set_sub(&worker, &scope.mission_id, &sub1, "in_progress", "sub1-start", None).unwrap();
+        assert_eq!(c.commit_remote(f.conn(), &owner, &scope, &prep.attempt_id, cl2.attempt.revision, "after-sub-change", remote::CommitStage::Single).unwrap_err().code, "ASSIGNMENT_CHANGED");
 
-        // Reclaim at current subtask revision and commit, then verify non-assignee deposit is refused.
         f.clock.advance(31);
         let cl3 = c.claim_remote(f.conn(), &owner, &scope, &prep.attempt_id, cl2.attempt.revision, "cl3").unwrap();
         let cm = c.commit_remote(f.conn(), &owner, &scope, &prep.attempt_id, cl3.attempt.revision, "cm", remote::CommitStage::Single).unwrap();
-        assert_eq!(
-            c.deposit_remote(f.conn(), &owner, &scope, &prep.attempt_id, cm.attempt.revision, "dep-owner", "ref://1", &"e".repeat(64)).unwrap_err().code,
-            "SECURITY_DENIED"
-        );
-        assert_eq!(
-            c.deposit_remote(f.conn(), &other, &scope, &prep.attempt_id, cm.attempt.revision, "dep-other", "ref://1", &"e".repeat(64)).unwrap_err().code,
-            "SECURITY_DENIED"
-        );
+        assert_eq!(c.deposit_remote(f.conn(), &owner, &scope, &prep.attempt_id, cm.attempt.revision, "dep-owner", "ref://1", &"e".repeat(64)).unwrap_err().code, "SECURITY_DENIED");
+        assert_eq!(c.deposit_remote(f.conn(), &other, &scope, &prep.attempt_id, cm.attempt.revision, "dep-other", "ref://1", &"e".repeat(64)).unwrap_err().code, "SECURITY_DENIED");
 
-        // Check no secret handles, grants, account_ref, or conversation_id leak in observation JSON.
         let obs = c.get_remote_by_subtask(f.conn(), &worker, &scope, &sub1).unwrap().unwrap();
         let encoded = serde_json::to_string(&obs).unwrap();
         assert!(!encoded.contains(&owner) && !encoded.contains(&worker));
         assert!(!encoded.contains("\"grant\"") && !encoded.contains("\"fences\""));
         assert!(!encoded.contains("Acct-Alpha") && !encoded.contains("Thread-001"));
 
-        // At most the 5 most recent handoff receipts are returned by get.
         let sub2 = f.sub2.clone();
-        let mrev = fetch_mission(f.conn(), &scope.mission_id).unwrap().revision;
-        let p_many = c.prepare_remote(f.conn(), &owner, &scope, &sub2, "conv-gemini", mrev, "prep-many").unwrap().attempt;
+        let p_many = f.prep(&scope, &sub2, "conv-gemini", "prep-many");
         let mut rev = 1;
         for step in 0..7 {
-            if step > 0 {
-                f.clock.advance(31);
-            }
+            if step > 0 { f.clock.advance(31); }
             let actor = if step % 2 == 0 { &other } else { &owner };
-            let claimed = c.claim_remote(f.conn(), actor, &scope, &p_many.attempt_id, rev, &format!("many-cl-{step}")).unwrap();
-            rev = claimed.attempt.revision;
+            rev = c.claim_remote(f.conn(), actor, &scope, &p_many.attempt_id, rev, &format!("many-cl-{step}")).unwrap().attempt.revision;
         }
         let obs_many = c.get_remote_by_id(f.conn(), &owner, &scope, &p_many.attempt_id).unwrap();
         assert_eq!(obs_many.handoff_receipts.len(), 5);
@@ -1423,159 +1212,91 @@ mod tests {
     #[test]
     fn remote_attempts_review_and_subtask_completion_guards() {
         let mut f = RemoteFixture::new();
-        let c = Coordinator::with_clock(f.clock.clone());
-        let owner = f.owner.context_handle.clone();
-        let owner_id = f.owner.context_id.clone();
-        let worker = f.worker.context_handle.clone();
-        let sub1 = f.sub1.clone();
-        let scope = f.scope.clone();
+        let c = f.coord();
+        let (owner, owner_id, worker) = (f.owner.context_handle.clone(), f.owner.context_id.clone(), f.worker.context_handle.clone());
+        let (sub1, scope) = (f.sub1.clone(), f.scope.clone());
 
-        let mrev = fetch_mission(f.conn(), &scope.mission_id).unwrap().revision;
-        let prep = c.prepare_remote(f.conn(), &owner, &scope, &sub1, "conv-primary", mrev, "p").unwrap().attempt;
-        let t1 = read_subtask(f.conn(), &scope.mission_id, &sub1).unwrap().unwrap();
-        let t1 = subtask::update_subtask(f.conn(), &worker, subtask::UpdateSubtaskRequest {
-            mission_id: scope.mission_id.clone(), subtask_id: sub1.clone(), if_revision: t1.revision,
-            status: "in_progress".into(), idempotency_key: "s1".into(), summary: None,
-        }).unwrap().subtask;
+        let prep = f.prep(&scope, &sub1, "conv-primary", "p");
+        let t1 = f.set_sub(&worker, &scope.mission_id, &sub1, "in_progress", "s1", None).unwrap().subtask;
 
-        // Owner cannot review before deposit; completion refused before passing review.
         let complete_req = subtask::UpdateSubtaskRequest {
             mission_id: scope.mission_id.clone(), subtask_id: sub1.clone(), if_revision: t1.revision,
             status: "completed".into(), idempotency_key: "done".into(), summary: Some("Done".into()),
         };
         assert_eq!(subtask::update_subtask(f.conn(), &worker, complete_req.clone()).unwrap_err().code, "ATTEMPT_REVIEW_REQUIRED");
 
-        // Owner claims (pilot), commits, worker deposits, worker tries self-review (denied), owner reviews pass -> completion allowed.
         let cl = c.claim_remote(f.conn(), &owner, &scope, &prep.attempt_id, 1, "cl").unwrap();
         let cm = c.commit_remote(f.conn(), &owner, &scope, &prep.attempt_id, cl.attempt.revision, "cm", remote::CommitStage::Single).unwrap();
         let dep = c.deposit_remote(f.conn(), &worker, &scope, &prep.attempt_id, cm.attempt.revision, "dep", "conv://msg/1", &"f".repeat(64)).unwrap();
         let rcpt = dep.attempt.deposit.as_ref().unwrap().receipt_id.clone();
 
         assert_eq!(subtask::update_subtask(f.conn(), &worker, complete_req.clone()).unwrap_err().code, "ATTEMPT_REVIEW_REQUIRED");
-        assert_eq!(
-            c.review_remote(f.conn(), &worker, &scope, &prep.attempt_id, dep.attempt.revision, "self-rev", &rcpt, ReviewDecision::Pass).unwrap_err().code,
-            "SECURITY_DENIED"
-        );
+        assert_eq!(c.review_remote(f.conn(), &worker, &scope, &prep.attempt_id, dep.attempt.revision, "self-rev", &rcpt, ReviewDecision::Pass).unwrap_err().code, "SECURITY_DENIED");
         let rev = c.review_remote(f.conn(), &owner, &scope, &prep.attempt_id, dep.attempt.revision, "owner-rev", &rcpt, ReviewDecision::Pass).unwrap();
         assert_eq!(rev.attempt.state, remote::RemoteState::ReviewedPass);
         assert_eq!(subtask::update_subtask(f.conn(), &worker, complete_req).unwrap().subtask.status, "completed");
 
-        // Owner assigned to own subtask cannot review it even as owner.
-        let own_sub = subtask::create_subtask(f.conn(), &owner, subtask::CreateSubtaskRequest {
-            mission_id: scope.mission_id.clone(), goal: "Owner-assigned".into(),
-            idempotency_key: "own-sub".into(), assignee_context_id: Some(owner_id),
-        }).unwrap().subtask;
-        let own_sub = subtask::update_subtask(f.conn(), &owner, subtask::UpdateSubtaskRequest {
-            mission_id: scope.mission_id.clone(), subtask_id: own_sub.subtask_id.clone(),
-            if_revision: own_sub.revision, status: "in_progress".into(), idempotency_key: "own-start".into(), summary: None,
-        }).unwrap().subtask;
-        let mrev = fetch_mission(f.conn(), &scope.mission_id).unwrap().revision;
-        let own_att = c.prepare_remote(f.conn(), &owner, &scope, &own_sub.subtask_id, "conv-gemini", mrev, "own-prep").unwrap().attempt;
+        let own_sub = f.mk_sub(&scope.mission_id, &owner_id, "Owner-assigned", "own-sub");
+        let own_sub = f.set_sub_at(&owner, &own_sub, "in_progress", "own-start", None).unwrap().subtask;
+        let own_att = f.prep(&scope, &own_sub.subtask_id, "conv-gemini", "own-prep");
         let own_cl = c.claim_remote(f.conn(), &owner, &scope, &own_att.attempt_id, 1, "own-cl").unwrap();
         let own_cm = c.commit_remote(f.conn(), &owner, &scope, &own_att.attempt_id, own_cl.attempt.revision, "own-cm", remote::CommitStage::Single).unwrap();
         let own_dep = c.deposit_remote(f.conn(), &owner, &scope, &own_att.attempt_id, own_cm.attempt.revision, "own-dep", "conv://own/1", &"1".repeat(64)).unwrap();
         let own_rcpt = own_dep.attempt.deposit.as_ref().unwrap().receipt_id.clone();
-        assert_eq!(
-            c.review_remote(f.conn(), &owner, &scope, &own_att.attempt_id, own_dep.attempt.revision, "own-self-rev", &own_rcpt, ReviewDecision::Pass).unwrap_err().code,
-            "SECURITY_DENIED"
-        );
+        assert_eq!(c.review_remote(f.conn(), &owner, &scope, &own_att.attempt_id, own_dep.attempt.revision, "own-self-rev", &own_rcpt, ReviewDecision::Pass).unwrap_err().code, "SECURITY_DENIED");
 
-        let other = f.other_worker.context_handle.clone();
-        let other_id = f.other_worker.context_id.clone();
-        let worker_id = f.worker.context_id.clone();
-        let b3_sub = subtask::create_subtask(f.conn(), &owner, subtask::CreateSubtaskRequest {
-            mission_id: scope.mission_id.clone(), goal: "Reassign unknown deposit".into(),
-            idempotency_key: "b3-sub".into(), assignee_context_id: Some(worker_id.clone()),
-        }).unwrap().subtask;
-        let b3_sub = subtask::update_subtask(f.conn(), &worker, subtask::UpdateSubtaskRequest {
-            mission_id: scope.mission_id.clone(), subtask_id: b3_sub.subtask_id.clone(),
-            if_revision: b3_sub.revision, status: "in_progress".into(), idempotency_key: "b3-start".into(), summary: None,
-        }).unwrap().subtask;
-        let mrev = fetch_mission(f.conn(), &scope.mission_id).unwrap().revision;
-        let b3_att = c.prepare_remote(f.conn(), &owner, &scope, &b3_sub.subtask_id, "conv-primary", mrev, "b3-prep").unwrap().attempt;
+        let (other, other_id, worker_id) = (f.other_worker.context_handle.clone(), f.other_worker.context_id.clone(), f.worker.context_id.clone());
+        let b3_sub = f.mk_sub(&scope.mission_id, &worker_id, "Reassign unknown deposit", "b3-sub");
+        let b3_sub = f.set_sub_at(&worker, &b3_sub, "in_progress", "b3-start", None).unwrap().subtask;
+        let b3_att = f.prep(&scope, &b3_sub.subtask_id, "conv-primary", "b3-prep");
         let b3_cl = c.claim_remote(f.conn(), &worker, &scope, &b3_att.attempt_id, 1, "b3-cl").unwrap();
         let b3_cm = c.commit_remote(f.conn(), &worker, &scope, &b3_att.attempt_id, b3_cl.attempt.revision, "b3-cm", remote::CommitStage::Single).unwrap();
-        subtask::update_subtask(f.conn(), &owner, subtask::UpdateSubtaskRequest {
-            mission_id: scope.mission_id.clone(), subtask_id: b3_sub.subtask_id.clone(),
-            if_revision: b3_sub.revision, status: "blocked".into(), idempotency_key: "b3-rel".into(), summary: Some("Worker lost".into()),
-        }).unwrap();
+        f.set_sub_at(&owner, &b3_sub, "blocked", "b3-rel", Some("Worker lost")).unwrap();
         f.clock.advance(31);
         let b3_uk = c.recover_remote(f.conn(), &owner, &scope, &b3_att.attempt_id, b3_cm.attempt.revision, "b3-rec").unwrap();
-        let b3_sub = read_subtask(f.conn(), &scope.mission_id, &b3_sub.subtask_id).unwrap().unwrap();
+        let b3_cur = read_subtask(f.conn(), &scope.mission_id, &b3_sub.subtask_id).unwrap().unwrap();
         let b3_sub = subtask::assign_subtask(f.conn(), &owner, subtask::AssignSubtaskRequest {
             mission_id: scope.mission_id.clone(), subtask_id: b3_sub.subtask_id.clone(),
-            assignee_context_id: other_id.clone(), if_revision: b3_sub.revision, idempotency_key: "b3-assign".into(),
+            assignee_context_id: other_id.clone(), if_revision: b3_cur.revision, idempotency_key: "b3-assign".into(),
         }).unwrap().subtask;
-        let b3_sub = subtask::update_subtask(f.conn(), &other, subtask::UpdateSubtaskRequest {
-            mission_id: scope.mission_id.clone(), subtask_id: b3_sub.subtask_id.clone(),
-            if_revision: b3_sub.revision, status: "in_progress".into(), idempotency_key: "b3-start2".into(), summary: None,
-        }).unwrap().subtask;
-        assert_eq!(
-            c.deposit_remote(f.conn(), &worker, &scope, &b3_att.attempt_id, b3_uk.attempt.revision, "b3-old-dep", "conv://lost/1", &"a".repeat(64)).unwrap_err().code,
-            "SECURITY_DENIED"
-        );
+        let b3_sub = f.set_sub_at(&other, &b3_sub, "in_progress", "b3-start2", None).unwrap().subtask;
+
+        assert_eq!(c.deposit_remote(f.conn(), &worker, &scope, &b3_att.attempt_id, b3_uk.attempt.revision, "b3-old-dep", "conv://lost/1", &"a".repeat(64)).unwrap_err().code, "SECURITY_DENIED");
         let b3_dep = c.deposit_remote(f.conn(), &other, &scope, &b3_att.attempt_id, b3_uk.attempt.revision, "b3-rec-dep", "conv://recovered/1", &"b".repeat(64)).unwrap();
-        assert_eq!(b3_dep.attempt.state, remote::RemoteState::Unknown);
-        assert_eq!(b3_dep.send_authorized, None);
+        assert_eq!((b3_dep.attempt.state, b3_dep.send_authorized), (remote::RemoteState::Unknown, None));
         let cand = b3_dep.attempt.candidate_deposit.as_ref().unwrap();
         assert_eq!(cand.depositor_context_id, other_id);
         let dep_hr = b3_dep.handoff_receipt.as_ref().unwrap();
-        assert_eq!(dep_hr.from.context_id.as_deref(), Some(worker_id.as_str()));
-        assert_eq!(dep_hr.to.context_id.as_deref(), Some(other_id.as_str()));
-        assert_eq!(dep_hr.effect_state, remote::EffectState::Unknown);
-        assert_eq!(dep_hr.decision, remote::HandoffDecision::ObserveOnly);
+        assert_eq!((dep_hr.from.context_id.as_deref(), dep_hr.to.context_id.as_deref()), (Some(worker_id.as_str()), Some(other_id.as_str())));
+        assert_eq!((dep_hr.effect_state, dep_hr.decision), (remote::EffectState::Unknown, remote::HandoffDecision::ObserveOnly));
         assert_eq!(dep_hr.evidence_refs, vec!["conv://recovered/1".to_owned()]);
+
         let b3_conf = c.reconcile_remote(f.conn(), &owner, &scope, &b3_att.attempt_id, b3_dep.attempt.revision, "b3-conf", remote::ReconcileDecision::EffectConfirmed, "ev://recovered/1").unwrap();
         assert_eq!(b3_conf.attempt.state, remote::RemoteState::AwaitingReview);
-        assert_eq!(
-            c.review_remote(f.conn(), &other, &scope, &b3_att.attempt_id, b3_conf.attempt.revision, "b3-rev-dep", &cand.receipt_id, ReviewDecision::Pass).unwrap_err().code,
-            "SECURITY_DENIED"
-        );
-        assert_eq!(
-            c.review_remote(f.conn(), &worker, &scope, &b3_att.attempt_id, b3_conf.attempt.revision, "b3-rev-old", &cand.receipt_id, ReviewDecision::Pass).unwrap_err().code,
-            "SECURITY_DENIED"
-        );
+        assert_eq!(c.review_remote(f.conn(), &other, &scope, &b3_att.attempt_id, b3_conf.attempt.revision, "b3-rev-dep", &cand.receipt_id, ReviewDecision::Pass).unwrap_err().code, "SECURITY_DENIED");
+        assert_eq!(c.review_remote(f.conn(), &worker, &scope, &b3_att.attempt_id, b3_conf.attempt.revision, "b3-rev-old", &cand.receipt_id, ReviewDecision::Pass).unwrap_err().code, "SECURITY_DENIED");
         let b3_pass = c.review_remote(f.conn(), &owner, &scope, &b3_att.attempt_id, b3_conf.attempt.revision, "b3-rev-owner", &cand.receipt_id, ReviewDecision::Pass).unwrap();
         assert_eq!(b3_pass.attempt.state, remote::RemoteState::ReviewedPass);
-        assert_eq!(
-            subtask::update_subtask(f.conn(), &other, subtask::UpdateSubtaskRequest {
-                mission_id: scope.mission_id.clone(), subtask_id: b3_sub.subtask_id,
-                if_revision: b3_sub.revision, status: "completed".into(), idempotency_key: "b3-done".into(), summary: Some("Recovered".into()),
-            }).unwrap().subtask.status,
-            "completed"
-        );
+        assert_eq!(f.set_sub_at(&other, &b3_sub, "completed", "b3-done", Some("Recovered")).unwrap().subtask.status, "completed");
     }
 
     #[test]
     fn remote_attempts_emergency_stop_refuses_claim_and_commit_allows_recover_reconcile() {
         let mut f = RemoteFixture::new();
-        let c = Coordinator::with_clock(f.clock.clone());
-        let owner = f.owner.context_handle.clone();
-        let worker = f.worker.context_handle.clone();
-        let other = f.other_worker.context_handle.clone();
-        let (sub1, sub2) = (f.sub1.clone(), f.sub2.clone());
-        let scope = f.scope.clone();
+        let c = f.coord();
+        let (owner, worker, other) = (f.owner.context_handle.clone(), f.worker.context_handle.clone(), f.other_worker.context_handle.clone());
+        let (sub1, sub2, scope) = (f.sub1.clone(), f.sub2.clone(), f.scope.clone());
 
-        let mrev = fetch_mission(f.conn(), &scope.mission_id).unwrap().revision;
-        let a1 = c.prepare_remote(f.conn(), &owner, &scope, &sub1, "conv-primary", mrev, "e-p1").unwrap().attempt;
-        let mrev = fetch_mission(f.conn(), &scope.mission_id).unwrap().revision;
-        let a2 = c.prepare_remote(f.conn(), &owner, &scope, &sub2, "conv-gemini", mrev, "e-p2").unwrap().attempt;
+        let a1 = f.prep(&scope, &sub1, "conv-primary", "e-p1");
+        let a2 = f.prep(&scope, &sub2, "conv-gemini", "e-p2");
         let cl1 = c.claim_remote(f.conn(), &worker, &scope, &a1.attempt_id, 1, "e-cl1").unwrap();
         let cm1 = c.commit_remote(f.conn(), &worker, &scope, &a1.attempt_id, cl1.attempt.revision, "e-cm1", remote::CommitStage::Single).unwrap();
         let cl2 = c.claim_remote(f.conn(), &other, &scope, &a2.attempt_id, 1, "e-cl2").unwrap();
 
         crate::automation::write_emergency_stop(f.conn(), true, 100).unwrap();
-        // claim & commit refused while stopped.
-        assert_eq!(
-            c.commit_remote(f.conn(), &other, &scope, &a2.attempt_id, cl2.attempt.revision, "e-cm2", remote::CommitStage::Single).unwrap_err().code,
-            "EMERGENCY_STOP_ACTIVE"
-        );
+        assert_eq!(c.commit_remote(f.conn(), &other, &scope, &a2.attempt_id, cl2.attempt.revision, "e-cm2", remote::CommitStage::Single).unwrap_err().code, "EMERGENCY_STOP_ACTIVE");
         f.clock.advance(31);
-        assert_eq!(
-            c.claim_remote(f.conn(), &other, &scope, &a2.attempt_id, cl2.attempt.revision, "e-recl2").unwrap_err().code,
-            "EMERGENCY_STOP_ACTIVE"
-        );
-        // get, recover, reconcile remain available.
+        assert_eq!(c.claim_remote(f.conn(), &other, &scope, &a2.attempt_id, cl2.attempt.revision, "e-recl2").unwrap_err().code, "EMERGENCY_STOP_ACTIVE");
         assert!(c.get_remote_by_id(f.conn(), &owner, &scope, &a1.attempt_id).is_ok());
         let rec = c.recover_remote(f.conn(), &owner, &scope, &a1.attempt_id, cm1.attempt.revision, "e-rec").unwrap();
         assert_eq!(rec.attempt.state, remote::RemoteState::Unknown);
