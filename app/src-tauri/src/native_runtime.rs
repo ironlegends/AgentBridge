@@ -350,12 +350,14 @@ mod managed_lease_ownership {
     use std::fs::OpenOptions;
     use std::os::windows::fs::OpenOptionsExt;
     use std::os::windows::io::{AsRawHandle, IntoRawHandle};
+    use std::os::windows::process::CommandExt;
     use windows::Win32::Foundation::{SetHandleInformation, HANDLE, HANDLE_FLAG_INHERIT};
     use windows::Win32::Storage::FileSystem::{
         GetFileInformationByHandle, BY_HANDLE_FILE_INFORMATION, FILE_ATTRIBUTE_DIRECTORY,
         FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_READ_ATTRIBUTES,
         FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE,
     };
+    use windows::Win32::System::Threading::CREATE_NO_WINDOW;
 
     fn described(handle: HANDLE) -> BY_HANDLE_FILE_INFORMATION {
         let mut info = BY_HANDLE_FILE_INFORMATION::default();
@@ -390,6 +392,29 @@ mod managed_lease_ownership {
 
     #[test]
     fn owns_exact_inherited_lock_through_cleanup() {
+        const CHILD: &str = "AGENT_BRIDGE_TEST_ISOLATED_MANAGED_LEASE";
+        const ARGS: [&str; 3] = [
+            "--exact", "native_runtime::managed_lease_ownership::owns_exact_inherited_lock_through_cleanup", "--nocapture",
+        ];
+        const COMPLETE: &str = "managed-lease-fixture-cleaned";
+        if std::env::var_os(CHILD).as_deref() == Some(std::ffi::OsStr::new("1"))
+            && std::env::args_os().skip(1).eq(ARGS)
+        {
+            check_inherited_lock_through_cleanup();
+            eprintln!("{COMPLETE}");
+            return;
+        }
+
+        // A child spawned by a parallel test can otherwise inherit our fixture lock and block its removal.
+        let output = std::process::Command::new(std::env::current_exe().expect("test executable"))
+            .args(ARGS).env(CHILD, "1").creation_flags(CREATE_NO_WINDOW.0)
+            .output().expect("isolated managed lease test");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(output.status.success(), "isolated managed lease test failed: {stderr}");
+        assert!(stderr.lines().any(|line| line == COMPLETE), "isolated managed lease test did not finish cleanup");
+    }
+
+    fn check_inherited_lock_through_cleanup() {
         let dir = std::env::temp_dir().join(format!("ab-managed-lease-{}", std::process::id()));
         std::fs::create_dir(&dir).expect("new fixture directory");
         let lock_path = dir.join("install.lock");

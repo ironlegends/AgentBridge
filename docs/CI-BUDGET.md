@@ -19,9 +19,14 @@ This runs the existing Windows, Linux and macOS native qualification, standard-u
 Windows tests, both Windows Cargo workspaces, real native browser fixture checks,
 release builds, archive compilation and CLI smoke checks. The Windows Tauri
 workspace is explicitly included in the dependency cache. Hygiene must pass
-before expensive runners start; a failing native matrix member cancels redundant
-in-progress siblings. If any native member fails or is canceled, the full
-qualification gate cannot succeed.
+before expensive runners start. One failing native platform does not cancel its
+siblings; any failed or canceled member still prevents full qualification.
+
+The Windows job marks account and permission setup, then reports the standard
+user's current Cargo phase, elapsed time, log size and recognized test names
+every 30 seconds. On failure it looks for a named failed test or a compiler
+diagnostic without replaying raw child output. Progress is not a passing result:
+the child exit status and the existing 75-minute job limit still govern.
 
 The full qualification record is for the run's exact commit SHA only. A green
 economical check, an ignored test, a prior different commit or a skipped native
