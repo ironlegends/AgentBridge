@@ -33,7 +33,11 @@ cargo test --locked --manifest-path app/src-tauri/Cargo.toml
 node --test app/tests/live-profile.test.cjs
 node --test skills/agent-bridge-web-dispatch/web-dispatch.test.mjs
 npm --prefix workers/browser-playwright run test:unit
+npm --prefix scripts/js ci
+npm --prefix scripts/js run typecheck
 ```
+
+`scripts/js/` pins TypeScript static JSDoc checking (`checkJs`) in two separate environments: browser DOM + Tauri IPC (`tsconfig.ui.json`) for `app/ui/app.js`, and Node 26 (`tsconfig.worker.json`) for `workers/browser-playwright/validation.mjs` and `protocol.mjs`. These tools are development-only, portable across Windows, Linux, and macOS, and excluded from release archives; changes under `app/` or `scripts/js/` still select the Ubuntu `quick-rust` lane in `ci_scope.py`.
 
 Verify the portable CLI catalogue metadata/selection suites and run the real `stdio` dispatch contract (requires building `agent-bridge` first):
 

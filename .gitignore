@@ -6,3 +6,4 @@ app/src-tauri/target/
 app/src-tauri/gen/schemas/
 
 /scripts/rust/__pycache__/
+/scripts/js/node_modules/
