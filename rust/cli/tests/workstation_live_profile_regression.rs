@@ -559,10 +559,16 @@ fn run_native_shell(mcp: &mut AuthenticatedMcp, project: &Path, label: &str) {
         "shell must execute in the requested cwd");
 }
 
+// The marker is a second exact libtest filter that matches no Rust test name.
+const OWNED_FIXTURE_CHILD_ARGS: [&str; 5] = [
+    "--exact", "owned_process_fixture", "--nocapture", "--test-threads=1",
+    "agent-bridge-owned-process-fixture-child",
+];
+
 fn start_owned_fixture(mcp: &mut AuthenticatedMcp, heartbeat: &Path) -> String {
     let started = mcp.call_json("desktop_start_process", json!({
         "program":std::env::current_exe().unwrap(),
-        "args":["--exact", "owned_process_fixture", "--nocapture", "--test-threads=1"],
+        "args":OWNED_FIXTURE_CHILD_ARGS,
         "timeout_ms":1000
     }));
     let sid = started["session_id"].as_str().unwrap().to_owned();
@@ -606,12 +612,43 @@ fn assert_heartbeat_stopped(path: &Path) {
         "owned child continued running after the profile change returned");
 }
 
-// This test acts only as the literal child of the MCP fixture, which passes
-// `--test-threads=1`; an ordinary run returns at once. Its only effects are
-// stdout and a bounded heartbeat file in that fixture's sandbox.
+#[test]
+fn serial_test_harness_exits_with_fixture_stdin_open() {
+    let mut command = Command::new(std::env::current_exe().unwrap());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        use windows_sys::Win32::System::Threading::CREATE_NO_WINDOW;
+        command.creation_flags(CREATE_NO_WINDOW);
+    }
+    let mut child = command
+        .args(["--exact", "owned_process_fixture", "--nocapture", "--test-threads=1"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn().unwrap();
+    // Child::wait closes the stdin handle it owns; keep the pipe open ourselves.
+    let stdin = child.stdin.take().unwrap();
+    let mut stdout = child.stdout.take().unwrap();
+    let (sender, receiver) = mpsc::channel();
+    let reader = std::thread::spawn(move || {
+        let mut output = String::new();
+        let _ = sender.send(stdout.read_to_string(&mut output).map(|_| output));
+    });
+    let observed = receiver.recv_timeout(Duration::from_secs(10));
+    if observed.is_err() {
+        let _ = child.kill();
+    }
+    let status = child.wait();
+    drop(stdin);
+    reader.join().unwrap();
+    let output = observed.expect("serial fixture test did not exit while stdin was open").unwrap();
+    assert!(status.unwrap().success(), "serial fixture test failed: {output}");
+    assert!(output.contains("1 passed") && !output.contains("live-owned-ready"), "{output}");
+}
+
 #[test]
 fn owned_process_fixture() {
-    if !std::env::args().any(|arg| arg == "--test-threads=1") {
+    if !std::env::args_os().skip(1).eq(OWNED_FIXTURE_CHILD_ARGS) {
         return;
     }
     println!("live-owned-ready");
