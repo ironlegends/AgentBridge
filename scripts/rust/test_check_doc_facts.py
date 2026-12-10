@@ -30,6 +30,11 @@ sys.modules["check_doc_facts"] = DOC_FACTS
 _SPEC.loader.exec_module(DOC_FACTS)
 
 REAL_REPO = _SCRIPTS_DIR.parent.parent
+PORTABLE_CLI_TEST = (
+    "cargo test --locked -p agent-bridge --lib -- runtime::catalogue_metadata_tests"
+    " catalogue_selection::tests manifest_cli::tests client_sessions::tests"
+    " session_profile::tests runtime::stdio_output::tests"
+)
 
 _INPUT_FILES: tuple[str, ...] = (
     "Cargo.toml",
@@ -328,10 +333,14 @@ class CheckDocFactsTests(unittest.TestCase):
             )
 
         # 6. Cargo flags that suppress test execution (`--no-run`, `--list`) MUST fail.
-        cargo_orig = "cargo test --locked -p agent-bridge --lib -- catalogue_metadata_tests catalogue_selection::tests"
+        cargo_orig = PORTABLE_CLI_TEST
         for cargo_bad in (
-            "cargo test --no-run --locked -p agent-bridge --lib -- catalogue_metadata_tests catalogue_selection::tests",
-            "cargo test --locked -p agent-bridge --lib -- --list catalogue_metadata_tests catalogue_selection::tests",
+            cargo_orig.replace("cargo test", "cargo test --no-run"),
+            cargo_orig.replace(" -- ", " -- --list "),
+            cargo_orig.replace(" -- ", " -- --exact "),
+            cargo_orig.replace(" -- ", " -- --skip client_sessions::tests "),
+            cargo_orig.replace(" runtime::stdio_output::tests", ""),
+            cargo_orig + " client_sessions::tests",
         ):
             with self.subTest(cargo_bad=cargo_bad), tempfile.TemporaryDirectory() as tmp:
                 repo = _copy_fixture_repo(Path(tmp))
@@ -362,7 +371,7 @@ class CheckDocFactsTests(unittest.TestCase):
             ),
             (
                 cargo_orig,
-                "cargo test --locked -p agent-bridge --package=agent-bridge-core --lib -- catalogue_metadata_tests catalogue_selection::tests",
+                cargo_orig.replace("-p agent-bridge", "-p agent-bridge --package=agent-bridge-core"),
             ),
         )
         for orig_cmd, bad_cmd in repeated_cases:
@@ -393,6 +402,108 @@ class CheckDocFactsTests(unittest.TestCase):
                 [d["category"] for d in report["diagnostics"]],
                 ["workflow_structure_unrecognized"],
             )
+
+    def test_quick_clippy_checks_cannot_be_disabled_or_redirected(self) -> None:
+        commands = (
+            "cargo clippy --locked --workspace --all-targets",
+            (
+                "cargo clippy --locked --all-targets -p agent-bridge-core -p agent-bridge-import"
+                " -p agent-bridge-leases -p agent-bridge-web-launch -- -D warnings"
+            ),
+            "cargo clippy --locked --manifest-path app/src-tauri/Cargo.toml --all-targets",
+        )
+        for command in commands:
+            line = f"        run: {command}\n"
+            limit = " --cap-lints=allow" if " -- " in command else " -- --cap-lints=allow"
+            for label, replacement in (
+                ("deleted", ""),
+                ("commented", f"        # run: {command}\n"),
+                ("step-if", "        if: false\n" + line),
+                ("spaced-step-if", "        if : false\n" + line),
+                ("continue-on-error", "        continue-on-error: true\n" + line),
+                ("spaced-continue-on-error", "        continue-on-error : true\n" + line),
+                ("duplicate-continue", "        continue-on-error: true\n        continue-on-error: false\n" + line),
+                ("working-directory", "        working-directory: rust/core\n" + line),
+                ("spaced-working-directory", "        working-directory : rust/core\n" + line),
+                ("wrong-shell", "        shell: pwsh\n" + line),
+                ("step-environment", "        env:\n          RUSTFLAGS: -A warnings\n" + line),
+                ("shell-assignment", f"        run: |\n          RUSTFLAGS='-A warnings'\n          {command}\n"),
+                ("extra-command", f"        run: |\n          {command}\n          true\n"),
+                ("masked-failure", line.rstrip() + " || true\n"),
+                ("repeated-flag", line.replace("--locked", "--locked --locked")),
+                ("cap-lints", line.rstrip() + limit + "\n"),
+            ):
+                with self.subTest(command=command, mutation=label), tempfile.TemporaryDirectory() as tmp:
+                    repo = _copy_fixture_repo(Path(tmp))
+                    ci = repo / ".github/workflows/ci.yml"
+                    source = ci.read_text(encoding="utf-8")
+                    self.assertEqual(source.count(line), 1)
+                    ci.write_text(source.replace(line, replacement, 1), encoding="utf-8")
+                    report = DOC_FACTS.run_checks(repo)
+                    self.assertFalse(report["ok"])
+                    self.assertEqual([d["category"] for d in report["diagnostics"]], ["ci_workflow_mismatch"])
+
+    def test_quick_rust_job_cannot_bypass_required_checks(self) -> None:
+        lane = "    if: needs.hygiene-and-source-archive.outputs.lane == 'quick'\n"
+        runner = "    runs-on: ubuntu-latest\n"
+        needs = "    needs: hygiene-and-source-archive\n"
+        timeout = "    timeout-minutes: 15\n"
+        for matched, replacement in (
+            (lane, ""),
+            (lane, "    if: false\n" + lane),
+            (lane, lane + "    continue-on-error: true\n"),
+            (lane, lane + "    continue-on-error : true\n"),
+            (lane, lane + "    continue-on-error: true\n    continue-on-error: false\n"),
+            (runner, "    runs-on: macos-latest\n"),
+            (runner, runner + "    defaults:\n      run:\n        working-directory: rust/core\n"),
+            (needs, ""),
+            (needs, "    needs: unrelated-job\n"),
+            (timeout, ""),
+            (timeout, "    timeout-minutes: 150\n"),
+        ):
+            with self.subTest(replacement=replacement), tempfile.TemporaryDirectory() as tmp:
+                repo = _copy_fixture_repo(Path(tmp))
+                ci = repo / ".github/workflows/ci.yml"
+                source = ci.read_text(encoding="utf-8")
+                begin, rest = source.split("  quick-rust:\n", 1)
+                quick, end = rest.split("  test-and-build:\n", 1)
+                self.assertEqual(quick.count(matched), 1)
+                ci.write_text(
+                    begin + "  quick-rust:\n" + quick.replace(matched, replacement, 1) + "  test-and-build:\n" + end,
+                    encoding="utf-8",
+                )
+                report = DOC_FACTS.run_checks(repo)
+                self.assertFalse(report["ok"])
+                self.assertEqual([d["category"] for d in report["diagnostics"]], ["ci_workflow_mismatch"])
+
+    def test_quick_rust_prerequisites_are_active(self) -> None:
+        for command in (
+            "cargo test --no-run --locked --workspace",
+            "cargo test --locked --workspace --exclude agent-bridge",
+            "cargo build --locked -p agent-bridge --bin agent-bridge",
+        ):
+            with self.subTest(command=command), tempfile.TemporaryDirectory() as tmp:
+                repo = _copy_fixture_repo(Path(tmp))
+                ci = repo / ".github/workflows/ci.yml"
+                text = ci.read_text(encoding="utf-8")
+                line = f"        run: {command}\n"
+                self.assertIn(line, text)
+                ci.write_text(text.replace(line, f"        # run: {command}\n", 1), encoding="utf-8")
+                report = DOC_FACTS.run_checks(repo)
+                self.assertFalse(report["ok"])
+                self.assertEqual([d["category"] for d in report["diagnostics"]], ["ci_workflow_mismatch"])
+
+    def test_workflow_inherited_environment_cannot_change_check_flags(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = _copy_fixture_repo(Path(tmp))
+            ci = repo / ".github/workflows/ci.yml"
+            line = "  CARGO_TERM_COLOR: always\n"
+            text = ci.read_text(encoding="utf-8")
+            self.assertIn(line, text)
+            ci.write_text(text.replace(line, line + "  RUSTFLAGS : --cap-lints=allow\n", 1), encoding="utf-8")
+            report = DOC_FACTS.run_checks(repo)
+            self.assertFalse(report["ok"])
+            self.assertEqual([d["category"] for d in report["diagnostics"]], ["workflow_structure_unrecognized"])
 
     def test_contract_annotations_and_orphans_enforced_with_optional_tools_allowed(self) -> None:
         self.assertEqual(

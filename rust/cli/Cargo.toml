@@ -40,3 +40,6 @@ x11rb = { version = "0.14", features = ["res", "composite"] }
 # Compiles the release qualification tests, which need pinned resource bundles,
 # fixtures and desktop effects: cargo test --features qualification.
 qualification = []
+
+[lints]
+workspace = true

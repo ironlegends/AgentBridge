@@ -19,3 +19,6 @@ webpki-roots = "1"
 # over stdio through `transport-async-rw` only: the CLI owns the child process.
 rmcp = { version = "=3.12.1", default-features = false, features = ["client", "transport-streamable-http-client-reqwest", "reqwest-tls-no-provider", "transport-async-rw"] }
 tokio = { version = "1", features = ["rt", "time"] }
+
+[lints]
+workspace = true

@@ -38,6 +38,8 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
       - uses: Swatinem/rust-cache@v2
         with:
           key: quick-v2
@@ -49,12 +51,25 @@ jobs:
           node-version: "26"
       - name: Verify locked Rust lockfiles, dependency notices, and Unix review matrix
         run: python3 scripts/rust/check_dependency_sync.py --repo . --fetch
+      - name: Check workspace targets with Clippy (locked)
+        run: cargo clippy --locked --workspace --all-targets
+      - name: Deny warnings in the clean portable crates (locked)
+        run: cargo clippy --locked --all-targets -p agent-bridge-core -p agent-bridge-import -p agent-bridge-leases -p agent-bridge-web-launch -- -D warnings
+      - name: Install Linux development packages for desktop Clippy
+        run: |
+          if ! pkg-config --exists gtk+-3.0 webkit2gtk-4.1 ayatana-appindicator3-0.1; then
+            sudo apt-get update -qq
+            sudo apt-get install -y --no-install-recommends \
+              pkg-config libgtk-3-dev libwebkit2gtk-4.1-dev libayatana-appindicator3-dev
+          fi
+      - name: Check standalone desktop targets with Clippy (locked)
+        run: cargo clippy --locked --manifest-path app/src-tauri/Cargo.toml --all-targets
       - name: Compile workspace tests (locked)
         run: cargo test --no-run --locked --workspace
       - name: Run portable workspace crates (locked, CLI native tests reserved for full qualification)
         run: cargo test --locked --workspace --exclude agent-bridge
-      - name: Run portable CLI catalogue metadata and selection tests (locked)
-        run: cargo test --locked -p agent-bridge --lib -- catalogue_metadata_tests catalogue_selection::tests
+      - name: Run explicitly selected portable CLI library tests (locked)
+        run: cargo test --locked -p agent-bridge --lib -- runtime::catalogue_metadata_tests catalogue_selection::tests manifest_cli::tests client_sessions::tests session_profile::tests runtime::stdio_output::tests
       - name: Build CLI binary for portable dispatch contract checks (locked)
         run: cargo build --locked -p agent-bridge --bin agent-bridge
       - name: Verify portable dispatch contract against real stdio server

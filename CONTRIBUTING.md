@@ -5,7 +5,7 @@ Thank you for your interest in contributing to **Agent Bridge**!
 ## Development Setup
 
 ### Prerequisites
-- Current stable Rust toolchain, matching the CI configuration (Edition 2021)
+- Current stable Rust toolchain with Clippy, matching the CI configuration (Edition 2021)
 - Git
 - Python 3 for the release, packaging and repository-hygiene scripts and their tests in `scripts/rust`
 - Node.js for the dependency-free desktop frontend state tests (`node --test`); it is a development tool only, never a runtime dependency
@@ -37,12 +37,31 @@ npm --prefix scripts/js ci
 npm --prefix scripts/js run typecheck
 ```
 
-`scripts/js/` pins TypeScript static JSDoc checking (`checkJs`) in two separate environments: browser DOM + Tauri IPC (`tsconfig.ui.json`) for `app/ui/app.js`, and Node 26 (`tsconfig.worker.json`) for `workers/browser-playwright/validation.mjs` and `protocol.mjs`. These tools are development-only, portable across Windows, Linux, and macOS, and excluded from release archives; changes under `app/` or `scripts/js/` still select the Ubuntu `quick-rust` lane in `ci_scope.py`.
-
-Verify the portable CLI catalogue metadata/selection suites and run the real `stdio` dispatch contract (requires building `agent-bridge` first):
+Run the locked Clippy gates used by the Ubuntu quick lane:
 
 ```sh
-cargo test --locked -p agent-bridge --lib -- catalogue_metadata_tests catalogue_selection::tests
+cargo clippy --locked --workspace --all-targets
+cargo clippy --locked --all-targets -p agent-bridge-core -p agent-bridge-import -p agent-bridge-leases -p agent-bridge-web-launch -- -D warnings
+cargo clippy --locked --manifest-path app/src-tauri/Cargo.toml --all-targets
+```
+
+Install Clippy with `rustup component add clippy` if needed. On Ubuntu the desktop
+command needs `pkg-config`, `libgtk-3-dev`, `libwebkit2gtk-4.1-dev`, and
+`libayatana-appindicator3-dev`. Workspace members inherit the targeted deny
+rules for debug output, leaked resources via `mem::forget`, and unfinished code.
+The standalone Tauri app has the same rules in its own manifest. All other
+warnings remain visible; the four portable crates in the second command also
+treat every warning as an error.
+
+`scripts/js/` pins TypeScript static JSDoc checking (`checkJs`) in two separate environments: browser DOM + Tauri IPC (`tsconfig.ui.json`) for `app/ui/app.js`, and Node 26 (`tsconfig.worker.json`) for `workers/browser-playwright/validation.mjs` and `protocol.mjs`. These tools are development-only, portable across Windows, Linux, and macOS, and excluded from release archives; changes under `app/` or `scripts/js/` still select the Ubuntu `quick-rust` lane in `ci_scope.py`.
+
+Run the explicitly selected portable CLI library suites (catalogue metadata
+and selection, manifest CLI, client sessions, profiles, and bounded stdio
+output). Run the separate real `stdio` dispatch contract after building
+`agent-bridge`:
+
+```sh
+cargo test --locked -p agent-bridge --lib -- runtime::catalogue_metadata_tests catalogue_selection::tests manifest_cli::tests client_sessions::tests session_profile::tests runtime::stdio_output::tests
 cargo build --locked -p agent-bridge --bin agent-bridge
 AGENT_BRIDGE_BIN=target/debug/agent-bridge node --test skills/agent-bridge-web-dispatch/portable-contract.test.mjs
 ```

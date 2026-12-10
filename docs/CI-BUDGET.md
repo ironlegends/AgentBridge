@@ -2,8 +2,29 @@
 
 Every push to main and every PR revision runs `hygiene-and-source-archive`, which checks frontend transitions (`live-profile.test.cjs`), web-dispatch unit tests (`web-dispatch.test.mjs`), browser worker unit tests (`workers/browser-playwright` `test:unit`), JSDoc `checkJs` static types (`scripts/js` via `npm --prefix scripts/js ci` and `npm --prefix scripts/js run typecheck`), repository hygiene (`repository_hygiene.py`), documentary facts and contract metadata (`check_doc_facts.py`), the comment ratchet (`comment_ratchet.py`), Python lint and type checks (Ruff/Ty), Python script tests, and deterministic source archives.
 Draft PRs and documentation or CI-policy-only changes stop there. Ready code
-PRs and code changes pushed to main also run `quick-rust` on Ubuntu (still selected by `ci_scope.py` for non-doc changes including `scripts/js` and JS files), which runs the early locked dependency/notice/Unix-review pre-check (`check_dependency_sync.py --repo . --fetch`), compiles all Rust workspace tests, runs the portable non-CLI crates, runs the portable CLI catalogue checks (`catalogue_metadata_tests` and `catalogue_selection::tests`), builds the CLI binary, and verifies the real `stdio` dispatch contract (`portable-contract.test.mjs`). Unknown Git change boundaries select
-the quick Rust lane rather than silently treating changes as documentation.
+PRs and code changes pushed to main also run `quick-rust` on Ubuntu (still selected
+by `ci_scope.py` for non-doc changes including `app/` and JS files):
+
+- Run the locked dependency/notice/Unix-review pre-check (`check_dependency_sync.py --repo . --fetch`).
+- Enforce targeted deny lints in `cargo clippy --locked --workspace --all-targets`
+  and `cargo clippy --locked --manifest-path app/src-tauri/Cargo.toml --all-targets`.
+  Install Linux development packages for the desktop check if needed. The lane
+  also uses `-D warnings` for the warning-clean subset: core, import, leases,
+  and web-launch. Other warnings are reported without suppression.
+- Compile all root workspace tests and run the portable non-CLI crates. Run
+  only the following CLI library tests: `runtime::catalogue_metadata_tests`,
+  `catalogue_selection::tests`, `manifest_cli::tests`, `client_sessions::tests`,
+  `session_profile::tests`, and `runtime::stdio_output::tests`.
+- Build the CLI binary before verifying the real `stdio` dispatch contract
+  (`portable-contract.test.mjs`).
+
+Unknown Git change boundaries select the quick Rust lane rather than silently
+treating changes as documentation.
+
+The explicit CLI selection expands from 9 to 24 tests. Compare the test execution
+time separately from dependency installation and cold desktop compilation when
+reviewing changes against the existing 15-minute quick lane budget.
+
 Superseded workflow runs on the same ref and lane are canceled. Automatic CI
 never launches the expensive native matrix.
 
