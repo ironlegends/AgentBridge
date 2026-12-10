@@ -162,6 +162,10 @@ jobs:
           cargo build --locked -p agent-bridge --example agent_bridge_process_fixture
           cargo test --locked --workspace
 
+      - name: Check Windows native test supervision (same-user fixture)
+        if: runner.os == 'Windows'
+        run: python -m unittest discover -s scripts/rust -p test_windows_ci_progress.py
+
       - name: Run workspace test suite (Windows, standard non-elevated user)
         if: runner.os == 'Windows'
         shell: pwsh
@@ -180,24 +184,36 @@ jobs:
           $ws = (Get-Location).Path
           $debugDir = Join-Path $ws 'target\debug'
           $logFile = Join-Path $env:RUNNER_TEMP 'ab-win-tests.log'
+          $stageFile = Join-Path $env:RUNNER_TEMP 'ab-win-tests.stage'
           $runnerCmd = Join-Path $env:RUNNER_TEMP 'ab-run-tests.cmd'
 
+          function Grant-CiAccess($stage, $path, $rights, [switch]$recursive) {
+            Write-Host "[windows-ci] START $stage ACL"
+            [string[]]$options = if ($recursive) { '/T', '/Q' } else { '/Q' }
+            & icacls $path /grant "${ciUser}:$rights" @options 2>&1 | Out-Null
+            if ($LASTEXITCODE -ne 0) { throw "$stage ACL failed (exit $LASTEXITCODE)" }
+            Write-Host "[windows-ci] DONE $stage ACL"
+          }
+
+          Write-Host '[windows-ci] START create standard user'
           & net user $ciUser $ciPass /add /y | Out-Null
           if ($LASTEXITCODE -ne 0) { throw "Failed to create standard CI user" }
+          Write-Host '[windows-ci] DONE create standard user'
 
           try {
+            Write-Host '[windows-ci] START secondary logon service'
             Set-Service -Name seclogon -StartupType Manual -ErrorAction SilentlyContinue
             Start-Service -Name seclogon -ErrorAction Stop
+            Write-Host '[windows-ci] DONE secondary logon service'
 
             $cargoHome = if ($env:CARGO_HOME) { $env:CARGO_HOME } else { Join-Path $env:USERPROFILE '.cargo' }
             $rustupHome = if ($env:RUSTUP_HOME) { $env:RUSTUP_HOME } else { Join-Path $env:USERPROFILE '.rustup' }
 
-            # Grant traverse on profile root + read/execute on Cargo/Rustup + modify on workspace & temp
-            & icacls "$env:USERPROFILE" /grant "${ciUser}:(X)" /Q | Out-Null
-            if (Test-Path $cargoHome) { & icacls "$cargoHome" /grant "${ciUser}:(OI)(CI)M" /T /Q | Out-Null }
-            if (Test-Path $rustupHome) { & icacls "$rustupHome" /grant "${ciUser}:(OI)(CI)RX" /T /Q | Out-Null }
-            & icacls "$ws" /grant "${ciUser}:(OI)(CI)F" /T /Q | Out-Null
-            & icacls "$env:RUNNER_TEMP" /grant "${ciUser}:(OI)(CI)F" /Q | Out-Null
+            Grant-CiAccess 'runner profile' $env:USERPROFILE '(X)'
+            Grant-CiAccess 'Cargo home' $cargoHome '(OI)(CI)M' -recursive
+            Grant-CiAccess 'Rustup home' $rustupHome '(OI)(CI)RX' -recursive
+            Grant-CiAccess 'workspace' $ws '(OI)(CI)F' -recursive
+            Grant-CiAccess 'runner temp' $env:RUNNER_TEMP '(OI)(CI)F'
 
             $cmdContent = @"
           @echo off
@@ -206,12 +222,15 @@ jobs:
           set "PATH=$cargoHome\bin;%PATH%"
           set "CARGO_TERM_COLOR=never"
           set "AGENT_BRIDGE_TEST_DEBUG_DIR=$debugDir"
-          cd /d "$ws"
+          cd /d "$ws" || exit /b 1
+          > "$stageFile" echo fixture-build|| exit /b 1
           cargo build --locked -p agent-bridge --bin agent-bridge --example agent_bridge_process_fixture > "$logFile" 2>&1
-          if errorlevel 1 exit /b %ERRORLEVEL%
+          if not "%ERRORLEVEL%"=="0" exit /b %ERRORLEVEL%
           rem Native Chrome fixtures share the Windows runner; their harness parallelism is not an assertion.
+          > "$stageFile" echo workspace-tests|| exit /b 1
           cargo test --locked --workspace -- --test-threads=1 >> "$logFile" 2>&1
-          if errorlevel 1 exit /b %ERRORLEVEL%
+          if not "%ERRORLEVEL%"=="0" exit /b %ERRORLEVEL%
+          > "$stageFile" echo desktop-tests|| exit /b 1
           cargo test --locked --offline --manifest-path app/src-tauri/Cargo.toml >> "$logFile" 2>&1
           exit /b %ERRORLEVEL%
           "@
@@ -219,7 +238,12 @@ jobs:
 
             Add-Type -TypeDefinition @"
           using System;
+          using System.Collections.Generic;
+          using System.Diagnostics;
+          using System.IO;
           using System.Runtime.InteropServices;
+          using System.Text;
+          using System.Text.RegularExpressions;
           public static class StandardUserRunner {
               [DllImport("advapi32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
               static extern bool CreateProcessWithLogonW(
@@ -247,33 +271,106 @@ jobs:
                   public uint dwProcessId, dwThreadId;
               }
 
-              public static int Run(string user, string pass, string cmdLine, string cwd) {
+              public static FileStream OpenProgressFile(string path) {
+                  using (File.Open(path, FileMode.CreateNew, FileAccess.Write)) {}
+                  // cmd permits readers, not other writers. Its stage file is rewritten in place.
+                  return new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite, 1);
+              }
+
+              static string Tail(FileStream file, int limit) {
+                  long length = file.Length, start = Math.Max(0, length - limit);
+                  file.Position = start;
+                  var bytes = new byte[(int)(length - start)];
+                  string tail = Encoding.UTF8.GetString(bytes, 0, file.Read(bytes, 0, bytes.Length));
+                  if (start == 0) return tail;
+                  int newline = tail.IndexOf('\n');
+                  return newline < 0 ? "" : tail.Substring(newline + 1);
+              }
+
+              static readonly Regex TestRows = new Regex(@"(?m)^test (?:[A-Za-z0-9_]+::)*([A-Za-z_][A-Za-z0-9_]*) \.\.\.(?: (ok|FAILED|ignored))?[ \t]*\r?$");
+
+              static string DescribeFailure(FileStream log, HashSet<string> names) {
+                  long remaining = log.Length;
+                  log.Position = 0;
+                  var bytes = new byte[8192];
+                  string previous = "", compiler = null;
+                  bool startsLine = true;
+                  while (remaining > 0) {
+                      int n = log.Read(bytes, 0, (int)Math.Min(remaining, bytes.Length));
+                      if (n == 0) break;
+                      remaining -= n;
+                      string part = Encoding.ASCII.GetString(bytes, 0, n);
+                      // Overlap blocks for split rows; never mistake a clipped edge for a line boundary.
+                      string window = (startsLine ? "" : "#") + previous + part + (remaining == 0 ? "" : "#");
+                      foreach (Match test in TestRows.Matches(window))
+                          if (test.Groups[2].Value == "FAILED" && names.Contains(test.Groups[1].Value))
+                              return "recorded failing test: " + test.Groups[1].Value;
+                      foreach (Match error in Regex.Matches(window, @"(?m)^error(?:\[(E[0-9]{4})\]:|: could not compile )")) {
+                          if (error.Groups[1].Success) compiler = "Rust compiler diagnostic " + error.Groups[1].Value;
+                          else if (compiler == null) compiler = "Cargo reported a compilation failure";
+                      }
+                      startsLine = previous.Length == 0 || previous.EndsWith("\n", StringComparison.Ordinal);
+                      previous = part;
+                  }
+                  return compiler ?? "no recognized test or compiler diagnostic";
+              }
+
+              public static int WaitAndReport(IntPtr process, uint pollMs, FileStream stage, FileStream log, HashSet<string> names) {
+                  var clock = Stopwatch.StartNew();
+                  uint wait;
+                  string failure = "";
+                  do {
+                      wait = WaitForSingleObject(process, pollMs);
+                      if (wait != 0 && wait != 258) throw new System.ComponentModel.Win32Exception(Marshal.GetLastWin32Error());
+                      string phase = Tail(stage, 64).TrimEnd('\r', '\n');
+                      if (phase != "fixture-build" && phase != "workspace-tests" && phase != "desktop-tests") phase = "launch";
+                      string last = "";
+                      foreach (Match test in TestRows.Matches(Tail(log, 16384))) {
+                          string name = test.Groups[1].Value, result = test.Groups[2].Value;
+                          if (!names.Contains(name)) continue;
+                          last = ", last known test: " + name + " (" + (result == "" ? "no result yet" : result) + ")";
+                          if (result == "FAILED") failure = ", observed failure: " + name;
+                      }
+                      Console.WriteLine("[windows-ci] {0}: {1}s, {2} log bytes{3}{4}", phase, (long)clock.Elapsed.TotalSeconds, log.Length, last, failure);
+                  } while (wait != 0);
+                  uint code;
+                  if (!GetExitCodeProcess(process, out code)) throw new System.ComponentModel.Win32Exception(Marshal.GetLastWin32Error());
+                  if (code != 0) {
+                      try { Console.WriteLine("[windows-ci] {0}", DescribeFailure(log, names)); }
+                      catch (IOException) { Console.WriteLine("[windows-ci] Final diagnostic unavailable"); }
+                  }
+                  return unchecked((int)code);
+              }
+
+              public static int Run(string user, string pass, string cmdLine, string cwd, string stagePath, string logPath, HashSet<string> names) {
                   var si = new STARTUPINFO();
                   si.cb = Marshal.SizeOf(typeof(STARTUPINFO));
                   PROCESS_INFORMATION pi;
                   const uint LOGON_WITH_PROFILE = 0x00000001;
                   const uint CREATE_NO_WINDOW = 0x08000000;
-                  if (!CreateProcessWithLogonW(user, ".", pass, LOGON_WITH_PROFILE, null, cmdLine, CREATE_NO_WINDOW, IntPtr.Zero, cwd, ref si, out pi))
-                      throw new System.ComponentModel.Win32Exception(Marshal.GetLastWin32Error());
-                  try {
-                      WaitForSingleObject(pi.hProcess, 0xFFFFFFFF);
-                      uint code;
-                      if (!GetExitCodeProcess(pi.hProcess, out code))
+                  using (var stage = OpenProgressFile(stagePath))
+                  using (var log = OpenProgressFile(logPath)) {
+                      if (!CreateProcessWithLogonW(user, ".", pass, LOGON_WITH_PROFILE, null, cmdLine, CREATE_NO_WINDOW, IntPtr.Zero, cwd, ref si, out pi))
                           throw new System.ComponentModel.Win32Exception(Marshal.GetLastWin32Error());
-                      return unchecked((int)code);
-                  } finally {
-                      CloseHandle(pi.hThread);
-                      CloseHandle(pi.hProcess);
+                      try { return WaitAndReport(pi.hProcess, 30000, stage, log, names); }
+                      finally { CloseHandle(pi.hThread); CloseHandle(pi.hProcess); }
                   }
               }
           }
           "@
 
-            $exitCode = [StandardUserRunner]::Run($ciUser, $ciPass, "cmd.exe /c `"$runnerCmd`"", $ws)
-            if (Test-Path $logFile) { Get-Content -Path $logFile }
+            # A standard-user log is data, not a trusted Actions command or error message.
+            $knownTests = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+            git grep -hoE 'fn [A-Za-z_][A-Za-z0-9_]*' HEAD -- '*.rs' | ForEach-Object { [void]$knownTests.Add($_.Substring(3)) }
+            if ($LASTEXITCODE -ne 0) { throw 'Could not index Rust identifiers for CI progress' }
+            Write-Host '[windows-ci] START standard-user test process'
+            $exitCode = [StandardUserRunner]::Run($ciUser, $ciPass, "cmd.exe /d /c `"$runnerCmd`"", $ws, $stageFile, $logFile, $knownTests)
+            Write-Host "[windows-ci] DONE standard-user test process (exit $exitCode)"
             if ($exitCode -ne 0) { exit $exitCode }
           } finally {
+            Write-Host '[windows-ci] START remove standard user'
             & net user $ciUser /delete /y 2>$null | Out-Null
+            Write-Host "[windows-ci] DONE remove standard user (exit $LASTEXITCODE)"
           }
 
       - name: Build release CLI binary (locked)
