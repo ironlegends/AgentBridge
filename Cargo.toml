@@ -6,3 +6,9 @@ members = ["rust/cli", "rust/core", "rust/gateway", "rust/http", "rust/desktop",
 [workspace.dependencies]
 # UTC timestamps need SystemTime, independent of the local time-zone database.
 chrono = { version = "0.4", default-features = false, features = ["now"] }
+
+[workspace.lints.clippy]
+dbg_macro = "deny"
+mem_forget = "deny"
+todo = "deny"
+unimplemented = "deny"

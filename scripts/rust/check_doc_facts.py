@@ -494,7 +494,9 @@ def _strip_yaml_comment(raw: str) -> str:
     return cleaned
 
 
-def _tokenize_unconditional_shell_block(script_lines: list[str]) -> list[list[str]]:
+def _tokenize_unconditional_shell_block(
+    script_lines: list[str], *, allow_setup: bool = True
+) -> list[list[str]]:
     logical_lines: list[str] = []
     pending = ""
     for raw in script_lines:
@@ -519,6 +521,8 @@ def _tokenize_unconditional_shell_block(script_lines: list[str]) -> list[list[st
             r"if\s+\[\[[^;]+\]\];\s*then\s+[A-Za-z_][A-Za-z0-9_]*=[^;\s]+;\s*fi",
             line,
         ):
+            if not allow_setup:
+                return []
             continue
         if line.endswith(">/dev/null"):
             prefix = line[: -len(">/dev/null")].rstrip()
@@ -530,7 +534,8 @@ def _tokenize_unconditional_shell_block(script_lines: list[str]) -> list[list[st
             except ValueError:
                 return []
             if (
-                len(prefix_tokens) >= 2
+                allow_setup
+                and len(prefix_tokens) >= 2
                 and prefix_tokens[:2] == ["git", "rev-parse"]
                 and not any(tok in SHELL_CONTROL_TOKENS for tok in prefix_tokens)
             ):
@@ -548,6 +553,8 @@ def _tokenize_unconditional_shell_block(script_lines: list[str]) -> list[list[st
         if any(tok in SHELL_CONTROL_TOKENS or "<<" in tok for tok in tokens):
             return []
         if len(tokens) == 1 and re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*=.*", tokens[0]):
+            if not allow_setup:
+                return []
             continue
         leader = tokens[0]
         if leader in DISALLOWED_SHELL_LEADERS or leader.endswith("()"):
@@ -560,29 +567,40 @@ def _parse_single_step(step_lines: list[str]) -> dict[str, Any]:
     step_if: str | None = None
     continue_on_error: str | None = None
     step_shell: str | None = None
+    working_directory: str | None = None
+    custom_execution = False
     unsupported = False
-    run_count = 0
+    seen_options: set[str] = set()
     script_lines: list[str] = []
     i = 0
     while i < len(step_lines):
         line = step_lines[i]
-        m_cond = re.match(r"^        (if|continue-on-error|shell):\s*(.*)$", line)
+        m_cond = re.match(r"^        (if|continue-on-error|shell|working-directory)[ \t]*:\s*(.*)$", line)
         if m_cond:
             key = m_cond.group(1)
+            if key in seen_options:
+                unsupported = True
+            seen_options.add(key)
             val = _strip_yaml_comment(m_cond.group(2))
             if key == "if":
                 step_if = val if val else "<multiline>"
             elif key == "continue-on-error":
                 continue_on_error = val if val else "<multiline>"
-            else:
+            elif key == "shell":
                 step_shell = val if val else "<multiline>"
+            else:
+                working_directory = val if val else "<multiline>"
             i += 1
             continue
-        m_run = re.match(r"^(        )run:\s*(.*)$", line)
+        if re.match(r"^        (env|uses)[ \t]*:", line):
+            custom_execution = True
+        if re.match(r"^        (?:['\"]|<<[ \t]*:)", line):
+            unsupported = True
+        m_run = re.match(r"^(        )run[ \t]*:\s*(.*)$", line)
         if m_run:
-            run_count += 1
-            if run_count > 1:
+            if "run" in seen_options:
                 unsupported = True
+            seen_options.add("run")
             run_indent = len(m_run.group(1))
             rhs = m_run.group(2).strip()
             if rhs in {"|", "|-", "|+"}:
@@ -636,17 +654,44 @@ def _parse_single_step(step_lines: list[str]) -> dict[str, Any]:
         "if": step_if,
         "continue_on_error": continue_on_error,
         "shell": step_shell,
+        "working_directory": working_directory,
         "unsupported": unsupported,
         "commands": commands,
+        "standalone_commands": (
+            [] if unsupported or custom_execution
+            else _tokenize_unconditional_shell_block(script_lines, allow_setup=False)
+        ),
     }
 
 
+def _require_known_workflow_settings(lines: list[str]) -> None:
+    if any(re.match(r"""^(?:defaults|'defaults'|"defaults")[ \t]*:""", line) for line in lines):
+        raise ValueError("workflow-level defaults can change required step execution")
+    env_count = 0
+    for index, line in enumerate(lines):
+        header = re.match(r"""^(?:env|'env'|"env")[ \t]*:\s*(.*)$""", line)
+        if not header:
+            continue
+        env_count += 1
+        inherited: list[str] = []
+        for item in lines[index + 1 :]:
+            stripped = item.strip()
+            if not stripped or stripped.startswith("#"):
+                continue
+            if not item[0].isspace():
+                break
+            inherited.append(_strip_yaml_comment(item))
+        if env_count != 1 or _strip_yaml_comment(header.group(1)) or inherited != ["CARGO_TERM_COLOR: always"]:
+            raise ValueError("workflow-level environment can change required step execution")
+
+
 def _extract_job_steps(workflow_text: str) -> dict[str, dict[str, Any]]:
-    """Parse top-level GitHub Actions `jobs.<name>` conditions and step invocations."""
+    """Parse the workflow's flat job and step controls, not arbitrary YAML."""
     lines = workflow_text.splitlines()
+    _require_known_workflow_settings(lines)
     jobs_start: int | None = None
     for idx, line in enumerate(lines):
-        if line.rstrip() == "jobs:":
+        if re.fullmatch(r"jobs[ \t]*:\s*(?:#.*)?", line):
             jobs_start = idx + 1
             break
     if jobs_start is None:
@@ -659,9 +704,11 @@ def _extract_job_steps(workflow_text: str) -> dict[str, dict[str, Any]]:
             if line.lstrip().startswith("#"):
                 continue
             break
-        m_job = re.match(r"^  ([A-Za-z0-9_-]+):\s*(?:#.*)?$", line)
+        m_job = re.match(r"^  ([A-Za-z0-9_-]+)[ \t]*:\s*(?:#.*)?$", line)
         if m_job:
             current_job = m_job.group(1)
+            if current_job in job_blocks:
+                raise ValueError(f"duplicate workflow job {current_job!r}")
             job_blocks[current_job] = []
             continue
         if current_job is not None:
@@ -670,14 +717,21 @@ def _extract_job_steps(workflow_text: str) -> dict[str, dict[str, Any]]:
     result: dict[str, dict[str, Any]] = {}
     for job_name, jlines in job_blocks.items():
         job_if: str | None = None
-        job_if_count = 0
         job_continue_on_error: str | None = None
+        runner: str | None = None
+        needs: str | None = None
+        timeout: str | None = None
+        duplicate_options = False
+        custom_execution = False
+        seen_options: set[str] = set()
         saw_steps = False
         in_steps = False
         raw_steps: list[list[str]] = []
         current_step: list[str] | None = None
         for line in jlines:
-            m_job_key = re.match(r"^    ([A-Za-z0-9_-]+):\s*(.*)$", line)
+            if re.match(r"^    (?:['\"]|<<[ \t]*:)", line):
+                custom_execution = True
+            m_job_key = re.match(r"^    ([A-Za-z0-9_-]+)[ \t]*:\s*(.*)$", line)
             if m_job_key:
                 if current_step is not None:
                     raw_steps.append(current_step)
@@ -685,15 +739,24 @@ def _extract_job_steps(workflow_text: str) -> dict[str, dict[str, Any]]:
                 in_steps = False
                 key = m_job_key.group(1)
                 raw_val = m_job_key.group(2)
+                if key in {"if", "continue-on-error", "runs-on", "steps", "defaults", "env", "needs", "timeout-minutes"}:
+                    if key in seen_options:
+                        duplicate_options = True
+                    seen_options.add(key)
                 if key == "if":
-                    job_if_count += 1
                     cleaned = _strip_yaml_comment(raw_val)
                     job_if = cleaned if cleaned else "<multiline>"
-                    if job_if_count > 1:
-                        job_if = "<duplicate>"
                 elif key == "continue-on-error":
                     cleaned = _strip_yaml_comment(raw_val)
                     job_continue_on_error = cleaned if cleaned else "<multiline>"
+                elif key == "runs-on":
+                    runner = _strip_yaml_comment(raw_val)
+                elif key == "needs":
+                    needs = _strip_yaml_comment(raw_val)
+                elif key == "timeout-minutes":
+                    timeout = _strip_yaml_comment(raw_val)
+                elif key in {"defaults", "env"}:
+                    custom_execution = True
                 elif key == "steps":
                     saw_steps = True
                     in_steps = True
@@ -714,6 +777,11 @@ def _extract_job_steps(workflow_text: str) -> dict[str, dict[str, Any]]:
         result[job_name] = {
             "if": job_if,
             "continue_on_error": job_continue_on_error,
+            "runner": runner,
+            "needs": needs,
+            "timeout": timeout,
+            "duplicate_options": duplicate_options,
+            "custom_execution": custom_execution,
             "steps": [_parse_single_step(s) for s in raw_steps],
         }
     return result
@@ -769,6 +837,7 @@ def _is_step_active(step: dict[str, Any]) -> bool:
         and step["if"] is None
         and step["continue_on_error"] in {None, "false"}
         and step["shell"] in {None, "bash", "sh"}
+        and step["working_directory"] in {None, "."}
     )
 
 
@@ -856,7 +925,31 @@ def _is_dep_sync(argv: list[str]) -> bool:
     return values.get("repo") == "." and "fetch" in seen_bools and positional == []
 
 
-def _is_active_cargo_catalogue_test(argv: list[str]) -> bool:
+PORTABLE_CLI_FILTERS = (
+    "runtime::catalogue_metadata_tests",
+    "catalogue_selection::tests",
+    "manifest_cli::tests",
+    "client_sessions::tests",
+    "session_profile::tests",
+    "runtime::stdio_output::tests",
+)
+
+QUICK_CLIPPY_COMMANDS = (
+    "cargo clippy --locked --workspace --all-targets",
+    (
+        "cargo clippy --locked --all-targets -p agent-bridge-core -p agent-bridge-import"
+        " -p agent-bridge-leases -p agent-bridge-web-launch -- -D warnings"
+    ),
+    "cargo clippy --locked --manifest-path app/src-tauri/Cargo.toml --all-targets",
+)
+QUICK_CARGO_PREREQUISITES = (
+    "cargo test --no-run --locked --workspace",
+    "cargo test --locked --workspace --exclude agent-bridge",
+    "cargo build --locked -p agent-bridge --bin agent-bridge",
+)
+
+
+def _is_active_cargo_portable_cli_test(argv: list[str]) -> bool:
     if argv[:2] != ["cargo", "test"]:
         return False
     rest = argv[2:]
@@ -895,10 +988,7 @@ def _is_active_cargo_catalogue_test(argv: list[str]) -> bool:
     if parsed_test is None:
         return False
     _test_values, _test_bools, test_pos = parsed_test
-    return len(test_pos) == 2 and set(test_pos) == {
-        "catalogue_metadata_tests",
-        "catalogue_selection::tests",
-    }
+    return len(test_pos) == len(PORTABLE_CLI_FILTERS) and set(test_pos) == set(PORTABLE_CLI_FILTERS)
 
 
 def _check_ci_and_docs(repo: Path) -> list[dict[str, Any]]:
@@ -911,7 +1001,7 @@ def _check_ci_and_docs(repo: Path) -> list[dict[str, Any]]:
 
     allowed_job_ifs: dict[str, set[str | None]] = {
         "hygiene-and-source-archive": {None},
-        "quick-rust": {None, "needs.hygiene-and-source-archive.outputs.lane == 'quick'"},
+        "quick-rust": {"needs.hygiene-and-source-archive.outputs.lane == 'quick'"},
     }
     required_in_job: dict[str, tuple[tuple[str, Callable[[list[str]], bool]], ...]] = {
         "hygiene-and-source-archive": (
@@ -964,15 +1054,21 @@ def _check_ci_and_docs(repo: Path) -> list[dict[str, Any]]:
         "quick-rust": (
             ("scripts/rust/check_dependency_sync.py --repo . --fetch", _is_dep_sync),
             (
-                "cargo test --locked -p agent-bridge --lib -- catalogue_metadata_tests catalogue_selection::tests",
-                _is_active_cargo_catalogue_test,
-            ),
-            (
                 "node --test skills/agent-bridge-web-dispatch/portable-contract.test.mjs",
                 lambda a: a == ["node", "--test", "skills/agent-bridge-web-dispatch/portable-contract.test.mjs"],
             ),
         ),
     }
+    required_quick_steps: tuple[tuple[str, Callable[[list[str]], bool]], ...] = (
+        *(
+            (command, lambda argv, command=command: argv == command.split())
+            for command in (*QUICK_CLIPPY_COMMANDS, *QUICK_CARGO_PREREQUISITES)
+        ),
+        (
+            "cargo test --locked -p agent-bridge --lib -- " + " ".join(PORTABLE_CLI_FILTERS),
+            _is_active_cargo_portable_cli_test,
+        ),
+    )
 
     for job_name, requirements in required_in_job.items():
         if job_name not in jobs or not jobs[job_name]["steps"]:
@@ -985,6 +1081,19 @@ def _check_ci_and_docs(repo: Path) -> list[dict[str, Any]]:
             )
             continue
         job = jobs[job_name]
+        if job["duplicate_options"] or (
+            job_name == "quick-rust"
+            and (
+                job["runner"] != "ubuntu-latest"
+                or job["needs"] != "hygiene-and-source-archive"
+                or job["timeout"] != "15"
+                or job["custom_execution"]
+            )
+        ):
+            diagnostics.append(
+                _diag("ci_workflow_mismatch", f"{ci_path}: job '{job_name}' has unexpected execution settings", path=ci_path)
+            )
+            continue
         if job["continue_on_error"] not in {None, "false"}:
             diagnostics.append(
                 _diag(
@@ -1003,21 +1112,26 @@ def _check_ci_and_docs(repo: Path) -> list[dict[str, Any]]:
                 )
             )
             continue
-        active_commands = [
-            argv
-            for step in job["steps"]
-            if _is_step_active(step)
-            for argv in step["commands"]
+        active_steps = [step for step in job["steps"] if _is_step_active(step)]
+        active_commands = [argv for step in active_steps for argv in step["commands"]]
+        standalone_commands = [
+            step["standalone_commands"][0]
+            for step in active_steps
+            if len(step["standalone_commands"]) == 1
         ]
-        for label, matcher in requirements:
-            if not any(matcher(argv) for argv in active_commands):
-                diagnostics.append(
-                    _diag(
-                        "ci_workflow_mismatch",
-                        f"{ci_path}: job '{job_name}' lacks unconditional active invocation '{label}'",
-                        path=ci_path,
+        for checks, commands in (
+            (requirements, active_commands),
+            (required_quick_steps if job_name == "quick-rust" else (), standalone_commands),
+        ):
+            for label, matcher in checks:
+                if not any(matcher(argv) for argv in commands):
+                    diagnostics.append(
+                        _diag(
+                            "ci_workflow_mismatch",
+                            f"{ci_path}: job '{job_name}' lacks unconditional active invocation '{label}'",
+                            path=ci_path,
+                        )
                     )
-                )
 
     contributing = _read_text(repo, "CONTRIBUTING.md")
     build_sec = _section(contributing, "### Build & Test") or ""
@@ -1038,8 +1152,10 @@ def _check_ci_and_docs(repo: Path) -> list[dict[str, Any]]:
                 "typecheck",
                 "cargo build --locked -p agent-bridge --bin agent-bridge",
                 "skills/agent-bridge-web-dispatch/portable-contract.test.mjs",
-                "catalogue_metadata_tests",
-                "catalogue_selection::tests",
+                "cargo clippy --locked --workspace --all-targets",
+                "cargo clippy --locked --manifest-path app/src-tauri/Cargo.toml --all-targets",
+                "-D warnings",
+                *PORTABLE_CLI_FILTERS,
                 "scripts/rust/check_dependency_sync.py",
                 "scripts/rust/check_doc_facts.py",
                 "scripts/rust/repository_hygiene.py",
@@ -1063,8 +1179,10 @@ def _check_ci_and_docs(repo: Path) -> list[dict[str, Any]]:
                 "typecheck",
                 "check_doc_facts.py",
                 "check_dependency_sync.py",
-                "catalogue_metadata_tests",
-                "catalogue_selection::tests",
+                "cargo clippy --locked --workspace --all-targets",
+                "cargo clippy --locked --manifest-path app/src-tauri/Cargo.toml --all-targets",
+                "-D warnings",
+                *PORTABLE_CLI_FILTERS,
                 "portable-contract.test.mjs",
             ),
         ),

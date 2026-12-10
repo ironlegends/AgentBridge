@@ -9,3 +9,6 @@ description = "Local policy and single-use confirmation decision core for agent-
 getrandom = "0.4"
 serde = { version = "1.0", features = ["derive"] }
 sha2 = "0.11"
+
+[lints]
+workspace = true
