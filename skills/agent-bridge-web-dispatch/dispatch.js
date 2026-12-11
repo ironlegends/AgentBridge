@@ -161,14 +161,16 @@
     "timed_out_waiting_in_progress", "timed_out_waiting_terminal",
   ]);
   const GEMINI_OPERATOR_REASONS = new Set(["url_mismatch", "wrong_model", "draft_present"]);
-  /** @param {WebDispatch.Provider} prov @param {WebDispatch.DeliveryStatus | null} deliveryStatus @param {string} outcome @param {unknown} reason @param {unknown} [transport] @returns {WebDispatch.FailureClass | null} */
-  const classifyFailure = (prov, deliveryStatus, outcome, reason, transport = null) => {
+  /** @param {WebDispatch.Provider} prov @param {WebDispatch.DeliveryStatus | null} deliveryStatus @param {string} outcome @param {unknown} reason @param {unknown} [transport] @param {unknown} [quotaNotice] @returns {WebDispatch.FailureClass | null} */
+  const classifyFailure = (prov, deliveryStatus, outcome, reason, transport = null, quotaNotice = false) => {
     if (!FAILURE_OUTCOMES.has(outcome)) return null;
-    if (outcome === "timed_out_waiting_in_progress" || outcome === "timed_out_waiting_terminal") return "inactivity";
+    // Gemini : un timeout dont le tour marqué a répondu par un avis de quota est un quota.
+    if (outcome.startsWith("timed_out_")) return prov === "gemini" && quotaNotice === true ? "quota" : "inactivity";
     const text = typeof reason === "string" ? reason.trim() : "";
     if (prov === "gemini") {
       if (text === "sign_in_required") return "sign_in";
       if (text === "challenge_required") return "challenge";
+      if (text === "quota_exceeded") return "quota";
       if (deliveryStatus === "not_sent") {
         if (text === "consent_required") return "consent";
         if (text === "response_in_progress") return "inactivity";
@@ -185,7 +187,7 @@
   const geminiRequestedModelLabel = geminiCfg ? GEMINI_REQUESTED_MODEL_LABELS[geminiCfg.requestedModel] : null;
   /** @returns {WebDispatch.UiEvidence} */
   const unknownUiEvidence = () => ({
-    substitution: "unknown", demandNotice: false, subsequentSelector: "unknown", turnMatched: false, isLastTurn: false,
+    substitution: "unknown", demandNotice: false, subsequentSelector: "unknown", turnMatched: false, isLastTurn: false, quotaNotice: "unknown",
   });
   /** @param {unknown} e @returns {WebDispatch.UiEvidence} */
   const sanitizeUiEvidence = (e) => {
@@ -197,6 +199,7 @@
       subsequentSelector: isPickerMode(selector) ? selector : "unknown",
       turnMatched: Boolean(e.turnMatched),
       isLastTurn: Boolean(e.isLastTurn),
+      quotaNotice: typeof e.quotaNotice === "boolean" ? e.quotaNotice : "unknown",
     };
   };
 
@@ -572,10 +575,14 @@
     const startCp = starts[0];
     const timeouts = entries.filter(({ rev, obj }) => {
       const subtask = asRecord(obj.subtask);
-      return rev > startCp.rev && rev < pickupMissionRev && obj.provider === "gemini" && obj.mode === "two_stage" && obj.phase === "final" && obj.outcome === "timed_out_waiting_in_progress" && subtask.subtask_id === subtaskId && subtask.revision === assignedRev && subtask.status === "pending" && subtask.receipt_state === "pending_unacknowledged";
+      return rev > startCp.rev && obj.provider === "gemini" && obj.mode === "two_stage" && obj.phase === "final" && obj.outcome === "timed_out_waiting_in_progress" && subtask.subtask_id === subtaskId && subtask.revision === assignedRev && subtask.status === "pending" && subtask.receipt_state === "pending_unacknowledged";
     });
     if (timeouts.length !== 1) return refuse("refused_recovery_ineligible", { marker: workMarker });
     const timeoutCp = timeouts[0];
+    // Un timeout écrit juste après la prise en charge (révision suivante) reste admis : la réservation se fait
+    // alors sur sa révision. Tout autre changement entre les deux bloque la reprise automatique.
+    if (timeoutCp.rev > pickupMissionRev + 1) return refuse("refused_recovery_ineligible", { marker: workMarker });
+    const claimBaseRev = Math.max(pickupMissionRev, timeoutCp.rev);
     if (entries.some(({ rev, obj }) => {
       const subtask = asRecord(obj.subtask);
       return (obj.stage === "work" && (obj.marker === workMarker || (rev > startCp.rev && typeof obj.marker === "string" && obj.marker.startsWith(`ab-dispatch:v2:work:${subtaskId}:`)))) ||
@@ -599,14 +606,14 @@
     let claimRes;
     try {
       claimRes = await callMcp(/** @type {WebDispatch.Tool} */ (checkpointTool), {
-        mission_id: missionId, actor_context_handle: handle, if_revision: pickupMissionRev,
+        mission_id: missionId, actor_context_handle: handle, if_revision: claimBaseRev,
         summary: JSON.stringify({ provider: "gemini", mode: "two_stage", stage: "work_recovery_claim", subtask_id: subtaskId, in_progress_revision: current.revision, start_marker: startMarker, marker: workMarker }),
       }, "mission_checkpoint", true);
     } catch (err) {
       return refuse("refused_recovery_claim", { marker: workMarker, error: redact(errorMessage(err)) });
     }
     const claim = asRecord(claimRes);
-    if (!isRecord(claimRes) || claim.revision !== pickupMissionRev + 1 || (claim.mission_id !== undefined && claim.mission_id !== missionId)) {
+    if (!isRecord(claimRes) || claim.revision !== claimBaseRev + 1 || (claim.mission_id !== undefined && claim.mission_id !== missionId)) {
       return refuse("refused_recovery_claim", { marker: workMarker, error: "ambiguous_claim_revision" });
     }
 
@@ -686,7 +693,8 @@
       cpErr = finalCpErr || cpErr;
     }
     return reply(ok, outcome, {
-      failureClass: ok ? null : classifyFailure(provider, opts.deliveryStatus ?? null, outcome, opts.error ?? null, opts.classifyTransport ?? opts.transport ?? null),
+      failureClass: ok ? null : classifyFailure(provider, opts.deliveryStatus ?? null, outcome, opts.error ?? null,
+        opts.classifyTransport ?? opts.transport ?? null, (opts.stage === "work" ? workEv : startEv)?.quotaNotice),
       mode: "two_stage", stage: opts.stage, assigned: true, sent: opts.sent, marker: opts.marker,
       deliveryStatus: opts.deliveryStatus, terminal: Boolean(opts.terminal), timedOut: Boolean(opts.timedOut),
       ...(recoverWorkStage ? { recovered: true } : {}),
@@ -731,8 +739,12 @@
   if (isGemini) {
     startEv = await observeGeminiTurn(startMarker);
     startStage.uiModelEvidence = startEv;
-    if (gate.state === "in_progress") {
-      gate = await waitReceipt("in_progress", assigned.revision, 1, gate.subtask, 0);
+    // Une relecture sans délai après l'observation (jusqu'à 15 s), aussi sur timeout : une prise en
+    // charge pendant l'observation mène à l'étape work. Si elle échoue après un timeout, le timeout
+    // est gardé sans envoi, pour que la reprise opt-in reste possible.
+    if (gate.state === "in_progress" || gate.state === "timeout") {
+      const recheck = await waitReceipt("in_progress", assigned.revision, 1, gate.subtask, 0);
+      gate = gate.state === "timeout" && recheck.state === "receipt_poll_failed" ? { ...gate, error: recheck.error } : recheck;
     }
   }
   if (gate.state !== "in_progress") {

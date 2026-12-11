@@ -1,6 +1,8 @@
 declare namespace DispatchGemini {
   type Awaitable<T> = T | Promise<T>;
-  type Role = "button" | "menuitem" | "menuitemradio";
+  type Role = "button" | "menuitem" | "menuitemradio" | "alert" | "status";
+  /** Avis de quota du tour marqué ; « unknown » si rien n'a pu être lu. */
+  type QuotaNotice = boolean | "unknown";
   type PickerMode =
     | "hydrogen_high"
     | "hydrogen_other"
@@ -25,6 +27,17 @@ declare namespace DispatchGemini {
     innerText?: () => Promise<string>;
     textContent?: () => Promise<string | null>;
     locator?: (selector: string) => Locator;
+    evaluateAll?: <R, A>(pageFunction: (elements: PageElement[], arg: A) => R, arg: A) => Promise<R>;
+  }
+
+  /** Sous-ensemble du DOM `Element` lu dans la page. */
+  interface PageElement {
+    innerText?: string;
+    textContent?: string | null;
+    closest?: (selector: string) => unknown;
+    querySelector?: (selectors: string) => unknown;
+    checkVisibility?: (options?: { visibilityProperty?: boolean }) => boolean;
+    getBoundingClientRect?: () => { width: number; height: number };
   }
 
   interface Playwright {
@@ -95,6 +108,7 @@ declare namespace DispatchGemini {
     subsequentSelector: PickerMode;
     turnMatched: boolean;
     isLastTurn: boolean;
+    quotaNotice: QuotaNotice;
   }
 
   type RecoveryResult =
