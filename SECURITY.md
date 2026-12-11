@@ -2,14 +2,14 @@
 
 ## Supported Versions
 
-Security fixes are applied to the latest commit on `main` and to the latest stable release, currently 2.2.0, through `2.2.N` patch releases. Pre-release tags (`-alpha.N`, `-beta.N`, `-rc.N`) are not supported once a later release exists.
+Security fixes are applied to the latest commit on `main` and to the latest stable release, currently `v2.7.0`. Pre-release tags (`-alpha.N`, `-beta.N`, `-rc.N`) are not supported once a later release exists.
 
 | Version | Platform | Supported |
 | --- | --- | --- |
-| Latest 2.2.N | Windows 10/11 x64 (portable desktop ZIP; headless CLI built from source, no prebuilt CLI binary) | Yes |
+| Latest stable | Windows 10/11 x64 (portable desktop and standalone CLI ZIPs, each covered by its release’s signed checksums) | Yes |
 | `main` (source) | Windows 10/11 x64 | Yes, on the latest commit |
-| 2.1.x and 2.0.x | Windows 10/11 x64 | No; upgrade to 2.2.x |
-| 2.2.x and current `main` | Linux, macOS | Experimental; reports are welcome, no release binaries |
+| Earlier 2.x releases | Windows 10/11 x64 | No. Upgrade to the latest stable release. |
+| Latest stable and `main` | Linux x64 and macOS ARM64 | Experimental. Graphical release packages are available and reports are welcome. |
 | < 2.0 | Any | No |
 
 ## Security Model & Scope
