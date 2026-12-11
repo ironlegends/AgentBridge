@@ -2,6 +2,9 @@
 // Dedicated Gemini Web assignment sender for iab (default) or explicit chrome (no navigation, tab creation, or model switch).
 import { createHash } from 'node:crypto';
 
+/** @typedef {DispatchGemini.Tab} GeminiTab */
+/** @typedef {Record<string, unknown>} InputRecord */
+
 const CONNECTOR = 'Agent Bridge Workstation';
 const THREAD_URL_RE = /^https:\/\/gemini\.google\.com(?:\/u\/\d+)?\/app\/([A-Za-z0-9_-]+)$/;
 const MODEL_RE = /^(?:Ouvrir le s[eé]lecteur de mode,\s*actuellement\s+Neon\s+[EÉ]lev[eé]|Open mode picker,\s*currently\s+Neon\s+High)$/i;
@@ -32,29 +35,46 @@ const IDLE_POLL_MS = 1000;
 const MAX_IDLE_WAIT_MS = 180000;
 const MAX_IDLE_ATTEMPTS = 180;
 
+/** @param {DispatchGemini.SendResult['status']} status @param {string} reasonCode @param {Partial<Pick<DispatchGemini.SendResult, 'deduped' | 'threadHash' | 'modelRestored'>>} [extra] @returns {DispatchGemini.SendResult} */
 const outcome = (status, reasonCode, extra = {}) => ({
   status, ok: status === 'submitted', uncertain: status === 'uncertain',
   sendBoundaryCrossed: status === 'uncertain' || (status === 'submitted' && !extra.deduped),
   reasonCode, ...extra,
 });
 
+/** @param {number} ms @returns {Promise<void>} */
 const defaultSleep = (ms) => (ms > 0 ? new Promise((r) => setTimeout(r, ms)) : Promise.resolve());
+/** @param {unknown} s @returns {string} */
 const normalizeWs = (s) => String(s || '').replace(/\u00a0/g, ' ').replace(/\s+/g, ' ').trim();
 
+/** @param {unknown} value @returns {value is InputRecord} */
+function isRecord(value) {
+  return value !== null && typeof value === 'object';
+}
+
+/** @param {unknown} value @returns {value is number} */
+function isSafeInteger(value) {
+  return Number.isSafeInteger(value);
+}
+
+/** @param {string} marker @returns {RegExp} */
 function makeMarkerTokenRe(marker) {
   const escaped = marker.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
   return new RegExp(`(?:^|[^A-Za-z0-9_:-])${escaped}(?=$|[^A-Za-z0-9_:-])`);
 }
 
+/** @param {unknown} threadUrl @returns {string | null} */
 function hashGeminiThreadUrl(threadUrl) {
   const m = typeof threadUrl === 'string' ? threadUrl.match(THREAD_URL_RE) : null;
   return m ? createHash('sha256').update(m[1]).digest('hex') : null;
 }
 
+/** @returns {DispatchGemini.ModelEvidence} */
 const unknownModelEvidence = () => ({
   substitution: 'unknown', demandNotice: false, subsequentSelector: 'unknown', turnMatched: false, isLastTurn: false,
 });
 
+/** @param {GeminiTab} tab @returns {Promise<DispatchGemini.PickerMode>} */
 async function observePickerMode(tab) {
   if ((await hasRoleElement(tab, 'button', HYDROGEN_HIGH_RE)) === true) return 'hydrogen_high';
   if ((await hasRoleElement(tab, 'button', HYDROGEN_ANY_RE)) === true) return 'hydrogen_other';
@@ -64,6 +84,7 @@ async function observePickerMode(tab) {
   return 'unknown';
 }
 
+/** @template T @param {(attempt: number) => Promise<T | null | false>} fn @param {number} attempts @param {number} delayMs @param {(ms: number) => unknown} sleepFn @returns {Promise<T | null>} */
 async function pollUntil(fn, attempts, delayMs, sleepFn) {
   for (let i = 0; i < attempts; i += 1) {
     if (i > 0 && delayMs > 0) await sleepFn(delayMs);
@@ -73,12 +94,14 @@ async function pollUntil(fn, attempts, delayMs, sleepFn) {
   return null;
 }
 
+/** @param {GeminiTab} tab @returns {Promise<unknown>} */
 async function readTabUrl(tab) {
   try {
     return typeof tab.url === 'function' ? await tab.url() : typeof tab.playwright?.url === 'function' ? await tab.playwright.url() : tab.url;
   } catch { return null; }
 }
 
+/** @param {unknown} rawUrl @returns {string} */
 export function classifyMismatchUrl(rawUrl) {
   if (typeof rawUrl !== 'string' || !rawUrl) return 'url_mismatch';
   try {
@@ -93,25 +116,30 @@ export function classifyMismatchUrl(rawUrl) {
   return 'url_mismatch';
 }
 
+/** @param {GeminiTab} tab @param {unknown} threadUrl @returns {Promise<string | null>} */
 async function checkUrl(tab, threadUrl) {
   const url = await readTabUrl(tab);
   return url === threadUrl ? null : classifyMismatchUrl(url);
 }
 
+/** @param {GeminiTab} tab @param {unknown} threadUrl @returns {Promise<boolean>} */
 async function matchesUrl(tab, threadUrl) {
   return (await readTabUrl(tab)) === threadUrl;
 }
 
+/** @param {GeminiTab} tab */
 async function readComposer(tab) {
   try {
     const ax = await tab.ax.get('state', { disableDiffing: true });
     if (typeof ax !== 'string' || !ax) return null;
     const line = ax.split(/\r?\n/).find((v) => COMPOSER_RE.test(v)) ?? null;
     const m = line?.match(/(?:^|\s)(\d+) text entry area/);
-    return { ax, line, idx: m ? Number(m[1]) : null };
+    if (!m || line === null) return { ax, line, idx: null };
+    return { ax, line, idx: Number(m[1]) };
   } catch { return null; }
 }
 
+/** @param {unknown} ax @param {RegExp} expectedModelRe @returns {boolean} */
 function hasAxPickerModel(ax, expectedModelRe) {
   if (typeof ax !== 'string' || !ax) return false;
   return ax.split(/\r?\n/).some((line) => {
@@ -122,6 +150,7 @@ function hasAxPickerModel(ax, expectedModelRe) {
   });
 }
 
+/** @param {GeminiTab} tab @param {DispatchGemini.Role} role @param {string | RegExp | undefined} name @param {boolean} [activeOnly] @returns {Promise<boolean | null>} */
 async function hasRoleElement(tab, role, name, activeOnly = false) {
   try {
     const opts = typeof name === 'string' ? { name, exact: true } : name !== undefined ? { name } : undefined;
@@ -143,6 +172,7 @@ async function hasRoleElement(tab, role, name, activeOnly = false) {
   return null;
 }
 
+/** @param {GeminiTab} tab @returns {Promise<string | null>} */
 async function checkBlockingButtons(tab) {
   const signIn = await hasRoleElement(tab, 'button', SIGN_IN_BTN_RE, true);
   if (signIn === null) return 'permission_state_unavailable';
@@ -153,6 +183,7 @@ async function checkBlockingButtons(tab) {
   return null;
 }
 
+/** @param {unknown} line @param {string} expectedBody @param {string} marker @returns {boolean} */
 function composerHasBodyAndMarker(line, expectedBody, marker) {
   const m = typeof line === 'string' ? line.match(/\bValue:(.*)$/) : null;
   const val = normalizeWs(m ? m[1] : '');
@@ -160,6 +191,7 @@ function composerHasBodyAndMarker(line, expectedBody, marker) {
   return Boolean(val && normBody && val.includes(marker) && val.includes(normBody));
 }
 
+/** @param {DispatchGemini.Locator | null | undefined} loc @param {number} timeoutMs @param {(ms: number) => unknown} sleepFn @returns {Promise<DispatchGemini.Locator | null>} */
 async function waitVisible(loc, timeoutMs, sleepFn) {
   if (!loc) return null;
   const target = typeof loc.first === 'function' ? loc.first() : loc;
@@ -186,6 +218,7 @@ async function waitVisible(loc, timeoutMs, sleepFn) {
   }, attempts, 150, sleepFn);
 }
 
+/** @param {DispatchGemini.Locator | null | undefined} loc @returns {Promise<boolean>} */
 async function isRadioChecked(loc) {
   if (typeof loc?.isChecked === 'function') {
     try { return Boolean(await loc.isChecked()); } catch {}
@@ -196,6 +229,7 @@ async function isRadioChecked(loc) {
   return false;
 }
 
+/** @param {DispatchGemini.Locator | null | undefined} loc @returns {Promise<boolean>} */
 async function isControlEnabled(loc) {
   try {
     if (typeof loc?.isEnabled === 'function' && !(await loc.isEnabled())) return false;
@@ -204,6 +238,7 @@ async function isControlEnabled(loc) {
   } catch { return false; }
 }
 
+/** @param {GeminiTab} tab @param {(ms: number) => unknown} sleepFn @returns {Promise<string | null>} */
 async function restoreNeonHighEffort(tab, sleepFn) {
   const pickerBtn = await waitVisible(tab.playwright.getByRole('button', { name: NEON_PICKER_BTN_RE }), 1500, sleepFn);
   if (!pickerBtn || !(await isControlEnabled(pickerBtn))) return 'wrong_model';
@@ -242,6 +277,7 @@ async function restoreNeonHighEffort(tab, sleepFn) {
   return null;
 }
 
+/** @param {string} snap @returns {string[]} */
 function parseUserTurnLines(snap) {
   const lines = [];
   let inTurn = false;
@@ -253,6 +289,7 @@ function parseUserTurnLines(snap) {
   return lines;
 }
 
+/** @param {GeminiTab} tab @param {string} marker @returns {Promise<boolean>} */
 async function hasUserTurnWithMarker(tab, marker) {
   const token = makeMarkerTokenRe(marker);
   if (typeof tab.playwright.domSnapshot === 'function') {
@@ -269,6 +306,7 @@ async function hasUserTurnWithMarker(tab, marker) {
   } catch { return false; }
 }
 
+/** @param {GeminiTab} tab @returns {Promise<string[] | null>} */
 async function readRecoveryUserTurns(tab) {
   if (typeof tab.playwright.domSnapshot === 'function') {
     try {
@@ -280,20 +318,16 @@ async function readRecoveryUserTurns(tab) {
   if (tab.playwright.domSnapshot !== undefined) return null;
   try {
     const loc = tab.playwright.locator?.('user-query');
-    const readAll = typeof loc?.allInnerTexts === 'function'
-      ? () => loc.allInnerTexts()
-      : typeof loc?.allTextContents === 'function'
-        ? () => loc.allTextContents()
-        : null;
-    if (!readAll) return null;
-    const texts = await readAll();
+    const texts = typeof loc?.allInnerTexts === 'function' ? await loc.allInnerTexts()
+      : typeof loc?.allTextContents === 'function' ? await loc.allTextContents() : null;
     if (!Array.isArray(texts) || !texts.every((t) => typeof t === 'string' && Boolean(t.trim()))) return null;
     return texts;
   } catch { return null; }
 }
 
+/** @param {unknown} input @returns {Promise<DispatchGemini.SendResult>} */
 export async function sendGeminiAssignment(input) {
-  const cfg = input && typeof input === 'object' ? input : {};
+  const cfg = /** @type {DispatchGemini.SendInput} */ (isRecord(input) ? input : {});
   const { tab, threadUrl, marker, message } = cfg;
   const browserId = cfg.browserId === undefined ? 'iab' : cfg.browserId;
   if (browserId !== 'iab' && browserId !== 'chrome') return outcome('not_sent', 'invalid_browser_id');
@@ -310,7 +344,7 @@ export async function sendGeminiAssignment(input) {
   if (!cleaned) return outcome('not_sent', 'invalid_message');
 
   const waitForIdleMs = cfg.waitForIdleMs === undefined ? 0 : cfg.waitForIdleMs;
-  if (!Number.isSafeInteger(waitForIdleMs) || waitForIdleMs < 0 || waitForIdleMs > MAX_IDLE_WAIT_MS) {
+  if (!isSafeInteger(waitForIdleMs) || waitForIdleMs < 0 || waitForIdleMs > MAX_IDLE_WAIT_MS) {
     return outcome('not_sent', 'invalid_wait_for_idle_ms');
   }
   const requestedModel = cfg.requestedModel === undefined ? 'neon_high' : cfg.requestedModel;
@@ -330,6 +364,7 @@ export async function sendGeminiAssignment(input) {
   if (await hasUserTurnWithMarker(tab, marker)) return outcome('submitted', 'deduped', { deduped: true, threadHash });
 
   const idleDeadline = nowFn() + waitForIdleMs;
+  /** @type {Awaited<ReturnType<typeof readComposer>>} */
   let initial = null;
   for (let attempt = 0; attempt < MAX_IDLE_ATTEMPTS; attempt += 1) {
     if (attempt > 0) {
@@ -365,6 +400,8 @@ export async function sendGeminiAssignment(input) {
     break;
   }
 
+  if (!initial) return outcome('not_sent', 'ax_unavailable');
+
   const expectedModelRe = requestedModel === 'hydrogen_high' ? HYDROGEN_HIGH_RE : MODEL_RE;
   let modelRestored = false;
   const modelOk = await hasRoleElement(tab, 'button', expectedModelRe, true);
@@ -386,6 +423,7 @@ export async function sendGeminiAssignment(input) {
     modelRestored = true;
   }
 
+  /** @param {string | RegExp | undefined} name */
   const waitMenu = (name) => pollUntil(async () => {
     const active = await hasRoleElement(tab, 'menuitem', name, true);
     return active === true || (active === null && (await hasRoleElement(tab, 'menuitem', name, false)) === true);
@@ -394,12 +432,13 @@ export async function sendGeminiAssignment(input) {
   const checkPreEnter = async () => (await checkUrl(tab, threadUrl)) || (await checkBlockingButtons(tab));
 
   if (browserId === 'chrome') {
-    try { await tab.ax.typeText(initial.idx, '@'); } catch { return outcome('not_sent', 'mention_trigger_failed'); }
+    const chromeAx = /** @type {DispatchGemini.ChromeAccessibility} */ (tab.ax);
+    try { await chromeAx.typeText(initial.idx, '@'); } catch { return outcome('not_sent', 'mention_trigger_failed'); }
     if (!(await waitMenu(undefined))) return outcome('not_sent', 'connector_menu_missing');
 
     const preFilterErr = await checkPreEnter();
     if (preFilterErr) return outcome('not_sent', preFilterErr);
-    try { await tab.ax.typeText(null, 'Agent Bridge'); } catch { return outcome('not_sent', 'connector_filter_failed'); }
+    try { await chromeAx.typeText(null, 'Agent Bridge'); } catch { return outcome('not_sent', 'connector_filter_failed'); }
     if (!(await waitMenu(CONNECTOR))) return outcome('not_sent', 'connector_menu_missing');
 
     const preSelectErr = await checkPreEnter();
@@ -418,23 +457,22 @@ export async function sendGeminiAssignment(input) {
     const singleLineBody = body.replace(/\r?\n+/g, ' ').replace(/\s+/g, ' ').trim();
     const preBodyErr = await checkPreEnter();
     if (preBodyErr) return outcome('not_sent', preBodyErr);
-    try { await tab.ax.typeText(null, requestedModel === 'neon_high' ? ` ${singleLineBody}` : singleLineBody); } catch { return outcome('not_sent', 'type_failed'); }
+    try { await chromeAx.typeText(null, requestedModel === 'neon_high' ? ` ${singleLineBody}` : singleLineBody); } catch { return outcome('not_sent', 'type_failed'); }
 
-    let lastReady = null;
+    let missingBodyReason = 'connector_not_selected';
     const bodyRes = await pollUntil(async () => {
       const bodyUrlErr = await checkUrl(tab, threadUrl);
       if (bodyUrlErr) return { err: bodyUrlErr };
-      lastReady = await readComposer(tab);
-      if (lastReady && lastReady.idx !== null && CHIP_VALUE_RE.test(lastReady.line) && composerHasBodyAndMarker(lastReady.line, singleLineBody, marker)) {
-        return { ok: true };
+      const ready = await readComposer(tab);
+      if (!ready || ready.idx === null || !CHIP_VALUE_RE.test(ready.line)) {
+        missingBodyReason = 'connector_not_selected';
+        return null;
       }
-      return null;
+      missingBodyReason = 'message_not_verified';
+      return composerHasBodyAndMarker(ready.line, singleLineBody, marker) ? { ok: true } : null;
     }, 4, 150, sleepFn);
-    if (bodyRes?.err) return outcome('not_sent', bodyRes.err);
-    if (!bodyRes) {
-      if (!lastReady || lastReady.idx === null || !CHIP_VALUE_RE.test(lastReady.line)) return outcome('not_sent', 'connector_not_selected');
-      return outcome('not_sent', 'message_not_verified');
-    }
+    if (bodyRes && 'err' in bodyRes && bodyRes.err) return outcome('not_sent', bodyRes.err);
+    if (!bodyRes) return outcome('not_sent', missingBodyReason);
 
     const stopBeforeEnter = await hasRoleElement(tab, 'button', STOP_BTN_RE, true);
     if (stopBeforeEnter === true) return outcome('not_sent', 'response_in_progress');
@@ -445,7 +483,8 @@ export async function sendGeminiAssignment(input) {
 
     try { await tab.ax.pressKey(null, 'Enter'); } catch { return outcome('uncertain', 'enter_failed'); }
   } else {
-    try { await tab.ax.paste(initial.idx, '@'); } catch { return outcome('not_sent', 'mention_trigger_failed'); }
+    const iabAx = /** @type {DispatchGemini.IabAccessibility} */ (tab.ax);
+    try { await iabAx.paste(initial.idx, '@'); } catch { return outcome('not_sent', 'mention_trigger_failed'); }
     try { await tab.playwright.getByRole('menuitem', { name: CONNECTOR, exact: true }).click(); } catch { return outcome('not_sent', 'connector_menu_missing'); }
 
     const iabChipUrlErr = await checkUrl(tab, threadUrl);
@@ -453,7 +492,7 @@ export async function sendGeminiAssignment(input) {
     const chip = await readComposer(tab);
     if (!chip || chip.idx === null || !CHIP_VALUE_RE.test(chip.line)) return outcome('not_sent', 'connector_not_selected');
 
-    try { await tab.ax.paste(chip.idx, body); } catch { return outcome('not_sent', 'paste_failed'); }
+    try { await iabAx.paste(chip.idx, body); } catch { return outcome('not_sent', 'paste_failed'); }
 
     const iabReadyUrlErr = await checkUrl(tab, threadUrl);
     if (iabReadyUrlErr) return outcome('not_sent', iabReadyUrlErr);
@@ -476,8 +515,9 @@ export async function sendGeminiAssignment(input) {
   return outcome('uncertain', 'unconfirmed_after_enter');
 }
 
+/** @param {unknown} input @returns {Promise<DispatchGemini.ModelEvidence>} */
 export async function observeGeminiModelEvidence(input) {
-  const cfg = input && typeof input === 'object' ? input : {};
+  const cfg = /** @type {DispatchGemini.ObserveInput} */ (isRecord(input) ? input : {});
   const { tab, threadUrl, marker } = cfg;
   const hasUrl = typeof tab?.url === 'function' || typeof tab?.url === 'string' || typeof tab?.playwright?.url === 'function';
   if (!tab?.playwright?.getByRole || !hasUrl) return unknownModelEvidence();
@@ -488,7 +528,7 @@ export async function observeGeminiModelEvidence(input) {
   try {
     const containers = tab.playwright.locator?.('.conversation-container');
     const total = containers && typeof containers.count === 'function' ? await containers.count() : 0;
-    if (!Number.isSafeInteger(total) || total < 1) return unknownModelEvidence();
+    if (!Number.isSafeInteger(total) || total < 1 || !containers) return unknownModelEvidence();
 
     const token = makeMarkerTokenRe(marker);
     const matches = [];
@@ -506,7 +546,7 @@ export async function observeGeminiModelEvidence(input) {
     const turn = containers.nth(idx);
     const disclaimers = turn?.locator?.(':scope > model-response-disclaimers');
     const dCount = disclaimers && typeof disclaimers.count === 'function' ? await disclaimers.count() : 0;
-    if (!Number.isSafeInteger(dCount) || dCount < 1) return unknownModelEvidence();
+    if (!Number.isSafeInteger(dCount) || dCount < 1 || !disclaimers) return unknownModelEvidence();
 
     let substituted = false;
     let demandNotice = false;
@@ -533,10 +573,13 @@ export async function observeGeminiModelEvidence(input) {
   }
 }
 
+/** @param {unknown} input @returns {Promise<DispatchGemini.RecoveryResult>} */
 export async function verifyGeminiRecoveryThread(input) {
-  const { tab, threadUrl, startMarker, workMarker, expectedThreadHash } = input && typeof input === 'object' ? input : {};
+  const cfg = /** @type {DispatchGemini.RecoveryInput} */ (isRecord(input) ? input : {});
+  const { tab, threadUrl, startMarker, workMarker, expectedThreadHash } = cfg;
   const threadHash = hashGeminiThreadUrl(threadUrl);
-  const validMarker = (m) => typeof m === 'string' && Boolean(m.trim()) && m === m.trim();
+  /** @param {unknown} value @returns {value is string} */
+  const validMarker = (value) => typeof value === 'string' && Boolean(value.trim()) && value === value.trim();
   if (!tab?.playwright || !threadHash || !validMarker(startMarker) || (workMarker !== undefined && (!validMarker(workMarker) || workMarker === startMarker))) {
     return { ok: false, reasonCode: 'invalid_input' };
   }

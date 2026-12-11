@@ -65,6 +65,11 @@ EXCLUDED = (
     "scripts/js/tsconfig.base.json",
     "scripts/js/tsconfig.ui.json",
     "scripts/js/tsconfig.worker.json",
+    "scripts/js/tsconfig.dispatch.json",
+    "scripts/js/dispatch-host.d.ts",
+    "scripts/js/dispatch-gemini.d.ts",
+    "scripts/js/dispatch-portable.d.ts",
+    "scripts/js/dispatch-contract.type-test.mjs",
     "scripts/js/tauri-globals.d.ts",
     "scripts/js/node_modules/typescript/bin/tsc",
 )

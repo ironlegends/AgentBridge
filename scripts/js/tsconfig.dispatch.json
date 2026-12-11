@@ -1,0 +1,17 @@
+{
+  "extends": "./tsconfig.base.json",
+  "compilerOptions": {
+    "module": "NodeNext",
+    "moduleResolution": "NodeNext",
+    "lib": ["ES2023"],
+    "types": ["node"],
+    "typeRoots": ["./node_modules/@types"]
+  },
+  "files": [
+    "../../skills/agent-bridge-web-dispatch/portable.mjs",
+    "../../skills/agent-bridge-web-dispatch/dispatch.js",
+    "../../skills/agent-bridge-web-dispatch/gemini.mjs",
+    "./dispatch-contract.type-test.mjs"
+  ],
+  "include": ["./dispatch-*.d.ts"]
+}

@@ -473,7 +473,7 @@ jobs:
       - name: Install JavaScript typecheck development tool
         run: npm --prefix scripts/js ci
 
-      - name: Verify JSDoc static types (UI and browser worker)
+      - name: Verify JSDoc static types (UI, browser worker and web dispatch)
         run: npm --prefix scripts/js run typecheck
 
       - name: Verify Rust comment ratchet

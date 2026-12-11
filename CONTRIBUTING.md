@@ -53,7 +53,7 @@ The standalone Tauri app has the same rules in its own manifest. All other
 warnings remain visible; the four portable crates in the second command also
 treat every warning as an error.
 
-`scripts/js/` pins TypeScript static JSDoc checking (`checkJs`) in two separate environments: browser DOM + Tauri IPC (`tsconfig.ui.json`) for `app/ui/app.js`, and Node 26 (`tsconfig.worker.json`) for `workers/browser-playwright/validation.mjs` and `protocol.mjs`. These tools are development-only, portable across Windows, Linux, and macOS, and excluded from release archives; changes under `app/` or `scripts/js/` still select the Ubuntu `quick-rust` lane in `ci_scope.py`.
+`npm --prefix scripts/js run typecheck` checks three projects. The desktop UI uses DOM and Tauri types. The browser worker uses Node 26 types. The dispatch project checks `portable.mjs`, `dispatch.js`, and `gemini.mjs` with the host APIs they consume. Run `npm --prefix scripts/js run typecheck:dispatch` to check just those three modules and their compile-only contract. The development tooling stays in `scripts/js/` and is excluded from release archives. Changes to these projects select the Ubuntu `quick-rust` lane on ready PRs.
 
 Run the explicitly selected portable CLI library suites (catalogue metadata
 and selection, manifest CLI, client sessions, profiles, and bounded stdio

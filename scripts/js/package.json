@@ -6,7 +6,8 @@
   "scripts": {
     "typecheck:ui": "tsc --noEmit -p tsconfig.ui.json",
     "typecheck:worker": "tsc --noEmit -p tsconfig.worker.json",
-    "typecheck": "tsc --noEmit -p tsconfig.ui.json && tsc --noEmit -p tsconfig.worker.json"
+    "typecheck:dispatch": "tsc --noEmit -p tsconfig.dispatch.json",
+    "typecheck": "tsc --noEmit -p tsconfig.ui.json && tsc --noEmit -p tsconfig.worker.json && tsc --noEmit -p tsconfig.dispatch.json"
   },
   "devDependencies": {
     "@types/node": "26.6.11",

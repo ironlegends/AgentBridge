@@ -123,7 +123,7 @@ Release tooling lives under `scripts/`:
 - `scripts/rust/repository_hygiene.py --repo .` checks tracked files and product version consistency. `scripts/rust/test_build_winapp_passive.py` verifies the pinned WinApp input hashes and sizes.
 - `scripts/rust/check_doc_facts.py --repo .` checks active documentary facts, edition seals, CI lane invocations, and closed JSON contract metadata against code.
 - `scripts/rust/check_dependency_sync.py --repo .` verifies both Cargo lockfiles, pinned notice indexes, and Unix dependency reviews before native qualification.
-- `scripts/js/` hosts the development-only TypeScript `checkJs` toolchain (`tsconfig.ui.json` for browser DOM/Tauri UI and `tsconfig.worker.json` for Node 26 worker validation/protocol), excluded from source and binary release archives.
+- `scripts/js/` holds three independent `checkJs` projects. `tsconfig.ui.json` covers the DOM/Tauri UI. `tsconfig.worker.json` covers the Node browser worker. `tsconfig.dispatch.json` covers the portable MCP client, the host-loaded dispatch expression and the Gemini tab adapter. The JS unit suite exercises code assembled as strings for the browser host. Source and binary release archives exclude the development tooling.
 - `scripts/windows/sign-release.ps1` generates `SHA256SUMS` for explicitly listed archives and a detached Windows CNG signature, `SHA256SUMS.sig`. Verify the signature with `licenses/agent-bridge-release-public.pem`.
 
 The independent desktop workspace needs its own notice inventory and distribution qualification. See [archive privacy and provenance](PUBLIC-RELEASE-SCOPE.md#archive-privacy-and-provenance), the [release checks](RELEASE-v2.2.0.md#reproduce-the-gates), and the [release notice review](RELEASE-NOTICES.md).
