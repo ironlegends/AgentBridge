@@ -245,10 +245,19 @@ async fn handle_request(app: Gateway, request: Request, is_mcp: bool, audit: &Re
             header(&parts.headers,"origin"),header(&parts.headers,"content-type")) else {
             return refuse(audit, StatusCode::BAD_REQUEST, "invalid_http_headers", "invalid HTTP headers");
         };
+        let target = parts.uri.path_and_query().map(|p|p.as_str()).unwrap_or("/");
+        // CIMD : le document du client est lu hors du verrou OAuth, en HTTPS
+        // borné vers une adresse publique ; un échec laisse /authorize refuser.
+        if parts.method == axum::http::Method::GET {
+            let wanted = app.oauth.lock().ok().and_then(|mut oauth| oauth.client_metadata_to_fetch(target));
+            if let Some(url) = wanted {
+                let document = agent_bridge_extensions::fetch_public_https_bytes(&url, 16 * 1024).ok();
+                if let Ok(mut oauth) = app.oauth.lock() { let _ = oauth.accept_client_metadata(&url, document.as_deref()); }
+            }
+        }
         let Ok(mut oauth) = app.oauth.lock() else {
             return refuse(audit, StatusCode::SERVICE_UNAVAILABLE, "oauth_unavailable", "OAuth unavailable");
         };
-        let target = parts.uri.path_and_query().map(|p|p.as_str()).unwrap_or("/");
         // The OAuth endpoint calls this observer only after authenticating the client.
         // Fence before its durable mutation so uncertain rotation cannot revive old results.
         let action = oauth.handle_http_observed(HttpRequest {method:parts.method.as_str(),target,authorization:auth,

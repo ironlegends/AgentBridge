@@ -690,13 +690,13 @@ fn public_generic_loopback_rotation_restart_replay_and_revocation() {
 
     let mut invalid_persisted = server.data["clients"][&client_id].clone();
     invalid_persisted["clientName"] = json!("bad\nname");
-    assert_eq!(model::Client::from_json(&invalid_persisted).unwrap().client_name, None);
+    assert_eq!(model::Client::from_json("", &invalid_persisted).unwrap().client_name, None);
     let mut too_long_persisted = server.data["clients"][&client_id].clone();
     too_long_persisted["clientName"] = json!("x".repeat(65));
-    assert_eq!(model::Client::from_json(&too_long_persisted).unwrap().client_name, None);
+    assert_eq!(model::Client::from_json("", &too_long_persisted).unwrap().client_name, None);
     let mut bidi_persisted = server.data["clients"][&client_id].clone();
     bidi_persisted["clientName"] = json!("Claude\u{202E}Code");
-    assert_eq!(model::Client::from_json(&bidi_persisted).unwrap().client_name, None);
+    assert_eq!(model::Client::from_json("", &bidi_persisted).unwrap().client_name, None);
 
     let nbsp_reg = register_client(&mut server, json!({
         "redirect_uris": ["http://127.0.0.1:4105/cb"],
@@ -715,7 +715,7 @@ fn public_generic_loopback_rotation_restart_replay_and_revocation() {
     assert_eq!(nbsp_req.client_name, None);
     let mut nbsp_persisted = server.data["clients"][&client_id].clone();
     nbsp_persisted["clientName"] = json!("\u{00A0}Claude Code\u{00A0}");
-    assert_eq!(model::Client::from_json(&nbsp_persisted).unwrap().client_name, None);
+    assert_eq!(model::Client::from_json("", &nbsp_persisted).unwrap().client_name, None);
 
     assert_eq!(form_post(&mut server, "/oauth/token", None, &[
         ("grant_type", "authorization_code"),
@@ -1613,4 +1613,106 @@ fn protocol_matrix_advertised_metadata_confidential_and_public_flows() {
         let rotated: Value = serde_json::from_slice(&refresh_reply.body).unwrap();
         assert_ne!(rotated["refresh_token"].as_str().unwrap(), refresh);
     }
+}
+
+#[test]
+fn cimd_identifiers_and_documents_follow_the_specification() {
+    for (id, ok) in [
+        ("https://chatgpt.com/oauth/client.json", true),
+        ("https://app.example.com:8443/oauth/client", true),
+        ("http://chatgpt.com/oauth/client.json", false),
+        ("https://chatgpt.com/", false),
+        ("https://chatgpt.com", false),
+        ("https://chatgpt.com/a/../client.json", false),
+        ("https://chatgpt.com/client.json?v=1", false),
+        ("https://chatgpt.com/client.json#x", false),
+        ("https://user@chatgpt.com/client.json", false),
+        ("https://127.0.0.1/client.json", false),
+        ("https://CHATGPT.com/client.json", false),
+        ("chatgpt_client", false),
+    ] {
+        assert_eq!(model::metadata_client_id(id), ok, "{id}");
+    }
+
+    const ID: &str = "https://chatgpt.com/oauth/client.json";
+    const CALLBACK: &str = "https://chatgpt.com/connector_platform_oauth_redirect";
+    let valid = json!({"client_id": ID, "client_name": "ChatGPT", "redirect_uris": [CALLBACK],
+        "token_endpoint_auth_method": "private_key_jwt",
+        "token_endpoint_auth_methods_supported": ["none", "private_key_jwt"]});
+    let root = TemporaryState::new();
+    let mut server = OAuthServer::open(OAuthConfig { state_dir: root.0.clone(),
+        public_origin: ORIGIN.into(), audience: Audience::Workstation }).unwrap();
+    let mut patched = |key: &str, value: Value| {
+        let mut doc = valid.clone();
+        if value.is_null() { doc.as_object_mut().unwrap().remove(key); } else { doc[key] = value; }
+        server.provisional.clear();
+        server.accept_client_metadata(ID, Some(&serde_json::to_vec(&doc).unwrap())).err()
+            .map(|e| match e { OAuthError::Bad { code, .. } => code, _ => "other" })
+    };
+    for (key, value, refused) in [
+        ("client_name", json!("ChatGPT"), None),
+        ("client_id", json!("https://chatgpt.com/oauth/other.json"), Some("invalid_client_metadata")),
+        ("client_name", Value::Null, Some("invalid_client_metadata")),
+        ("redirect_uris", json!(["http://evil.example/cb"]), Some("invalid_redirect_uri")),
+        ("redirect_uris", json!([CALLBACK, "http://127.0.0.1:9/cb"]), Some("invalid_redirect_uri")),
+        ("token_endpoint_auth_methods_supported", json!(["private_key_jwt"]), Some("unsupported_client_auth")),
+        ("grant_types", json!(["client_credentials"]), Some("invalid_client_metadata")),
+        ("client_secret", json!("s"), Some("invalid_client_metadata")),
+        ("token_endpoint_auth_method", json!("client_secret_basic"), Some("invalid_client_metadata")),
+    ] {
+        assert_eq!(patched(key, value), refused, "{key}");
+    }
+    assert!(server.accept_client_metadata(ID, Some(b"{\"client_id\":1,\"client_id\":2}")).is_err());
+}
+
+#[test]
+fn cimd_chatgpt_public_client_needs_enrollment_then_survives_restart() {
+    const ID: &str = "https://chatgpt.com/oauth/client.json";
+    const CALLBACK: &str = "https://chatgpt.com/connector_platform_oauth_redirect";
+    let root = TemporaryState::new();
+    let config = OAuthConfig { state_dir: root.0.clone(), public_origin: ORIGIN.into(),
+        audience: Audience::Workstation };
+    let mut server = OAuthServer::open(config.clone()).unwrap();
+    let owner = LocalOwner::open(config.clone()).unwrap();
+    let meta: Value = serde_json::from_slice(&send_http(&mut server, HttpRequest { method: "GET",
+        target: "/.well-known/oauth-authorization-server", origin: None, authorization: None,
+        content_type: None, body: b"" }).body).unwrap();
+    assert_eq!(meta["client_id_metadata_document_supported"], json!(true));
+
+    let target = format!("/oauth/authorize?client_id={}", url::form_urlencoded::byte_serialize(ID.as_bytes()).collect::<String>());
+    assert_eq!(server.client_metadata_to_fetch(&target), None, "enrollment closed");
+    let closed = authorize_get(&mut server, ID, CALLBACK, &digest(&"V".repeat(43)), "mcp", RESOURCE);
+    assert_eq!(closed.status, 403);
+
+    owner.enable_enrollment(|| true).unwrap();
+    assert_eq!(server.client_metadata_to_fetch(&target).as_deref(), Some(ID));
+    assert_eq!(server.client_metadata_to_fetch(&target), None, "one fetch at a time");
+    let busy = authorize_get(&mut server, ID, CALLBACK, &digest(&"V".repeat(43)), "mcp", RESOURCE);
+    assert_eq!(busy.status, 503);
+    assert!(server.accept_client_metadata(ID, None).is_err());
+    assert_eq!(server.client_metadata_to_fetch(&target).as_deref(), Some(ID));
+    let doc = json!({"client_id": ID, "client_name": "ChatGPT", "redirect_uris": [CALLBACK],
+        "token_endpoint_auth_methods_supported": ["none", "private_key_jwt"]});
+    server.accept_client_metadata(ID, Some(&serde_json::to_vec(&doc).unwrap())).unwrap();
+    assert_eq!(server.client_metadata_to_fetch(&target), None, "fresh document is reused");
+
+    let verifier = "V".repeat(43);
+    let code = approve_and_get_code(&mut server, &owner, ID, CALLBACK, &verifier);
+    let token = form_post(&mut server, "/oauth/token", None, &[("grant_type", "authorization_code"),
+        ("client_id", ID), ("code", &code), ("redirect_uri", CALLBACK), ("code_verifier", &verifier)]);
+    assert_eq!(token.status, 200);
+    let token: Value = serde_json::from_slice(&token.body).unwrap();
+    let access = token["access_token"].as_str().unwrap().to_owned();
+    // L'identifiant est public : une nouvelle autorisation redemande l'inscription.
+    owner.files.enroll(1).unwrap();
+    let again = authorize_get(&mut server, ID, CALLBACK, &digest(&"W".repeat(43)), "mcp", RESOURCE);
+    assert_eq!(again.status, 403);
+
+    drop(server);
+    let mut server = OAuthServer::open(config).unwrap();
+    let HttpAction::McpAuthorized(identity) = mcp_call(&mut server, &access) else { panic!("bearer refused") };
+    assert_eq!((identity.client_id.as_str(), identity.provider), (ID, ConnectorClient::ChatGpt));
+    let refreshed = form_post(&mut server, "/oauth/token", None, &[("grant_type", "refresh_token"),
+        ("client_id", ID), ("refresh_token", token["refresh_token"].as_str().unwrap())]);
+    assert_eq!(refreshed.status, 200);
 }

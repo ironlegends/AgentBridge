@@ -66,6 +66,7 @@ impl Policy {
             "grant_types_supported":["authorization_code","refresh_token"],
             "code_challenge_methods_supported":["S256"],
             "authorization_response_iss_parameter_supported":true,
+            "client_id_metadata_document_supported":true,
             "token_endpoint_auth_methods_supported":["client_secret_post","client_secret_basic"],
             "scopes_supported":[SCOPE]
         })
@@ -151,9 +152,12 @@ impl ConnectorClient {
             Self::Generic => generic_callback(redirect),
         }
     }
+    /// Un identifiant CIMD (URL HTTPS) vaut pour toute famille : la famille
+    /// vient alors des redirect_uris du document, jamais de l'identifiant.
     pub(crate) fn matches_id(self, client_id: &str) -> bool {
-        client_id.starts_with(self.id_prefix())
-            && token_shape(&client_id[self.id_prefix().len()..])
+        metadata_client_id(client_id)
+            || client_id.starts_with(self.id_prefix())
+                && token_shape(&client_id[self.id_prefix().len()..])
     }
 }
 
@@ -311,6 +315,36 @@ pub(crate) fn chatgpt_callback(raw:&str)->bool {
     !id.is_empty()&&id.len()<=128&&id.bytes().all(|b|
         b.is_ascii_alphanumeric()||b==b'_'||b==b'-')
 }
+/// client_id CIMD : URL HTTPS canonique avec un nom de domaine et un chemin,
+/// sans identifiants, requête, fragment ni segment « . » ou « .. ».
+/// Exiger la forme canonique écarte aussi les variantes d'une même URL.
+pub(crate) fn metadata_client_id(raw:&str)->bool{
+    raw.len()<=2048 && Url::parse(raw).is_ok_and(|url|url.as_str()==raw
+        && url.scheme()=="https" && url.domain().is_some()
+        && url.username().is_empty() && url.password().is_none()
+        && url.query().is_none() && url.fragment().is_none() && url.path()!="/")
+}
+
+/// Une inscription (DCR ou document CIMD) ne mélange jamais deux familles.
+pub(crate) fn redirect_family(redirects:Option<&Value>)->Result<ConnectorClient>{
+    let redirects=redirects.and_then(Value::as_array)
+        .filter(|v|(1..=6).contains(&v.len()))
+        .ok_or(OAuthError::bad("invalid_redirect_uri",400))?;
+    let family=|v:&Value|v.as_str().and_then(|url|callback_family(url,true));
+    let first=family(&redirects[0]).ok_or(OAuthError::bad("invalid_redirect_uri",400))?;
+    if redirects.iter().any(|v|family(v)!=Some(first)){
+        return Err(OAuthError::bad("invalid_redirect_uri",400));
+    }
+    Ok(first)
+}
+
+/// Seuls les flux code et refresh_token sont admis.
+pub(crate) fn supported_flows(obj:&serde_json::Map<String,Value>)->bool{
+    let only=|key:&str,allowed:&[&str]|obj.get(key).is_none_or(|types|types.as_array()
+        .is_some_and(|v|v.iter().all(|x|x.as_str().is_some_and(|t|allowed.contains(&t)))));
+    only("grant_types",&["authorization_code","refresh_token"]) && only("response_types",&["code"])
+}
+
 pub(crate) fn callback_family(raw:&str,registration:bool)->Option<ConnectorClient>{
     if ConnectorClient::ChatGpt.callback(raw,registration){Some(ConnectorClient::ChatGpt)}
     else if ConnectorClient::Gemini.callback(raw,registration){Some(ConnectorClient::Gemini)}
@@ -402,7 +436,7 @@ impl Client {
     pub fn is_public(&self) -> bool {
         self.method == "none"
     }
-    pub fn from_json(value: &Value) -> Option<Self> {
+    pub fn from_json(id: &str, value: &Value) -> Option<Self> {
         if revoked_extension(value) { return None }
         let obj = value.as_object()?;
         let redirects: Vec<_> = obj.get("redirects")?.as_array()?.iter()
@@ -422,7 +456,8 @@ impl Client {
         let method = obj.get("method")?.as_str()?.to_owned();
         let secret_hash = match method.as_str() {
             "none" => {
-                if provider != ConnectorClient::Generic || obj.contains_key("secretHash") {
+                if (provider != ConnectorClient::Generic && !metadata_client_id(id))
+                    || obj.contains_key("secretHash") {
                     return None;
                 }
                 None

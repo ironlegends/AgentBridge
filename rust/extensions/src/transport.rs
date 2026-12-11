@@ -737,9 +737,57 @@ mod header_tests {
 /// Bounded, redirect-free, proxy-free HTTPS GET reader for explicitly
 /// allowlisted documentary archives (e.g. remote Agent Skills ZIPs).
 pub fn fetch_https_bytes(raw_url: &str, max_bytes: usize) -> Result<Vec<u8>> {
-    if max_bytes == 0 || max_bytes > 32 * 1024 * 1024 {
-        return Err(error("Invalid maximum remote archive byte limit"));
+    fetch_https(clean_https_url(raw_url)?, max_bytes, None, Duration::from_secs(20))
+}
+
+/// Lecture HTTPS bornée d'une URL fournie par un tiers (document CIMD) :
+/// le nom doit se résoudre uniquement vers des adresses publiques, et la
+/// connexion est épinglée sur l'adresse vérifiée (pas de second DNS).
+/// La résolution est bornée à 2 s, le reste à 5 s.
+pub fn fetch_public_https_bytes(raw_url: &str, max_bytes: usize) -> Result<Vec<u8>> {
+    use std::net::ToSocketAddrs;
+    let url = clean_https_url(raw_url)?;
+    let host = url.domain().ok_or_else(|| error("Remote HTTPS URL requires a domain name"))?.to_owned();
+    let target = (host.clone(), url.port_or_known_default().unwrap_or(443));
+    let (sender, receiver) = std::sync::mpsc::channel();
+    std::thread::spawn(move || { let _ = sender.send(target.to_socket_addrs().map(Vec::from_iter)); });
+    let addrs = receiver.recv_timeout(Duration::from_secs(2)).ok().and_then(|r| r.ok())
+        .ok_or_else(|| error("Remote HTTPS host does not resolve"))?;
+    let first = *addrs.first().ok_or_else(|| error("Remote HTTPS host does not resolve"))?;
+    if !addrs.iter().all(|a| public_ip(a.ip())) {
+        return Err(error("Remote HTTPS host resolves to a non-public address"));
     }
+    fetch_https(url, max_bytes, Some((host, first)), Duration::from_secs(5))
+}
+
+/// Adresse joignable sur Internet : ni locale, ni privée, ni réservée, y
+/// compris sous forme IPv4 encapsulée dans IPv6 (mappée, NAT64, 6to4).
+/// En IPv6, seule la plage mondiale 2000::/3 est admise.
+pub(crate) fn public_ip(ip: std::net::IpAddr) -> bool {
+    use std::net::{IpAddr, Ipv4Addr};
+    match ip {
+        IpAddr::V4(a) => {
+            let [o0, o1, o2, _] = a.octets();
+            !(a.is_private() || a.is_loopback() || a.is_link_local() || a.is_broadcast()
+                || a.is_documentation() || a.is_unspecified() || a.is_multicast()
+                || o0 == 0 || o0 >= 240 || (o0 == 100 && o1 & 0xc0 == 64)
+                || (o0 == 198 && o1 & 0xfe == 18) || (o0 == 192 && o1 == 0 && o2 == 0)
+                || (o0 == 192 && o1 == 88 && o2 == 99))
+        }
+        IpAddr::V6(a) => {
+            let seg = a.segments();
+            let embedded = |hi: u16, lo: u16| IpAddr::V4(Ipv4Addr::from((u32::from(hi) << 16) | u32::from(lo)));
+            if let Some(v4) = a.to_ipv4_mapped() { return public_ip(IpAddr::V4(v4)); }
+            if seg[..6] == [0x64, 0xff9b, 0, 0, 0, 0] { return public_ip(embedded(seg[6], seg[7])); }
+            if seg[0] == 0x2002 { return public_ip(embedded(seg[1], seg[2])); }
+            // 2001::/23 (Teredo, bancs d'essai…) et 2001:db8::/32 sont réservés.
+            seg[0] & 0xe000 == 0x2000
+                && !(seg[0] == 0x2001 && (seg[1] < 0x200 || seg[1] == 0xdb8))
+        }
+    }
+}
+
+fn clean_https_url(raw_url: &str) -> Result<Url> {
     let url = Url::parse(raw_url).map_err(|_| error("Invalid remote HTTPS URL"))?;
     if url.scheme() != "https"
         || !url.username().is_empty()
@@ -749,14 +797,24 @@ pub fn fetch_https_bytes(raw_url: &str, max_bytes: usize) -> Result<Vec<u8>> {
     {
         return Err(error("Remote download requires a clean HTTPS URL without credentials or fragment"));
     }
-    let client = reqwest::blocking::Client::builder()
+    Ok(url)
+}
+
+fn fetch_https(url: Url, max_bytes: usize, pin: Option<(String, std::net::SocketAddr)>,
+    timeout: Duration) -> Result<Vec<u8>> {
+    if max_bytes == 0 || max_bytes > 32 * 1024 * 1024 {
+        return Err(error("Invalid maximum remote archive byte limit"));
+    }
+    let mut builder = reqwest::blocking::Client::builder()
         .redirect(reqwest::redirect::Policy::none())
         .retry(reqwest::retry::never())
         .no_proxy()
         .tls_backend_preconfigured(https_tls()?)
-        .connect_timeout(Duration::from_secs(5))
-        .timeout(Duration::from_secs(20))
-        .build()
+        .connect_timeout(Duration::from_secs(5).min(timeout))
+        .timeout(timeout);
+    let deadline = std::time::Instant::now() + timeout;
+    if let Some((host, addr)) = pin { builder = builder.resolve(&host, addr); }
+    let client = builder.build()
         .map_err(|_| error("Cannot initialize HTTPS download client"))?;
     let response = client
         .get(url)
@@ -776,11 +834,14 @@ pub fn fetch_https_bytes(raw_url: &str, max_bytes: usize) -> Result<Vec<u8>> {
             ));
         }
     }
-    let mut bytes = Vec::new();
-    response
-        .take((max_bytes as u64).saturating_add(1))
-        .read_to_end(&mut bytes)
-        .map_err(|_| error("Incomplete remote HTTPS archive download"))?;
+    // Échéance totale : le délai de reqwest ne vaut que pour chaque lecture.
+    let (mut bytes, mut chunk, mut body) = (Vec::new(), [0u8; 8192], response.take((max_bytes as u64).saturating_add(1)));
+    loop {
+        let read = body.read(&mut chunk).map_err(|_| error("Incomplete remote HTTPS archive download"))?;
+        if read == 0 { break; }
+        if std::time::Instant::now() > deadline { return Err(error("Remote HTTPS download timed out")); }
+        bytes.extend_from_slice(&chunk[..read]);
+    }
     if bytes.len() > max_bytes {
         return Err(std::io::Error::new(
             std::io::ErrorKind::InvalidData,
@@ -793,6 +854,34 @@ pub fn fetch_https_bytes(raw_url: &str, max_bytes: usize) -> Result<Vec<u8>> {
 #[cfg(test)]
 mod modern_tests {
     use super::*;
+
+    #[test]
+    fn cimd_fetch_accepts_only_public_addresses() {
+        for (ip, public) in [("93.184.215.14", true), ("2606:4700::1111", true),
+            ("127.0.0.1", false), ("10.1.2.3", false), ("172.16.0.1", false), ("192.168.1.1", false),
+            ("169.254.169.254", false), ("100.64.0.1", false), ("0.0.0.0", false), ("198.18.0.1", false),
+            ("::1", false), ("fd00::1", false), ("fe80::1", false), ("::ffff:10.0.0.1", false),
+            ("64:ff9b::a9fe:a9fe", false), ("2002:7f00:1::", false), ("::7f00:1", false),
+            ("64:ff9b::808:808", true), ("64:ff9b:1:7f00:0:100:808:808", false), ("::ffff:0:7f00:1", false),
+            ("fec0::1", false), ("100::1", false), ("4000::1", false), ("2001::1", false),
+            ("2001:2::1", false), ("192.88.99.1", false)] {
+            assert_eq!(public_ip(ip.parse().unwrap()), public, "{ip}");
+        }
+        assert!(fetch_public_https_bytes("https://127.0.0.1/client.json", 1024).is_err());
+        assert!(fetch_public_https_bytes("http://example.com/client.json", 1024).is_err());
+        // Un corps servi au goutte-à-goutte ne dépasse pas l'échéance totale.
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let _ = stream.write_all(b"HTTP/1.1 200 OK\r\ncontent-length: 100\r\n\r\n");
+            for _ in 0..100 { thread::sleep(Duration::from_millis(200)); if stream.write_all(b"x").is_err() { break; } }
+        });
+        let started = Instant::now();
+        let url = Url::parse(&format!("http://127.0.0.1:{port}/slow")).unwrap();
+        assert!(fetch_https(url, 1024, None, Duration::from_secs(1)).is_err());
+        assert!(started.elapsed() < Duration::from_secs(3));
+    }
     use serde_json::json;
     use std::io::{BufRead, BufReader, Write};
     use std::net::{Ipv4Addr, TcpListener, TcpStream};

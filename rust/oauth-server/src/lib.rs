@@ -26,7 +26,8 @@ use model::{
     Binding, Client, Code, Pending, Policy, ACCESS_TTL_MS, APPROVAL_TTL_MS,
     CLIENT_MAX, CODE_TTL_MS, GRANT_TTL_MS, PENDING_MAX, PROVISIONAL_MAX,
     PUBLIC_ROTATION_MAX, SCOPE, callback_family, digest, equal, expiry_ms,
-    normalize_client_name, now_ms, random_token, redirect_matches, token_shape,
+    metadata_client_id, normalize_client_name, now_ms, params, random_token,
+    redirect_family, redirect_matches, request_json, supported_flows, token_shape,
     valid_grant_rotation, verifier_shape,
 };
 use serde_json::{json, Map, Value};
@@ -108,6 +109,8 @@ pub struct OAuthServer{
     pub(crate) codes:HashMap<String,Code>,
     pub(crate) provisional:HashMap<String,Client>,
     pub(crate) last_registration:Option<i64>,
+    // Lecture CIMD en cours (début, ms) : une seule à la fois.
+    pub(crate) metadata_fetch:Option<i64>,
     pub(crate) uncertain:bool,
     pub(crate) rate_window_start:i64,
     pub(crate) public_requests:u32,
@@ -132,7 +135,7 @@ impl OAuthServer {
         let now=now_ms()?;
         let (store,data)=store::Store::open(&options.state_dir,&policy,now)?;
         Ok(Self{policy,capability,store,data,pending:HashMap::new(),codes:HashMap::new(),
-            provisional:HashMap::new(),last_registration:None,uncertain:false,
+            provisional:HashMap::new(),last_registration:None,metadata_fetch:None,uncertain:false,
             rate_window_start:now,public_requests:0,private_requests:0})
     }
 
@@ -266,12 +269,62 @@ impl OAuthServer {
     }
 
     pub(crate) fn persisted_client(&self,id:&str)->Option<Client>{
-        collection(&self.data,"clients").ok()?.get(id).and_then(Client::from_json)
+        collection(&self.data,"clients").ok()?.get(id).and_then(|v|Client::from_json(id,v))
             .filter(|client|client.provider.matches_id(id))
     }
+    // Une entrée provisoire n'existe qu'avant l'approbation (DCR) ou porte
+    // le document CIMD le plus récent : elle prime sur la fiche persistée.
     fn registered_or_provisional(&self,id:&str,now:i64)->Option<Client>{
-        self.persisted_client(id).or_else(||self.provisional.get(id)
-            .filter(|c|c.expires>now).cloned())
+        self.provisional.get(id).filter(|c|c.expires>now).cloned()
+            .or_else(||self.persisted_client(id))
+    }
+
+    /// CIMD, étape 1, sous le verrou OAuth : l'URL du document à récupérer
+    /// pour cette requête /oauth/authorize, ou None. L'hôte la télécharge
+    /// HORS verrou (HTTPS borné, adresses publiques seulement) puis appelle
+    /// accept_client_metadata, même en cas d'échec. Seulement pendant
+    /// l'inscription locale, et une seule lecture à la fois.
+    pub fn client_metadata_to_fetch(&mut self,target:&str)->Option<String>{
+        let now=now_ms().ok()?;
+        let query=target.strip_prefix("/oauth/authorize?")?;
+        let id=params(query,16_384).ok()?.remove("client_id")?;
+        if !metadata_client_id(&id) || self.provisional.get(&id).is_some_and(|c|c.expires>now)
+            || self.metadata_fetch.is_some_and(|t|now-t<15_000)
+            || !self.store.enabled_enrollment(now).ok()?
+        {return None;}
+        self.metadata_fetch=Some(now);
+        Some(id)
+    }
+
+    /// CIMD, étape 2 : valide le document récupéré à `url` et le garde comme
+    /// client provisoire jusqu'à l'approbation locale. Seuls les clients
+    /// publics (PKCE, « none ») sont admis ; private_key_jwt viendra à part.
+    pub fn accept_client_metadata(&mut self,url:&str,document:Option<&[u8]>)->Result<()>{
+        self.metadata_fetch=None;
+        let now=now_ms()?;
+        let doc=request_json(document.ok_or(OAuthError::bad("client_metadata_unavailable",503))?)?;
+        let obj=doc.as_object().ok_or(OAuthError::bad("invalid_client_metadata",400))?;
+        if !metadata_client_id(url) || obj.get("client_id").and_then(Value::as_str)!=Some(url)
+            || !obj.get("client_name").is_some_and(Value::is_string) || !supported_flows(obj)
+            // Un client CIMD n'a pas de secret partagé.
+            || obj.contains_key("client_secret") || obj.contains_key("client_secret_expires_at")
+            || obj.get("token_endpoint_auth_method").and_then(Value::as_str)
+                .is_some_and(|m|m.starts_with("client_secret"))
+        {return Err(OAuthError::bad("invalid_client_metadata",400));}
+        let provider=redirect_family(obj.get("redirect_uris"))?;
+        let public=obj.get("token_endpoint_auth_method").and_then(Value::as_str)==Some("none")
+            || obj.get("token_endpoint_auth_methods_supported").and_then(Value::as_array)
+                .is_some_and(|v|v.iter().any(|m|m.as_str()==Some("none")));
+        if !public {return Err(OAuthError::bad("unsupported_client_auth",400));}
+        if !self.provisional.contains_key(url) && self.provisional.len()>=PROVISIONAL_MAX{
+            return Err(OAuthError::bad("registration_limit",429));
+        }
+        let redirects=obj["redirect_uris"].as_array().into_iter().flatten()
+            .filter_map(|v|v.as_str().map(str::to_owned)).collect();
+        self.provisional.insert(url.to_owned(),Client{redirects,provider,method:"none".into(),
+            secret_hash:None,client_name:normalize_client_name(obj.get("client_name")),
+            created:now,expires:expiry_ms(now,APPROVAL_TTL_MS)?});
+        Ok(())
     }
     fn resolve_client(&self,auth:Option<&str>,input:&BTreeMap<String,String>)
         ->Result<ResolvedClient>
@@ -498,37 +551,19 @@ impl OAuthServer {
             return Err(OAuthError::bad("registration_limit",429));
         }
         let obj=input.as_object().ok_or(OAuthError::bad("invalid_client_metadata",400))?;
-        let redirects=obj.get("redirect_uris")
-            .and_then(Value::as_array).ok_or(OAuthError::bad("invalid_redirect_uri",400))?;
-        if redirects.is_empty()||redirects.len()>6 {
-            return Err(OAuthError::bad("invalid_redirect_uri",400));
-        }
         // DCR is allowed only during local enrollment. One registration cannot
         // mix callback families. The exact redirect URI (or loopback host/path
         // pattern) is stored under its generated client ID, and the exact
         // requested URI is bound at authorize and verified at token exchange.
-        let first=redirects[0].as_str()
-            .and_then(|url|callback_family(url,true))
-            .ok_or(OAuthError::bad("invalid_redirect_uri",400))?;
-        if redirects.iter().any(|v|v.as_str()
-            .and_then(|url|callback_family(url,true))!=Some(first))
-        {return Err(OAuthError::bad("invalid_redirect_uri",400));}
+        let first=redirect_family(obj.get("redirect_uris"))?;
+        let redirects=obj["redirect_uris"].as_array().into_iter().flatten();
         let method=match obj.get("token_endpoint_auth_method"){
             None=>"client_secret_basic",
             Some(Value::String(s)) if s=="client_secret_basic"||s=="client_secret_post"=>s.as_str(),
             Some(Value::String(s)) if s=="none" && first==ConnectorClient::Generic=>"none",
             _=>return Err(OAuthError::bad("confidential_client_required",400)),
         };
-        if let Some(types)=obj.get("grant_types"){
-            if types.as_array().is_none_or(|v|v.iter().any(|x|
-                !matches!(x.as_str(),Some("authorization_code"|"refresh_token"))))
-            {return Err(OAuthError::bad("invalid_client_metadata",400));}
-        }
-        if let Some(types)=obj.get("response_types"){
-            if types.as_array().is_none_or(|v|v.iter().any(|x|x.as_str()!=Some("code"))){
-                return Err(OAuthError::bad("invalid_client_metadata",400));
-            }
-        }
+        if !supported_flows(obj){return Err(OAuthError::bad("invalid_client_metadata",400));}
         if self.provisional.len()>=PROVISIONAL_MAX
             || collection(&self.data,"clients")?.len()>=CLIENT_MAX
         {return Err(OAuthError::bad("registration_limit",429));}
@@ -540,7 +575,7 @@ impl OAuthServer {
             let hash=digest(&secret);
             (Some(secret),Some(hash))
         };
-        let redirects:Vec<String>=redirects.iter()
+        let redirects:Vec<String>=redirects
             .filter_map(|v|v.as_str().map(str::to_owned)).collect();
         let client_name=normalize_client_name(obj.get("client_name"));
         let client=Client{
@@ -572,8 +607,17 @@ impl OAuthServer {
         let required=|key:&str|input.get(key).map(String::as_str).unwrap_or("");
         let client_id=required("client_id");
         let redirect=required("redirect_uri");
-        let client=self.registered_or_provisional(client_id,now)
-            .ok_or(OAuthError::bad("invalid_client_or_redirect",400))?;
+        // L'identifiant CIMD est public et partagé par tous les utilisateurs du
+        // client : chaque autorisation demande donc l'inscription locale.
+        let metadata=metadata_client_id(client_id);
+        if metadata && !self.store.enabled_enrollment(now)?{
+            return Err(OAuthError::bad("local_enrollment_required",403))
+        }
+        let client=match self.registered_or_provisional(client_id,now){
+            Some(client)=>client,
+            None if metadata=>return Err(OAuthError::bad("client_metadata_unavailable",503)),
+            None=>return Err(OAuthError::bad("invalid_client_or_redirect",400)),
+        };
         if !client.provider.matches_id(client_id)
             || !client.redirects.iter().any(|s|redirect_matches(s,redirect))
             || !client.provider.callback(redirect,false)
@@ -634,8 +678,11 @@ impl OAuthServer {
             || approval.expires<=now || approval.audience!=self.policy.audience_str()
             || approval.capability!=pending.binding.capability
         {return Err(OAuthError::bad("approval_invalid",403));}
-        if self.persisted_client(client_id).is_none(){
-            if collection(&self.data,"clients")?.len()>=CLIENT_MAX{
+        // Persiste un nouveau client, ou rafraîchit un client CIMD connu avec
+        // le document approuvé (redirect_uris ou nom modifiés).
+        let known=self.persisted_client(client_id).is_some();
+        if !known || self.provisional.contains_key(client_id){
+            if !known && collection(&self.data,"clients")?.len()>=CLIENT_MAX{
                 return Err(OAuthError::bad("registration_limit",429))
             }
             let client_data=client.json();
