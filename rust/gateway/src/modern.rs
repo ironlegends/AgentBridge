@@ -62,7 +62,15 @@ pub struct EventDefinition {
     pub input_schema: Value,
     pub payload_schema: Value,
     pub handler: String,
+    /// Handler of `events/subscribe` and `events/unsubscribe` in webhook mode,
+    /// or `None` for a poll-only event. It receives `op`, `arguments`, `url`,
+    /// and for a subscription `secret`, `cursor` and `ttl_ms`, and returns a
+    /// JSON result as text.
+    pub webhook: Option<String>,
 }
+
+/// Callback verification or delivery failed (`data.reason` classifies it).
+pub const CALLBACK_ENDPOINT_ERROR: i64 = -32015;
 
 /// Continuation and task fields belong to extensions this server does not
 /// advertise. They are refused so that a forged state never reaches a tool.
@@ -164,10 +172,7 @@ impl<H: ToolHandler> McpGateway<H> {
             "server/discover" => &["_meta"],
             "tools/list" => &["_meta", "cursor"],
             "tools/call" => &["_meta", "name", "arguments"],
-            "events/list" if !self.config.events.is_empty() => &["_meta", "cursor"],
-            "events/poll" if !self.config.events.is_empty() =>
-                &["_meta", "name", "arguments", "cursor", "maxAgeMs", "maxEvents"],
-            _ => &[],
+            _ => self.event_keys(method),
         };
         if !allowed.is_empty() && params.keys().any(|key| !allowed.contains(&key.as_str())) {
             return Some(JsonRpcResponse::error(
@@ -184,6 +189,8 @@ impl<H: ToolHandler> McpGateway<H> {
                 if !self.config.events.is_empty() {
                     result["capabilities"]["extensions"] = json!({EVENTS_EXTENSION: {}});
                 }
+                // ChatGPT lit `capabilities.events` pour proposer le mode webhook.
+                if self.config.webhooks() { result["capabilities"]["events"] = json!({}); }
                 if let Some(instructions) = &self.config.instructions {
                     result["instructions"] = json!(instructions);
                 }
@@ -200,18 +207,8 @@ impl<H: ToolHandler> McpGateway<H> {
                 JsonRpcResponse::success(id, json!({"tools": self.modern_catalog.tools}))
             }
             "tools/call" => self.handle_tools_call(id, Some(Value::Object(params.clone()))),
-            "events/list" if !self.config.events.is_empty() => {
-                if params.get("cursor").is_some_and(|v| !v.is_null()) {
-                    return Some(JsonRpcResponse::error(id, JsonRpcError::invalid_params("unknown events cursor")));
-                }
-                let events: Vec<Value> = self.config.events.iter().map(|e| json!({
-                    "name": e.name, "description": e.description, "delivery": ["poll"],
-                    "inputSchema": e.input_schema, "payloadSchema": e.payload_schema,
-                })).collect();
-                JsonRpcResponse::success(id, json!({"events": events}))
-            }
-            "events/poll" | "events/stream" | "events/subscribe" | "events/unsubscribe"
-                if !self.config.events.is_empty() => match self.dispatch_event(method, params) {
+            "events/list" | "events/poll" | "events/stream" | "events/subscribe" | "events/unsubscribe"
+                if !self.config.events.is_empty() => match self.dispatch_event(method, params, false) {
                 Ok(result) => JsonRpcResponse::success(id, result),
                 Err(error) => JsonRpcResponse::error(id, error),
             },
@@ -241,14 +238,43 @@ impl<H: ToolHandler> McpGateway<H> {
         Some(response)
     }
 
+    /// Paramètres admis par une méthode d'événements servie ; vide sinon.
+    pub(crate) fn event_keys(&self, method: &str) -> &'static [&'static str] {
+        match method {
+            "events/list" if !self.config.events.is_empty() => &["_meta", "cursor"],
+            "events/poll" if !self.config.events.is_empty() =>
+                &["_meta", "name", "arguments", "cursor", "maxAgeMs", "maxEvents"],
+            "events/subscribe" if self.config.webhooks() => &["_meta", "name", "arguments", "delivery", "cursor", "ttlMs"],
+            "events/unsubscribe" if self.config.webhooks() => &["_meta", "name", "arguments", "delivery"],
+            _ => &[],
+        }
+    }
+
     /// Resolve the event name before distinguishing unavailable delivery modes.
-    fn dispatch_event(&self, method: &str, params: &Map<String, Value>) -> Result<Value, JsonRpcError> {
+    /// A legacy session has no `events/poll`, so its list offers webhooks only.
+    pub(crate) fn dispatch_event(&self, method: &str, params: &Map<String, Value>, legacy: bool) -> Result<Value, JsonRpcError> {
+        if method == "events/list" {
+            if params.get("cursor").is_some_and(|v| !v.is_null()) {
+                return Err(JsonRpcError::invalid_params("unknown events cursor"));
+            }
+            let events: Vec<Value> = self.config.events.iter().map(|e| json!({
+                "name": e.name, "description": e.description,
+                "delivery": match (legacy, e.webhook.is_some()) {
+                    (true, _) => json!(["webhook"]), (false, true) => json!(["poll", "webhook"]), _ => json!(["poll"]),
+                },
+                "inputSchema": e.input_schema, "payloadSchema": e.payload_schema,
+            })).collect();
+            return Ok(json!({"events": events}));
+        }
         let Some(Value::String(name)) = params.get("name") else {
             return Err(JsonRpcError::invalid_params("event name must be a string"));
         };
         let event = self.config.events.iter().find(|e| &e.name == name).ok_or_else(|| {
             JsonRpcError::new(EVENT_NOT_FOUND, "NotFound", Some(json!({"kind": "event"})))
         })?;
+        if let (Some(handler), "events/subscribe" | "events/unsubscribe") = (&event.webhook, method) {
+            return self.webhook_event(handler, method == "events/subscribe", params);
+        }
         if method == "events/unsubscribe" {
             return Err(JsonRpcError::new(EVENT_NOT_FOUND, "NotFound", Some(json!({"kind":"subscription"}))));
         }
@@ -283,7 +309,62 @@ impl<H: ToolHandler> McpGateway<H> {
             arguments.insert("max_age_ms".into(), json!(age));
         }
         if let Some(max) = number("maxEvents", 1..=u64::MAX)? { arguments.insert("max_events".into(), json!(max.min(100))); }
-        let result = match self.handler.call(&event.handler, arguments) {
+        let mut page = self.event_source(&event.handler, arguments)?;
+        let Some(events) = page.get_mut("events").and_then(Value::as_array_mut) else {
+            return Err(JsonRpcError::internal_error("invalid event source result"));
+        };
+        events.iter_mut().filter_map(Value::as_object_mut)
+            .for_each(|e| { e.insert("name".into(), json!(event.name)); });
+        page["nextPollMs"] = json!(NEXT_POLL_MS);
+        Ok(page)
+    }
+
+    /// Validates a webhook delivery and forwards it. The handler checks the
+    /// principal, the callback and the subscription limits.
+    fn webhook_event(&self, handler: &str, subscribe: bool, params: &Map<String, Value>) -> Result<Value, JsonRpcError> {
+        let delivery = params.get("delivery").and_then(Value::as_object)
+            .ok_or_else(|| JsonRpcError::invalid_params("delivery must be an object"))?;
+        match delivery.get("mode").and_then(Value::as_str) {
+            Some("webhook") => {}
+            Some(mode @ ("poll" | "push")) => return Err(JsonRpcError::new(EVENT_UNSUPPORTED, "Unsupported",
+                Some(json!({"feature":"deliveryMode","value":mode})))),
+            _ => return Err(JsonRpcError::invalid_params("invalid delivery mode")),
+        }
+        // Le client peut renvoyer le secret au désabonnement : il est ignoré.
+        let fields: &[&str] = if subscribe { &["mode", "url", "secret"] } else { &["mode", "url"] };
+        if delivery.keys().any(|key| !["mode", "url", "secret"].contains(&key.as_str()))
+            || delivery.values().any(|value| !value.is_string())
+            || fields.iter().any(|key| !delivery.contains_key(*key)) {
+            return Err(JsonRpcError::invalid_params("invalid delivery"));
+        }
+        let arguments = match params.get("arguments") {
+            None | Some(Value::Null) => json!({}),
+            Some(args @ Value::Object(_)) => args.clone(),
+            Some(_) => return Err(JsonRpcError::invalid_params("event arguments must be an object")),
+        };
+        let mut forwarded = Map::from_iter([
+            ("op".to_owned(), json!(if subscribe { "subscribe" } else { "unsubscribe" })),
+            ("arguments".to_owned(), arguments), ("url".to_owned(), delivery["url"].clone()),
+        ]);
+        if subscribe {
+            forwarded.insert("secret".into(), delivery["secret"].clone());
+            match params.get("cursor") {
+                None | Some(Value::Null | Value::String(_)) => forwarded.insert("cursor".into(), params.get("cursor").cloned().unwrap_or_default()),
+                Some(_) => return Err(JsonRpcError::invalid_params("invalid cursor")),
+            };
+            // Absent, `null` (sans expiration demandée) ou un entier positif.
+            match params.get("ttlMs") {
+                None | Some(Value::Null) => None,
+                Some(ttl) if ttl.as_u64().is_some() => forwarded.insert("ttl_ms".into(), ttl.clone()),
+                Some(_) => return Err(JsonRpcError::invalid_params("invalid ttlMs")),
+            };
+        }
+        self.event_source(handler, forwarded)
+    }
+
+    /// Calls an event handler and reads its JSON object. A tool error maps to `Forbidden`.
+    fn event_source(&self, handler: &str, arguments: Map<String, Value>) -> Result<Value, JsonRpcError> {
+        let result = match self.handler.call(handler, arguments) {
             Ok(result) => result,
             Err(ToolDispatchError::Protocol(error)) => return Err(error),
             Err(ToolDispatchError::ToolError { message, .. }) => return Err(
@@ -293,15 +374,8 @@ impl<H: ToolHandler> McpGateway<H> {
         if result.is_error {
             return Err(JsonRpcError::new(EVENT_FORBIDDEN, "Forbidden", Some(json!({"reason": text}))));
         }
-        let mut page: Value = serde_json::from_str(text)
-            .map_err(|_| JsonRpcError::internal_error("invalid event source result"))?;
-        let Some(events) = page.get_mut("events").and_then(Value::as_array_mut) else {
-            return Err(JsonRpcError::internal_error("invalid event source result"));
-        };
-        events.iter_mut().filter_map(Value::as_object_mut)
-            .for_each(|e| { e.insert("name".into(), json!(event.name)); });
-        page["nextPollMs"] = json!(NEXT_POLL_MS);
-        Ok(page)
+        serde_json::from_str::<Value>(text).ok().filter(Value::is_object)
+            .ok_or_else(|| JsonRpcError::internal_error("invalid event source result"))
     }
 
     /// Route one parsed message to the era its markers select. This is the

@@ -153,6 +153,9 @@ pub fn inspect_revision(project: &Path, database: &Path, settings: &Path) -> Res
 
 /// Internal poll handler and signing name, never a published tool.
 const MISSION_EVENTS: &str = "agent_bridge_mission_events";
+/// Internal webhook subscription handler, never a published tool.
+#[cfg(not(windows))]
+const MISSION_WEBHOOKS: &str = "agent_bridge_mission_webhooks";
 
 pub fn missions(database_path: &Path) -> Result<Router, RuntimeError> {
     mission_transport(database_path, false).map(|(router, _)| router)
@@ -894,6 +897,12 @@ fn open_qualified(
             }
         });
     }
+    // Une preuve d'acteur Windows ne sert qu'une fois : pas de livraison en arrière-plan.
+    #[cfg(not(windows))]
+    if events {
+        let connection = Arc::clone(&database);
+        handlers.register(MISSION_WEBHOOKS, move |args| crate::webhooks::handle(&connection, args));
+    }
     let mission_count = catalog.len();
     let ext_scope = if let Some(work) = &workspace {
         let scope = attach_desktop_surface(
@@ -988,6 +997,10 @@ fn open_qualified(
             payload_schema: json!({"type":"object","required":["mission_id","event_type"],"properties":{
                 "mission_id":{"type":"string"},"event_type":{"type":"string"}}}),
             handler: MISSION_EVENTS.into(),
+            #[cfg(not(windows))]
+            webhook: Some(MISSION_WEBHOOKS.into()),
+            #[cfg(windows)]
+            webhook: None,
         }]);
     }
     if selected.is_unified() {
@@ -1749,6 +1762,19 @@ mod session_transport_tests {
         assert_eq!(poll(&stranger, Value::Null)["error"]["code"], -32024);
         assert_eq!(poll(&owner, json!("x"))["error"]["code"], -32602);
         assert_eq!(call("tools/call", json!({"name":MISSION_EVENTS,"arguments":{}}))["error"]["code"], -32602);
+        // Le webhook exige un appelant OAuth du poste, puis un rappel public.
+        #[cfg(not(windows))]
+        {
+            let subscribe = |url: &str| call("events/subscribe", json!({"name":"mission.event",
+                "arguments":{"actor_context_handle":owner["context_handle"],"mission_id":mission["mission_id"]},
+                "delivery":{"mode":"webhook","url":url,"secret":"whsec_AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"}}));
+            assert_eq!(subscribe("https://hooks.openai.com/x")["error"]["code"], -32026);
+            let _caller = crate::webhooks::enter(Some(crate::webhooks::Principal {
+                subject: "fixture".into(), active: Arc::new(|| true) }));
+            for url in ["http://hooks.openai.com/x", "https://127.0.0.1/x", "https://hooks.local/x"] {
+                assert_eq!(subscribe(url)["error"]["code"], -32602, "{url}");
+            }
+        }
     }
 
     const INIT: &str = r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26"}}"#;

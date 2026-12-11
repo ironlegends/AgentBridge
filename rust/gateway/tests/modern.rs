@@ -311,7 +311,7 @@ fn events_poll_reuses_the_handler_and_maps_errors() {
             "cursor":"1","truncated":false,"hasMore":false}).to_string())),
     });
     let event = EventDefinition { name: "thing.happened".into(), description: "d".into(),
-        input_schema: json!({"type":"object"}), payload_schema: json!({"type":"object"}), handler: "source".into() };
+        input_schema: json!({"type":"object"}), payload_schema: json!({"type":"object"}), handler: "source".into(), webhook: None };
     let gw = McpGateway::new(GatewayConfig::new("fixture", "1").with_events(vec![event]), vec![], handlers);
     let discovered = gw.handle_modern(req("server/discover", json!({}))).unwrap().result.unwrap();
     assert_eq!(discovered["capabilities"]["extensions"], json!({"io.modelcontextprotocol/events":{}}));
@@ -368,4 +368,67 @@ fn events_poll_reuses_the_handler_and_maps_errors() {
         let fresh = gw.handle_modern(req("events/poll", params)).unwrap().result.unwrap();
         assert_eq!(fresh["events"][0]["data"]["seen"], json!({}));
     }
+}
+
+#[test]
+fn webhook_subscriptions_are_validated_then_forwarded_in_both_eras() {
+    use agent_bridge_gateway::{modern::EventDefinition, JsonRpcError, ToolDispatchError};
+    let mut handlers = ToolMapHandler::new();
+    handlers.register("source", |_| Ok(ToolCallResult::text("{}")));
+    handlers.register("hook", |args| match args.get("url").and_then(Value::as_str) {
+        Some("https://down.fixture/") => Err(ToolDispatchError::Protocol(
+            JsonRpcError::new(-32015, "CallbackEndpointError", Some(json!({"reason":"timeout"}))))),
+        _ => Ok(ToolCallResult::text(Value::Object(args).to_string())),
+    });
+    let event = EventDefinition { name: "thing.happened".into(), description: "d".into(),
+        input_schema: json!({"type":"object"}), payload_schema: json!({"type":"object"}),
+        handler: "source".into(), webhook: Some("hook".into()) };
+    let gw = McpGateway::new(GatewayConfig::new("fixture", "1").with_events(vec![event]), vec![], handlers);
+    let discovered = gw.handle_modern(req("server/discover", json!({}))).unwrap().result.unwrap();
+    assert_eq!(discovered["capabilities"]["events"], json!({}));
+    let listed = gw.handle_modern(req("events/list", json!({}))).unwrap().result.unwrap();
+    assert_eq!(listed["events"][0]["delivery"], json!(["poll", "webhook"]));
+    let secret = "whsec_c2VjcmV0";
+    let delivery = json!({"mode":"webhook","url":"https://hook.fixture/","secret":secret});
+    let subscribed = gw.handle_modern(req("events/subscribe", json!({"name":"thing.happened",
+        "arguments":{"who":"me"},"delivery":delivery,"ttlMs":5}))).unwrap().result.unwrap();
+    assert_eq!(subscribed["op"], "subscribe");
+    assert_eq!(subscribed["arguments"], json!({"who":"me"}));
+    assert_eq!((&subscribed["secret"], &subscribed["cursor"], &subscribed["ttl_ms"]), (&json!(secret), &Value::Null, &json!(5)));
+    let removed = gw.handle_modern(req("events/unsubscribe", json!({"name":"thing.happened",
+        "delivery":delivery}))).unwrap().result.unwrap();
+    assert_eq!((&removed["op"], removed.get("secret")), (&json!("unsubscribe"), None));
+    let with = |change: Value| {
+        let mut params = json!({"name":"thing.happened","delivery":delivery});
+        params.as_object_mut().unwrap().extend(change.as_object().unwrap().clone());
+        params
+    };
+    for (params, code) in [
+        (json!({"name":"thing.happened"}), -32602),
+        (with(json!({"delivery":{"mode":"poll"}})), -32026),
+        (with(json!({"delivery":{"mode":"webhook","url":"https://hook.fixture/"}})), -32602),
+        (with(json!({"delivery":{"mode":"webhook","url":"https://hook.fixture/","secret":secret,"x":1}})), -32602),
+        (with(json!({"ttlMs":"soon"})), -32602),
+        (with(json!({"cursor":7})), -32602),
+        (with(json!({"arguments":[]})), -32602),
+        (with(json!({"extra":true})), -32602),
+        (with(json!({"delivery":{"mode":"webhook","url":"https://down.fixture/","secret":secret}})), -32015),
+    ] {
+        let error = gw.handle_modern(req("events/subscribe", params.clone())).unwrap().error.unwrap();
+        assert_eq!(error.code, code, "{params}");
+    }
+    // Une session `initialize` voit la capacité et s'abonne sans `_meta`.
+    let init = gw.handle_value(json!({"jsonrpc":"2.0","id":1,"method":"initialize",
+        "params":{"protocolVersion":"2025-06-18"}})).unwrap().result.unwrap();
+    assert_eq!(init["capabilities"]["events"], json!({}));
+    let legacy = gw.handle_value(json!({"jsonrpc":"2.0","id":2,"method":"events/subscribe",
+        "params":{"name":"thing.happened","delivery":delivery}})).unwrap().result.unwrap();
+    assert_eq!(legacy["op"], "subscribe");
+    let legacy_list = gw.handle_value(json!({"jsonrpc":"2.0","id":4,"method":"events/list"})).unwrap().result.unwrap();
+    assert_eq!(legacy_list["events"][0]["delivery"], json!(["webhook"]));
+    let extra = gw.handle_value(json!({"jsonrpc":"2.0","id":5,"method":"events/subscribe",
+        "params":{"name":"thing.happened","delivery":delivery,"extra":true}}));
+    assert_eq!(extra.unwrap().error.unwrap().code, -32602);
+    let plain = gw.handle_value(json!({"jsonrpc":"2.0","id":3,"method":"events/poll","params":{"name":"thing.happened"}}));
+    assert_eq!(plain.unwrap().error.unwrap().code, -32601);
 }

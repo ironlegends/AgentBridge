@@ -1614,3 +1614,20 @@ fn protocol_matrix_advertised_metadata_confidential_and_public_flows() {
         assert_ne!(rotated["refresh_token"].as_str().unwrap(), refresh);
     }
 }
+
+#[test]
+fn webhook_subject_stays_active_only_while_its_grant_does() {
+    let mut fixture = Fixture::legacy();
+    let authorization = format!("Bearer {}", fixture.access);
+    let identity = fixture.server.authorize_mcp(Some(&authorization)).unwrap();
+    let subject = fixture.server.webhook_subject(Some(&authorization), &identity).unwrap();
+    assert!(fixture.server.webhook_subject_active(&subject));
+    assert!(!fixture.server.webhook_subject_active(&"0".repeat(64)));
+    assert!(fixture.server.webhook_subject(Some("Bearer nope"), &identity).is_err());
+    let id = fixture.grant.clone();
+    fixture.server.persist(|data| {
+        collection_mut(data, "grants")?.get_mut(&id).unwrap().as_object_mut().unwrap().insert("revoked".into(), json!(true));
+        Ok(())
+    }).unwrap();
+    assert!(!fixture.server.webhook_subject_active(&subject));
+}

@@ -343,6 +343,18 @@ async fn handle_request(app: Gateway, request: Request, is_mcp: bool, audit: &Re
                     && unified.as_ref().is_some_and(|route| crate::actor_proof::is_advertised(&route.router)) {
                     oauth.mission_actor_subject(auth, &first).ok().map(crate::actor_proof::Audience::OAuthGrant)
                 } else { None };
+                // Un abonnement webhook retient le sujet de cette concession :
+                // chaque livraison revérifie qu'elle n'est ni révoquée ni expirée.
+                #[cfg(not(windows))]
+                let webhook_caller = (frame.contains("\"events/")
+                    && serde_json::from_str::<serde_json::Value>(frame).ok()
+                        .is_some_and(|message| matches!(message["method"].as_str(), Some("events/subscribe" | "events/unsubscribe"))))
+                    .then(|| oauth.webhook_subject(auth, &first).ok()).flatten()
+                    .map(|subject| {
+                        let (owner, held) = (Arc::clone(&app.oauth), subject.clone());
+                        crate::webhooks::Principal { subject, active: Arc::new(move ||
+                            owner.lock().is_ok_and(|owner| owner.webhook_subject_active(&held))) }
+                    });
                 drop(oauth);
                 let (router, extension_guard, response_limit, response_permit) =
                     if let Some(selected) = unified.as_ref() {
@@ -391,6 +403,8 @@ async fn handle_request(app: Gateway, request: Request, is_mcp: bool, audit: &Re
                 let (routed, admission) = app.request_audit.sessions.prepare_dispatch(client.clone(), router, frame, response_limit, || {
                     #[cfg(windows)]
                     let _actor_admission = crate::actor_proof::enter(actor_audience);
+                    #[cfg(not(windows))]
+                    let _webhook_caller = crate::webhooks::enter(webhook_caller.clone());
                     let routed = crate::extensions::with_authenticated_cache(cache_request, || {
                         if let Some(selected) = unified.as_ref().filter(|_| is_read_batch) {
                             let selected = Arc::clone(selected);

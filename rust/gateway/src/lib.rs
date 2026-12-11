@@ -236,6 +236,9 @@ impl GatewayConfig {
         self
     }
 
+    /// At least one event offers webhook delivery, also on legacy sessions.
+    pub fn webhooks(&self) -> bool { self.events.iter().any(|event| event.webhook.is_some()) }
+
     pub fn with_events(mut self, events: Vec<modern::EventDefinition>) -> Self {
         self.events = events;
         self
@@ -486,6 +489,8 @@ struct InitializeResult {
 #[serde(rename_all = "camelCase")]
 struct ServerCapabilities {
     tools: ToolsCapability,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    events: Option<Map<String, Value>>,
 }
 
 #[derive(Debug, Serialize)]
@@ -651,6 +656,19 @@ impl<H: ToolHandler> McpGateway<H> {
             "ping" => self.handle_ping(id, params),
             "tools/list" => self.handle_tools_list(id, params),
             "tools/call" => self.handle_tools_call(id, params),
+            // Une session `initialize` (ChatGPT) s'abonne par webhook sans scrutation.
+            "events/list" | "events/subscribe" | "events/unsubscribe" if self.config.webhooks() => {
+                let params = match params { None | Some(Value::Null) => Map::new(), Some(Value::Object(map)) => map,
+                    Some(_) => return Some(JsonRpcResponse::error(id, JsonRpcError::invalid_params("params must be an object"))) };
+                let allowed = self.event_keys(&method);
+                if params.keys().any(|key| !allowed.contains(&key.as_str())) {
+                    return Some(JsonRpcResponse::error(id, JsonRpcError::invalid_params("unexpected request parameter")));
+                }
+                match self.dispatch_event(&method, &params, true) {
+                    Ok(result) => JsonRpcResponse::success(id, result),
+                    Err(error) => JsonRpcResponse::error(id, error),
+                }
+            }
             _ => JsonRpcResponse::error(
                 id,
                 JsonRpcError::method_not_found(format!("method not found: {method}")),
@@ -732,6 +750,7 @@ impl<H: ToolHandler> McpGateway<H> {
                 tools: ToolsCapability {
                     list_changed: false,
                 },
+                events: self.config.webhooks().then(Map::new),
             },
             server_info: self.config.server_info.clone(),
             instructions: self.config.instructions.clone(),

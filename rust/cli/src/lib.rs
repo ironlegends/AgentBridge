@@ -64,6 +64,8 @@ mod extensions;
 mod gemini;
 pub(crate) mod audit_history;
 mod client_sessions;
+#[cfg(not(windows))]
+mod webhooks;
 mod request_audit;
 mod audit_cli;
 mod manifest_cli;

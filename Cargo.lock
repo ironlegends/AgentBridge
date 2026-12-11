@@ -73,7 +73,9 @@ dependencies = [
 name = "agent-bridge-extensions"
 version = "0.1.0"
 dependencies = [
+ "base64",
  "hex",
+ "hmac",
  "reqwest",
  "rmcp",
  "rustls",

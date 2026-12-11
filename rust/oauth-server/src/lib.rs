@@ -265,6 +265,34 @@ impl OAuthServer {
         Ok(hex::encode(Sha256::digest(material)))
     }
 
+    /// Empreinte de la concession exacte qui crée un abonnement webhook. Elle
+    /// survit au rafraîchissement, pas à la révocation ; jamais l'ID brut.
+    pub fn webhook_subject(&self, authorization: Option<&str>, expected: &AuthorizedIdentity) -> Result<String> {
+        if self.authorize_mcp(authorization)? != *expected {return Err(OAuthError::bad("invalid_token",401));}
+        let bearer=authorization.and_then(|s|s.strip_prefix("Bearer ")).ok_or(OAuthError::bad("invalid_token",401))?;
+        let access=collection(&self.data,"access")?.get(&digest(bearer)).ok_or(OAuthError::bad("invalid_token",401))?;
+        let grant=access.get("grant").and_then(Value::as_str).ok_or(OAuthError::bad("invalid_token",401))?;
+        Ok(webhook_subject(grant,&expected.client_id,&expected.resource))
+    }
+
+    /// La concession de [`Self::webhook_subject`] est toujours valable, avec les
+    /// contrôles de [`Self::authorize_mcp`] sauf le jeton : chaque livraison
+    /// webhook s'arrête dès une révocation ou une expiration.
+    pub fn webhook_subject_active(&self, subject: &str) -> bool {
+        let (Ok(now),Ok(grants))=(now_ms(),collection(&self.data,"grants")) else {return false};
+        self.ensure_healthy().is_ok() && grants.iter().any(|(id,grant)|{
+            let Some(client_id)=grant.get("clientId").and_then(Value::as_str) else {return false};
+            !model::revoked_extension(grant)
+                && grant.get("expires").and_then(Value::as_i64).is_some_and(|until|until>now)
+                && grant.get("resource").and_then(Value::as_str)==Some(self.policy.resource.as_str())
+                && grant.get("scope").and_then(Value::as_str)==Some(SCOPE)
+                && self.policy.audience_valid(grant.get("audience"))
+                && self.grant_capability(grant).is_some()
+                && self.persisted_client(client_id).is_some_and(|client|valid_grant_rotation(grant,client.is_public()))
+                && webhook_subject(id,client_id,&self.policy.resource)==subject
+        })
+    }
+
     pub(crate) fn persisted_client(&self,id:&str)->Option<Client>{
         collection(&self.data,"clients").ok()?.get(id).and_then(Client::from_json)
             .filter(|client|client.provider.matches_id(id))
@@ -875,6 +903,10 @@ impl ResolvedClient{
 fn token_response(access:String,refresh:String)->Value{
     json!({"access_token":access,"token_type":"Bearer","expires_in":3600,
         "refresh_token":refresh,"scope":SCOPE})
+}
+fn webhook_subject(grant:&str,client_id:&str,resource:&str)->String{
+    use sha2::{Digest,Sha256};
+    hex::encode(Sha256::digest(json!(["agent-bridge.webhook.subject.v1",grant,client_id,resource]).to_string()))
 }
 fn collection<'a>(source:&'a Value,key:&str)->Result<&'a Map<String,Value>>{
     source.get(key).and_then(Value::as_object)

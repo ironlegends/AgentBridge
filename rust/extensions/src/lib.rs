@@ -10,6 +10,7 @@ mod result_cache;
 pub use result_cache::CacheRequest;
 pub mod status;
 pub mod stdio;
+pub mod webhook;
 mod transport;
 pub use oauth::{ClientAuthMethod, OAuthServerConfig, OAuthTokenStore, TokenStatusSummary};
 pub use pool::{PoolSummary, SessionPool};
