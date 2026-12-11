@@ -27,6 +27,12 @@ Start each invocation below with `const dispatch = eval(load("agentBridgeDispatc
 
 Existing single-prompt dispatch (`mode: "single"`, default when omitted) is preserved for compatibility.
 
+### Supervised remote attempts
+
+Keep the `remoteAttempt` property present when the caller requires supervision. This dispatcher refuses the request before obtaining an actor handle, assigning a subtask, or contacting ChatGPT or Gemini. An options object returns `refused_remote_binding`. Passing `remoteAttempt: undefined` returns `refused_remote_options`. Treat either refusal as terminal for this invocation. Removing the property selects ordinary dispatch.
+
+See [the host requirements for supervised delivery](../../docs/WEB-DISPATCH.md#supervised-remote-attempts).
+
 ### ChatGPT Web (`mcp__codex_app__send_message_to_thread`)
 
 ```js
