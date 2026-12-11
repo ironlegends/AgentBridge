@@ -17,7 +17,7 @@
 - [ ] Native desktop tests pass on Windows (`cargo test --locked --manifest-path app/src-tauri/Cargo.toml`), if affected
 - [ ] Desktop frontend tests pass (`node --test app/tests/live-profile.test.cjs`), if affected
 - [ ] Web-dispatch & browser worker JS unit tests pass (`node --test skills/agent-bridge-web-dispatch/web-dispatch.test.mjs`, `npm --prefix workers/browser-playwright run test:unit`), if affected
-- [ ] JSDoc `checkJs` static typecheck passes (`npm --prefix scripts/js ci` and `npm --prefix scripts/js run typecheck`), if `app/ui/`, `workers/browser-playwright/`, or `scripts/js/` changed
+- [ ] JSDoc `checkJs` static typecheck passes (`npm --prefix scripts/js ci` and `npm --prefix scripts/js run typecheck`), if `app/ui/`, `workers/browser-playwright/`, `skills/agent-bridge-web-dispatch/`, or `scripts/js/` changed
 - [ ] Portable CLI library & stdio contract checks pass (see the explicit library test filters and binary build in `CONTRIBUTING.md`), if affected
 - [ ] Python script tests pass (`python3 -m unittest discover -s scripts/rust -p 'test_*.py'`), if affected
 - [ ] Repository hygiene & documentary fact checks pass (`python3 scripts/rust/repository_hygiene.py --repo .`, `python3 scripts/rust/check_doc_facts.py --repo .`)

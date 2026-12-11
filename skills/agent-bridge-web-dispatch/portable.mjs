@@ -1,8 +1,17 @@
 const PREFIX = "agent_bridge_mission_";
-const validRevision = n => Number.isSafeInteger(n) && n > 0;
+/** @param {unknown} n @returns {n is number} */
+const validRevision = n => typeof n === "number" && Number.isSafeInteger(n) && n > 0;
+/** @param {string} id */
 const validContext = id => /^ctx_[0-9a-f]{32}$/.test(id);
-const validSubtask = id => /^sub_[0-9a-f]{32}$/.test(id);
+/** @param {unknown} id */
+const validSubtask = id => /^sub_[0-9a-f]{32}$/.test(`${id}`);
+/** @param {unknown} value @returns {value is PortableDispatch.Fields} */
+const isObject = value => value !== null && typeof value === "object";
+/** @param {unknown} value @returns {value is unknown[]} */
+const isList = value => Array.isArray(value);
 
+/** @param {PortableDispatch.CallTool} callTool @param {string} action @param {PortableDispatch.Actor} actor
+ * @param {string | undefined} mission_id @param {PortableDispatch.Fields} args */
 async function invoke(callTool, action, actor, mission_id, args = {}) {
   if (!validContext(actor.context_id) || !actor.context_handle) {
     throw new Error("A valid authenticated actor is required.");
@@ -16,26 +25,29 @@ async function invoke(callTool, action, actor, mission_id, args = {}) {
     },
   });
   if (!result || result.isError) throw new Error("MCP operation failed.");
+  /** @type {unknown} */
   const data = result.structuredContent ??
     JSON.parse(result.content?.[0]?.text ?? "null");
-  if (!data || typeof data !== "object" || data.error || data.ok === false) {
+  if (!isObject(data) || data.error || data.ok === false) {
     throw new Error("Invalid or refused MCP result.");
   }
   return data;
 }
 
+/** @param {unknown} task @param {string} mission_id @returns {task is PortableDispatch.Task} */
 function validTask(task, mission_id) {
-  return task && validSubtask(task.subtask_id) &&
+  return isObject(task) && validSubtask(task.subtask_id) &&
     validRevision(task.revision) &&
     (task.mission_id === undefined || task.mission_id === mission_id);
 }
 
+/** @param {PortableDispatch.CallTool} callTool @param {PortableDispatch.Actor} actor @param {string} mission_id @param {unknown} subtask_id */
 async function readTask(callTool, actor, mission_id, subtask_id) {
   if (!validSubtask(subtask_id)) throw new Error("Invalid subtask ID.");
   const page = await invoke(callTool, "subtask_list", actor, mission_id, {
     subtask_id, limit: 1,
   });
-  if (!Array.isArray(page.subtasks)) throw new Error("Invalid subtask list.");
+  if (!isList(page.subtasks)) throw new Error("Invalid subtask list.");
   if (page.subtasks.length === 0) return null;
   const task = page.subtasks[0];
   if (page.subtasks.length !== 1 || !validTask(task, mission_id) ||
@@ -45,6 +57,8 @@ async function readTask(callTool, actor, mission_id, subtask_id) {
   return task;
 }
 
+/** @param {PortableDispatch.CallTool} callTool @param {PortableDispatch.Actor} actor @param {string} mission_id
+ * @param {unknown} subtask_id @param {PortableDispatch.Fields | undefined} receipt @returns {Promise<PortableDispatch.Reconcile>} */
 async function reconcile(callTool, actor, mission_id, subtask_id, receipt) {
   let subtask = null;
   try {
@@ -55,6 +69,10 @@ async function reconcile(callTool, actor, mission_id, subtask_id, receipt) {
   return { kind: "reconcile", subtask_id, subtask, receipt };
 }
 
+/** @template {string} K
+ * @param {PortableDispatch.CallTool} callTool @param {PortableDispatch.Actor} actor @param {string} mission_id
+ * @param {PortableDispatch.Task} before @param {string} action @param {PortableDispatch.Fields} args
+ * @param {K} kind @param {(task: PortableDispatch.Task) => boolean} matches @returns {Promise<PortableDispatch.Changed<K> | PortableDispatch.Reconcile>} */
 async function change(callTool, actor, mission_id, before, action, args,
                       kind, matches) {
   let receipt;
@@ -68,7 +86,7 @@ async function change(callTool, actor, mission_id, before, action, args,
     if (receipt.replayed === false && validTask(task, mission_id) &&
         task.subtask_id === before.subtask_id &&
         task.revision > before.revision && matches(task)) {
-      return { kind, receipt };
+      return { kind, receipt: /** @type {PortableDispatch.Changed<K>["receipt"]} */ (receipt) };
     }
   } catch {
     // Never retry a mutation blindly after a lost reply or CAS refusal.
@@ -76,7 +94,8 @@ async function change(callTool, actor, mission_id, before, action, args,
   return reconcile(callTool, actor, mission_id, before.subtask_id, receipt);
 }
 
-/** Assign only pending, unassigned work. Does not contact or wake the worker. */
+/** Assign only pending, unassigned work. Does not contact or wake the worker.
+ * @param {PortableDispatch.CallTool} callTool @param {PortableDispatch.Assignment} target @returns {Promise<PortableDispatch.Decision<"assigned">>} */
 export async function coordinatorAssign(callTool, {
   actor, mission_id, subtask_id, assignee_context_id,
 }) {
@@ -93,7 +112,8 @@ export async function coordinatorAssign(callTool, {
     t.assignee_context_id === assignee_context_id);
 }
 
-/** Discover invitations without accepting them or waking any host. */
+/** Discover invitations without accepting them or waking any host.
+ * @param {PortableDispatch.CallTool} callTool @param {{ actor: PortableDispatch.Actor }} target */
 export async function* workerInvitations(callTool, { actor }) {
   let cursor;
   const seen = new Set();
@@ -105,7 +125,7 @@ export async function* workerInvitations(callTool, { actor }) {
       ...(cursor === undefined ? {} : { cursor }),
     });
 
-    if (!Array.isArray(page.invitations))
+    if (!isList(page.invitations))
       throw new Error("Invalid invitation page.");
 
     const next = page.next_cursor;
@@ -123,7 +143,8 @@ export async function* workerInvitations(callTool, { actor }) {
   }
 }
 
-/** Join a known mission using the worker's existing identity and invitation. */
+/** Join a known mission using the worker's existing identity and invitation.
+ * @param {PortableDispatch.CallTool} callTool @param {PortableDispatch.Mission} target */
 export async function workerJoin(callTool, { actor, mission_id }) {
   const observe = () => invoke(callTool, "observe", actor, mission_id);
   const observation = await observe();
@@ -145,6 +166,8 @@ export async function workerJoin(callTool, { actor, mission_id }) {
  * Idle means no eligible pending work was observed, not that future work
  * is impossible. The host must arrange another call; no polling or wakeup.
  * An existing in-progress assignment requires reconciliation, never replay.
+ * @param {PortableDispatch.CallTool} callTool @param {PortableDispatch.Mission} target
+ * @returns {Promise<PortableDispatch.Decision<"execute">>}
  */
 export async function workerPickup(callTool, { actor, mission_id }) {
   let cursor = 0, pending = null;
@@ -152,7 +175,7 @@ export async function workerPickup(callTool, { actor, mission_id }) {
     const page = await invoke(callTool, "subtask_list", actor, mission_id, {
       limit: 20, after_created_revision: cursor,
     });
-    if (!Array.isArray(page.subtasks)) throw new Error("Invalid subtask page.");
+    if (!isList(page.subtasks)) throw new Error("Invalid subtask page.");
     for (const task of page.subtasks) {
       if (!validTask(task, mission_id)) throw new Error("Invalid subtask.");
       if (task.assignee_context_id !== actor.context_id) continue;
@@ -176,6 +199,8 @@ export async function workerPickup(callTool, { actor, mission_id }) {
  * Report an actual host outcome using the observed in-progress revision.
  * Retry with identical arguments only. Never rerun effects to obtain a receipt.
  * The host remains responsible for effect authorization and reconciliation.
+ * @param {PortableDispatch.CallTool} callTool
+ * @param {PortableDispatch.Mission & { subtask: unknown; status: "completed" | "blocked"; summary: string }} report
  */
 export async function workerFinish(callTool, {
   actor, mission_id, subtask, status, summary,
@@ -193,7 +218,9 @@ export async function workerFinish(callTool, {
     t.assignee_context_id === actor.context_id);
 }
 
-/** Read durable assignment status and summary, including completed work. */
+/** Read durable assignment status and summary, including completed work.
+ * @param {PortableDispatch.CallTool} callTool @param {PortableDispatch.Assignment} target
+ * @returns {Promise<{ kind: "observed"; subtask: PortableDispatch.Task } | PortableDispatch.Reconcile>} */
 export async function coordinatorReadReceipt(callTool, {
   actor, mission_id, subtask_id, assignee_context_id,
 }) {
@@ -208,6 +235,8 @@ export async function coordinatorReadReceipt(callTool, {
 /**
  * Assign at most once, then poll read-only receipts for a matching worker.
  * Never retries assignment after an idle, uncertain, or timed-out outcome.
+ * @param {PortableDispatch.CallTool} callTool
+ * @param {PortableDispatch.Assignment & { max_attempts?: number; interval_ms?: number }} options
  */
 export async function coordinatorAssignAndWait(callTool, {
   actor, mission_id, subtask_id, assignee_context_id,
@@ -237,10 +266,11 @@ export async function coordinatorAssignAndWait(callTool, {
       };
     }
     const { subtask } = receipt;
-    if (["completed", "blocked", "cancelled"].includes(subtask.status)) {
-      return { kind: subtask.status, assignment, attempts, subtask, receipt };
+    const status = subtask.status;
+    if (status === "completed" || status === "blocked" || status === "cancelled") {
+      return { kind: status, assignment, attempts, subtask, receipt };
     }
-    if (subtask.status !== "pending" && subtask.status !== "in_progress") {
+    if (status !== "pending" && status !== "in_progress") {
       return { kind: "reconcile", assignment, attempts, subtask, receipt };
     }
     last = receipt;
@@ -250,6 +280,6 @@ export async function coordinatorAssignAndWait(callTool, {
   }
   return {
     kind: "timeout", assignment, attempts: max_attempts,
-    subtask: last.subtask, receipt: last,
+    subtask: /** @type {NonNullable<typeof last>} */ (last).subtask, receipt: last,
   };
 }
