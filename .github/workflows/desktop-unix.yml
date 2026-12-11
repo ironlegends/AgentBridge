@@ -126,6 +126,25 @@ jobs:
           python3 scripts/rust/package-desktop-unix.py --repo . --out-dir "$out_dir" \
             --release-channel "$RELEASE_CHANNEL"
 
+      - name: Run desktop tests and exercise the native panel
+        shell: bash
+        env:
+          CARGO_TARGET_DIR: ${{ runner.temp }}/panel-target
+          CARGO_PROFILE_DEV_DEBUG: 0
+          CARGO_PROFILE_TEST_DEBUG: 0
+          CARGO_INCREMENTAL: 0
+          ARCHIVES: ${{ steps.package.outputs.out_dir }}
+        run: |
+          umask 077
+          export TMPDIR="$(mktemp -d "$HOME/.agent-bridge-tests.XXXXXX")"
+          trap 'rmdir "$TMPDIR" 2>/dev/null || true' EXIT
+          cargo test --locked --manifest-path app/src-tauri/Cargo.toml
+          if [[ "$RUNNER_OS" == Linux ]]; then
+            xvfb-run -a dbus-run-session -- python3 scripts/rust/qualify-unix-panel.py "$ARCHIVES"
+          else
+            python3 scripts/rust/qualify-unix-panel.py "$ARCHIVES"
+          fi
+
       # Both the extracted companion version and native GUI observation must pass.
       # Development archive names have a development-candidate suffix; stable
       # archives have canonical names but remain unpublished candidates.
