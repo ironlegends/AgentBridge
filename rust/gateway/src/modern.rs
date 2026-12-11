@@ -13,7 +13,8 @@
 //! Only `server/discover`, `tools/list` and `tools/call` are served, plus
 //! `events/list` and `events/poll` when the host configures event types, and
 //! the Skills extension with its read-only resources when the host names a
-//! published skill source. Tasks, Multi Round-Trip Requests, subscriptions
+//! published skill source, and one read-only MCP Apps view when its tool is
+//! published. Tasks, Multi Round-Trip Requests, subscriptions
 //! and prompts are not advertised, and their continuation fields are refused
 //! before dispatch.
 
@@ -171,8 +172,10 @@ impl<H: ToolHandler> McpGateway<H> {
             "events/list" if !self.config.events.is_empty() => &["_meta", "cursor"],
             "events/poll" if !self.config.events.is_empty() =>
                 &["_meta", "name", "arguments", "cursor", "maxAgeMs", "maxEvents"],
-            "skills/list" | "resources/list" if self.skills().is_some() => &["_meta", "cursor"],
-            "skills/get" | "resources/read" if self.skills().is_some() => &["_meta", "uri"],
+            "skills/list" if self.skills().is_some() => &["_meta", "cursor"],
+            "skills/get" if self.skills().is_some() => &["_meta", "uri"],
+            "resources/list" if self.resources() => &["_meta", "cursor"],
+            "resources/read" if self.resources() => &["_meta", "uri"],
             _ => &[],
         };
         if !allowed.is_empty() && params.keys().any(|key| !allowed.contains(&key.as_str())) {
@@ -192,6 +195,10 @@ impl<H: ToolHandler> McpGateway<H> {
                 }
                 if self.skills().is_some() {
                     result["capabilities"]["extensions"][SKILLS_EXTENSION] = json!({});
+                    result["capabilities"]["resources"] = json!({});
+                }
+                if self.app().is_some() {
+                    result["capabilities"]["extensions"][crate::apps::UI_EXTENSION] = json!({});
                     result["capabilities"]["resources"] = json!({});
                 }
                 if let Some(instructions) = &self.config.instructions {
@@ -225,11 +232,14 @@ impl<H: ToolHandler> McpGateway<H> {
                 Ok(result) => JsonRpcResponse::success(id, result),
                 Err(error) => JsonRpcResponse::error(id, error),
             },
-            "skills/list" | "skills/get" | "resources/list" | "resources/read" if self.skills().is_some() =>
-                match self.dispatch_skill(method, params) {
-                    Ok(result) => JsonRpcResponse::success(id, result),
-                    Err(error) => JsonRpcResponse::error(id, error),
-                },
+            "skills/list" | "skills/get" if self.skills().is_some() => match self.dispatch_skill(method, params) {
+                Ok(result) => JsonRpcResponse::success(id, result),
+                Err(error) => JsonRpcResponse::error(id, error),
+            },
+            "resources/list" | "resources/read" if self.resources() => match self.dispatch_resource(method, params) {
+                Ok(result) => JsonRpcResponse::success(id, result),
+                Err(error) => JsonRpcResponse::error(id, error),
+            },
             _ => JsonRpcResponse::error(
                 id,
                 JsonRpcError::method_not_found(format!("method not found: {method}")),
@@ -264,6 +274,32 @@ impl<H: ToolHandler> McpGateway<H> {
     /// La source de compétences, seulement si son outil est publié dans cette vue.
     fn skills(&self) -> Option<&str> {
         self.config.skills.as_deref().filter(|name| self.published_names.contains(*name))
+    }
+
+    fn resources(&self) -> bool {
+        self.skills().is_some() || self.app().is_some()
+    }
+
+    /// Ressources `skill://` et vue `ui://` ; la vue ouvre la première page.
+    fn dispatch_resource(&self, method: &str, params: &Map<String, Value>) -> Result<Value, JsonRpcError> {
+        let app = self.app();
+        let uri = params.get("uri").and_then(Value::as_str);
+        if let Some(app) = app.filter(|app| method == "resources/read" && uri == Some(app.uri.as_str())) {
+            return Ok(app.contents());
+        }
+        let first = params.get("cursor").is_none_or(Value::is_null);
+        let mut result = match self.skills() {
+            Some(_) => self.dispatch_skill(method, params)?,
+            None if method == "resources/list" && first => json!({"resources": []}),
+            None if method == "resources/list" => return Err(JsonRpcError::invalid_params("unknown cursor")),
+            None => return Err(JsonRpcError::invalid_params("unknown resource uri")),
+        };
+        if let (Some(app), "resources/list", true) = (app, method, first) {
+            if let Some(resources) = result.get_mut("resources").and_then(Value::as_array_mut) {
+                resources.insert(0, app.listing());
+            }
+        }
+        Ok(result)
     }
 
     /// Lit la source de compétences ; une ressource inconnue est `-32602`.
@@ -374,10 +410,13 @@ pub(crate) struct Catalog {
 }
 
 impl Catalog {
-    pub(crate) fn new(published: &[ToolDefinition], partition: Option<&str>) -> Self {
+    pub(crate) fn new(published: &[ToolDefinition], partition: Option<&str>, app: Option<&crate::apps::AppView>) -> Self {
         let mut tools: Vec<Value> = published.iter()
             .map(|tool| serde_json::to_value(tool).unwrap_or(Value::Null))
             .collect();
+        if let Some(app) = app {
+            tools.iter_mut().for_each(|tool| app.annotate(tool));
+        }
         tools.sort_by(|a, b| a["name"].as_str().cmp(&b["name"].as_str()));
         for tool in tools.iter_mut() {
             for key in ["inputSchema", "outputSchema"] {

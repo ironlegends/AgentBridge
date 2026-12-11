@@ -1,0 +1,63 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Agent Bridge missions</title>
+<style>
+  :root { color-scheme: light dark; font: 13px/1.4 system-ui, sans-serif; }
+  body { margin: 0; padding: 8px; }
+  table { width: 100%; border-collapse: collapse; }
+  th, td { text-align: left; padding: 4px 6px; border-bottom: 1px solid color-mix(in srgb, currentColor 15%, transparent); }
+  th { font-weight: 600; }
+  td.id { font-family: ui-monospace, monospace; opacity: .7; }
+  p { margin: 4px 0; opacity: .7; }
+</style>
+</head>
+<body>
+<p id="state">Waiting for the mission list.</p>
+<table hidden><thead><tr><th>Goal</th><th>Status</th><th>Updated</th><th>Mission</th></tr></thead><tbody></tbody></table>
+<script>
+// Read-only view: it only renders the tool result the host sends and calls no tool.
+(() => {
+  const host = window.parent;
+  const send = (message) => host.postMessage({ jsonrpc: "2.0", ...message }, "*");
+  const resize = () => send({ method: "ui/notifications/size-changed",
+    params: { width: document.body.scrollWidth, height: document.body.scrollHeight } });
+  // Only attached missions: the list itself, or its `missions` field. Invitations are not shown.
+  const rows = (value) => Array.isArray(value) ? value : Array.isArray(value && value.missions) ? value.missions : [];
+  const render = (result) => {
+    const text = result && Array.isArray(result.content) && result.content.find((c) => c.type === "text");
+    let data = rows(result && result.structuredContent);
+    if (!data.length && text) { try { data = rows(JSON.parse(text.text)); } catch { data = []; } }
+    const missions = data.filter((m) => m && typeof m === "object" && typeof m.mission_id === "string");
+    const body = document.querySelector("tbody");
+    body.replaceChildren(...missions.map((m) => {
+      const tr = document.createElement("tr");
+      for (const [key, cls] of [["goal"], ["status"], ["updated_at"], ["mission_id", "id"]]) {
+        const td = document.createElement("td");
+        td.textContent = String(m[key] ?? "");
+        if (cls) td.className = cls;
+        tr.append(td);
+      }
+      return tr;
+    }));
+    document.querySelector("table").hidden = missions.length === 0;
+    document.getElementById("state").textContent = result && result.isError ? "The mission list could not be read."
+      : missions.length ? `${missions.length} mission(s)` : "No mission to show.";
+    resize();
+  };
+  window.addEventListener("message", (event) => {
+    if (event.source !== host || !event.data || event.data.jsonrpc !== "2.0") return;
+    const { id, method, params, result, error } = event.data;
+    if (method === "ui/notifications/tool-result") render(params);
+    // Teardown, ping and any other host request get an empty answer: the view holds no state.
+    else if (method && id !== undefined) send({ id, result: {} });
+    else if (id === 1 && result) send({ method: "ui/notifications/initialized", params: {} });
+    else if (id === 1 && error) document.getElementById("state").textContent = "The host did not open the view.";
+  });
+  send({ id: 1, method: "ui/initialize", params: { protocolVersion: "2026-01-26",
+    appInfo: { name: "agent-bridge-missions", version: "1" }, appCapabilities: {} } });
+})();
+</script>
+</body>
+</html>

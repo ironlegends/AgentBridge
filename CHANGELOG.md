@@ -6,6 +6,8 @@ User-visible changes are grouped by version and dated using the UTC publication 
 
 ### Added
 
+- **MCP Apps missions view:** Hosts that support MCP Apps, such as ChatGPT and Claude, can show the result of `agent_bridge_mission_list` as a [read-only table](docs/MCP-MODERNIZATION.md#mcp-apps-missions-view-132) in the conversation. The tool and its text result are unchanged for other clients. [#109](https://github.com/ironlegends/AgentBridge/issues/109)
+
 - **MCP Skills extension:** MCP `2026-07-28` clients of a view that publishes `desktop_skill_manage` can [list and read the active skills](docs/MCP-MODERNIZATION.md#skills-over-mcp-129) with `skills/list`, `skills/get` and `skill://` resources, each file listed with its SHA-256 digest and size and checked again when read. Skills whose frontmatter cannot be rendered exactly are not published. No new tool. [#108](https://github.com/ironlegends/AgentBridge/issues/108)
 
 - **MCP Events extension (poll):** Attached members can [poll their mission journal](docs/MCP-MODERNIZATION.md#mission-journal-polling) via mission-only HTTP and eligible foreground stdio views. MCP `2026-07-28` clients discover `mission.event` with `events/list` and read entry types with `events/poll`. Cursors are mission-local; details stay behind the mission tools. No new tool, unified workstation Web capability, stream or webhook. [#106](https://github.com/ironlegends/AgentBridge/issues/106)

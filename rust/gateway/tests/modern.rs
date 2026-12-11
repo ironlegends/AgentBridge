@@ -408,3 +408,65 @@ fn skills_are_served_only_through_a_published_source() {
     assert!(discovered["capabilities"].get("resources").is_none());
     assert_eq!(hidden.handle_modern(req("skills/list", json!({}))).unwrap().error.unwrap().code, -32601);
 }
+
+#[test]
+fn app_view_is_attached_to_its_published_tool_in_both_eras() {
+    use agent_bridge_gateway::apps::{AppView, UI_EXTENSION, UI_MIME_TYPE};
+    let view = |tool: &str| AppView { uri: "ui://fixture/view.html".into(), name: "View".into(),
+        description: "d".into(), html: "<!doctype html><title>v</title>".into(), tool: tool.into() };
+    let build = |tool: &str| {
+        let mut handlers = ToolMapHandler::new();
+        handlers.register("missions", |_| Ok(ToolCallResult::text("[]")));
+        handlers.register("echo", |_| Ok(ToolCallResult::text("e")));
+        handlers.register("skills", |args| match args.get("uri") {
+            Some(_) => Err(agent_bridge_gateway::ToolDispatchError::invalid_params("unknown skill resource")),
+            None => Ok(ToolCallResult::text(json!({"resources":[{"uri":"skill://a/SKILL.md"}],
+                "cursor": args.get("cursor")}).to_string())),
+        });
+        let catalog = ["missions", "echo", "skills"].map(|n| ToolDefinition::new(n, None, json!({"type":"object"}))).to_vec();
+        McpGateway::new(GatewayConfig::new("fixture", "1").with_app(view(tool)).with_skills("skills"), catalog, handlers)
+    };
+    let legacy = |gw: &McpGateway<ToolMapHandler>, method: &str, params: Value| {
+        gw.handle_value(json!({"jsonrpc":"2.0","id":1,"method":method,"params":params})).unwrap()
+    };
+    let gw = build("missions");
+    // Les définitions publiées, sur lesquelles portent les sceaux, restent sans `_meta`.
+    assert!(!serde_json::to_string(&gw.published_tools()).unwrap().contains("_meta"));
+    let init = legacy(&gw, "initialize", json!({"protocolVersion":"2025-06-18"})).result.unwrap();
+    assert_eq!((&init["capabilities"]["extensions"][UI_EXTENSION], &init["capabilities"]["resources"]), (&json!({}), &json!({})));
+    let discovered = gw.handle_modern(req("server/discover", json!({}))).unwrap().result.unwrap();
+    assert_eq!(discovered["capabilities"]["extensions"][UI_EXTENSION], json!({}));
+    let modern_tools = gw.handle_modern(req("tools/list", json!({}))).unwrap().result.unwrap()["tools"].clone();
+    for tools in [legacy(&gw, "tools/list", json!({})).result.unwrap()["tools"].clone(), modern_tools] {
+        let meta = |name: &str| tools.as_array().unwrap().iter().find(|t| t["name"] == name).unwrap().get("_meta").cloned();
+        assert_eq!((meta("missions"), meta("echo")), (Some(json!({"ui":{"resourceUri":"ui://fixture/view.html"}})), None));
+    }
+    for listed in [legacy(&gw, "resources/list", json!({})).result.unwrap(),
+        gw.handle_modern(req("resources/list", json!({}))).unwrap().result.unwrap()] {
+        assert_eq!((&listed["resources"][0]["uri"], &listed["resources"][0]["mimeType"]),
+            (&json!("ui://fixture/view.html"), &json!(UI_MIME_TYPE)));
+    }
+    // En 2026-07-28, la vue ouvre la première page de ressources ; les suivantes viennent des compétences.
+    let first = gw.handle_modern(req("resources/list", json!({}))).unwrap().result.unwrap();
+    assert_eq!(first["resources"][1]["uri"], "skill://a/SKILL.md");
+    let next = gw.handle_modern(req("resources/list", json!({"cursor":"a"}))).unwrap().result.unwrap();
+    assert_eq!((next["resources"].as_array().unwrap().len(), &next["cursor"]), (1, &json!("a")));
+    let read = legacy(&gw, "resources/read", json!({"uri":"ui://fixture/view.html"})).result.unwrap();
+    assert_eq!(read["contents"][0]["_meta"]["ui"]["csp"], json!({"connectDomains":[],"resourceDomains":[]}));
+    assert!(gw.handle_modern(req("resources/read", json!({"uri":"ui://fixture/view.html"}))).unwrap().result.is_some());
+    for (method, params) in [("resources/read", json!({"uri":"ui://fixture/other.html"})), ("resources/read", json!({})),
+        ("resources/list", json!({"cursor":7})), ("resources/read", json!({"uri":"ui://fixture/view.html","x":1}))] {
+        assert_eq!(legacy(&gw, method, params.clone()).error.unwrap().code, -32602, "{method} {params}");
+        assert_eq!(gw.handle_modern(req(method, params.clone())).unwrap().error.unwrap().code, -32602, "{method} {params}");
+    }
+    assert_eq!(legacy(&gw, "resources/list", json!({"cursor":"x"})).error.unwrap().code, -32602);
+    // Sans son outil dans la vue, rien n'est annoncé ni servi.
+    let hidden = build("absent");
+    assert!(legacy(&hidden, "initialize", json!({"protocolVersion":"2025-06-18"})).result.unwrap()["capabilities"]
+        .get("extensions").is_none());
+    assert_eq!(legacy(&hidden, "resources/list", json!({})).error.unwrap().code, -32601);
+    let hidden_list = hidden.handle_modern(req("resources/list", json!({}))).unwrap().result.unwrap();
+    assert_eq!(hidden_list["resources"], json!([{"uri":"skill://a/SKILL.md"}]));
+    let hidden_read = hidden.handle_modern(req("resources/read", json!({"uri":"ui://fixture/view.html"}))).unwrap();
+    assert_eq!(hidden_read.error.unwrap().code, -32602);
+}
