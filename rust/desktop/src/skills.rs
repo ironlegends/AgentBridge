@@ -25,6 +25,7 @@ use uuid::Uuid;
 
 mod zip_import;
 mod operator_import;
+mod mcp;
 
 pub const TOOL_NAME: &str = "desktop_skill_manage";
 const REGISTRY_SCHEMA_VERSION: u64 = 1;

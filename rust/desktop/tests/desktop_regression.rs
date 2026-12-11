@@ -921,3 +921,47 @@ fn operator_skill_import_preserves_legacy_records_and_refuses_revocation_downgra
     fs::write(store.join("registry.json"),serde_json::to_vec(&registry).unwrap()).unwrap();
     assert_eq!(mgr.dispatch(&json!({"action":"list"})).unwrap_err().code,SkillErrorCode::CorruptStore);
 }
+
+#[test]
+fn skills_are_published_over_mcp_only_when_exact_and_verified() {
+    let tmp = TempDir::new("skills-mcp");
+    let (ws, store) = (tmp.path().join("ws"), tmp.path().join("store"));
+    fs::create_dir_all(ws.join("pub/refs")).unwrap();
+    fs::create_dir_all(ws.join("nested")).unwrap();
+    fs::create_dir_all(&store).unwrap();
+    fs::write(ws.join("pub/SKILL.md"), "---\nname: pub-skill\ndescription: Shown\nlicense: MIT\n---\nSee refs.\n").unwrap();
+    fs::write(ws.join("pub/refs/a b.md"), "ref").unwrap();
+    fs::write(ws.join("pub/logo.bin"), [0u8, 159, 146, 150]).unwrap();
+    fs::write(ws.join("pub/ctl.txt"), "a\u{1b}b").unwrap();
+    fs::write(ws.join("nested/SKILL.md"), "---\nname: nested-skill\ndescription: Hidden\nmetadata:\n  v: 1\n---\n").unwrap();
+    let files = DesktopFiles::open(DesktopConfig::new(&ws)
+        .with_session_profile(DesktopProfile::WorkspaceWrite).allow_workspace_write()).expect("open desktop");
+    let mgr = files.documentary_skills(&store).expect("skill manager");
+    for (dir, name) in [("pub", "pub-skill"), ("nested", "nested-skill")] {
+        mgr.dispatch(&json!({"action":"install","source_path":dir,"name":name,"activate":true})).expect("install");
+    }
+    let listed = mgr.mcp("skills/list", None, None).expect("list");
+    assert_eq!(listed["skills"].as_array().unwrap().len(), 1);
+    let entry = &listed["skills"][0];
+    assert_eq!(entry["uri"], "skill://pub-skill/SKILL.md");
+    assert_eq!(entry["frontmatter"], json!({"name":"pub-skill","description":"Shown","license":"MIT"}));
+    let uris: Vec<_> = entry["resources"].as_array().unwrap().iter().map(|r| r["uri"].as_str().unwrap()).collect();
+    assert_eq!(uris, ["skill://pub-skill/SKILL.md", "skill://pub-skill/ctl.txt", "skill://pub-skill/logo.bin",
+        "skill://pub-skill/refs/a%20b.md"]);
+    assert!(entry["resources"][0]["digest"].as_str().unwrap().starts_with("sha256:"));
+    assert_eq!(mgr.mcp("skills/get", Some("skill://pub-skill/SKILL.md"), None).unwrap()["skill"], *entry);
+    assert_eq!(mgr.mcp("resources/list", None, None).unwrap()["resources"][0]["name"], "pub-skill");
+    // Pagination par nom : rien après le dernier nom servi, l'entrée après un nom antérieur.
+    assert_eq!(mgr.mcp("skills/list", None, Some("pub-skill")).unwrap(), json!({"skills": []}));
+    assert_eq!(mgr.mcp("skills/list", None, Some("a")).unwrap(), listed);
+    let read = |uri: &str| mgr.mcp("resources/read", Some(uri), None).map(|r| r["contents"][0].clone());
+    assert_eq!(read("skill://pub-skill/refs/a%20b.md").unwrap()["text"], "ref");
+    assert_eq!(read("skill://pub-skill/logo.bin").unwrap()["blob"], "AJ+Slg==");
+    assert_eq!(read("skill://pub-skill/ctl.txt").unwrap()["blob"], "YRti");
+    for uri in ["skill://nested-skill/SKILL.md", "skill://pub-skill/refs/../SKILL.md", "skill://pub-skill/none.md",
+        "skill://pub-skill/refs/a%2", "skill://pub-skill/refs/a%20b%2Emd", "skill://pub-skill/refs/a%20b.m%64",
+        "file:///etc/passwd"] {
+        assert_eq!(read(uri).unwrap_err().code, SkillErrorCode::NotFound, "{uri}");
+    }
+    assert_eq!(mgr.mcp("skills/get", Some("skill://nested-skill/SKILL.md"), None).unwrap_err().code, SkillErrorCode::NotFound);
+}

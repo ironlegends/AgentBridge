@@ -369,3 +369,42 @@ fn events_poll_reuses_the_handler_and_maps_errors() {
         assert_eq!(fresh["events"][0]["data"]["seen"], json!({}));
     }
 }
+
+#[test]
+fn skills_are_served_only_through_a_published_source() {
+    use agent_bridge_gateway::{modern::SKILLS_EXTENSION, ToolDispatchError};
+    let mut handlers = ToolMapHandler::new();
+    handlers.register("skills", |args| match args.get("uri").and_then(Value::as_str) {
+        Some("skill://a/SKILL.md") | None => Ok(ToolCallResult::text(json!({"method": args["method"], "cursor": args.get("cursor")}).to_string())),
+        _ => Err(ToolDispatchError::invalid_params("unknown skill resource")),
+    });
+    let tool = ToolDefinition::new("skills", None, json!({"type":"object"}));
+    let config = || GatewayConfig::new("fixture", "1").with_skills("skills");
+    let gw = McpGateway::new(config(), vec![tool], handlers);
+    let discovered = gw.handle_modern(req("server/discover", json!({}))).unwrap().result.unwrap();
+    assert_eq!((&discovered["capabilities"]["extensions"][SKILLS_EXTENSION], &discovered["capabilities"]["resources"]),
+        (&json!({}), &json!({})));
+    let listed = gw.handle_modern(req("skills/list", json!({}))).unwrap().result.unwrap();
+    assert_eq!((&listed["method"], &listed["ttlMs"], &listed["cacheScope"]), (&json!("skills/list"), &json!(0), &json!("private")));
+    let paged = gw.handle_modern(req("resources/list", json!({"cursor":"a"}))).unwrap().result.unwrap();
+    assert_eq!(paged["cursor"], "a");
+    for (method, params, code) in [
+        ("skills/get", json!({"uri":"skill://a/SKILL.md"}), None),
+        ("resources/read", json!({"uri":"skill://a/SKILL.md"}), None),
+        ("resources/list", json!({}), None),
+        ("resources/read", json!({"uri":"skill://b/SKILL.md"}), Some(-32602)),
+        ("skills/get", json!({}), Some(-32602)),
+        ("skills/list", json!({"cursor":7}), Some(-32602)),
+        ("skills/get", json!({"uri":"skill://a/SKILL.md","name":"a"}), Some(-32602)),
+    ] {
+        let response = gw.handle_modern(req(method, params.clone())).unwrap();
+        assert_eq!(response.error.map(|e| e.code), code, "{method} {params}");
+    }
+    // Hors 2026-07-28, ou sans l'outil publié, rien n'est annoncé ni servi.
+    let legacy = gw.handle_value(json!({"jsonrpc":"2.0","id":1,"method":"skills/list","params":{}}));
+    assert_eq!(legacy.unwrap().error.unwrap().code, -32601);
+    let hidden = McpGateway::new(config(), vec![], ToolMapHandler::new());
+    let discovered = hidden.handle_modern(req("server/discover", json!({}))).unwrap().result.unwrap();
+    assert!(discovered["capabilities"].get("resources").is_none());
+    assert_eq!(hidden.handle_modern(req("skills/list", json!({}))).unwrap().error.unwrap().code, -32601);
+}

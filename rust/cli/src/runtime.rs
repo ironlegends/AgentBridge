@@ -425,6 +425,17 @@ fn attach_desktop_surface(
             Some("Manage locally selected versioned documentary skills.".into()),
             agent_bridge_desktop::skills::input_schema()));
         handlers.register("desktop_skill_manage", move |args| {
+            // Méthodes Skills du routeur moderne : lecture seule, erreurs JSON-RPC.
+            if args.get("action").and_then(Value::as_str) == Some("mcp") {
+                let text = |key| args.get(key).and_then(Value::as_str);
+                return match manager.mcp(text("method").unwrap_or_default(), text("uri"), text("cursor")) {
+                    Ok(value) => Ok(ToolCallResult::text(value.to_string())),
+                    Err(error) if matches!(error.code, agent_bridge_desktop::skills::SkillErrorCode::NotFound
+                        | agent_bridge_desktop::skills::SkillErrorCode::InvalidInput) =>
+                        Err(ToolDispatchError::invalid_params(error.message)),
+                    Err(error) => Err(ToolDispatchError::internal(error.to_string())),
+                };
+            }
             if !writable && !matches!(
                 args.get("action").and_then(Value::as_str),
                 Some("list" | "get" | "read" | "validate")
@@ -707,7 +718,7 @@ pub(crate) fn workstation_router(
     )?;
     Ok(WorkstationRuntime {
         router: McpGateway::new(GatewayConfig::new("agent-bridge-workstation",
-            env!("CARGO_PKG_VERSION")).with_catalog_ttl_ms(CATALOG_TTL_MS),catalog,handlers),
+            env!("CARGO_PKG_VERSION")).with_catalog_ttl_ms(CATALOG_TTL_MS).with_skills(SKILL_SOURCE),catalog,handlers),
         database,
         extension_scope: ext_scope,
     })
@@ -718,6 +729,9 @@ pub(crate) fn workstation_router(
 /// catalogue digest changes, so a stale cached listing can never authorize a
 /// call. Five minutes bounds how long a client may show a retired tool.
 pub(crate) const CATALOG_TTL_MS: u64 = 300_000;
+
+/// L'extension Skills n'est servie que là où cet outil est publié.
+pub(crate) const SKILL_SOURCE: &str = "desktop_skill_manage";
 
 const WORKSTATION_READ_TOOLS: &[&str] = &[
     "desktop_get_file_info", "desktop_list_directory", "desktop_read_file", "desktop_search",
@@ -737,6 +751,8 @@ fn live_tool_allowed(profile: DesktopProfile, name: &str, arguments: &serde_json
         || (name == "desktop_agent_desktop" && matches!(arguments.get("action").and_then(Value::as_str), Some("status" | "start" | "stop")))
         || (read_only_browser && matches!(name, "desktop_browser_session" | "desktop_browser_act"))
         || (name == "desktop_browser_session" && matches!(arguments.get("action").and_then(Value::as_str), Some("list" | "list_profiles" | "close")))
+        // Publication Skills en lecture seule : annoncée sous tous les profils.
+        || (name == "desktop_skill_manage" && arguments.get("action").and_then(Value::as_str) == Some("mcp"))
     {
         return true;
     }
@@ -974,7 +990,7 @@ fn open_qualified(
         }
         Ok(ToolCallResult::text(result.to_string()))
     });
-    let mut config=GatewayConfig::new("agent-bridge", version).with_catalog_ttl_ms(CATALOG_TTL_MS);
+    let mut config=GatewayConfig::new("agent-bridge", version).with_catalog_ttl_ms(CATALOG_TTL_MS).with_skills(SKILL_SOURCE);
     if events {
         config = config.with_events(vec![agent_bridge_gateway::modern::EventDefinition {
             name: "mission.event".into(),

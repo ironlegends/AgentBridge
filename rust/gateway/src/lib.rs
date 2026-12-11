@@ -189,6 +189,9 @@ pub struct GatewayConfig {
     pub strict_version_negotiation: bool,
     /// Modern poll sources. An empty list leaves the Events extension unadvertised.
     pub events: Vec<modern::EventDefinition>,
+    /// Outil publié qui répond aux méthodes Skills (`action: "mcp"`). Sans lui,
+    /// ou s'il n'est pas dans le catalogue de la vue, l'extension n'est pas annoncée.
+    pub skills: Option<String>,
 }
 
 impl GatewayConfig {
@@ -204,6 +207,7 @@ impl GatewayConfig {
             catalog_partition: None,
             strict_version_negotiation: false,
             events: Vec::new(),
+            skills: None,
         }
     }
 
@@ -233,6 +237,11 @@ impl GatewayConfig {
 
     pub fn with_catalog_partition(mut self, partition: impl Into<String>) -> Self {
         self.catalog_partition = Some(partition.into());
+        self
+    }
+
+    pub fn with_skills(mut self, tool: impl Into<String>) -> Self {
+        self.skills = Some(tool.into());
         self
     }
 

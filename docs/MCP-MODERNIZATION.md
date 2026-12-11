@@ -237,6 +237,12 @@ Windows local stdio also accepts a one-use actor proof. Sign `agent_bridge_missi
 
 Under [SEP-3415](https://modelcontextprotocol.io/seps/3415-events-extension), HTTP requires `Mcp-Name` matching `params.name` for `events/poll`, `events/stream`, `events/subscribe` and `events/unsubscribe`, but not on `events/list`. A missing or mismatched required header returns HTTP 400 (`-32020`). Push and webhook delivery return `Unsupported` (`-32026`) for the listed event; there are no webhook subscriptions to remove (`-32023`).
 
+## Skills over MCP (#129)
+
+Where a view publishes `desktop_skill_manage`, MCP 2026-07-28 discovery advertises `io.modelcontextprotocol/skills` and `resources` ([SEP-2640](https://modelcontextprotocol.io/seps/2640-skills-extension)). `skills/list`, `skills/get`, `resources/list` and `resources/read` serve the active revision of each installed, unrevoked skill from the operator's documentary store. Listings carry `ttlMs: 0` and `cacheScope: "private"` because a skill can be activated at any time. They page by skill name, about 256 KiB per page and never splitting an entry; `nextCursor` is the last name served. These read methods stay available under the read-only live profile.
+
+Each entry gives `skill://<name>/SKILL.md`, the frontmatter and every file with its `sha256:` digest and size. A skill is published only when its name follows the Agent Skills rules (lowercase letters, digits and single hyphens, at most 64 characters), it has at most 512 files and 16 MiB, no file exceeds 384 KiB so a read fits in one HTTP response, and its frontmatter is one key and one scalar per line, with no tab, Unicode line break, non-breaking space or BOM, so the JSON matches what a YAML parser reads; nested maps, lists, dates, `yes`/`no` and other forms that YAML 1.1 and 1.2 read differently keep the skill unlisted and unreadable here. It stays available through the tool. `resources/read` returns a listed file of a published skill as text, or as `blob` when it is not UTF-8 or holds control characters, after checking its size and digest against the manifest. An unknown, unlisted or non-canonical URI returns `-32602`. Nothing is run. Legacy sessions and views without the tool are unchanged.
+
 ## Real extension qualification (eleventh slice, #127)
 
 Two third-party stdio servers used daily on the workstation were run through the bridge's own launcher, pinned executable and outbound session, then their live catalogs were checked against the approval gates. No grant was written and no tool was called.

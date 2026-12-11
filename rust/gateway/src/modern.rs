@@ -11,9 +11,11 @@
 //! transports keep their own authentication in front of this router.
 //!
 //! Only `server/discover`, `tools/list` and `tools/call` are served, plus
-//! `events/list` and `events/poll` when the host configures event types. Tasks,
-//! Multi Round-Trip Requests, subscriptions, resources and prompts are not
-//! advertised, and their continuation fields are refused before dispatch.
+//! `events/list` and `events/poll` when the host configures event types, and
+//! the Skills extension with its read-only resources when the host names a
+//! published skill source. Tasks, Multi Round-Trip Requests, subscriptions
+//! and prompts are not advertised, and their continuation fields are refused
+//! before dispatch.
 
 use super::{parse_request_id, JsonRpcError, JsonRpcId, JsonRpcResponse, McpGateway, ToolContent,
     ToolDefinition, ToolDispatchError, ToolHandler};
@@ -43,6 +45,8 @@ pub const UNSUPPORTED_PROTOCOL_VERSION: i64 = -32022;
 
 /// Poll-only Events extension (SEP-3415).
 pub const EVENTS_EXTENSION: &str = "io.modelcontextprotocol/events";
+/// Skills over MCP (SEP-2640): `skills/list`, `skills/get` and `skill://` reads.
+pub const SKILLS_EXTENSION: &str = "io.modelcontextprotocol/skills";
 /// The event type or subscription does not exist.
 pub const EVENT_NOT_FOUND: i64 = -32023;
 /// The principal cannot read this event source.
@@ -167,6 +171,8 @@ impl<H: ToolHandler> McpGateway<H> {
             "events/list" if !self.config.events.is_empty() => &["_meta", "cursor"],
             "events/poll" if !self.config.events.is_empty() =>
                 &["_meta", "name", "arguments", "cursor", "maxAgeMs", "maxEvents"],
+            "skills/list" | "resources/list" if self.skills().is_some() => &["_meta", "cursor"],
+            "skills/get" | "resources/read" if self.skills().is_some() => &["_meta", "uri"],
             _ => &[],
         };
         if !allowed.is_empty() && params.keys().any(|key| !allowed.contains(&key.as_str())) {
@@ -182,7 +188,11 @@ impl<H: ToolHandler> McpGateway<H> {
                     "capabilities": {"tools": {}},
                 });
                 if !self.config.events.is_empty() {
-                    result["capabilities"]["extensions"] = json!({EVENTS_EXTENSION: {}});
+                    result["capabilities"]["extensions"][EVENTS_EXTENSION] = json!({});
+                }
+                if self.skills().is_some() {
+                    result["capabilities"]["extensions"][SKILLS_EXTENSION] = json!({});
+                    result["capabilities"]["resources"] = json!({});
                 }
                 if let Some(instructions) = &self.config.instructions {
                     result["instructions"] = json!(instructions);
@@ -215,6 +225,11 @@ impl<H: ToolHandler> McpGateway<H> {
                 Ok(result) => JsonRpcResponse::success(id, result),
                 Err(error) => JsonRpcResponse::error(id, error),
             },
+            "skills/list" | "skills/get" | "resources/list" | "resources/read" if self.skills().is_some() =>
+                match self.dispatch_skill(method, params) {
+                    Ok(result) => JsonRpcResponse::success(id, result),
+                    Err(error) => JsonRpcResponse::error(id, error),
+                },
             _ => JsonRpcResponse::error(
                 id,
                 JsonRpcError::method_not_found(format!("method not found: {method}")),
@@ -222,6 +237,11 @@ impl<H: ToolHandler> McpGateway<H> {
         };
         if let Some(Value::Object(result)) = &mut response.result {
             result.insert("resultType".into(), json!("complete"));
+            if matches!(method, "skills/list" | "resources/list") {
+                // Une compétence peut être activée à tout moment : pas de fraîcheur promise.
+                result.insert("ttlMs".into(), json!(0));
+                result.insert("cacheScope".into(), json!("private"));
+            }
             let catalog_result = matches!(method, "server/discover" | "tools/list");
             if catalog_result {
                 // Each router serves one authorization view, so its catalog
@@ -239,6 +259,36 @@ impl<H: ToolHandler> McpGateway<H> {
             }
         }
         Some(response)
+    }
+
+    /// La source de compétences, seulement si son outil est publié dans cette vue.
+    fn skills(&self) -> Option<&str> {
+        self.config.skills.as_deref().filter(|name| self.published_names.contains(*name))
+    }
+
+    /// Lit la source de compétences ; une ressource inconnue est `-32602`.
+    fn dispatch_skill(&self, method: &str, params: &Map<String, Value>) -> Result<Value, JsonRpcError> {
+        let source = self.skills().ok_or_else(|| JsonRpcError::internal_error("no skill source"))?;
+        let mut arguments = Map::from_iter([("action".to_owned(), json!("mcp")), ("method".to_owned(), json!(method))]);
+        if method.ends_with("/list") {
+            match params.get("cursor") {
+                None | Some(Value::Null) => {}
+                Some(Value::String(cursor)) => { arguments.insert("cursor".into(), json!(cursor)); }
+                Some(_) => return Err(JsonRpcError::invalid_params("cursor must be a string")),
+            }
+        } else {
+            let uri = params.get("uri").and_then(Value::as_str)
+                .ok_or_else(|| JsonRpcError::invalid_params("uri must be a string"))?;
+            arguments.insert("uri".into(), json!(uri));
+        }
+        let result = self.handler.call(source, arguments).map_err(|error| match error {
+            ToolDispatchError::Protocol(error) => error,
+            ToolDispatchError::ToolError { message, .. } => JsonRpcError::internal_error(message),
+        })?;
+        let text = match result.content.first() { Some(ToolContent::Text { text }) => text.as_str(), _ => "" };
+        if result.is_error { return Err(JsonRpcError::internal_error(text.to_owned())); }
+        serde_json::from_str::<Value>(text).ok().filter(Value::is_object)
+            .ok_or_else(|| JsonRpcError::internal_error("invalid skill source result"))
     }
 
     /// Resolve the event name before distinguishing unavailable delivery modes.
