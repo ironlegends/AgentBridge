@@ -42,6 +42,14 @@ pub struct HttpRequest<'a>{
     pub content_type:Option<&'a str>,
     pub body:&'a [u8],
 }
+/// A framed request checked and charged against its HTTP request budget once.
+pub struct AdmittedHttpRequest<'a>{
+    request:HttpRequest<'a>,
+    path:&'a str,
+    query:&'a str,
+    now:i64,
+    fetching_metadata:bool,
+}
 /// Never derive Debug for OAuth HTTP bodies: these can carry credentials.
 pub struct HttpResponse{
     pub status:u16,
@@ -101,9 +109,38 @@ impl OAuthServer {
     /// for public clients only after proof of possession of a valid code,
     /// current refresh token, or owned token being revoked.
     pub fn handle_http_observed(&mut self, request: HttpRequest<'_>,
-        mut observe: impl FnMut(VerifiedOAuthClient)) -> HttpAction
+        observe: impl FnMut(VerifiedOAuthClient)) -> HttpAction
     {
-        match self.handle_checked(request, &mut observe){
+        match self.admit_http_request(request){
+            Ok(admitted)=>self.handle_admitted_http_observed(admitted,observe),
+            Err(reply)=>HttpAction::Reply(reply),
+        }
+    }
+
+    /// Validate health, target and origin, then apply the HTTP request budget.
+    pub fn admit_http_request<'a>(&mut self,request:HttpRequest<'a>)
+        ->std::result::Result<AdmittedHttpRequest<'a>,HttpResponse>
+    {
+        self.admit_checked(request).map_err(failure)
+    }
+
+    /// Reserve a CIMD fetch only for an admitted authorization request.
+    /// Fetch outside the OAuth lock, then pass the result to the same server.
+    pub fn client_metadata_to_fetch(&mut self,admitted:&mut AdmittedHttpRequest<'_>)->Option<String>{
+        if admitted.fetching_metadata || admitted.request.method!="GET" || admitted.path!="/oauth/authorize"{
+            return None;
+        }
+        let url=self.reserve_client_metadata(admitted.query,admitted.now)?;
+        admitted.fetching_metadata=true;
+        Some(url)
+    }
+
+    /// Complete an admission on the same server. Keep the lock except during
+    /// a reserved metadata fetch; the resumed request checks fresh state.
+    pub fn handle_admitted_http_observed(&mut self, admitted:AdmittedHttpRequest<'_>,
+        mut observe:impl FnMut(VerifiedOAuthClient))->HttpAction
+    {
+        match self.handle_checked(admitted,&mut observe){
             Ok(answer)=>answer,
             Err(error)=>HttpAction::Reply(failure(error)),
         }
@@ -120,8 +157,7 @@ impl OAuthServer {
         true
     }
 
-    fn handle_checked(&mut self,request:HttpRequest<'_>,
-        observe: &mut impl FnMut(VerifiedOAuthClient))->Result<HttpAction>{
+    fn admit_checked<'a>(&mut self,request:HttpRequest<'a>)->Result<AdmittedHttpRequest<'a>>{
         let now=now_ms()?;
         self.ensure_healthy()?;
         if request.target.len()>16_384 || !request.target.starts_with('/')
@@ -140,6 +176,19 @@ impl OAuthServer {
             let private=self.authorize_mcp_at(request.authorization,now).is_ok();
             self.count_request(private,now)?;
         }
+        Ok(AdmittedHttpRequest{request,path,query,now,fetching_metadata:false})
+    }
+
+    fn handle_checked(&mut self,admitted:AdmittedHttpRequest<'_>,
+        observe: &mut impl FnMut(VerifiedOAuthClient))->Result<HttpAction>{
+        let AdmittedHttpRequest{request,path,query,now,fetching_metadata}=admitted;
+        let now=if fetching_metadata{
+            self.ensure_healthy()?;
+            let current=now_ms()?;
+            if current<now{return Err(OAuthError::Uncertain("system_clock_moved_backwards"));}
+            self.prune(current)?;
+            current
+        }else{now};
         match (request.method,path){
             ("GET","/.well-known/oauth-authorization-server" |
                 "/.well-known/openid-configuration")=>

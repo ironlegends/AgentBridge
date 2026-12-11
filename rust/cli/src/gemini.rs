@@ -246,25 +246,31 @@ async fn handle_request(app: Gateway, request: Request, is_mcp: bool, audit: &Re
             return refuse(audit, StatusCode::BAD_REQUEST, "invalid_http_headers", "invalid HTTP headers");
         };
         let target = parts.uri.path_and_query().map(|p|p.as_str()).unwrap_or("/");
-        // CIMD : le document du client est lu hors du verrou OAuth, en HTTPS
-        // borné vers une adresse publique ; un échec laisse /authorize refuser.
-        if parts.method == axum::http::Method::GET {
-            let wanted = app.oauth.lock().ok().and_then(|mut oauth| oauth.client_metadata_to_fetch(target));
-            if let Some(url) = wanted {
-                let document = agent_bridge_extensions::fetch_public_https_bytes(&url, 16 * 1024).ok();
-                if let Ok(mut oauth) = app.oauth.lock() { let _ = oauth.accept_client_metadata(&url, document.as_deref()); }
-            }
-        }
         let Ok(mut oauth) = app.oauth.lock() else {
             return refuse(audit, StatusCode::SERVICE_UNAVAILABLE, "oauth_unavailable", "OAuth unavailable");
         };
-        // The OAuth endpoint calls this observer only after authenticating the client.
-        // Fence before its durable mutation so uncertain rotation cannot revive old results.
-        let action = oauth.handle_http_observed(HttpRequest {method:parts.method.as_str(),target,authorization:auth,
-            origin,content_type,body:&bytes}, |identity| {
-                audit.observe_oauth_client(&identity);
-                app.invalidate_extension_results();
-            });
+        let action = match oauth.admit_http_request(HttpRequest {method:parts.method.as_str(),target,
+            authorization:auth,origin,content_type,body:&bytes}) {
+            Err(reply) => HttpAction::Reply(reply),
+            Ok(mut admitted) => {
+                // Only admitted requests may fetch a document, outside the OAuth lock.
+                if let Some(url) = oauth.client_metadata_to_fetch(&mut admitted) {
+                    drop(oauth);
+                    let document = agent_bridge_extensions::fetch_public_https_bytes(&url, 16 * 1024).ok();
+                    let Ok(locked) = app.oauth.lock() else {
+                        return refuse(audit, StatusCode::SERVICE_UNAVAILABLE, "oauth_unavailable", "OAuth unavailable");
+                    };
+                    oauth = locked;
+                    let _ = oauth.accept_client_metadata(&url, document.as_deref());
+                }
+                // Fence after authentication but before the durable mutation, so
+                // uncertain rotation cannot revive old extension results.
+                oauth.handle_admitted_http_observed(admitted, |identity| {
+                    audit.observe_oauth_client(&identity);
+                    app.invalidate_extension_results();
+                })
+            }
+        };
         match action {
             HttpAction::Reply(output) => {
                 if is_mcp {

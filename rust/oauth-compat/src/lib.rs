@@ -280,7 +280,7 @@ impl HistoricalSnapshot {
                 // Check ONLY type/presence, not the sensitive hash contents.
                 let (auth_valid, is_public) = match (provider, method) {
                     (Some("client"), Some("none")) => (!record.contains_key("secretHash"), true),
-                    // Client CIMD : son identifiant est l'URL HTTPS de son document.
+                    // Hosted CIMD clients use their HTTPS document URL as the ID.
                     (Some("gemini" | "chatgpt"), Some("none")) if id.starts_with("https://") =>
                         (!record.contains_key("secretHash"), true),
                     (

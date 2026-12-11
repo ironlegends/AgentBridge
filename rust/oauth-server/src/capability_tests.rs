@@ -1651,23 +1651,42 @@ fn cimd_identifiers_and_documents_follow_the_specification() {
     };
     for (key, value, refused) in [
         ("client_name", json!("ChatGPT"), None),
+        ("client_name", json!("  "), Some("invalid_client_metadata")),
         ("client_id", json!("https://chatgpt.com/oauth/other.json"), Some("invalid_client_metadata")),
         ("client_name", Value::Null, Some("invalid_client_metadata")),
         ("redirect_uris", json!(["http://evil.example/cb"]), Some("invalid_redirect_uri")),
         ("redirect_uris", json!([CALLBACK, "http://127.0.0.1:9/cb"]), Some("invalid_redirect_uri")),
         ("token_endpoint_auth_methods_supported", json!(["private_key_jwt"]), Some("unsupported_client_auth")),
+        ("grant_types", json!(["authorization_code", "refresh_token", "urn:ietf:params:oauth:grant-type:jwt-bearer"]), None),
+        ("grant_types", json!([]), Some("invalid_client_metadata")),
         ("grant_types", json!(["client_credentials"]), Some("invalid_client_metadata")),
+        ("response_types", json!([]), Some("invalid_client_metadata")),
         ("client_secret", json!("s"), Some("invalid_client_metadata")),
         ("token_endpoint_auth_method", json!("client_secret_basic"), Some("invalid_client_metadata")),
     ] {
         assert_eq!(patched(key, value), refused, "{key}");
     }
+    let mut preferred = valid;
+    preferred["token_endpoint_auth_method"] = json!("none");
+    preferred["token_endpoint_auth_methods_supported"] = json!(["private_key_jwt"]);
+    assert!(matches!(server.accept_client_metadata(ID, Some(&serde_json::to_vec(&preferred).unwrap())),
+        Err(OAuthError::Bad { code: "unsupported_client_auth", .. })));
     assert!(server.accept_client_metadata(ID, Some(b"{\"client_id\":1,\"client_id\":2}")).is_err());
+
+    let owner = LocalOwner::open(OAuthConfig { state_dir: root.0.clone(),
+        public_origin: ORIGIN.into(), audience: Audience::Workstation }).unwrap();
+    owner.enable_enrollment(|| true).unwrap();
+    preferred["token_endpoint_auth_methods_supported"] = json!(["none"]);
+    preferred["redirect_uris"] = json!(["http://127.0.0.1:4111/cb"]);
+    server.accept_client_metadata(ID, Some(&serde_json::to_vec(&preferred).unwrap())).unwrap();
+    let challenge = digest(&"V".repeat(43));
+    assert_eq!(authorize_get(&mut server, ID, "http://127.0.0.1:4112/cb", &challenge, "mcp", RESOURCE).status, 400);
+    assert_eq!(authorize_get(&mut server, ID, "http://127.0.0.1:4111/cb", &challenge, "mcp", RESOURCE).status, 200);
 }
 
 #[test]
 fn cimd_chatgpt_public_client_needs_enrollment_then_survives_restart() {
-    const ID: &str = "https://chatgpt.com/oauth/client.json";
+    const ID: &str = "https://client.example.test/metadata.json";
     const CALLBACK: &str = "https://chatgpt.com/connector_platform_oauth_redirect";
     let root = TemporaryState::new();
     let config = OAuthConfig { state_dir: root.0.clone(), public_origin: ORIGIN.into(),
@@ -1680,21 +1699,45 @@ fn cimd_chatgpt_public_client_needs_enrollment_then_survives_restart() {
     assert_eq!(meta["client_id_metadata_document_supported"], json!(true));
 
     let target = format!("/oauth/authorize?client_id={}", url::form_urlencoded::byte_serialize(ID.as_bytes()).collect::<String>());
-    assert_eq!(server.client_metadata_to_fetch(&target), None, "enrollment closed");
+    let request = |origin| HttpRequest { method:"GET", target:&target, origin,
+        authorization:None, content_type:None, body:b"" };
+    let probe = |server:&mut OAuthServer| {
+        let mut admitted = server.admit_http_request(request(None))
+            .unwrap_or_else(|reply| panic!("admission returned {}", reply.status));
+        server.client_metadata_to_fetch(&mut admitted)
+    };
+    assert_eq!(probe(&mut server), None, "enrollment closed");
     let closed = authorize_get(&mut server, ID, CALLBACK, &digest(&"V".repeat(43)), "mcp", RESOURCE);
     assert_eq!(closed.status, 403);
 
     owner.enable_enrollment(|| true).unwrap();
-    assert_eq!(server.client_metadata_to_fetch(&target).as_deref(), Some(ID));
-    assert_eq!(server.client_metadata_to_fetch(&target), None, "one fetch at a time");
+    assert_eq!(server.admit_http_request(request(Some("https://other.example.test"))).err().unwrap().status, 403);
+    server.uncertain = true;
+    assert_eq!(server.admit_http_request(request(None)).err().unwrap().status, 503);
+    server.uncertain = false;
+    server.public_requests = 240;
+    assert_eq!(server.admit_http_request(request(None)).err().unwrap().status, 429);
+    server.public_requests -= 1;
+    let mut admitted = server.admit_http_request(request(None)).unwrap_or_else(|reply| panic!("admission returned {}", reply.status));
+    assert_eq!(server.client_metadata_to_fetch(&mut admitted).as_deref(), Some(ID));
+    assert_eq!(server.client_metadata_to_fetch(&mut admitted), None, "one fetch per request");
+    assert!(server.accept_client_metadata(ID, None).is_err());
+    let HttpAction::Reply(resumed) = server.handle_admitted_http_observed(admitted, |_| {})
+        else { panic!("unexpected authorization") };
+    assert_eq!(resumed.status, 503);
+    assert_eq!(server.public_requests, 240, "resumption does not charge the request again");
+    server.public_requests = 0;
+
+    assert_eq!(probe(&mut server).as_deref(), Some(ID));
+    assert_eq!(probe(&mut server), None, "one fetch at a time");
     let busy = authorize_get(&mut server, ID, CALLBACK, &digest(&"V".repeat(43)), "mcp", RESOURCE);
     assert_eq!(busy.status, 503);
     assert!(server.accept_client_metadata(ID, None).is_err());
-    assert_eq!(server.client_metadata_to_fetch(&target).as_deref(), Some(ID));
+    assert_eq!(probe(&mut server).as_deref(), Some(ID));
     let doc = json!({"client_id": ID, "client_name": "ChatGPT", "redirect_uris": [CALLBACK],
         "token_endpoint_auth_methods_supported": ["none", "private_key_jwt"]});
     server.accept_client_metadata(ID, Some(&serde_json::to_vec(&doc).unwrap())).unwrap();
-    assert_eq!(server.client_metadata_to_fetch(&target), None, "fresh document is reused");
+    assert_eq!(probe(&mut server), None, "fresh document is reused");
 
     let verifier = "V".repeat(43);
     let code = approve_and_get_code(&mut server, &owner, ID, CALLBACK, &verifier);
@@ -1703,7 +1746,7 @@ fn cimd_chatgpt_public_client_needs_enrollment_then_survives_restart() {
     assert_eq!(token.status, 200);
     let token: Value = serde_json::from_slice(&token.body).unwrap();
     let access = token["access_token"].as_str().unwrap().to_owned();
-    // L'identifiant est public : une nouvelle autorisation redemande l'inscription.
+    // A new authorization for a shared ID needs local enrollment.
     owner.files.enroll(1).unwrap();
     let again = authorize_get(&mut server, ID, CALLBACK, &digest(&"W".repeat(43)), "mcp", RESOURCE);
     assert_eq!(again.status, 403);
@@ -1715,4 +1758,11 @@ fn cimd_chatgpt_public_client_needs_enrollment_then_survives_restart() {
     let refreshed = form_post(&mut server, "/oauth/token", None, &[("grant_type", "refresh_token"),
         ("client_id", ID), ("refresh_token", token["refresh_token"].as_str().unwrap())]);
     assert_eq!(refreshed.status, 200);
+
+    owner.enable_enrollment(|| true).unwrap();
+    assert_eq!(authorize_get(&mut server, ID, CALLBACK, &digest(&"X".repeat(43)), "mcp", RESOURCE).status,
+        503, "a new authorization after restart needs a fresh document");
+    let mut updated = doc;
+    updated["redirect_uris"] = json!(["https://client.example.test/callback"]);
+    assert!(server.accept_client_metadata(ID, Some(&serde_json::to_vec(&updated).unwrap())).is_err());
 }

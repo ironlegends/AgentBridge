@@ -19,7 +19,7 @@ mod http;
 mod capability_tests;
 
 pub use agent_bridge_oauth_compat::{Audience, CapabilityIdentity};
-pub use http::{HttpAction, HttpRequest, HttpResponse, VerifiedOAuthClient};
+pub use http::{AdmittedHttpRequest, HttpAction, HttpRequest, HttpResponse, VerifiedOAuthClient};
 pub use model::ConnectorClient;
 
 use model::{
@@ -27,7 +27,7 @@ use model::{
     CLIENT_MAX, CODE_TTL_MS, GRANT_TTL_MS, PENDING_MAX, PROVISIONAL_MAX,
     PUBLIC_ROTATION_MAX, SCOPE, callback_family, digest, equal, expiry_ms,
     metadata_client_id, normalize_client_name, now_ms, params, random_token,
-    redirect_family, redirect_matches, request_json, supported_flows, token_shape,
+    redirect_family, redirect_matches, request_json, supported_cimd_flows, supported_flows, token_shape,
     valid_grant_rotation, verifier_shape,
 };
 use serde_json::{json, Map, Value};
@@ -109,7 +109,7 @@ pub struct OAuthServer{
     pub(crate) codes:HashMap<String,Code>,
     pub(crate) provisional:HashMap<String,Client>,
     pub(crate) last_registration:Option<i64>,
-    // Lecture CIMD en cours (début, ms) : une seule à la fois.
+    // One CIMD fetch at a time; timestamp in milliseconds.
     pub(crate) metadata_fetch:Option<i64>,
     pub(crate) uncertain:bool,
     pub(crate) rate_window_start:i64,
@@ -272,21 +272,11 @@ impl OAuthServer {
         collection(&self.data,"clients").ok()?.get(id).and_then(|v|Client::from_json(id,v))
             .filter(|client|client.provider.matches_id(id))
     }
-    // Une entrée provisoire n'existe qu'avant l'approbation (DCR) ou porte
-    // le document CIMD le plus récent : elle prime sur la fiche persistée.
-    fn registered_or_provisional(&self,id:&str,now:i64)->Option<Client>{
+    fn fresh_provisional(&self,id:&str,now:i64)->Option<Client>{
         self.provisional.get(id).filter(|c|c.expires>now).cloned()
-            .or_else(||self.persisted_client(id))
     }
 
-    /// CIMD, étape 1, sous le verrou OAuth : l'URL du document à récupérer
-    /// pour cette requête /oauth/authorize, ou None. L'hôte la télécharge
-    /// HORS verrou (HTTPS borné, adresses publiques seulement) puis appelle
-    /// accept_client_metadata, même en cas d'échec. Seulement pendant
-    /// l'inscription locale, et une seule lecture à la fois.
-    pub fn client_metadata_to_fetch(&mut self,target:&str)->Option<String>{
-        let now=now_ms().ok()?;
-        let query=target.strip_prefix("/oauth/authorize?")?;
+    fn reserve_client_metadata(&mut self,query:&str,now:i64)->Option<String>{
         let id=params(query,16_384).ok()?.remove("client_id")?;
         if !metadata_client_id(&id) || self.provisional.get(&id).is_some_and(|c|c.expires>now)
             || self.metadata_fetch.is_some_and(|t|now-t<15_000)
@@ -296,25 +286,32 @@ impl OAuthServer {
         Some(id)
     }
 
-    /// CIMD, étape 2 : valide le document récupéré à `url` et le garde comme
-    /// client provisoire jusqu'à l'approbation locale. Seuls les clients
-    /// publics (PKCE, « none ») sont admis ; private_key_jwt viendra à part.
+    /// Validate the fetched document and stage its public client for approval.
+    /// Call even when the reserved fetch fails to release its slot.
     pub fn accept_client_metadata(&mut self,url:&str,document:Option<&[u8]>)->Result<()>{
         self.metadata_fetch=None;
+        self.ensure_healthy()?;
         let now=now_ms()?;
         let doc=request_json(document.ok_or(OAuthError::bad("client_metadata_unavailable",503))?)?;
         let obj=doc.as_object().ok_or(OAuthError::bad("invalid_client_metadata",400))?;
+        let client_name=normalize_client_name(obj.get("client_name"))
+            .ok_or(OAuthError::bad("invalid_client_metadata",400))?;
         if !metadata_client_id(url) || obj.get("client_id").and_then(Value::as_str)!=Some(url)
-            || !obj.get("client_name").is_some_and(Value::is_string) || !supported_flows(obj)
-            // Un client CIMD n'a pas de secret partagé.
+            || !supported_cimd_flows(obj)
             || obj.contains_key("client_secret") || obj.contains_key("client_secret_expires_at")
             || obj.get("token_endpoint_auth_method").and_then(Value::as_str)
                 .is_some_and(|m|m.starts_with("client_secret"))
         {return Err(OAuthError::bad("invalid_client_metadata",400));}
         let provider=redirect_family(obj.get("redirect_uris"))?;
-        let public=obj.get("token_endpoint_auth_method").and_then(Value::as_str)==Some("none")
-            || obj.get("token_endpoint_auth_methods_supported").and_then(Value::as_array)
-                .is_some_and(|v|v.iter().any(|m|m.as_str()==Some("none")));
+        if self.persisted_client(url).is_some_and(|known|known.provider!=provider){
+            return Err(OAuthError::bad("invalid_client_metadata",400));
+        }
+        let public=match obj.get("token_endpoint_auth_methods_supported"){
+            Some(methods)=>methods.as_array().is_some_and(|methods|
+                methods.iter().all(|m|m.as_str().is_some_and(|m|!m.is_empty()))
+                    && methods.iter().any(|m|m.as_str()==Some("none"))),
+            None=>obj.get("token_endpoint_auth_method").and_then(Value::as_str)==Some("none"),
+        };
         if !public {return Err(OAuthError::bad("unsupported_client_auth",400));}
         if !self.provisional.contains_key(url) && self.provisional.len()>=PROVISIONAL_MAX{
             return Err(OAuthError::bad("registration_limit",429));
@@ -322,7 +319,7 @@ impl OAuthServer {
         let redirects=obj["redirect_uris"].as_array().into_iter().flatten()
             .filter_map(|v|v.as_str().map(str::to_owned)).collect();
         self.provisional.insert(url.to_owned(),Client{redirects,provider,method:"none".into(),
-            secret_hash:None,client_name:normalize_client_name(obj.get("client_name")),
+            secret_hash:None,client_name:Some(client_name),
             created:now,expires:expiry_ms(now,APPROVAL_TTL_MS)?});
         Ok(())
     }
@@ -607,19 +604,20 @@ impl OAuthServer {
         let required=|key:&str|input.get(key).map(String::as_str).unwrap_or("");
         let client_id=required("client_id");
         let redirect=required("redirect_uri");
-        // L'identifiant CIMD est public et partagé par tous les utilisateurs du
-        // client : chaque autorisation demande donc l'inscription locale.
+        // Shared client IDs always require local enrollment and fresh metadata.
         let metadata=metadata_client_id(client_id);
-        if metadata && !self.store.enabled_enrollment(now)?{
-            return Err(OAuthError::bad("local_enrollment_required",403))
-        }
-        let client=match self.registered_or_provisional(client_id,now){
-            Some(client)=>client,
-            None if metadata=>return Err(OAuthError::bad("client_metadata_unavailable",503)),
-            None=>return Err(OAuthError::bad("invalid_client_or_redirect",400)),
+        let client=if metadata{
+            if !self.store.enabled_enrollment(now)?{
+                return Err(OAuthError::bad("local_enrollment_required",403));
+            }
+            self.fresh_provisional(client_id,now)
+                .ok_or(OAuthError::bad("client_metadata_unavailable",503))?
+        }else{
+            self.persisted_client(client_id).or_else(||self.fresh_provisional(client_id,now))
+                .ok_or(OAuthError::bad("invalid_client_or_redirect",400))?
         };
         if !client.provider.matches_id(client_id)
-            || !client.redirects.iter().any(|s|redirect_matches(s,redirect))
+            || !client.redirects.iter().any(|s|if metadata{s==redirect}else{redirect_matches(s,redirect)})
             || !client.provider.callback(redirect,false)
         {
             return Err(OAuthError::bad("invalid_client_or_redirect",400))
@@ -678,10 +676,9 @@ impl OAuthServer {
             || approval.expires<=now || approval.audience!=self.policy.audience_str()
             || approval.capability!=pending.binding.capability
         {return Err(OAuthError::bad("approval_invalid",403));}
-        // Persiste un nouveau client, ou rafraîchit un client CIMD connu avec
-        // le document approuvé (redirect_uris ou nom modifiés).
+        // Update a known CIMD client only after approval of a fresh document.
         let known=self.persisted_client(client_id).is_some();
-        if !known || self.provisional.contains_key(client_id){
+        if !known || metadata{
             if !known && collection(&self.data,"clients")?.len()>=CLIENT_MAX{
                 return Err(OAuthError::bad("registration_limit",429))
             }

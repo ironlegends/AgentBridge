@@ -152,8 +152,7 @@ impl ConnectorClient {
             Self::Generic => generic_callback(redirect),
         }
     }
-    /// Un identifiant CIMD (URL HTTPS) vaut pour toute famille : la famille
-    /// vient alors des redirect_uris du document, jamais de l'identifiant.
+    /// A CIMD URL identifies the document, not the callback family.
     pub(crate) fn matches_id(self, client_id: &str) -> bool {
         metadata_client_id(client_id)
             || client_id.starts_with(self.id_prefix())
@@ -315,9 +314,7 @@ pub(crate) fn chatgpt_callback(raw:&str)->bool {
     !id.is_empty()&&id.len()<=128&&id.bytes().all(|b|
         b.is_ascii_alphanumeric()||b==b'_'||b==b'-')
 }
-/// client_id CIMD : URL HTTPS canonique avec un nom de domaine et un chemin,
-/// sans identifiants, requête, fragment ni segment « . » ou « .. ».
-/// Exiger la forme canonique écarte aussi les variantes d'une même URL.
+/// Canonical HTTPS document URL with a domain and non-root path.
 pub(crate) fn metadata_client_id(raw:&str)->bool{
     raw.len()<=2048 && Url::parse(raw).is_ok_and(|url|url.as_str()==raw
         && url.scheme()=="https" && url.domain().is_some()
@@ -325,7 +322,7 @@ pub(crate) fn metadata_client_id(raw:&str)->bool{
         && url.query().is_none() && url.fragment().is_none() && url.path()!="/")
 }
 
-/// Une inscription (DCR ou document CIMD) ne mélange jamais deux familles.
+/// Every registration uses one callback family.
 pub(crate) fn redirect_family(redirects:Option<&Value>)->Result<ConnectorClient>{
     let redirects=redirects.and_then(Value::as_array)
         .filter(|v|(1..=6).contains(&v.len()))
@@ -338,11 +335,20 @@ pub(crate) fn redirect_family(redirects:Option<&Value>)->Result<ConnectorClient>
     Ok(first)
 }
 
-/// Seuls les flux code et refresh_token sont admis.
+/// Dynamic registration accepts only the implemented flows.
 pub(crate) fn supported_flows(obj:&serde_json::Map<String,Value>)->bool{
     let only=|key:&str,allowed:&[&str]|obj.get(key).is_none_or(|types|types.as_array()
         .is_some_and(|v|v.iter().all(|x|x.as_str().is_some_and(|t|allowed.contains(&t)))));
     only("grant_types",&["authorization_code","refresh_token"]) && only("response_types",&["code"])
+}
+
+/// A CIMD document describes client capabilities, not server grants.
+pub(crate) fn supported_cimd_flows(obj:&serde_json::Map<String,Value>)->bool{
+    obj.get("grant_types").is_none_or(|types|types.as_array().is_some_and(|types|
+        types.iter().all(|t|t.as_str().is_some_and(|t|!t.is_empty()))
+            && types.iter().any(|t|t.as_str()==Some("authorization_code"))))
+        && obj.get("response_types").is_none_or(|types|types.as_array().is_some_and(|types|
+            !types.is_empty() && types.iter().all(|t|t.as_str()==Some("code"))))
 }
 
 pub(crate) fn callback_family(raw:&str,registration:bool)->Option<ConnectorClient>{
