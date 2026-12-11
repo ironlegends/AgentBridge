@@ -213,7 +213,8 @@ fn tunnel_hash_refusal_is_explicit_without_losing_native_backend() {
     assert_eq!(panel["gateway"]["live"], true);
     assert_eq!(panel["tunnel"]["childRunning"], false);
     assert_eq!(panel["tunnel"]["state"], "configuration-error");
-    assert!(panel["tunnel"]["error"].as_str().unwrap().contains("SHA-256"));
+    let expected = if cfg!(windows) { "SHA-256" } else { "requires Windows" };
+    assert!(panel["tunnel"]["error"].as_str().unwrap().contains(expected));
     assert!(panel["tunnel"]["remoteReady"].is_null());
     let diagnostics = runtime.native_runtime.read(
         agent_bridge_runtime::backend::OperatorRead::Diagnostics).unwrap();
