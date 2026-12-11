@@ -26,7 +26,7 @@
     };
   }
   const getHandle = cfg.getActorContextHandle;
-  const handle = isHandleGetter(getHandle) ? getHandle.call(cfg) : cfg.actorContextHandle;
+  const handle = isHandleGetter(getHandle) ? Reflect.apply(getHandle, cfg, []) : cfg.actorContextHandle;
   /** @param {unknown} v */
   const redact = (v) => (typeof handle === "string" && handle && typeof v === "string" ? v.split(handle).join("[redacted]") : String(v ?? ""));
   /** @param {unknown} v @param {string} k */

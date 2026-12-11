@@ -15,7 +15,7 @@ Run this once in `functions.exec` from a trusted checkout. Set `workdir` to its 
 const file = await tools.exec_command({
   cmd: "Get-Content -LiteralPath 'skills/agent-bridge-web-dispatch/dispatch.js' -Raw -Encoding UTF8 | ConvertTo-Json -Compress",
   workdir: "C:/src/AgentBridge",
-  max_output_tokens: 10000,
+  max_output_tokens: 20000,
 });
 if (file.exit_code !== 0) throw new Error("Could not load the local dispatch skill");
 store("agentBridgeDispatch", JSON.parse(file.output));
