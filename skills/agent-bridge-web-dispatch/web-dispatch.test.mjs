@@ -44,9 +44,13 @@ test("a requested remote attempt cannot fall back to legacy delivery", async (t)
     assert.equal(result.assigned, false);
   }
   const inherited = Object.create({ remoteAttempt: { bindingId: "test-thread" } });
-  Object.assign(inherited, { provider: "gemini", mode: "two_stage", getActorContextHandle: getHandle });
+  const getProvider = t.mock.fn(() => "gemini");
+  Object.defineProperty(inherited, "provider", { get: getProvider });
+  Object.assign(inherited, { mode: "two_stage", getActorContextHandle: getHandle });
   const gemini = await dispatch(inherited, {});
   assert.equal(gemini.outcome, "refused_remote_binding");
+  assert.equal(getProvider.mock.callCount(), 1);
+  assert.equal(gemini.provider, "gemini");
   assert.equal(gemini.transportInvoked, false);
   assert.equal(list.mock.callCount(), 0);
   assert.equal(getHandle.mock.callCount(), 0);

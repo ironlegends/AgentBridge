@@ -5,10 +5,11 @@
   // A caller requesting supervision must never enter a thread-only transport.
   if ("remoteAttempt" in Object(cfg)) {
     const options = cfg.remoteAttempt;
+    const provider = cfg.provider;
     const hasOptions = options !== null && typeof options === "object" && !Array.isArray(options);
     return {
       ...unsent, ok: false, outcome: hasOptions ? "refused_remote_binding" : "refused_remote_options",
-      provider: ["chatgpt", "gemini"].includes(cfg.provider) ? cfg.provider : null,
+      provider: ["chatgpt", "gemini"].includes(provider) ? provider : null,
       supervised: true, transportInvoked: false, deliveryStatus: "not_sent",
       receiptState: "not_observed", subtask: null, transport: null,
     };
