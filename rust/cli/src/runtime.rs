@@ -151,7 +151,7 @@ pub fn inspect_revision(project: &Path, database: &Path, settings: &Path) -> Res
     }
 }
 
-/// Gestionnaire non publié comme outil, appelé par events/poll.
+/// Internal poll handler and signing name, never a published tool.
 const MISSION_EVENTS: &str = "agent_bridge_mission_events";
 
 pub fn missions(database_path: &Path) -> Result<Router, RuntimeError> {
@@ -861,8 +861,7 @@ fn open_qualified(
         }
     }
     let mut handlers = ToolMapHandler::new();
-    // Extension Events : le journal d'une mission, servi par events/poll avec
-    // le même chemin d'autorisation que les outils de mission.
+    // Journal visibility follows mission reads and shares their actor checks.
     let events = selected.allows("agent_bridge_mission_get");
     let names: Vec<String> = catalog.iter().map(|tool| tool.name.clone())
         .chain(events.then(|| MISSION_EVENTS.to_owned())).collect();
@@ -886,7 +885,7 @@ fn open_qualified(
                 Ok(value) => {
                     Ok(ToolCallResult::text(value.to_string()))
                 },
-                // Pour events/poll : refus d'accès, paramètre invalide, ou panne du serveur.
+                // Only a denied poll maps to Forbidden, not a Core failure.
                 Err(error) if name == MISSION_EVENTS && error.code == "INVALID_PAYLOAD" =>
                     Err(ToolDispatchError::invalid_params(format!("CORE_{}: {}", error.code, error.message))),
                 Err(error) if name == MISSION_EVENTS && error.code != "SECURITY_DENIED" =>
@@ -982,7 +981,9 @@ fn open_qualified(
             description: "A new entry in the journal of a mission the actor is attached to. Read the details with the mission tools.".into(),
             input_schema: json!({"type":"object","required":["actor_context_handle","mission_id"],
                 "additionalProperties":false,"properties":{
-                "actor_context_handle":{"type":"string","description":"Private context handle or one-use actor proof, as for mission tools."},
+                "actor_context_handle":{"type":"string","description":if cfg!(windows) && _recoverable_actors {
+                    "Private context handle or one-use proof for agent_bridge_mission_events."
+                } else { "Private context handle." }},
                 "mission_id":{"type":"string","pattern":"^mis_[0-9a-f]{32}$"}}}),
             payload_schema: json!({"type":"object","required":["mission_id","event_type"],"properties":{
                 "mission_id":{"type":"string"},"event_type":{"type":"string"}}}),

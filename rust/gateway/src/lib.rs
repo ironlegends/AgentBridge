@@ -187,8 +187,7 @@ pub struct GatewayConfig {
     /// negotiates down to the server's preferred version. When `true`, an
     /// unsupported version returns a `-32602` Invalid Params protocol error.
     pub strict_version_negotiation: bool,
-    /// Types d'événements servis par `events/poll` aux clients 2026-07-28.
-    /// Vide par défaut : l'extension Events n'est alors pas annoncée.
+    /// Modern poll sources. An empty list leaves the Events extension unadvertised.
     pub events: Vec<modern::EventDefinition>,
 }
 

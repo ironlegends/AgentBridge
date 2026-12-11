@@ -41,20 +41,20 @@ pub const MISSING_REQUIRED_CLIENT_CAPABILITY: i64 = -32021;
 /// The requested protocol revision is not served.
 pub const UNSUPPORTED_PROTOCOL_VERSION: i64 = -32022;
 
-/// Extension Events (SEP-3415), livraison par sondage seulement.
+/// Poll-only Events extension (SEP-3415).
 pub const EVENTS_EXTENSION: &str = "io.modelcontextprotocol/events";
-/// Nom d'événement inconnu (`NotFound` de SEP-3415).
+/// The event type or subscription does not exist.
 pub const EVENT_NOT_FOUND: i64 = -32023;
-/// Principal non autorisé pour cet abonnement (`Forbidden` de SEP-3415).
+/// The principal cannot read this event source.
 pub const EVENT_FORBIDDEN: i64 = -32024;
-/// Intervalle de sondage conseillé au client.
+/// The event exists but does not offer the requested delivery mode.
+pub const EVENT_UNSUPPORTED: i64 = -32026;
+/// Suggested delay between polls.
 const NEXT_POLL_MS: u64 = 5_000;
 
-/// Un type d'événement servi par `events/poll`. Le gestionnaire nommé est
-/// appelé par le même [`ToolHandler`] que les outils, sans être publié comme
-/// outil : il reçoit `arguments` plus `cursor`, `max_age_ms` et `max_events`,
-/// et rend en texte JSON `{events:[{eventId,timestamp,data}],cursor,truncated,hasMore}`.
-/// Un refus (`isError`) devient `Forbidden`.
+/// A poll source uses the same [`ToolHandler`] without becoming a listed tool.
+/// It receives the event arguments plus `cursor`, `max_age_ms` and `max_events`,
+/// and returns a JSON page as text. A tool error maps to `Forbidden`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EventDefinition {
     pub name: String,
@@ -164,8 +164,9 @@ impl<H: ToolHandler> McpGateway<H> {
             "server/discover" => &["_meta"],
             "tools/list" => &["_meta", "cursor"],
             "tools/call" => &["_meta", "name", "arguments"],
-            "events/list" => &["_meta", "cursor"],
-            "events/poll" => &["_meta", "name", "arguments", "cursor", "maxAgeMs", "maxEvents"],
+            "events/list" if !self.config.events.is_empty() => &["_meta", "cursor"],
+            "events/poll" if !self.config.events.is_empty() =>
+                &["_meta", "name", "arguments", "cursor", "maxAgeMs", "maxEvents"],
             _ => &[],
         };
         if !allowed.is_empty() && params.keys().any(|key| !allowed.contains(&key.as_str())) {
@@ -209,7 +210,8 @@ impl<H: ToolHandler> McpGateway<H> {
                 })).collect();
                 JsonRpcResponse::success(id, json!({"events": events}))
             }
-            "events/poll" if !self.config.events.is_empty() => match self.poll_events(params) {
+            "events/poll" | "events/stream" | "events/subscribe" | "events/unsubscribe"
+                if !self.config.events.is_empty() => match self.dispatch_event(method, params) {
                 Ok(result) => JsonRpcResponse::success(id, result),
                 Err(error) => JsonRpcResponse::error(id, error),
             },
@@ -239,15 +241,22 @@ impl<H: ToolHandler> McpGateway<H> {
         Some(response)
     }
 
-    /// `events/poll` : valide la requête, appelle le gestionnaire du type
-    /// d'événement avec les droits des outils, puis met le résultat en forme.
-    fn poll_events(&self, params: &Map<String, Value>) -> Result<Value, JsonRpcError> {
+    /// Resolve the event name before distinguishing unavailable delivery modes.
+    fn dispatch_event(&self, method: &str, params: &Map<String, Value>) -> Result<Value, JsonRpcError> {
         let Some(Value::String(name)) = params.get("name") else {
-            return Err(JsonRpcError::invalid_params("events/poll name must be a string"));
+            return Err(JsonRpcError::invalid_params("event name must be a string"));
         };
         let event = self.config.events.iter().find(|e| &e.name == name).ok_or_else(|| {
             JsonRpcError::new(EVENT_NOT_FOUND, "NotFound", Some(json!({"kind": "event"})))
         })?;
+        if method == "events/unsubscribe" {
+            return Err(JsonRpcError::new(EVENT_NOT_FOUND, "NotFound", Some(json!({"kind":"subscription"}))));
+        }
+        if method != "events/poll" {
+            let mode = if method == "events/stream" { "push" } else { "webhook" };
+            return Err(JsonRpcError::new(EVENT_UNSUPPORTED, "Unsupported",
+                Some(json!({"feature":"deliveryMode","value":mode}))));
+        }
         let mut arguments = match params.get("arguments") {
             None | Some(Value::Null) => Map::new(),
             Some(Value::Object(args)) => args.clone(),
@@ -267,8 +276,12 @@ impl<H: ToolHandler> McpGateway<H> {
             Some(Value::String(cursor)) => { arguments.insert("cursor".into(), json!(cursor)); }
             Some(_) => return Err(JsonRpcError::invalid_params("invalid cursor")),
         }
-        // Au plus dix ans d'historique ; au-delà de 100 événements, la page est plafonnée.
-        if let Some(age) = number("maxAgeMs", 0..=315_360_000_000)? { arguments.insert("max_age_ms".into(), json!(age)); }
+        // Fresh polls start at the current watermark. Only replay has an age limit.
+        let replay = arguments.contains_key("cursor");
+        let max_age = if replay { 315_360_000_000 } else { u64::MAX };
+        if let Some(age) = number("maxAgeMs", 0..=max_age)?.filter(|_| replay) {
+            arguments.insert("max_age_ms".into(), json!(age));
+        }
         if let Some(max) = number("maxEvents", 1..=u64::MAX)? { arguments.insert("max_events".into(), json!(max.min(100))); }
         let result = match self.handler.call(&event.handler, arguments) {
             Ok(result) => result,

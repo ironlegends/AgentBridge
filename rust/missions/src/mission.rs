@@ -527,12 +527,9 @@ pub fn create_context(conn: &mut Connection) -> Result<ContextCreated> {
     crate::store::create_context(conn)
 }
 
-/// Événements MCP (`io.modelcontextprotocol/events`, livraison par sondage) :
-/// lit le journal `events` d'une mission après le curseur, pour un membre
-/// rattaché seulement, comme Mission.Get. Le curseur est le rang de
-/// l'événement dans CETTE mission (pas le numéro global, qui trahirait
-/// l'activité des autres) ; sans curseur, la lecture part de maintenant.
-/// Seul le type d'événement est rendu : le détail se lit avec les outils.
+/// Poll an attached member's journal from a mission-local ordinal. A global
+/// sequence would reveal activity in other missions. A fresh poll starts now;
+/// event details stay behind the mission tools.
 pub fn poll_events(
     conn: &Connection, actor_handle: &str, mission_id: &str,
     cursor: Option<&str>, max_age_ms: Option<i64>, max_events: i64,
@@ -549,8 +546,7 @@ pub fn poll_events(
     };
     let after: i64 = cursor.parse().ok().filter(|rank| (0..=count).contains(rank))
         .ok_or_else(|| invalid("Unknown event cursor."))?;
-    // Même format que store::now(), donc comparable comme texte ; un âge
-    // hors de la plage des dates ne filtre rien.
+    // Match store::now() for text comparison. An unrepresentable age excludes nothing.
     let floor = max_age_ms.and_then(chrono::Duration::try_milliseconds)
         .and_then(|age| chrono::Utc::now().checked_sub_signed(age))
         .map(|at| format!("{}.{:07}+00:00", at.format("%Y-%m-%dT%H:%M:%S"), at.timestamp_subsec_nanos() / 100))

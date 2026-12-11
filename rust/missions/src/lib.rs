@@ -338,7 +338,7 @@ fn tool_contract(name: &str) -> Result<(&'static str, &'static [&'static str])> 
             &["actor_context_handle","mission_id","if_revision","target_context_id"]),
         "agent_bridge_mission_handoff" => ("Mission.Handoff",
             &["actor_context_handle","mission_id"]),
-        // Non publié comme outil : servi par events/poll (extension Events).
+        // Only the Events extension routes to this unpublished handler.
         "agent_bridge_mission_events" => ("Mission.Events",
             &["actor_context_handle","mission_id","cursor","max_age_ms","max_events"]),
         "agent_bridge_mission_checkpoints" => ("Mission.Checkpoints",

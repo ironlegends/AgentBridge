@@ -227,6 +227,16 @@ The owner requires backward compatibility in both directions. This supersedes th
 
 The reverted modern-only commit is `b01a592`; its refusal tests are replaced by the dual-era assertions it had replaced. Real-client qualification of each connected agent on the deployed build is still tracked in #126.
 
+## Mission journal polling
+
+On the mission-only HTTP router and foreground stdio views that allow `agent_bridge_mission_get`, MCP 2026-07-28 clients can discover `io.modelcontextprotocol/events` and list `mission.event` with `events/list`. The separate unified workstation Web router and legacy clients do not gain this extension. No tool is added.
+
+Call `events/poll` with `name: "mission.event"` and the attached member's `mission_id` and private `actor_context_handle` in `arguments`. Omit `cursor` or send null to start at the current position without history. Save each returned cursor, scoped to the same mission. Replay accepts `maxAgeMs` up to ten years, marks skipped entries with `truncated` and caps `maxEvents` at 100. Drain pages while `hasMore` is true, then wait `nextPollMs`. Entries identify the event type; use the mission tools for details.
+
+Windows local stdio also accepts a one-use actor proof. Sign `agent_bridge_mission_events` and the normalized arguments: `mission_id`, the replay `cursor` and `max_age_ms` when applicable, and `max_events` after capping if supplied. Mission-only HTTP uses the private handle, not this proof.
+
+Under [SEP-3415](https://modelcontextprotocol.io/seps/3415-events-extension), HTTP requires `Mcp-Name` matching `params.name` for `events/poll`, `events/stream`, `events/subscribe` and `events/unsubscribe`, but not on `events/list`. A missing or mismatched required header returns HTTP 400 (`-32020`). Push and webhook delivery return `Unsupported` (`-32026`) for the listed event; there are no webhook subscriptions to remove (`-32023`).
+
 ## Real extension qualification (eleventh slice, #127)
 
 Two third-party stdio servers used daily on the workstation were run through the bridge's own launcher, pinned executable and outbound session, then their live catalogs were checked against the approval gates. No grant was written and no tool was called.

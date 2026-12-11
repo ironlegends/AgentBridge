@@ -1053,10 +1053,13 @@ fn mission_events_poll_from_a_cursor_for_attached_members_only() {
     let first = poll(conn, &owner.context_handle, json!({"cursor":start["cursor"]})).unwrap();
     assert_eq!((first["events"].as_array().unwrap().len(), first["hasMore"].as_bool()), (1, Some(true)));
     assert_eq!(first["events"][0]["data"], json!({"mission_id":id,"event_type":"mission.checkpoint"}));
-    // Le rang est propre à la mission : aucun numéro global n'est révélé.
+    // The ordinal is mission-local, not the global journal sequence.
     assert_eq!(first["events"][0]["eventId"], format!("{}:{}", id.as_str().unwrap(), first["cursor"].as_str().unwrap()));
     let second = poll(conn, &owner.context_handle, json!({"cursor":first["cursor"], "max_events":10})).unwrap();
     assert_eq!((second["events"].as_array().unwrap().len(), second["hasMore"].as_bool()), (1, Some(false)));
+    // A checkpoint and the next poll may share a clock tick.
+    conn.execute("UPDATE events SET created_at='2000-01-01T00:00:00.0000000+00:00' WHERE mission_id=?1",
+        [id.as_str().unwrap()]).unwrap();
     let aged = poll(conn, &owner.context_handle, json!({"cursor":start["cursor"], "max_age_ms":0})).unwrap();
     assert_eq!((aged["truncated"].as_bool(), aged["cursor"].clone()), (Some(true), second["cursor"].clone()));
     let huge = poll(conn, &owner.context_handle, json!({"cursor":start["cursor"], "max_age_ms":i64::MAX, "max_events":10})).unwrap();
