@@ -142,7 +142,8 @@ mod tests {
             ("http://hooks.openai.com/", false), ("https://10.0.0.1/", false), ("https://a.openai.com/#f", false)] {
             assert_eq!(callback_url(url), ok, "{url}");
         }
-        // Vecteur calculé indépendamment (HMAC-SHA256, clé de 24 octets à 7).
-        assert_eq!(signature(&[7; 24], "msg_1", 1700000000, b"{}"), "v1,nCWKPtwT0+DNCvGUGCgarIrroOBVfuVdq0tBwsVr0cY=");
+        // Vecteur calculé indépendamment (HMAC-SHA256, clé de 24 octets à 7),
+        // la clé passant par l'analyse du secret comme en production.
+        assert_eq!(signature(&secret_key(&key(24)).unwrap(), "msg_1", 1700000000, b"{}"), "v1,nCWKPtwT0+DNCvGUGCgarIrroOBVfuVdq0tBwsVr0cY=");
     }
 }
