@@ -27,7 +27,7 @@ use model::{
     CIMD_CALLBACK, CIMD_CLIENT_ID, CLIENT_MAX, CODE_TTL_MS, GRANT_TTL_MS, PENDING_MAX, PROVISIONAL_MAX,
     PUBLIC_ROTATION_MAX, SCOPE, callback_family, digest, equal, expiry_ms,
     normalize_client_name, now_ms, params, random_token,
-    redirect_family, redirect_matches, request_json, supported_cimd_flows, supported_flows, token_shape,
+    redirect_matches, request_json, supported_cimd_flows, token_shape,
     valid_grant_rotation, verifier_shape,
 };
 use serde_json::{json, Map, Value};
@@ -558,19 +558,37 @@ impl OAuthServer {
             return Err(OAuthError::bad("registration_limit",429));
         }
         let obj=input.as_object().ok_or(OAuthError::bad("invalid_client_metadata",400))?;
+        let redirects=obj.get("redirect_uris")
+            .and_then(Value::as_array).ok_or(OAuthError::bad("invalid_redirect_uri",400))?;
+        if redirects.is_empty()||redirects.len()>6 {
+            return Err(OAuthError::bad("invalid_redirect_uri",400));
+        }
         // DCR is allowed only during local enrollment. One registration cannot
         // mix callback families. The exact redirect URI (or loopback host/path
         // pattern) is stored under its generated client ID, and the exact
         // requested URI is bound at authorize and verified at token exchange.
-        let first=redirect_family(obj.get("redirect_uris"))?;
-        let redirects=obj["redirect_uris"].as_array().into_iter().flatten();
+        let first=redirects[0].as_str()
+            .and_then(|url|callback_family(url,true))
+            .ok_or(OAuthError::bad("invalid_redirect_uri",400))?;
+        if redirects.iter().any(|v|v.as_str()
+            .and_then(|url|callback_family(url,true))!=Some(first))
+        {return Err(OAuthError::bad("invalid_redirect_uri",400));}
         let method=match obj.get("token_endpoint_auth_method"){
             None=>"client_secret_basic",
             Some(Value::String(s)) if s=="client_secret_basic"||s=="client_secret_post"=>s.as_str(),
             Some(Value::String(s)) if s=="none" && first==ConnectorClient::Generic=>"none",
             _=>return Err(OAuthError::bad("confidential_client_required",400)),
         };
-        if !supported_flows(obj){return Err(OAuthError::bad("invalid_client_metadata",400));}
+        if let Some(types)=obj.get("grant_types"){
+            if types.as_array().is_none_or(|v|v.iter().any(|x|
+                !matches!(x.as_str(),Some("authorization_code"|"refresh_token"))))
+            {return Err(OAuthError::bad("invalid_client_metadata",400));}
+        }
+        if let Some(types)=obj.get("response_types"){
+            if types.as_array().is_none_or(|v|v.iter().any(|x|x.as_str()!=Some("code"))){
+                return Err(OAuthError::bad("invalid_client_metadata",400));
+            }
+        }
         if self.provisional.len()>=PROVISIONAL_MAX
             || collection(&self.data,"clients")?.len()>=CLIENT_MAX
         {return Err(OAuthError::bad("registration_limit",429));}
@@ -582,7 +600,7 @@ impl OAuthServer {
             let hash=digest(&secret);
             (Some(secret),Some(hash))
         };
-        let redirects:Vec<String>=redirects
+        let redirects:Vec<String>=redirects.iter()
             .filter_map(|v|v.as_str().map(str::to_owned)).collect();
         let client_name=normalize_client_name(obj.get("client_name"));
         let client=Client{

@@ -320,26 +320,6 @@ pub(crate) fn chatgpt_callback(raw:&str)->bool {
     !id.is_empty()&&id.len()<=128&&id.bytes().all(|b|
         b.is_ascii_alphanumeric()||b==b'_'||b==b'-')
 }
-/// Every registration uses one callback family.
-pub(crate) fn redirect_family(redirects:Option<&Value>)->Result<ConnectorClient>{
-    let redirects=redirects.and_then(Value::as_array)
-        .filter(|v|(1..=6).contains(&v.len()))
-        .ok_or(OAuthError::bad("invalid_redirect_uri",400))?;
-    let family=|v:&Value|v.as_str().and_then(|url|callback_family(url,true));
-    let first=family(&redirects[0]).ok_or(OAuthError::bad("invalid_redirect_uri",400))?;
-    if redirects.iter().any(|v|family(v)!=Some(first)){
-        return Err(OAuthError::bad("invalid_redirect_uri",400));
-    }
-    Ok(first)
-}
-
-/// Dynamic registration accepts only the implemented flows.
-pub(crate) fn supported_flows(obj:&serde_json::Map<String,Value>)->bool{
-    let only=|key:&str,allowed:&[&str]|obj.get(key).is_none_or(|types|types.as_array()
-        .is_some_and(|v|v.iter().all(|x|x.as_str().is_some_and(|t|allowed.contains(&t)))));
-    only("grant_types",&["authorization_code","refresh_token"]) && only("response_types",&["code"])
-}
-
 /// A CIMD document describes client capabilities, not server grants.
 pub(crate) fn supported_cimd_flows(obj:&serde_json::Map<String,Value>)->bool{
     obj.get("grant_types").is_none_or(|types|types.as_array().is_some_and(|types|
