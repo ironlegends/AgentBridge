@@ -17,6 +17,8 @@ User-visible changes are grouped by version and dated using the UTC publication 
 
 ### Fixed
 
+- Web dispatch now refuses a request containing `remoteAttempt` before assignment or delivery. This protects callers that require a supervised send while host qualification is pending. [Worker dispatch](docs/WEB-DISPATCH.md#supervised-remote-attempts)
+
 - **Approvals request header wrapping:** Pending OAuth request headers now wrap long client IDs below the client name and inside the card on narrow desktop windows without horizontal overflow. [#87](https://github.com/ironlegends/AgentBridge/pull/87)
 
 ## [2.7.0] - 2026-12-08

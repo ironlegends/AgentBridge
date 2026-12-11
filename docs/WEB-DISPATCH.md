@@ -69,6 +69,14 @@ const outcome = await coordinatorAssignAndWait(ownerCall, {
 
 ## Notify an existing web conversation
 
+### Supervised remote attempts
+
+The opt-in gateway ledger records a `worker_conversation_v1` attempt against an operator-approved conversation. The current web dispatcher cannot bind a provider send to that approval. A request containing `remoteAttempt` stops before any mission call or provider send, including when its value is `undefined`. The reply reports `sent: false`, `assigned: false`, and `receiptState: "not_observed"`. Keep the refusal when supervision is required. Omitting the property selects ordinary dispatch.
+
+Activation requires an authenticated host that checks the approved account, workspace, and exact conversation at handoff. It must consume each fresh commit once, honor stop and revocation, and return a receipt for that send. After a lost acknowledgement, observe the held attempt and reconcile its outcome before further work. A provider acknowledgement and a worker completion are separate receipts. See [the gateway mandate](WORKSTATION-MODES.md) and [issue #56](https://github.com/ironlegends/AgentBridge/issues/56).
+
+### Ordinary web dispatch
+
 Agent Bridge keeps its **46-tool unified MCP catalogue**, OAuth 2.1 grants, and SQLite schema unchanged, with no resident daemon or new tools.
 
 [`skills/agent-bridge-web-dispatch/dispatch.js`](../skills/agent-bridge-web-dispatch/dispatch.js) is a plain async JS expression (`async function (input, tools)`) loaded into Codex `functions.exec` via native `Get-Content -Raw -Encoding UTF8 skills/agent-bridge-web-dispatch/dispatch.js`. See [`skills/agent-bridge-web-dispatch/SKILL.md`](../skills/agent-bridge-web-dispatch/SKILL.md) for exact call examples.

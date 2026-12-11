@@ -1,6 +1,19 @@
 (async function (input, tools) {
   "use strict";
   const cfg = input || {};
+  const unsent = { failureClass: null, sent: false, assigned: false, replayed: false, marker: null };
+  // A caller requesting supervision must never enter a thread-only transport.
+  if ("remoteAttempt" in Object(cfg)) {
+    const options = cfg.remoteAttempt;
+    const provider = cfg.provider;
+    const hasOptions = options !== null && typeof options === "object" && !Array.isArray(options);
+    return {
+      ...unsent, ok: false, outcome: hasOptions ? "refused_remote_binding" : "refused_remote_options",
+      provider: ["chatgpt", "gemini"].includes(provider) ? provider : null,
+      supervised: true, transportInvoked: false, deliveryStatus: "not_sent",
+      receiptState: "not_observed", subtask: null, transport: null,
+    };
+  }
   const handle = typeof cfg.getActorContextHandle === "function" ? cfg.getActorContextHandle() : cfg.actorContextHandle;
   const redact = (v) => (handle && typeof v === "string" ? v.split(handle).join("[redacted]") : String(v ?? ""));
   const reqStr = (v, k) => { if (typeof v !== "string" || !v.trim()) throw new Error(`invalid_${k}`); return v.trim(); };
@@ -208,7 +221,7 @@
     release_reason: s.release_reason ?? null, updated_at: s.updated_at,
   });
   const reply = (ok, outcome, extra) => ({
-    ok, outcome, failureClass: null, sent: false, assigned: false, replayed: false, provider, marker: null,
+    ...unsent, ok, outcome, provider,
     receiptState: classify(extra?.subtask), ...extra, subtask: summarize(extra?.subtask), transport: extra?.transport ?? null,
   });
 

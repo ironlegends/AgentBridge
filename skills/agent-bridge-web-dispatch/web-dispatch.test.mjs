@@ -15,6 +15,51 @@ const RIVAL = "ctx_cccccccccccccccccccccccccccccccc";
 const HANDLE = "ctx_secret_owner_handle_9999";
 const URL = "https://gemini.google.com/app/thread12345";
 
+test("a requested remote attempt cannot fall back to legacy delivery", async (t) => {
+  const dispatch = loadDispatch();
+  const { tools } = makeStore();
+  const getHandle = t.mock.fn(() => HANDLE);
+  const send = t.mock.fn(async ({ threadId }) => ({
+    content: [{ type: "text", text: JSON.stringify({ threadId }) }],
+  }));
+  const list = t.mock.fn(tools.mcp__codex_apps__agent_bridge_agent_bridge_mission_subtask_list);
+  const host = {
+    ...tools,
+    mcp__codex_apps__agent_bridge_agent_bridge_mission_subtask_list: list,
+    mcp__codex_app__send_message_to_thread: send,
+  };
+  const chat = {
+    provider: "chatgpt", chatgpt: { threadId: "t1", connectorId: "bridge" },
+    missionId: MIS, subtaskId: SUB, assigneeContextId: CTX,
+    getActorContextHandle: getHandle, pollAttempts: 0,
+  };
+  for (const [remoteAttempt, outcome] of [
+    [{ bindingId: "test-thread" }, "refused_remote_binding"],
+    [undefined, "refused_remote_options"],
+  ]) {
+    const result = await dispatch({ ...chat, remoteAttempt }, host);
+    assert.equal(send.mock.callCount(), 0, "the thread-only adapter must never receive the prompt");
+    assert.equal(result.outcome, outcome);
+    assert.equal(result.sent, false);
+    assert.equal(result.assigned, false);
+  }
+  const inherited = Object.create({ remoteAttempt: { bindingId: "test-thread" } });
+  const getProvider = t.mock.fn(() => "gemini");
+  Object.defineProperty(inherited, "provider", { get: getProvider });
+  Object.assign(inherited, { mode: "two_stage", getActorContextHandle: getHandle });
+  const gemini = await dispatch(inherited, {});
+  assert.equal(gemini.outcome, "refused_remote_binding");
+  assert.equal(getProvider.mock.callCount(), 1);
+  assert.equal(gemini.provider, "gemini");
+  assert.equal(gemini.transportInvoked, false);
+  assert.equal(list.mock.callCount(), 0);
+  assert.equal(getHandle.mock.callCount(), 0);
+
+  const legacy = await dispatch(chat, host);
+  assert.equal(legacy.outcome, "dispatched");
+  assert.equal(send.mock.callCount(), 1);
+});
+
 function makeTab({ snapshotLines, stopCount = 0, url = URL, recordSent = false, onSend = null, blockingButtons = [], onUrlRead = null }) {
   let value = "", menu = false, stops = stopCount;
   const loc = (cnt) => ({ count: async () => cnt(), nth: () => ({ isVisible: async () => cnt() > 0, isEnabled: async () => cnt() > 0 }) });
