@@ -72,6 +72,11 @@ EXCLUDED = (
     "scripts/js/dispatch-contract.type-test.mjs",
     "scripts/js/tauri-globals.d.ts",
     "scripts/js/node_modules/typescript/bin/tsc",
+    "experiments/context-eval/RESULTS.md",
+    "experiments/context-eval/hosted-loopback.mjs",
+    "experiments/context-eval/hosted-loopback.test.mjs",
+    "experiments/context-eval/probe.rs",
+    "experiments/context-eval/probe.py",
 )
 
 UNIFIED_INPUTS = {
