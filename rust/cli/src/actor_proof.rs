@@ -69,6 +69,7 @@ fn supported(name: &str) -> bool {
             | "agent_bridge_mission_subtask_list"
             | "agent_bridge_mission_subtask_update"
             | "agent_bridge_mission_complete"
+            | "agent_bridge_mission_events"
             | crate::mission_focus::SEARCH
             | crate::mission_focus::CALL
     )
@@ -382,5 +383,17 @@ pub(crate) mod tests {
         let read = sign(&replacement, id, 4, READBACK, observe);
         let rows = value(&mut db, READBACK, read).unwrap();
         assert_eq!(rows[0]["summary"], "same owner");
+
+        // Sign the poll handler's normalized replay arguments, not the wire envelope.
+        drop(db);
+        let router = crate::runtime::recovery_fixture_router(&path).unwrap();
+        let proof = sign(&replacement, id, 5, "agent_bridge_mission_events",
+            json!({"mission_id":mid,"cursor":"0","max_events":100}));
+        let response = router.handle_modern(json!({"jsonrpc":"2.0","id":1,"method":"events/poll","params":{
+            "_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{}},
+            "name":"mission.event","arguments":{"mission_id":mid,"actor_context_handle":proof["actor_context_handle"]},
+            "cursor":"0","maxEvents":500
+        }})).unwrap().result.unwrap();
+        assert_eq!(response["events"][0]["name"], "mission.event");
     }
 }
