@@ -17,6 +17,7 @@ pub(crate) const PUBLIC_ROTATION_MAX: usize = agent_bridge_oauth_compat::PUBLIC_
 pub(crate) const ACCESS_TTL_MS: i64 = 3_600_000;
 pub(crate) const GRANT_TTL_MS: i64 = 30 * 86_400_000;
 pub(crate) const APPROVAL_TTL_MS: i64 = 600_000;
+pub(crate) use agent_bridge_oauth_compat::{CIMD_CALLBACK, CIMD_CLIENT_ID};
 pub(crate) const CODE_TTL_MS: i64 = 60_000;
 pub(crate) const MAX_SAFE_JS_INTEGER: i64 = 9_007_199_254_740_991;
 
@@ -25,6 +26,7 @@ pub(crate) struct Policy {
     pub base: String,
     pub resource: String,
     pub audience: Audience,
+    pub chatgpt_cimd: bool,
 }
 
 impl Policy {
@@ -42,7 +44,7 @@ impl Policy {
         if base == "null" || base.len() > 8096 {
             return Err(OAuthError::Invalid("invalid_public_origin"));
         }
-        Ok(Self { resource: format!("{base}/mcp"), base, audience })
+        Ok(Self { resource: format!("{base}/mcp"), base, audience, chatgpt_cimd: false })
     }
     pub fn audience_str(&self) -> &'static str {
         match self.audience { Audience::Missions => "missions", Audience::Workstation => "workstation" }
@@ -56,7 +58,7 @@ impl Policy {
         }
     }
     pub fn authorization_server_metadata(&self) -> Value {
-        json!({
+        let mut metadata = json!({
             "issuer":self.base,
             "authorization_endpoint":format!("{}/oauth/authorize",self.base),
             "token_endpoint":format!("{}/oauth/token",self.base),
@@ -66,10 +68,15 @@ impl Policy {
             "grant_types_supported":["authorization_code","refresh_token"],
             "code_challenge_methods_supported":["S256"],
             "authorization_response_iss_parameter_supported":true,
-            "client_id_metadata_document_supported":true,
             "token_endpoint_auth_methods_supported":["client_secret_post","client_secret_basic"],
             "scopes_supported":[SCOPE]
-        })
+        });
+        if self.chatgpt_cimd {
+            if let Some(fields)=metadata.as_object_mut(){fields.remove("registration_endpoint");}
+            metadata["client_id_metadata_document_supported"] = json!(true);
+            metadata["token_endpoint_auth_methods_supported"] = json!(["none"]);
+        }
+        metadata
     }
     pub fn protected_resource_metadata(&self) -> Value {
         json!({
@@ -152,9 +159,8 @@ impl ConnectorClient {
             Self::Generic => generic_callback(redirect),
         }
     }
-    /// A CIMD URL identifies the document, not the callback family.
     pub(crate) fn matches_id(self, client_id: &str) -> bool {
-        metadata_client_id(client_id)
+        (self==Self::ChatGpt && client_id==CIMD_CLIENT_ID)
             || client_id.starts_with(self.id_prefix())
                 && token_shape(&client_id[self.id_prefix().len()..])
     }
@@ -314,14 +320,6 @@ pub(crate) fn chatgpt_callback(raw:&str)->bool {
     !id.is_empty()&&id.len()<=128&&id.bytes().all(|b|
         b.is_ascii_alphanumeric()||b==b'_'||b==b'-')
 }
-/// Canonical HTTPS document URL with a domain and non-root path.
-pub(crate) fn metadata_client_id(raw:&str)->bool{
-    raw.len()<=2048 && Url::parse(raw).is_ok_and(|url|url.as_str()==raw
-        && url.scheme()=="https" && url.domain().is_some()
-        && url.username().is_empty() && url.password().is_none()
-        && url.query().is_none() && url.fragment().is_none() && url.path()!="/")
-}
-
 /// Every registration uses one callback family.
 pub(crate) fn redirect_family(redirects:Option<&Value>)->Result<ConnectorClient>{
     let redirects=redirects.and_then(Value::as_array)
@@ -460,9 +458,11 @@ impl Client {
             || !redirects.iter().all(|url| provider.callback(url, true))
         { return None }
         let method = obj.get("method")?.as_str()?.to_owned();
+        if id.starts_with("https://") && !(id==CIMD_CLIENT_ID && provider==ConnectorClient::ChatGpt
+            && method=="none" && redirects==[CIMD_CALLBACK]) { return None; }
         let secret_hash = match method.as_str() {
             "none" => {
-                if (provider != ConnectorClient::Generic && !metadata_client_id(id))
+                if (provider != ConnectorClient::Generic && id!=CIMD_CLIENT_ID)
                     || obj.contains_key("secretHash") {
                     return None;
                 }

@@ -24,14 +24,14 @@ pub use model::ConnectorClient;
 
 use model::{
     Binding, Client, Code, Pending, Policy, ACCESS_TTL_MS, APPROVAL_TTL_MS,
-    CLIENT_MAX, CODE_TTL_MS, GRANT_TTL_MS, PENDING_MAX, PROVISIONAL_MAX,
+    CIMD_CALLBACK, CIMD_CLIENT_ID, CLIENT_MAX, CODE_TTL_MS, GRANT_TTL_MS, PENDING_MAX, PROVISIONAL_MAX,
     PUBLIC_ROTATION_MAX, SCOPE, callback_family, digest, equal, expiry_ms,
-    metadata_client_id, normalize_client_name, now_ms, params, random_token,
+    normalize_client_name, now_ms, params, random_token,
     redirect_family, redirect_matches, request_json, supported_cimd_flows, supported_flows, token_shape,
     valid_grant_rotation, verifier_shape,
 };
 use serde_json::{json, Map, Value};
-use std::{collections::{BTreeMap, HashMap}, path::PathBuf};
+use std::{collections::{BTreeMap, HashMap}, path::PathBuf, time::Instant};
 
 #[derive(Debug, thiserror::Error)]
 pub enum OAuthError {
@@ -111,6 +111,7 @@ pub struct OAuthServer{
     pub(crate) last_registration:Option<i64>,
     // One CIMD fetch at a time; timestamp in milliseconds.
     pub(crate) metadata_fetch:Option<i64>,
+    cached_metadata:Option<(Client,Instant)>,
     pub(crate) uncertain:bool,
     pub(crate) rate_window_start:i64,
     pub(crate) public_requests:u32,
@@ -135,8 +136,18 @@ impl OAuthServer {
         let now=now_ms()?;
         let (store,data)=store::Store::open(&options.state_dir,&policy,now)?;
         Ok(Self{policy,capability,store,data,pending:HashMap::new(),codes:HashMap::new(),
-            provisional:HashMap::new(),last_registration:None,metadata_fetch:None,uncertain:false,
+            provisional:HashMap::new(),last_registration:None,metadata_fetch:None,cached_metadata:None,uncertain:false,
             rate_window_start:now,public_requests:0,private_requests:0})
+    }
+
+    /// Opt into the ChatGPT public-client pilot before serving. The local
+    /// Workstation host must bind this mode to its dedicated issuer and state.
+    pub fn with_chatgpt_cimd(mut self)->Result<Self>{
+        if self.policy.audience!=Audience::Workstation || !self.capability.is_legacy()
+            || collection(&self.data,"clients")?.keys().any(|id|id!=CIMD_CLIENT_ID)
+        {return Err(OAuthError::Invalid("cimd_requires_dedicated_workstation"));}
+        self.policy.chatgpt_cimd=true;
+        Ok(self)
     }
 
     fn grant_capability(&self,grant:&Value)->Option<CapabilityIdentity>{
@@ -269,6 +280,10 @@ impl OAuthServer {
     }
 
     pub(crate) fn persisted_client(&self,id:&str)->Option<Client>{
+        let url_id=id.starts_with("https://");
+        if self.policy.chatgpt_cimd!=url_id || url_id && id!=CIMD_CLIENT_ID{
+            return None;
+        }
         collection(&self.data,"clients").ok()?.get(id).and_then(|v|Client::from_json(id,v))
             .filter(|client|client.provider.matches_id(id))
     }
@@ -276,35 +291,32 @@ impl OAuthServer {
         self.provisional.get(id).filter(|c|c.expires>now).cloned()
     }
 
-    fn reserve_client_metadata(&mut self,query:&str,now:i64)->Option<String>{
+    fn reserve_client_metadata(&mut self,query:&str,now:i64)->Option<&'static str>{
+        if !self.policy.chatgpt_cimd {return None;}
         let id=params(query,16_384).ok()?.remove("client_id")?;
-        if !metadata_client_id(&id) || self.provisional.get(&id).is_some_and(|c|c.expires>now)
+        if id!=CIMD_CLIENT_ID || self.cached_metadata.as_ref().is_some_and(|(_,until)|*until>Instant::now())
             || self.metadata_fetch.is_some_and(|t|now-t<15_000)
             || !self.store.enabled_enrollment(now).ok()?
         {return None;}
+        self.cached_metadata=None;
         self.metadata_fetch=Some(now);
-        Some(id)
+        Some(CIMD_CLIENT_ID)
     }
 
-    /// Validate the fetched document and stage its public client for approval.
-    /// Call even when the reserved fetch fails to release its slot.
-    pub fn accept_client_metadata(&mut self,url:&str,document:Option<&[u8]>)->Result<()>{
-        self.metadata_fetch=None;
-        self.ensure_healthy()?;
-        let now=now_ms()?;
-        let doc=request_json(document.ok_or(OAuthError::bad("client_metadata_unavailable",503))?)?;
+    fn validate_client_metadata(&self,document:&[u8],now:i64)->Result<Client>{
+        let doc=request_json(document)?;
         let obj=doc.as_object().ok_or(OAuthError::bad("invalid_client_metadata",400))?;
         let client_name=normalize_client_name(obj.get("client_name"))
             .ok_or(OAuthError::bad("invalid_client_metadata",400))?;
-        if !metadata_client_id(url) || obj.get("client_id").and_then(Value::as_str)!=Some(url)
+        if !self.policy.chatgpt_cimd || obj.get("client_id").and_then(Value::as_str)!=Some(CIMD_CLIENT_ID)
             || !supported_cimd_flows(obj)
             || obj.contains_key("client_secret") || obj.contains_key("client_secret_expires_at")
             || obj.get("token_endpoint_auth_method").and_then(Value::as_str)
                 .is_some_and(|m|m.starts_with("client_secret"))
         {return Err(OAuthError::bad("invalid_client_metadata",400));}
-        let provider=redirect_family(obj.get("redirect_uris"))?;
-        if self.persisted_client(url).is_some_and(|known|known.provider!=provider){
-            return Err(OAuthError::bad("invalid_client_metadata",400));
+        if !matches!(obj.get("redirect_uris").and_then(Value::as_array).map(Vec::as_slice),
+            Some([redirect]) if redirect.as_str()==Some(CIMD_CALLBACK)){
+            return Err(OAuthError::bad("invalid_redirect_uri",400));
         }
         let public=match obj.get("token_endpoint_auth_methods_supported"){
             Some(methods)=>methods.as_array().is_some_and(|methods|
@@ -313,15 +325,10 @@ impl OAuthServer {
             None=>obj.get("token_endpoint_auth_method").and_then(Value::as_str)==Some("none"),
         };
         if !public {return Err(OAuthError::bad("unsupported_client_auth",400));}
-        if !self.provisional.contains_key(url) && self.provisional.len()>=PROVISIONAL_MAX{
-            return Err(OAuthError::bad("registration_limit",429));
-        }
-        let redirects=obj["redirect_uris"].as_array().into_iter().flatten()
-            .filter_map(|v|v.as_str().map(str::to_owned)).collect();
-        self.provisional.insert(url.to_owned(),Client{redirects,provider,method:"none".into(),
+        Ok(Client{redirects:vec![CIMD_CALLBACK.into()],
+            provider:ConnectorClient::ChatGpt,method:"none".into(),
             secret_hash:None,client_name:Some(client_name),
-            created:now,expires:expiry_ms(now,APPROVAL_TTL_MS)?});
-        Ok(())
+            created:now,expires:now})
     }
     fn resolve_client(&self,auth:Option<&str>,input:&BTreeMap<String,String>)
         ->Result<ResolvedClient>
@@ -353,7 +360,10 @@ impl OAuthServer {
             .ok_or(OAuthError::bad("invalid_client",401))?;
         match client.method.as_str(){
             "none"=>{
-                if input.contains_key("client_secret") || client.secret_hash.is_some(){
+                if input.contains_key("client_secret") || client.secret_hash.is_some()
+                    || id==CIMD_CLIENT_ID && (input.contains_key("client_assertion")
+                        || input.contains_key("client_assertion_type"))
+                {
                     return Err(OAuthError::bad("invalid_client",401));
                 }
                 Ok(ResolvedClient::Public{id,provider:client.provider})
@@ -598,19 +608,20 @@ impl OAuthServer {
         Ok(response)
     }
 
-    pub(crate) fn authorize(&mut self,input:&BTreeMap<String,String>,now:i64)
+    pub(crate) fn authorize(&mut self,input:&BTreeMap<String,String>,now:i64,fetched:Option<Client>)
         ->Result<AuthorizationFlow>
     {
         let required=|key:&str|input.get(key).map(String::as_str).unwrap_or("");
         let client_id=required("client_id");
         let redirect=required("redirect_uri");
         // Shared client IDs always require local enrollment and fresh metadata.
-        let metadata=metadata_client_id(client_id);
+        let metadata=self.policy.chatgpt_cimd && client_id==CIMD_CLIENT_ID;
         let client=if metadata{
             if !self.store.enabled_enrollment(now)?{
                 return Err(OAuthError::bad("local_enrollment_required",403));
             }
-            self.fresh_provisional(client_id,now)
+            fetched.or_else(||self.cached_metadata.as_ref()
+                .filter(|(_,until)|*until>Instant::now()).map(|(client,_)|client.clone()))
                 .ok_or(OAuthError::bad("client_metadata_unavailable",503))?
         }else{
             self.persisted_client(client_id).or_else(||self.fresh_provisional(client_id,now))
@@ -1012,6 +1023,8 @@ impl LocalOwner{
             return Err(OAuthError::bad("expired_or_invalid_request",400));
         };
         if !token_shape(&doc.id)||!token_shape(&doc.binding_hash)
+            || doc.client_id==CIMD_CLIENT_ID && (self.policy.audience!=Audience::Workstation
+                || doc.redirect!=CIMD_CALLBACK)
             || doc.expires<=now || doc.expires>expiry_ms(now,APPROVAL_TTL_MS)?
             || doc.scope!=SCOPE||doc.resource!=self.policy.resource
             || doc.audience!=self.policy.audience_str()

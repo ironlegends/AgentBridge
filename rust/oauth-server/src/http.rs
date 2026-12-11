@@ -5,9 +5,10 @@
 use crate::{
     AuthorizedIdentity, AuthorizationFlow, OAuthError, OAuthServer, Result,
 };
-use crate::model::{params, request_json, now_ms};
+use crate::model::{params, request_json, now_ms, Client};
 use crate::ConnectorClient;
 use sha2::{Digest, Sha256};
+use std::time::Instant;
 
 /// Audit metadata produced after client authentication (confidential clients)
 /// or proof of possession of a valid code, refresh token, or token being revoked
@@ -49,6 +50,7 @@ pub struct AdmittedHttpRequest<'a>{
     query:&'a str,
     now:i64,
     fetching_metadata:bool,
+    fetched:Option<Client>,
 }
 /// Never derive Debug for OAuth HTTP bodies: these can carry credentials.
 pub struct HttpResponse{
@@ -126,13 +128,31 @@ impl OAuthServer {
 
     /// Reserve a CIMD fetch only for an admitted authorization request.
     /// Fetch outside the OAuth lock, then pass the result to the same server.
-    pub fn client_metadata_to_fetch(&mut self,admitted:&mut AdmittedHttpRequest<'_>)->Option<String>{
+    pub fn client_metadata_to_fetch(&mut self,admitted:&mut AdmittedHttpRequest<'_>)->Option<&'static str>{
         if admitted.fetching_metadata || admitted.request.method!="GET" || admitted.path!="/oauth/authorize"{
             return None;
         }
         let url=self.reserve_client_metadata(admitted.query,admitted.now)?;
         admitted.fetching_metadata=true;
         Some(url)
+    }
+
+    /// Complete only the admitted fetch. A response without a reusable
+    /// lifetime is retained in this request, not cached for another one.
+    pub fn accept_client_metadata(&mut self,admitted:&mut AdmittedHttpRequest<'_>,
+        document:Option<(&[u8],Option<Instant>)>)->Result<()>{
+        if !admitted.fetching_metadata || self.metadata_fetch!=Some(admitted.now){
+            return Err(OAuthError::bad("client_metadata_unavailable",503));
+        }
+        self.metadata_fetch=None;
+        self.ensure_healthy()?;
+        let (bytes,until)=document.ok_or(OAuthError::bad("client_metadata_unavailable",503))?;
+        let client=self.validate_client_metadata(bytes,now_ms()?)?;
+        if let Some(until)=until.filter(|until|*until>Instant::now()){
+            self.cached_metadata=Some((client.clone(),until));
+        }
+        admitted.fetched=Some(client);
+        Ok(())
     }
 
     /// Complete an admission on the same server. Keep the lock except during
@@ -176,12 +196,12 @@ impl OAuthServer {
             let private=self.authorize_mcp_at(request.authorization,now).is_ok();
             self.count_request(private,now)?;
         }
-        Ok(AdmittedHttpRequest{request,path,query,now,fetching_metadata:false})
+        Ok(AdmittedHttpRequest{request,path,query,now,fetching_metadata:false,fetched:None})
     }
 
     fn handle_checked(&mut self,admitted:AdmittedHttpRequest<'_>,
         observe: &mut impl FnMut(VerifiedOAuthClient))->Result<HttpAction>{
-        let AdmittedHttpRequest{request,path,query,now,fetching_metadata}=admitted;
+        let AdmittedHttpRequest{request,path,query,now,fetching_metadata,fetched}=admitted;
         let now=if fetching_metadata{
             self.ensure_healthy()?;
             let current=now_ms()?;
@@ -205,7 +225,7 @@ impl OAuthServer {
             ("GET","/health")=>
                 Ok(HttpAction::Reply(HttpResponse::json(200,
                     json!({"ok":true,"name":"agent-bridge-gemini-access"})))),
-            ("POST","/oauth/register")=>{
+            ("POST","/oauth/register") if !self.policy.chatgpt_cimd=>{
                 require_content_type(request.content_type,"application/json")?;
                 let payload=request_json(request.body)?;
                 let reply=self.register(payload,now)?;
@@ -213,7 +233,7 @@ impl OAuthServer {
             }
             ("GET","/oauth/authorize")=>{
                 let input=params(query,16_384)?;
-                match self.authorize(&input,now)?{
+                match self.authorize(&input,now,fetched)?{
                     AuthorizationFlow::PendingLocalApproval(id)=>{
                         let scope=if self.policy.audience_str()=="workstation"{
                             "missions et outils de poste de travail de cet ordinateur"

@@ -18,6 +18,7 @@ use std::future::Future;
 use std::io::Read;
 use std::path::Path;
 use std::pin::Pin;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::task::{ready, Context, Poll};
 use std::time::{Duration, Instant};
@@ -738,17 +739,35 @@ mod header_tests {
 /// allowlisted documentary archives (e.g. remote Agent Skills ZIPs).
 pub fn fetch_https_bytes(raw_url: &str, max_bytes: usize) -> Result<Vec<u8>> {
     fetch_https(clean_https_url(raw_url)?, max_bytes, None, Duration::from_secs(20))
+        .map(|(bytes, _)| bytes)
+}
+
+static CIMD_DNS_BUSY: AtomicBool = AtomicBool::new(false);
+struct CimdDnsPermit;
+impl CimdDnsPermit {
+    fn try_acquire() -> Option<Self> {
+        CIMD_DNS_BUSY.compare_exchange(false,true,Ordering::Acquire,Ordering::Relaxed).ok().map(|_|Self)
+    }
+}
+impl Drop for CimdDnsPermit {
+    fn drop(&mut self) { CIMD_DNS_BUSY.store(false,Ordering::Release); }
 }
 
 /// Fetch CIMD over HTTPS only after all DNS answers are public. Pin the
 /// connection to a checked address rather than resolving the host again.
-pub fn fetch_public_https_bytes(raw_url: &str, max_bytes: usize) -> Result<Vec<u8>> {
+/// The optional deadline permits only short, in-memory reuse.
+pub fn fetch_public_https_bytes(raw_url: &str, max_bytes: usize) -> Result<(Vec<u8>, Option<Instant>)> {
     use std::net::ToSocketAddrs;
     let url = clean_https_url(raw_url)?;
     let host = url.domain().ok_or_else(|| error("Remote HTTPS URL requires a domain name"))?.to_owned();
     let target = (host.clone(), url.port_or_known_default().unwrap_or(443));
+    let permit = CimdDnsPermit::try_acquire().ok_or_else(|| error("CIMD DNS resolver is busy"))?;
     let (sender, receiver) = std::sync::mpsc::channel();
-    std::thread::spawn(move || { let _ = sender.send(target.to_socket_addrs().map(Vec::from_iter)); });
+    // A caller timeout does not cancel the OS resolver. The worker owns the slot.
+    std::thread::Builder::new().spawn(move || {
+        let _permit = permit;
+        let _ = sender.send(target.to_socket_addrs().map(Vec::from_iter));
+    })?;
     let addrs = receiver.recv_timeout(Duration::from_secs(2)).ok().and_then(|r| r.ok())
         .ok_or_else(|| error("Remote HTTPS host does not resolve"))?;
     let first = *addrs.first().ok_or_else(|| error("Remote HTTPS host does not resolve"))?;
@@ -797,11 +816,12 @@ fn clean_https_url(raw_url: &str) -> Result<Url> {
 }
 
 fn fetch_https(url: Url, max_bytes: usize, pin: Option<(String, std::net::SocketAddr)>,
-    timeout: Duration) -> Result<Vec<u8>> {
+    timeout: Duration) -> Result<(Vec<u8>, Option<Instant>)> {
     if max_bytes == 0 || max_bytes > 32 * 1024 * 1024 {
         return Err(error("Invalid maximum remote archive byte limit"));
     }
-    let deadline = Instant::now() + timeout;
+    let started = Instant::now();
+    let deadline = started + timeout;
     let pinned = pin.is_some();
     let mut builder = reqwest::blocking::Client::builder()
         .redirect(reqwest::redirect::Policy::none())
@@ -817,14 +837,15 @@ fn fetch_https(url: Url, max_bytes: usize, pin: Option<(String, std::net::Socket
     let request = if pinned {
         let remaining = deadline.saturating_duration_since(Instant::now());
         if remaining.is_zero() { return Err(error("Remote HTTPS download timed out")); }
-        request.timeout(remaining)
+        request.header(reqwest::header::CACHE_CONTROL, "no-cache")
+            .header(reqwest::header::ACCEPT, "application/json").timeout(remaining)
     } else { request };
     let response = request.send()
         .map_err(|_| error("Remote HTTPS archive request failed"))?;
     if response.status().is_redirection() {
         return Err(error("Remote HTTPS redirects are forbidden"));
     }
-    if !response.status().is_success() {
+    if !response.status().is_success() || pinned && response.status()!=reqwest::StatusCode::OK {
         return Err(error("Remote HTTPS server returned non-success status"));
     }
     if let Some(len) = response.content_length() {
@@ -835,16 +856,50 @@ fn fetch_https(url: Url, max_bytes: usize, pin: Option<(String, std::net::Socket
             ));
         }
     }
-    read_https_body(response, max_bytes, deadline)
+    let reuse_until = if pinned { cimd_cache_until(response.headers(), started) } else { None };
+    Ok((read_https_body(response, max_bytes, pinned.then_some(deadline))?, reuse_until))
 }
 
-fn read_https_body(body: impl Read, max_bytes: usize, deadline: Instant) -> Result<Vec<u8>> {
-    let (mut bytes, mut chunk, mut body) = (Vec::new(), [0u8; 8192], body.take((max_bytes as u64).saturating_add(1)));
-    loop {
-        let read = body.read(&mut chunk).map_err(|_| error("Incomplete remote HTTPS archive download"))?;
-        if Instant::now() >= deadline { return Err(error("Remote HTTPS download timed out")); }
-        if read == 0 { break; }
-        bytes.extend_from_slice(&chunk[..read]);
+fn cimd_cache_until(headers: &HeaderMap, started: Instant) -> Option<Instant> {
+    use reqwest::header::{AGE, CACHE_CONTROL, VARY};
+    if headers.contains_key(VARY) { return None; }
+    let delta = |value: &str| -> Option<u64> {
+        value.bytes().all(|b|b.is_ascii_digit()).then(|| value.parse().ok()).flatten()
+    };
+    let mut ages = headers.get_all(AGE).iter();
+    let age = delta(ages.next()?.to_str().ok()?)?;
+    if ages.next().is_some() { return None; }
+    let mut max_age = None;
+    for value in headers.get_all(CACHE_CONTROL).iter() {
+        for part in value.to_str().ok()?.split(',').map(str::trim) {
+            if let Some((key,value))=part.split_once('=') {
+                if !key.eq_ignore_ascii_case("max-age") || max_age.replace(delta(value)?).is_some() {
+                    return None;
+                }
+            } else if !["public","immutable","must-revalidate"].iter().any(|d|part.eq_ignore_ascii_case(d)) {
+                return None;
+            }
+        }
+    }
+    // Measuring from the request start charges all transit and lock wait.
+    let remaining = max_age?.checked_sub(age)?.min(60);
+    (remaining>0).then(|| started+Duration::from_secs(remaining))
+}
+
+fn read_https_body(body: impl Read, max_bytes: usize, deadline: Option<Instant>) -> Result<Vec<u8>> {
+    let mut bytes = Vec::new();
+    let mut body = body.take((max_bytes as u64).saturating_add(1));
+    let incomplete = |_| error("Incomplete remote HTTPS archive download");
+    if let Some(deadline)=deadline {
+        let mut chunk=[0u8;8192];
+        loop {
+            let read=body.read(&mut chunk).map_err(incomplete)?;
+            if Instant::now()>=deadline { return Err(error("Remote HTTPS download timed out")); }
+            if read==0 { break; }
+            bytes.extend_from_slice(&chunk[..read]);
+        }
+    } else {
+        body.read_to_end(&mut bytes).map_err(incomplete)?;
     }
     if bytes.len() > max_bytes {
         return Err(std::io::Error::new(
@@ -873,14 +928,43 @@ mod modern_tests {
         }
         assert!(fetch_public_https_bytes("https://127.0.0.1/client.json", 1024).is_err());
         assert!(fetch_public_https_bytes("http://example.com/client.json", 1024).is_err());
+        let permit=CimdDnsPermit::try_acquire().unwrap();
+        assert!(CimdDnsPermit::try_acquire().is_none());
+        drop(permit);
+        assert!(CimdDnsPermit::try_acquire().is_some());
     }
 
     #[test]
     fn https_body_budget_includes_end_of_stream() {
         let now = Instant::now();
-        assert_eq!(read_https_body(&b"{}"[..], 2, now + Duration::from_secs(60)).unwrap(), b"{}");
-        assert!(read_https_body(&b"{}"[..], 1, now + Duration::from_secs(60)).is_err());
-        assert!(read_https_body(&b""[..], 2, now).is_err());
+        let future=Some(now+Duration::from_secs(60));
+        assert_eq!(read_https_body(&b"{}"[..], 2, future).unwrap(), b"{}");
+        assert!(read_https_body(&b"{}"[..], 1, future).is_err());
+        assert!(read_https_body(&b""[..], 2, Some(now)).is_err());
+    }
+
+    #[test]
+    fn cimd_cache_reuses_only_bounded_fresh_responses() {
+        let sent=Instant::now();
+        for (control,age,vary,seconds) in [
+            ("public, max-age=300",Some("10"),false,Some(60)),
+            ("MAX-AGE=30",Some("12"),false,Some(18)),
+            ("max-age=30",Some("30"),false,None),
+            ("max-age=30",None,false,None),
+            ("max-age=30",Some("?"),false,None),
+            ("max-age=30",Some("0"),true,None),
+            ("max-age=30, no-store",Some("0"),false,None),
+            ("max-age=30, no-cache",Some("0"),false,None),
+            ("max-age=30, private",Some("0"),false,None),
+            ("max-age=30, max-age=20",Some("0"),false,None),
+            ("max-age=+30",Some("0"),false,None),
+        ] {
+            let mut headers=HeaderMap::new();
+            headers.insert("cache-control",HeaderValue::from_static(control));
+            if let Some(age)=age {headers.insert("age",HeaderValue::from_static(age));}
+            if vary {headers.insert("vary",HeaderValue::from_static("Accept"));}
+            assert_eq!(cimd_cache_until(&headers,sent),seconds.map(|s|sent+Duration::from_secs(s)),"{control}, {age:?}");
+        }
     }
     use serde_json::json;
     use std::io::{BufRead, BufReader, Write};
