@@ -1,6 +1,8 @@
 declare namespace DispatchGemini {
   type Awaitable<T> = T | Promise<T>;
-  type Role = "button" | "menuitem" | "menuitemradio";
+  type Role = "button" | "menuitem" | "menuitemradio" | "alert" | "status";
+  /** Avis de quota lu dans la réponse visible du tour marqué ; « unknown » si illisible. */
+  type QuotaNotice = boolean | "unknown";
   type PickerMode =
     | "hydrogen_high"
     | "hydrogen_other"
@@ -95,6 +97,7 @@ declare namespace DispatchGemini {
     subsequentSelector: PickerMode;
     turnMatched: boolean;
     isLastTurn: boolean;
+    quotaNotice: QuotaNotice;
   }
 
   type RecoveryResult =

@@ -161,14 +161,19 @@
     "timed_out_waiting_in_progress", "timed_out_waiting_terminal",
   ]);
   const GEMINI_OPERATOR_REASONS = new Set(["url_mismatch", "wrong_model", "draft_present"]);
-  /** @param {WebDispatch.Provider} prov @param {WebDispatch.DeliveryStatus | null} deliveryStatus @param {string} outcome @param {unknown} reason @param {unknown} [transport] @returns {WebDispatch.FailureClass | null} */
-  const classifyFailure = (prov, deliveryStatus, outcome, reason, transport = null) => {
+  /** @param {WebDispatch.Provider} prov @param {WebDispatch.DeliveryStatus | null} deliveryStatus @param {string} outcome @param {unknown} reason @param {unknown} [transport] @param {unknown} [quotaNotice] @returns {WebDispatch.FailureClass | null} */
+  const classifyFailure = (prov, deliveryStatus, outcome, reason, transport = null, quotaNotice = false) => {
     if (!FAILURE_OUTCOMES.has(outcome)) return null;
-    if (outcome === "timed_out_waiting_in_progress" || outcome === "timed_out_waiting_terminal") return "inactivity";
+    if (outcome === "timed_out_waiting_in_progress" || outcome === "timed_out_waiting_terminal") {
+      // Gemini : le tour du marqueur de l'étape a répondu par un avis de quota → quota, pas inactivité.
+      return prov === "gemini" && quotaNotice === true ? "quota" : "inactivity";
+    }
     const text = typeof reason === "string" ? reason.trim() : "";
     if (prov === "gemini") {
       if (text === "sign_in_required") return "sign_in";
       if (text === "challenge_required") return "challenge";
+      // Avis de quota visible avant Entrée (not_sent) ou après Entrée sans tour confirmé (uncertain).
+      if (text === "quota_exceeded") return "quota";
       if (deliveryStatus === "not_sent") {
         if (text === "consent_required") return "consent";
         if (text === "response_in_progress") return "inactivity";
@@ -186,6 +191,7 @@
   /** @returns {WebDispatch.UiEvidence} */
   const unknownUiEvidence = () => ({
     substitution: "unknown", demandNotice: false, subsequentSelector: "unknown", turnMatched: false, isLastTurn: false,
+    quotaNotice: "unknown",
   });
   /** @param {unknown} e @returns {WebDispatch.UiEvidence} */
   const sanitizeUiEvidence = (e) => {
@@ -197,6 +203,8 @@
       subsequentSelector: isPickerMode(selector) ? selector : "unknown",
       turnMatched: Boolean(e.turnMatched),
       isLastTurn: Boolean(e.isLastTurn),
+      // Attribut normalisé seulement : jamais de texte de conversation dans le résultat ni les checkpoints.
+      quotaNotice: typeof e.quotaNotice === "boolean" ? e.quotaNotice : "unknown",
     };
   };
 
@@ -686,7 +694,11 @@
       cpErr = finalCpErr || cpErr;
     }
     return reply(ok, outcome, {
-      failureClass: ok ? null : classifyFailure(provider, opts.deliveryStatus ?? null, outcome, opts.error ?? null, opts.classifyTransport ?? opts.transport ?? null),
+      failureClass: ok ? null : classifyFailure(
+        provider, opts.deliveryStatus ?? null, outcome, opts.error ?? null, opts.classifyTransport ?? opts.transport ?? null,
+        // Seul le tour qui porte le marqueur de l'étape échue compte pour le quota.
+        (opts.stage === "work" ? workEv : startEv)?.quotaNotice,
+      ),
       mode: "two_stage", stage: opts.stage, assigned: true, sent: opts.sent, marker: opts.marker,
       deliveryStatus: opts.deliveryStatus, terminal: Boolean(opts.terminal), timedOut: Boolean(opts.timedOut),
       ...(recoverWorkStage ? { recovered: true } : {}),

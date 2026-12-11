@@ -6,7 +6,10 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 
 const DIR = path.dirname(fileURLToPath(import.meta.url));
 const loadDispatch = () => (0, eval)(readFileSync(path.join(DIR, "dispatch.js"), "utf8"));
-const { sendGeminiAssignment, observeGeminiModelEvidence, verifyGeminiRecoveryThread } = await import(pathToFileURL(path.join(DIR, "gemini.mjs")).href);
+const {
+  sendGeminiAssignment, observeGeminiModelEvidence, verifyGeminiRecoveryThread,
+  isGeminiQuotaNotice, GEMINI_QUOTA_NOTICE_PATTERNS, GEMINI_QUOTA_NOTICE_MAX_CHARS,
+} = await import(pathToFileURL(path.join(DIR, "gemini.mjs")).href);
 
 const MIS = "mis_11111111111111111111111111111111";
 const SUB = "sub_22222222222222222222222222222222";
@@ -994,7 +997,7 @@ test("model evidence inspects turn disclaimers only (isolates prior turn, prose,
     ]),
     threadUrl: URL, marker: m1,
   });
-  assert.deepEqual(priorAndProse, { substitution: "unknown", demandNotice: false, subsequentSelector: "neon_high", turnMatched: true, isLastTurn: true });
+  assert.deepEqual(priorAndProse, { substitution: "unknown", demandNotice: false, subsequentSelector: "neon_high", turnMatched: true, isLastTurn: true, quotaNotice: "unknown" });
 
   // Demand-only + Hydrogen Élevé picker -> demandNotice true, substitution still unknown
   const demandOnly = await observeGeminiModelEvidence({
@@ -1004,7 +1007,7 @@ test("model evidence inspects turn disclaimers only (isolates prior turn, prose,
     ),
     threadUrl: URL, marker: m1,
   });
-  assert.deepEqual(demandOnly, { substitution: "unknown", demandNotice: true, subsequentSelector: "hydrogen_high", turnMatched: true, isLastTurn: true });
+  assert.deepEqual(demandOnly, { substitution: "unknown", demandNotice: true, subsequentSelector: "hydrogen_high", turnMatched: true, isLastTurn: true, quotaNotice: false });
 
   // Explicit different-model sentence confirms substitution; hidden/later-turn/missing-disclaimer stay unknown
   const explicitSub = await observeGeminiModelEvidence({
@@ -1014,7 +1017,7 @@ test("model evidence inspects turn disclaimers only (isolates prior turn, prose,
     ),
     threadUrl: URL, marker: m1,
   });
-  assert.deepEqual(explicitSub, { substitution: "explicit_fallback_banner", demandNotice: false, subsequentSelector: "hydrogen_high", turnMatched: true, isLastTurn: true });
+  assert.deepEqual(explicitSub, { substitution: "explicit_fallback_banner", demandNotice: false, subsequentSelector: "hydrogen_high", turnMatched: true, isLastTurn: true, quotaNotice: false });
 
   const nonLast = await observeGeminiModelEvidence({
     tab: mkDomTab([
@@ -1023,10 +1026,10 @@ test("model evidence inspects turn disclaimers only (isolates prior turn, prose,
     ], "Ouvrir le sélecteur de mode, actuellement Hydrogen Élevé"),
     threadUrl: URL, marker: m1,
   });
-  assert.deepEqual(nonLast, { substitution: "unknown", demandNotice: true, subsequentSelector: "unknown", turnMatched: true, isLastTurn: false });
+  assert.deepEqual(nonLast, { substitution: "unknown", demandNotice: true, subsequentSelector: "unknown", turnMatched: true, isLastTurn: false, quotaNotice: false });
 
   const noMarkup = await observeGeminiModelEvidence({ tab: mkDomTab([{ query: `[${m1}]` }]), threadUrl: URL, marker: m1 });
-  assert.deepEqual(noMarkup, { substitution: "unknown", demandNotice: false, subsequentSelector: "unknown", turnMatched: false, isLastTurn: false });
+  assert.deepEqual(noMarkup, { substitution: "unknown", demandNotice: false, subsequentSelector: "unknown", turnMatched: false, isLastTurn: false, quotaNotice: "unknown" });
 
   // Timeout with explicit substitution never masquerades as authenticated completion
   const store = makeStore(), codes = [];
@@ -1520,4 +1523,247 @@ test("dispatch.js bounds concurrency per provider, isolates providers, and relea
   await assertGeminiAdmitted();
 
   assert.equal(globalThis[registrySym]?.size ?? 0, 0);
+});
+
+// --- Avis de quota Gemini (libellés non encore relevés sur l'interface réelle) ---
+
+const QUOTA_EN = "You’ve reached your limit for 2.5 Pro. Your limit resets at 3:00 PM.";
+const QUOTA_FR = "Vous avez atteint votre limite pour 2.5 Pro. Elle sera réinitialisée le 12 déc. à 15 h.";
+const listLoc = (items, mapItem = (v) => v) => ({
+  count: async () => items.length,
+  nth: (i) => mapItem(items[i]),
+  first: () => mapItem(items[0]),
+});
+const textNode = (text, visible = true) => ({ isVisible: async () => visible, innerText: async () => text });
+// Élément global (alerte, statut) : inConversation simule un ancêtre .conversation-container.
+const noticeNode = ({ text, visible = true, inConversation = false }) => ({
+  ...textNode(text, visible),
+  locator: (sel) => listLoc(sel.startsWith("xpath=ancestor::") && inConversation ? [{}] : []),
+});
+
+// Onglet Chrome simulé avec alertes globales dynamiques et tours DOM pour l'observation.
+function makeQuotaTab({ alerts = () => [], snackbars = () => [], turns = [], responseFor = () => "", onSend = null, snapshotLines = [] } = {}) {
+  const tab = makeTab({
+    snapshotLines, recordSent: true,
+    onSend: (value) => { turns.push({ query: value, response: responseFor(value) }); if (onSend) onSend(value); },
+  });
+  const baseGetByRole = tab.playwright.getByRole;
+  tab.playwright.getByRole = (role, opts = {}) => {
+    if (role === "alert" || role === "status") return listLoc(alerts().filter((a) => (a.role ?? "alert") === role), noticeNode);
+    return baseGetByRole(role, opts);
+  };
+  tab.playwright.locator = (sel) => {
+    if (sel === ".conversation-container") {
+      return listLoc(turns, (t) => ({
+        locator: (sub) => {
+          if (sub === ":scope > user-query") return listLoc([t.query], (q) => textNode(q));
+          if (sub === ":scope > model-response") return listLoc(t.response ? [t.response] : [], (r) => textNode(r));
+          return listLoc([]);
+        },
+      }));
+    }
+    if (sel.includes("snack-bar")) return listLoc(snackbars(), noticeNode);
+    return listLoc([]);
+  };
+  return tab;
+}
+
+test("quota notice patterns match anchored English and French phrasing but not a bare limit", () => {
+  assert.ok(Array.isArray(GEMINI_QUOTA_NOTICE_PATTERNS) && Object.isFrozen(GEMINI_QUOTA_NOTICE_PATTERNS));
+  for (const text of [
+    QUOTA_EN, QUOTA_FR,
+    "You've reached your limit",
+    "You have reached your Pro limit. Try again later.",
+    "Limit resets tomorrow",
+    "Usage limit reached",
+    "0 remaining",
+    "Deep Research: 0 remaining",
+    "Vous avez atteint la limite quotidienne",
+    "Vous avez atteint votre limite d’utilisation",
+    "Votre limite sera réinitialisée demain",
+    "Limite atteinte",
+    "0 requêtes restantes",
+  ]) assert.equal(isGeminiQuotaNotice(text), true, text);
+  for (const text of [
+    "", "limit", "Limite", "There is no limit to what we can do.",
+    "Rate limit details are in the API docs.",
+    "10 remaining", "1.0 remaining", "Il reste 20 places, 10 restantes.",
+    "Un autre modèle a été utilisé pour cette réponse. Cela n’a pas été comptabilisé dans votre limite.",
+    "Another model was used for this response. This didn’t count toward your limit.",
+    `${"x".repeat(GEMINI_QUOTA_NOTICE_MAX_CHARS)} You've reached your limit`,
+  ]) assert.equal(isGeminiQuotaNotice(text), false, text);
+});
+
+test("visible Gemini quota notice before Enter returns not_sent quota_exceeded and never sends", async () => {
+  const marker = `ab-dispatch:v2:work:${SUB}:r3`;
+  for (const [alerts, snackbars] of [
+    [[{ text: QUOTA_EN }], []],
+    [[{ text: QUOTA_FR, role: "status" }], []],
+    [[], [{ text: "Deep Research : 0 restant" }]],
+  ]) {
+    let sends = 0;
+    const res = await sendGeminiAssignment({
+      tab: makeQuotaTab({ alerts: () => alerts, snackbars: () => snackbars, onSend: () => { sends += 1; } }),
+      threadUrl: URL, marker, message: `[${marker}] Work`, browserId: "chrome", sleep: async () => {},
+    });
+    assert.deepEqual({ status: res.status, reasonCode: res.reasonCode, sendBoundaryCrossed: res.sendBoundaryCrossed, sends },
+      { status: "not_sent", reasonCode: "quota_exceeded", sendBoundaryCrossed: false, sends: 0 });
+  }
+
+  // Avis apparu après la sélection du connecteur : la re-vérification juste avant Entrée le voit.
+  let late = false, lateSends = 0;
+  const lateTab = makeQuotaTab({ alerts: () => (late ? [{ text: QUOTA_EN }] : []), onSend: () => { lateSends += 1; } });
+  const baseTypeText = lateTab.ax.typeText;
+  lateTab.ax.typeText = async (idx, txt) => { await baseTypeText(idx, txt); if (idx === null && txt.includes(marker)) late = true; };
+  const lateRes = await sendGeminiAssignment({ tab: lateTab, threadUrl: URL, marker, message: `[${marker}] Work`, browserId: "chrome", sleep: async () => {} });
+  assert.deepEqual({ status: lateRes.status, reasonCode: lateRes.reasonCode, lateSends }, { status: "not_sent", reasonCode: "quota_exceeded", lateSends: 0 });
+
+  // Ignorés : avis masqué, avis dans un tour du fil, simple mot « limit » dans une alerte.
+  for (const alerts of [
+    [{ text: QUOTA_EN, visible: false }],
+    [{ text: QUOTA_EN, inConversation: true }],
+    [{ text: "Your message mentions a limit." }],
+  ]) {
+    const res = await sendGeminiAssignment({
+      tab: makeQuotaTab({ alerts: () => alerts }), threadUrl: URL, marker, message: `[${marker}] Work`, browserId: "chrome", sleep: async () => {},
+    });
+    assert.equal(res.status, "submitted");
+    assert.equal(res.reasonCode, "sent");
+  }
+
+  // Tour non confirmé après Entrée avec un avis de quota apparu : uncertain quota_exceeded.
+  let sent = false;
+  const afterTab = makeQuotaTab({ alerts: () => (sent ? [{ text: QUOTA_EN }] : []), onSend: () => { sent = true; } });
+  afterTab.playwright.domSnapshot = async () => "";
+  const afterRes = await sendGeminiAssignment({ tab: afterTab, threadUrl: URL, marker, message: `[${marker}] Work`, browserId: "chrome", sleep: async () => {} });
+  assert.deepEqual({ status: afterRes.status, reasonCode: afterRes.reasonCode }, { status: "uncertain", reasonCode: "quota_exceeded" });
+});
+
+test("dispatch.js maps Gemini quota_exceeded to quota before and after Enter without touching other classes", async () => {
+  const dispatch = loadDispatch();
+  const gem = { tabId: "t1", threadUrl: URL, modulePath: path.join(DIR, "gemini.mjs"), browserId: "chrome" };
+  const base = { actorContextHandle: HANDLE, missionId: MIS, subtaskId: SUB, assigneeContextId: CTX, provider: "gemini", pollIntervalMs: 0, gemini: gem };
+
+  for (const mode of ["single", "two_stage"]) {
+    let sends = 0;
+    const store = makeStore();
+    const tab = makeQuotaTab({ alerts: () => [{ text: QUOTA_FR }], onSend: () => { sends += 1; } });
+    const res = await dispatch({ ...base, mode }, { ...store.tools, mcp__node_repl__js: runRepl(new Map([["t1", { url: URL, tab }]])) });
+    assert.deepEqual({ outcome: res.outcome, failureClass: res.failureClass, error: res.error, deliveryStatus: res.deliveryStatus, sends },
+      { outcome: "blocked_before_send", failureClass: "quota", error: "quota_exceeded", deliveryStatus: "not_sent", sends: 0 });
+    for (const cp of store.rawCheckpoints) assert.equal(/limite|limit/i.test(cp.summary), false);
+  }
+
+  const uStore = makeStore();
+  const uRes = await dispatch({ ...base, mode: "single" }, {
+    ...uStore.tools,
+    mcp__node_repl__js: async () => ({ isError: false, content: [{ type: "text", text: JSON.stringify({ ok: true, result: { status: "uncertain", ok: false, reasonCode: "quota_exceeded" } }) }] }),
+  });
+  assert.deepEqual({ outcome: uRes.outcome, deliveryStatus: uRes.deliveryStatus, failureClass: uRes.failureClass },
+    { outcome: "send_failed_or_uncertain", deliveryStatus: "uncertain", failureClass: "quota" });
+});
+
+test("Gemini timeout becomes quota only when the stage marker turn itself answers with a quota notice", async () => {
+  const dispatch = loadDispatch();
+  const gem = { tabId: "t1", threadUrl: URL, modulePath: path.join(DIR, "gemini.mjs"), browserId: "chrome", responseIdleTimeoutMs: 0 };
+  const base = {
+    actorContextHandle: HANDLE, missionId: MIS, subtaskId: SUB, assigneeContextId: CTX, provider: "gemini", mode: "two_stage",
+    pollIntervalMs: 0, inProgressPollAttempts: 2, completionPollAttempts: 2, gemini: gem,
+  };
+  const run = async ({ startReply, workReply, startAck = true, query = (v) => v }) => {
+    const store = makeStore(), turns = [];
+    const tab = makeQuotaTab({
+      turns,
+      responseFor: (v) => (v.includes("ab-dispatch:v2:start:") ? startReply : workReply),
+      onSend: (v) => {
+        turns.at(-1).query = query(v);
+        if (startAck && v.includes("ab-dispatch:v2:start:")) store.mutate({ status: "in_progress" });
+      },
+    });
+    const res = await dispatch(base, { ...store.tools, mcp__node_repl__js: runRepl(new Map([["t1", { url: URL, tab }]])) });
+    return { res, store };
+  };
+  const checkNoText = (store, res) => {
+    for (const cp of store.rawCheckpoints) assert.equal(/reached|atteint|remaining|limit/i.test(cp.summary), false, cp.summary);
+    assert.equal(/reached your|atteint votre/i.test(JSON.stringify(res)), false);
+  };
+
+  // Étape start : la réponse du tour start est un avis de quota (anglais, apostrophe typographique).
+  const start = await run({ startReply: QUOTA_EN, startAck: false });
+  assert.deepEqual({ outcome: start.res.outcome, failureClass: start.res.failureClass, quotaNotice: start.res.uiModelEvidence.start.quotaNotice },
+    { outcome: "timed_out_waiting_in_progress", failureClass: "quota", quotaNotice: true });
+  assert.equal(start.store.checkpoints.at(-1).ui_model_evidence.start.quotaNotice, true);
+  checkNoText(start.store, start.res);
+
+  // Étape work : la réponse du tour work est un avis de quota (français).
+  const work = await run({ startReply: "D'accord.", workReply: QUOTA_FR });
+  assert.deepEqual({ outcome: work.res.outcome, failureClass: work.res.failureClass, start: work.res.uiModelEvidence.start.quotaNotice, work: work.res.uiModelEvidence.work.quotaNotice },
+    { outcome: "timed_out_waiting_terminal", failureClass: "quota", start: false, work: true });
+  checkNoText(work.store, work.res);
+
+  // Avis de quota sur le tour antérieur (start) seulement : l'expiration de work reste inactivity.
+  const prior = await run({ startReply: QUOTA_EN, workReply: "Je lis la sous-tâche." });
+  assert.deepEqual({ outcome: prior.res.outcome, failureClass: prior.res.failureClass, work: prior.res.uiModelEvidence.work.quotaNotice },
+    { outcome: "timed_out_waiting_terminal", failureClass: "inactivity", work: false });
+
+  // Texte utilisateur (user-query) qui parle de limite : jamais lu pour le quota.
+  const prose = await run({ startReply: "D'accord.", workReply: "Je lis la sous-tâche.", query: (v) => `${v} You’ve reached your limit. Vous avez atteint votre limite. 0 remaining` });
+  assert.deepEqual({ failureClass: prose.res.failureClass, work: prose.res.uiModelEvidence.work.quotaNotice },
+    { failureClass: "inactivity", work: false });
+
+  // Expiration sans aucune réponse lisible : inactivity, quotaNotice inconnu.
+  const silent = await run({ startReply: "", startAck: false });
+  assert.deepEqual({ outcome: silent.res.outcome, failureClass: silent.res.failureClass, quotaNotice: silent.res.uiModelEvidence.start.quotaNotice },
+    { outcome: "timed_out_waiting_in_progress", failureClass: "inactivity", quotaNotice: "unknown" });
+
+  // Ancien module sans quotaNotice : normalisé en « unknown », la classe reste inactivity.
+  const legacyStore = makeStore();
+  const legacy = await dispatch(base, {
+    ...legacyStore.tools,
+    mcp__node_repl__js: async ({ code }) => ({ isError: false, content: [{ type: "text", text: JSON.stringify({ ok: true, result: code.includes("observeGeminiModelEvidence")
+      ? { substitution: "unknown", demandNotice: false, subsequentSelector: "neon_high", turnMatched: true, isLastTurn: true, quotaNotice: "yes" }
+      : { status: "submitted", ok: true } }) }] }),
+  });
+  assert.deepEqual({ failureClass: legacy.failureClass, quotaNotice: legacy.uiModelEvidence.start.quotaNotice }, { failureClass: "inactivity", quotaNotice: "unknown" });
+});
+
+test("recoverWorkStage classifies a quota answer on the recovered work turn as quota", async () => {
+  const dispatch = loadDispatch(), store = makeStore(), turns = [], lines = [];
+  const tab = makeQuotaTab({ turns, snapshotLines: lines, responseFor: (v) => (v.includes("ab-dispatch:v2:work:") ? QUOTA_EN : "") });
+  const tools = { ...store.tools, mcp__node_repl__js: runRepl(new Map([["t1", { url: URL, tab }]])) };
+  const base = {
+    actorContextHandle: HANDLE, missionId: MIS, subtaskId: SUB, assigneeContextId: CTX, provider: "gemini", mode: "two_stage",
+    pollIntervalMs: 0, inProgressPollAttempts: 2, completionPollAttempts: 2,
+    gemini: { tabId: "t1", threadUrl: URL, modulePath: path.join(DIR, "gemini.mjs"), browserId: "chrome", responseIdleTimeoutMs: 0 },
+  };
+  const first = await dispatch(base, tools);
+  assert.deepEqual({ outcome: first.outcome, failureClass: first.failureClass }, { outcome: "timed_out_waiting_in_progress", failureClass: "inactivity" });
+  store.mutate({ status: "in_progress" });
+  const resumed = await dispatch({ ...base, recoverWorkStage: true }, tools);
+  assert.deepEqual({ outcome: resumed.outcome, recovered: resumed.recovered, failureClass: resumed.failureClass, work: resumed.uiModelEvidence.work.quotaNotice },
+    { outcome: "timed_out_waiting_terminal", recovered: true, failureClass: "quota", work: true });
+  for (const cp of store.rawCheckpoints) assert.equal(/reached|limit/i.test(cp.summary), false);
+});
+
+test("ChatGPT classification is unchanged by Gemini quota detection", async () => {
+  const dispatch = loadDispatch();
+  const chat = { actorContextHandle: HANDLE, missionId: MIS, subtaskId: SUB, assigneeContextId: CTX, provider: "chatgpt", chatgpt: { threadId: "t9", connectorId: "c9" }, pollIntervalMs: 0 };
+  for (const [reply, expected] of [
+    [{ threadId: "t9", message: "rate_limited" }, "quota"],
+    ["You’ve reached your limit", "provider_error"],
+    [{ threadId: "t9", status: "quota_exceeded" }, "quota"],
+  ]) {
+    const store = makeStore();
+    const res = await dispatch({ ...chat, mode: "single" }, {
+      ...store.tools,
+      mcp__codex_app__send_message_to_thread: async () => ({ isError: false, content: [{ type: "text", text: typeof reply === "string" ? reply : JSON.stringify(reply) }] }),
+    });
+    assert.equal(res.failureClass, expected, JSON.stringify(reply));
+  }
+  const store = makeStore();
+  const toRes = await dispatch({ ...chat, mode: "two_stage", inProgressPollAttempts: 2 }, {
+    ...store.tools,
+    mcp__codex_app__send_message_to_thread: async () => ({ isError: false, content: [{ type: "text", text: JSON.stringify({ threadId: "t9" }) }] }),
+  });
+  assert.deepEqual({ outcome: toRes.outcome, failureClass: toRes.failureClass, ev: toRes.uiModelEvidence }, { outcome: "timed_out_waiting_in_progress", failureClass: "inactivity", ev: undefined });
 });

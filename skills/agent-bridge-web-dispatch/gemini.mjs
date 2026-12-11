@@ -27,6 +27,39 @@ const AX_INACTIVE_RE = /\b(?:hidden|invisible|disabled|unavailable|offscreen)\b/
 const SIGN_IN_BTN_RE = /^(?:se connecter|sign in)$/i;
 const CONSENT_BTN_RE = /^(?:toujours autoriser|always allow|autoriser une fois|allow once|autoriser cet outil|allow this tool)$/i;
 const STOP_BTN_RE = /^(?:interrompre la réponse|arrêter la réponse|arrêter la génération|arrêter|stop response|stop generating|stop)$/i;
+// Motifs des avis de quota de Gemini Web (anglais et français).
+// ATTENTION : ces motifs reprennent des libellés connus ou plausibles ; ils n'ont pas encore été
+// vérifiés sur l'interface réelle. Corriger cette seule liste quand le vrai libellé sera relevé.
+// Chaque motif s'applique à un texte déjà normalisé par normalizeQuotaText (espaces insécables
+// ramenées à une espace simple, apostrophes typographiques ramenées à « ' », blancs compactés).
+// Aucun motif ne se contente du mot « limit » / « limite » seul : chacun exige une tournure
+// complète (« You've reached your … limit », « limit resets », « 0 remaining », etc.).
+export const GEMINI_QUOTA_NOTICE_PATTERNS = Object.freeze([
+  // « You've reached your limit », « You have reached your Pro limit », « You've hit your usage limit ».
+  /\byou(?:'ve| have) (?:reached|hit|used up|run out of) (?:your|the) (?:[\w.+-]+ ){0,4}?(?:limit|quota)s?\b/i,
+  // « Your limit resets at 3 PM », « limits will reset tomorrow ».
+  /\blimits? (?:will )?resets?\b/i,
+  // « Usage limit reached », « Daily limit exceeded » (un qualificatif est obligatoire).
+  /\b(?:usage|daily|message|prompt|rate) limit (?:reached|exceeded)\b/i,
+  // « 0 remaining », « 0 prompts left » (ni « 10 remaining », ni « 1.0 remaining »).
+  /(?:^|[^\w.,])0 (?:(?:prompts?|messages?|requests?|uses?|queries|credits?) )?(?:remaining|left)\b/i,
+  // « Vous avez atteint votre limite », « Vous avez atteint la limite quotidienne », « … épuisé votre quota ».
+  /\bvous avez (?:atteint|[ée]puis[ée]|utilis[ée]) (?:votre|vos|la|les) (?:[\p{L}\d.+'-]+ ){0,4}?(?:limites?|quotas?)(?![\p{L}\d])/iu,
+  // « Votre limite sera réinitialisée le 12 déc. », « limite … réinitialis… » (écart borné à 6 mots).
+  /\blimites? (?:\S+ ){0,6}?r[ée]initialis[ée]/iu,
+  // « Limite atteinte », « Limite quotidienne atteinte », « Limite d'utilisation atteinte ».
+  /\blimite (?:quotidienne |d'utilisation |de messages |de requ[êe]tes )?atteinte(?![\p{L}\d])/iu,
+  // « 0 restant », « 0 requêtes restantes ».
+  /(?:^|[^\w.,])0 (?:(?:requ[êe]tes?|messages?|prompts?|utilisations?|cr[ée]dits?) )?restante?s?(?![\p{L}\d])/iu,
+]);
+// Longueur maximale (après normalisation) d'un texte considéré comme avis de quota : un avis est
+// court, alors qu'une vraie réponse du modèle qui parlerait de limites serait bien plus longue.
+export const GEMINI_QUOTA_NOTICE_MAX_CHARS = 600;
+// Zones globales (hors fil) inspectées avant l'envoi : alertes, statuts et snackbars Material.
+const QUOTA_NOTICE_ROLES = /** @type {const} */ (['alert', 'status']);
+const QUOTA_NOTICE_SNACKBAR_SELECTOR = 'mat-snack-bar-container, .mat-mdc-snack-bar-container';
+const CONVERSATION_ANCESTOR_XPATH = 'xpath=ancestor::*[contains(concat(" ", normalize-space(@class), " "), " conversation-container ")]';
+const QUOTA_NOTICE_MAX_ELEMENTS = 20;
 const POST_ENTER_ATTEMPTS = 6;
 const POST_ENTER_POLL_MS = 300;
 const MENU_POLL_ATTEMPTS = 27;
@@ -46,6 +79,72 @@ const outcome = (status, reasonCode, extra = {}) => ({
 const defaultSleep = (ms) => (ms > 0 ? new Promise((r) => setTimeout(r, ms)) : Promise.resolve());
 /** @param {unknown} s @returns {string} */
 const normalizeWs = (s) => String(s || '').replace(/\u00a0/g, ' ').replace(/\s+/g, ' ').trim();
+/**
+ * Normalise un texte avant comparaison aux motifs de quota : espaces ins\u00e9cables (U+00A0, U+202F,
+ * U+2007) et fines ramen\u00e9es \u00e0 une espace, apostrophes typographiques ramen\u00e9es \u00e0 \u00ab ' \u00bb.
+ * @param {unknown} s @returns {string}
+ */
+const normalizeQuotaText = (s) => normalizeWs(String(s || '').replace(/[\u00a0\u2007\u2009\u202f]/g, ' ').replace(/[\u2018\u2019\u02bc\u2032]/g, "'"));
+
+/**
+ * Indique si un texte visible est un avis de quota Gemini (motifs GEMINI_QUOTA_NOTICE_PATTERNS).
+ * Un texte vide ou plus long que GEMINI_QUOTA_NOTICE_MAX_CHARS n'est jamais un avis.
+ * @param {unknown} text @returns {boolean}
+ */
+export function isGeminiQuotaNotice(text) {
+  const norm = normalizeQuotaText(text);
+  if (!norm || norm.length > GEMINI_QUOTA_NOTICE_MAX_CHARS) return false;
+  return GEMINI_QUOTA_NOTICE_PATTERNS.some((re) => re.test(norm));
+}
+
+/** @param {DispatchGemini.Locator} el @returns {Promise<string>} */
+async function readLocatorText(el) {
+  const raw = typeof el.innerText === 'function' ? await el.innerText() : await el.textContent?.();
+  return typeof raw === 'string' ? raw : '';
+}
+
+/**
+ * Lit les \u00e9l\u00e9ments visibles d'un locator et renvoie true si l'un d'eux est un avis de quota.
+ * Les \u00e9l\u00e9ments situ\u00e9s dans un tour de conversation sont ignor\u00e9s quand le locator sait le dire.
+ * @param {DispatchGemini.Locator | null | undefined} loc @param {boolean} skipConversation @returns {Promise<boolean>}
+ */
+async function locatorHasQuotaNotice(loc, skipConversation) {
+  if (!loc || typeof loc.count !== 'function') return false;
+  const count = await loc.count();
+  if (!Number.isSafeInteger(count) || count < 1) return false;
+  for (let i = 0; i < Math.min(count, QUOTA_NOTICE_MAX_ELEMENTS); i += 1) {
+    const el = loc.nth(i);
+    if (!el || typeof el.isVisible !== 'function' || !(await el.isVisible())) continue;
+    if (skipConversation && typeof el.locator === 'function') {
+      // Un avis affich\u00e9 dans le fil (tour ant\u00e9rieur) ne bloque pas le composeur : on l'ignore.
+      try {
+        const anc = el.locator(CONVERSATION_ANCESTOR_XPATH);
+        if (typeof anc?.count === 'function' && (await anc.count()) > 0) continue;
+      } catch {}
+    }
+    if (isGeminiQuotaNotice(await readLocatorText(el))) return true;
+  }
+  return false;
+}
+
+/**
+ * Cherche un avis de quota visible hors du fil (alerte, statut ou snackbar) qui emp\u00eache d'envoyer.
+ * Lecture seule : ne clique jamais sur un bouton d'offre ou de mise \u00e0 niveau. Toute erreur de
+ * lecture vaut \u00ab pas d'avis \u00bb pour ne pas inventer de quota.
+ * @param {GeminiTab} tab @returns {Promise<boolean>}
+ */
+async function hasGlobalQuotaNotice(tab) {
+  for (const role of QUOTA_NOTICE_ROLES) {
+    try {
+      if (await locatorHasQuotaNotice(tab.playwright.getByRole(role), true)) return true;
+    } catch {}
+  }
+  try {
+    if (typeof tab.playwright.locator === 'function' &&
+      (await locatorHasQuotaNotice(tab.playwright.locator(QUOTA_NOTICE_SNACKBAR_SELECTOR), true))) return true;
+  } catch {}
+  return false;
+}
 
 /** @param {unknown} value @returns {value is InputRecord} */
 function isRecord(value) {
@@ -72,7 +171,34 @@ function hashGeminiThreadUrl(threadUrl) {
 /** @returns {DispatchGemini.ModelEvidence} */
 const unknownModelEvidence = () => ({
   substitution: 'unknown', demandNotice: false, subsequentSelector: 'unknown', turnMatched: false, isLastTurn: false,
+  quotaNotice: 'unknown',
 });
+
+/**
+ * Lit la réponse visible du tour qui porte le marqueur (`:scope > model-response` et
+ * `:scope > model-response-disclaimers`, jamais `user-query`) et dit si c'est un avis de quota.
+ * Renvoie 'unknown' si aucun contenu visible et lisible n'a pu être lu.
+ * @param {DispatchGemini.Locator} turn @returns {Promise<DispatchGemini.QuotaNotice>}
+ */
+async function readTurnQuotaNotice(turn) {
+  let readAny = false;
+  for (const sel of [':scope > model-response', ':scope > model-response-disclaimers']) {
+    try {
+      const loc = turn?.locator?.(sel);
+      const n = loc && typeof loc.count === 'function' ? await loc.count() : 0;
+      if (!loc || !Number.isSafeInteger(n) || n < 1) continue;
+      for (let j = 0; j < Math.min(n, QUOTA_NOTICE_MAX_ELEMENTS); j += 1) {
+        const el = loc.nth(j);
+        if (typeof el.isVisible === 'function' && !(await el.isVisible())) continue;
+        const txt = await readLocatorText(el);
+        if (!normalizeQuotaText(txt)) continue;
+        readAny = true;
+        if (isGeminiQuotaNotice(txt)) return true;
+      }
+    } catch {}
+  }
+  return readAny ? false : 'unknown';
+}
 
 /** @param {GeminiTab} tab @returns {Promise<DispatchGemini.PickerMode>} */
 async function observePickerMode(tab) {
@@ -180,6 +306,8 @@ async function checkBlockingButtons(tab) {
   const consent = await hasRoleElement(tab, 'button', CONSENT_BTN_RE, true);
   if (consent === null) return 'permission_state_unavailable';
   if (consent) return 'consent_required';
+  // Avis de quota visible hors du fil : vérifié aux mêmes moments que les autres bloqueurs.
+  if (await hasGlobalQuotaNotice(tab)) return 'quota_exceeded';
   return null;
 }
 
@@ -512,6 +640,8 @@ export async function sendGeminiAssignment(input) {
   }, POST_ENTER_ATTEMPTS, POST_ENTER_POLL_MS, sleepFn);
   if (sentRes?.err) return outcome('uncertain', sentRes.err);
   if (sentRes) return outcome('submitted', 'sent', { deduped: false, threadHash, ...(modelRestored ? { modelRestored: true } : {}) });
+  // Tour non confirmé après Entrée : un avis de quota global apparu entre-temps explique l'échec.
+  if (await hasGlobalQuotaNotice(tab)) return outcome('uncertain', 'quota_exceeded');
   return outcome('uncertain', 'unconfirmed_after_enter');
 }
 
@@ -544,9 +674,11 @@ export async function observeGeminiModelEvidence(input) {
 
     const idx = matches[0];
     const turn = containers.nth(idx);
+    // Avis de quota : seulement la réponse visible de ce tour unique, indépendamment des bandeaux.
+    const quotaNotice = await readTurnQuotaNotice(turn);
     const disclaimers = turn?.locator?.(':scope > model-response-disclaimers');
     const dCount = disclaimers && typeof disclaimers.count === 'function' ? await disclaimers.count() : 0;
-    if (!Number.isSafeInteger(dCount) || dCount < 1 || !disclaimers) return unknownModelEvidence();
+    if (!Number.isSafeInteger(dCount) || dCount < 1 || !disclaimers) return { ...unknownModelEvidence(), quotaNotice };
 
     let substituted = false;
     let demandNotice = false;
@@ -567,6 +699,7 @@ export async function observeGeminiModelEvidence(input) {
       subsequentSelector,
       turnMatched: true,
       isLastTurn,
+      quotaNotice,
     };
   } catch {
     return unknownModelEvidence();
