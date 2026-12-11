@@ -131,7 +131,7 @@ The script keeps its progress in the Codex store under `agentBridgeRecoveryLive:
 
 Before you start, make sure Gemini is idle: no answer is being written and the composer is empty.
 
-**Command:** set `PHASE = "dispatch"` and run the script. It calls the dispatcher with `mode: "two_stage"`, `inProgressPollAttempts: 1` and `pollIntervalMs: 0`. The dispatcher reads the subtask once, right after it sends Stage 1.
+**Command:** set `PHASE = "dispatch"` and run the script. It calls the dispatcher with `mode: "two_stage"`, `inProgressPollAttempts: 1` and `pollIntervalMs: 0`. The dispatcher reads the subtask once right after it sends Stage 1. It then reads the Stage 1 turn in Gemini (up to 15 seconds) and reads the subtask one last time.
 
 **Do not answer** the Gemini approval card for the `in_progress` call until the script prints its summary. Then answer it. If the conversation shows no card, Gemini calls the tool by itself; this usually takes longer than the script's single read.
 
@@ -144,7 +144,7 @@ Before you start, make sure Gemini is idle: no answer is being written and the c
 
 **Record:** the time, the summary line, whether an approval card appeared, the model label in the picker, and `startQuotaNotice`.
 
-If `stop` is `quota`, follow [If Gemini shows a quota notice](#if-gemini-shows-a-quota-notice). If `stop` is `no_timeout_in_step1`, the worker answered too fast or the send failed. This run cannot test recovery. Create a new subtask (P4) and start again.
+If `stop` is `quota`, follow [If Gemini shows a quota notice](#if-gemini-shows-a-quota-notice). If `stop` is `no_timeout_in_step1`, the worker answered too fast or the send failed. A pickup seen by the last read continues to Stage 2 on the normal path, so the outcome is a receipt such as `completed`, not a timeout. This run cannot test recovery. Create a new subtask (P4) and start again.
 
 ## Step 2. Wait for the late pickup
 
@@ -252,7 +252,7 @@ The exact text is needed to check `GEMINI_QUOTA_NOTICE_PATTERNS` in [`gemini.mjs
 | `recovery_not_terminal` | Stage 2 was sent, but no terminal receipt yet. | Wait, then run `verify`. |
 | `not_verified`, `replay_unexpected`, `recovery_unexpected`, `dispatch_threw`, `script_error` | Unexpected state. | Copy the summary. Inspect the conversation and the subtask before anything else. |
 
-If recovery returns `refused_recovery_ineligible` although the worker picked up after step 1, compare the pickup's `mission_revision` (step 2) with the revision of the step 1 final checkpoint (step 4). Recovery requires the final checkpoint to come first. A pickup within the few seconds between the dispatcher's last read and that checkpoint is refused.
+If recovery returns `refused_recovery_ineligible` although the worker picked up after step 1, read the checkpoints (step 4). Recovery needs exactly one Stage 1 `start` checkpoint written before the pickup's `mission_revision` (step 2) and exactly one `timed_out_waiting_in_progress` final checkpoint after it. That final checkpoint may come before or after the pickup. If it comes after the pickup, recovery reserves the work stage at the final checkpoint's revision instead of the pickup's. Any other mission change after both, such as another checkpoint, makes recovery stop with `refused_recovery_claim`.
 
 ## What to report
 

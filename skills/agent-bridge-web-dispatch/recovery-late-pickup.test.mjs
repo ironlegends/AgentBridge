@@ -405,26 +405,155 @@ test("recovered work stage hitting a quota is classified quota and is never retr
 
 // --- 5. Fenêtre de course : prise en charge entre le dernier sondage et le checkpoint final ---
 
-test("pickup during the post-timeout observation leaves a stale pending final checkpoint and blocks recovery (current behavior)", async () => {
-  // Comportement actuel documenté (voir le rapport) : sur timeout, dispatch.js observe le tour START
-  // (jusqu'à 15 s en réel) sans relire le sous-tâche avant d'écrire le checkpoint final. Une prise en
-  // charge dans cette fenêtre est antérieure au checkpoint de timeout, donc la reprise est refusée.
+// Déclenche `onObserve` au moment où dispatch.js observe le tour START (après le dernier sondage du gate).
+const observeStartHook = (onObserve) => {
+  let fired = false;
+  return { beforeCall: (code) => { if (!fired && code.includes("observeGeminiModelEvidence") && code.includes(START_MARKER)) { fired = true; onObserve(); } } };
+};
+
+test("pickup during the START observation is caught by one fresh read: single work send and terminal receipt", async () => {
+  // Correction : sur timeout du gate, dispatch.js relit une fois le sous-tâche après l'observation du
+  // tour START (jusqu'à 15 s en réel). Une prise en charge dans cette fenêtre mène à l'étape work.
+  const store = makeStore();
+  const { tab, state } = makeGeminiTab({ onSend: (m) => { if (m.includes(WORK_MARKER)) store.mutate({ status: "completed", summary: "fait" }); } });
+  const events = [];
+  const repl = makeRepl(new Map([["tab-1", { tab, state }]]), observeStartHook(() => { events.push("observe:start"); store.mutate({ status: "in_progress" }); }));
+  const list = store.tools.mcp__codex_apps__agent_bridge_agent_bridge_mission_subtask_list;
+  const tools = { ...store.tools, mcp__node_repl__js: repl, mcp__codex_apps__agent_bridge_agent_bridge_mission_subtask_list: async (a) => { events.push("read"); return list(a); } };
+  const res = await loadDispatch()({ ...base, gemini: gem() }, tools);
+  assert.deepEqual(
+    { ok: res.ok, outcome: res.outcome, failureClass: res.failureClass, stage: res.stage, sent: res.sent, terminal: res.terminal, timedOut: res.timedOut, receiptState: res.receiptState, rev: res.subtask.revision },
+    { ok: true, outcome: "completed", failureClass: null, stage: "work", sent: true, terminal: true, timedOut: false, receiptState: "server_completed", rev: 4 },
+  );
+  // Sondages du gate (2), observation, relecture unique, puis sondage de l'étape work.
+  assert.deepEqual(events.slice(0, 5), ["read", "read", "read", "observe:start", "read"]);
+  assert.equal(startSends(state).length, 1);
+  assert.equal(workSends(state).length, 1, "une seule étape work");
+  assert.match(workSends(state)[0], /if_revision 3, idempotency_key "ab56-finish:sub_2+:r3"/);
+  const cps = store.parsedCheckpoints();
+  assert.deepEqual(cps.map((c) => c.stage ?? `final:${c.outcome}`), ["start", "work", "final:completed"]);
+
+  // Plus aucun checkpoint de timeout : une reprise est refusée et n'envoie rien.
+  const again = await loadDispatch()({ ...base, recoverWorkStage: true, gemini: gem() }, tools);
+  assert.deepEqual({ outcome: again.outcome, sent: again.sent }, { outcome: "refused_recovery_ineligible", sent: false });
+  assert.equal(workSends(state).length, 1);
+});
+
+test("worker finishing during the START observation follows the early terminal rule without any work send", async () => {
   const store = makeStore();
   const { tab, state } = makeGeminiTab();
-  let picked = false;
-  const repl = makeRepl(new Map([["tab-1", { tab, state }]]), {
-    beforeCall: (code) => { if (!picked && code.includes("observeGeminiModelEvidence")) { picked = true; store.mutate({ status: "in_progress" }); } },
-  });
-  const first = await firstRunTimesOut({ store, repl });
-  assert.equal(store.task.status, "in_progress", "le serveur a déjà la prise en charge");
-  assert.deepEqual({ receiptState: first.receiptState, status: first.subtask.status }, { receiptState: "pending_unacknowledged", status: "pending" });
-  const final = store.parsedCheckpoints().at(-1);
-  assert.deepEqual({ outcome: final.outcome, status: final.subtask.status }, { outcome: "timed_out_waiting_in_progress", status: "pending" });
-  assert.ok(final.rev > store.task.mission_revision, "checkpoint final postérieur à la prise en charge");
-
-  const res = await loadDispatch()({ ...base, recoverWorkStage: true, gemini: gem() }, { ...store.tools, mcp__node_repl__js: repl });
-  assert.deepEqual({ outcome: res.outcome, sent: res.sent }, { outcome: "refused_recovery_ineligible", sent: false });
+  const repl = makeRepl(new Map([["tab-1", { tab, state }]]), observeStartHook(() => {
+    store.mutate({ status: "in_progress" });
+    store.mutate({ status: "completed", summary: "fait dès le début" });
+  }));
+  const res = await loadDispatch()({ ...base, gemini: gem() }, { ...store.tools, mcp__node_repl__js: repl });
+  assert.deepEqual(
+    { ok: res.ok, outcome: res.outcome, stage: res.stage, terminal: res.terminal, timedOut: res.timedOut, receiptState: res.receiptState, rev: res.subtask.revision },
+    { ok: true, outcome: "completed", stage: "start", terminal: true, timedOut: false, receiptState: "server_completed", rev: 4 },
+  );
   assert.equal(workSends(state).length, 0);
+  assert.equal(store.parsedCheckpoints().at(-1).outcome, "completed");
+});
+
+test("a failed fresh read keeps the timeout, sends no work, and leaves recovery available", async () => {
+  const store = makeStore();
+  const { tab, state } = makeGeminiTab({ onSend: (m) => { if (m.includes(WORK_MARKER)) store.mutate({ status: "completed", summary: "ok" }); } });
+  let failNextRead = false;
+  const repl = makeRepl(new Map([["tab-1", { tab, state }]]), observeStartHook(() => { failNextRead = true; }));
+  const list = store.tools.mcp__codex_apps__agent_bridge_agent_bridge_mission_subtask_list;
+  const tools = {
+    ...store.tools, mcp__node_repl__js: repl,
+    mcp__codex_apps__agent_bridge_agent_bridge_mission_subtask_list: async (a) => {
+      if (failNextRead) { failNextRead = false; return { isError: true, content: [{ type: "text", text: "UPSTREAM_UNAVAILABLE" }] }; }
+      return list(a);
+    },
+  };
+  const first = await loadDispatch()({ ...base, gemini: gem() }, tools);
+  assert.deepEqual(
+    { outcome: first.outcome, failureClass: first.failureClass, sent: first.sent, timedOut: first.timedOut, receiptState: first.receiptState },
+    { outcome: "timed_out_waiting_in_progress", failureClass: "inactivity", sent: true, timedOut: true, receiptState: "pending_unacknowledged" },
+  );
+  assert.match(first.error, /subtask_list:UPSTREAM_UNAVAILABLE/);
+  assert.equal(workSends(state).length, 0);
+  assert.equal(store.parsedCheckpoints().at(-1).outcome, "timed_out_waiting_in_progress");
+
+  store.mutate({ status: "in_progress" });
+  const resumed = await loadDispatch()({ ...base, recoverWorkStage: true, gemini: gem() }, tools);
+  assert.deepEqual({ outcome: resumed.outcome, recovered: resumed.recovered, rev: resumed.subtask.revision }, { outcome: "completed", recovered: true, rev: 4 });
+  assert.equal(workSends(state).length, 1);
+});
+
+test("a rival change seen by the fresh read stops without any work send or recovery", async () => {
+  // a) in_progress à une révision inattendue ; b) remise en pending (réassignation) au même assignee.
+  for (const [label, change, receiptState] of [
+    ["in_progress_wrong_revision", { status: "in_progress", revision: 5 }, "server_in_progress"],
+    ["reassigned_pending", { status: "pending" }, "pending_unacknowledged"],
+  ]) {
+    const store = makeStore();
+    const { tab, state } = makeGeminiTab();
+    const repl = makeRepl(new Map([["tab-1", { tab, state }]]), observeStartHook(() => store.mutate(change)));
+    const res = await loadDispatch()({ ...base, gemini: gem() }, { ...store.tools, mcp__node_repl__js: repl });
+    assert.deepEqual(
+      { ok: res.ok, outcome: res.outcome, failureClass: res.failureClass, stage: res.stage, timedOut: res.timedOut, receiptState: res.receiptState },
+      { ok: false, outcome: "stopped_rival_change", failureClass: null, stage: "start", timedOut: false, receiptState },
+      label,
+    );
+    assert.equal(workSends(state).length, 0, label);
+    assert.equal(store.parsedCheckpoints().at(-1).outcome, "stopped_rival_change", label);
+    const rec = await loadDispatch()({ ...base, recoverWorkStage: true, gemini: gem() }, { ...store.tools, mcp__node_repl__js: repl });
+    assert.deepEqual({ outcome: rec.outcome, sent: rec.sent }, { outcome: "refused_recovery_ineligible", sent: false }, label);
+    assert.equal(workSends(state).length, 0, label);
+  }
+});
+
+test("no pickup: the fresh read still sees pending, the timeout records it, and recovery later succeeds", async () => {
+  const store = makeStore();
+  const { tab, state } = makeGeminiTab({ onSend: (m) => { if (m.includes(WORK_MARKER)) store.mutate({ status: "completed", summary: "ok" }); } });
+  const events = [];
+  const repl = makeRepl(new Map([["tab-1", { tab, state }]]), observeStartHook(() => events.push("observe:start")));
+  const list = store.tools.mcp__codex_apps__agent_bridge_agent_bridge_mission_subtask_list;
+  const tools = { ...store.tools, mcp__node_repl__js: repl, mcp__codex_apps__agent_bridge_agent_bridge_mission_subtask_list: async (a) => { events.push("read"); return list(a); } };
+  const first = await loadDispatch()({ ...base, gemini: gem() }, tools);
+  assert.equal(first.outcome, "timed_out_waiting_in_progress");
+  assert.equal(first.error, undefined);
+  assert.deepEqual(events, ["read", "read", "read", "observe:start", "read"], "une seule relecture, après l'observation");
+  const final = store.parsedCheckpoints().at(-1);
+  assert.deepEqual({ outcome: final.outcome, subtask: final.subtask }, { outcome: "timed_out_waiting_in_progress", subtask: { subtask_id: SUB, receipt_state: "pending_unacknowledged", status: "pending", revision: 2 } });
+
+  store.mutate({ status: "in_progress" });
+  assert.ok(final.rev < store.task.mission_revision);
+  const resumed = await loadDispatch()({ ...base, recoverWorkStage: true, gemini: gem() }, tools);
+  assert.deepEqual({ outcome: resumed.outcome, recovered: resumed.recovered }, { outcome: "completed", recovered: true });
+  assert.equal(workSends(state).length, 1);
+});
+
+test("pickup just after the fresh read but before the timeout checkpoint still allows one recovery", async () => {
+  // La relecture voit pending ; le worker prend la tâche avant l'écriture du checkpoint final.
+  // Le checkpoint de timeout est alors postérieur à la prise en charge : la réservation se fait sur sa
+  // révision (CAS inchangé dans son principe) et l'étape work n'est envoyée qu'une fois.
+  const store = makeStore();
+  const { tab, state } = makeGeminiTab({ onSend: (m) => { if (m.includes(WORK_MARKER)) store.mutate({ status: "completed", summary: "ok" }); } });
+  let observes = 0;
+  const observe = store.tools.mcp__codex_apps__agent_bridge_agent_bridge_mission_observe;
+  const tools = {
+    ...store.tools, mcp__node_repl__js: makeRepl(new Map([["tab-1", { tab, state }]])),
+    // 1er appel : checkpoint START ; 2e appel : checkpoint final, juste après la relecture.
+    mcp__codex_apps__agent_bridge_agent_bridge_mission_observe: async (a) => { if (++observes === 2) store.mutate({ status: "in_progress" }); return observe(a); },
+  };
+  const first = await loadDispatch()({ ...base, gemini: gem() }, tools);
+  assert.deepEqual({ outcome: first.outcome, status: first.subtask.status }, { outcome: "timed_out_waiting_in_progress", status: "pending" });
+  const pickupMissionRev = store.task.mission_revision;
+  const timeoutCp = store.parsedCheckpoints().at(-1);
+  assert.ok(timeoutCp.rev > pickupMissionRev, "checkpoint de timeout postérieur à la prise en charge");
+
+  const resumed = await loadDispatch()({ ...base, recoverWorkStage: true, gemini: gem() }, tools);
+  assert.deepEqual({ ok: resumed.ok, outcome: resumed.outcome, recovered: resumed.recovered, rev: resumed.subtask.revision }, { ok: true, outcome: "completed", recovered: true, rev: 4 });
+  const claim = store.parsedCheckpoints().find((c) => c.stage === "work_recovery_claim");
+  assert.equal(claim.rev, timeoutCp.rev + 1);
+  assert.equal(workSends(state).length, 1);
+  const again = await loadDispatch()({ ...base, recoverWorkStage: true, gemini: gem() }, tools);
+  assert.deepEqual({ outcome: again.outcome, sent: again.sent }, { outcome: "refused_recovery_ineligible", sent: false });
+  assert.equal(workSends(state).length, 1);
 });
 
 // --- 6. Script de test réel scripts/live/gemini-recovery-live.js contre de faux outils ---

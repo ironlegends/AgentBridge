@@ -1168,13 +1168,22 @@ test("recoverWorkStage enforces immutable mission_revision CAS, thread binding, 
   for (const seed of [
     (s) => { s.addCp(startCp(), 11); s.addCp(toCp, 12); s.mutate({ status: "in_progress", revision: 3 }); },
     (s) => { s.addCp(startCp("a".repeat(64)), 11); s.mutate({ status: "in_progress", revision: 3 }); },
-    (s) => { s.addCp(startCp("a".repeat(64)), 11); s.mutate({ status: "in_progress", revision: 3 }); s.addCp(toCp, 20); },
+    // START enregistré seulement après la prise en charge : pas de preuve d'envoi antérieur.
+    (s) => { s.mutate({ status: "in_progress", revision: 3 }); s.addCp(startCp("a".repeat(64)), 20); s.addCp(toCp, 21); },
   ]) {
     const st = makeStore();
     st.mutate({ assignee_context_id: CTX, status: "pending", revision: 2 });
     seed(st);
     assert.equal((await dispatch(base, { ...st.tools, mcp__node_repl__js: runRepl(new Map([["t1", { url: URL, tab: makeTab({ snapshotLines: [] }) }]])) })).outcome, "refused_recovery_ineligible");
   }
+  // Timeout écrit après la prise en charge : admis par les checkpoints (la réservation se ferait sur sa
+  // révision), mais ce fil factice n'a pas de tour START, donc arrêt à la vérification sans réservation.
+  const late = makeStore();
+  late.mutate({ assignee_context_id: CTX, status: "pending", revision: 2 });
+  late.addCp(startCp("a".repeat(64)), 11); late.mutate({ status: "in_progress", revision: 3 }); late.addCp(toCp, 20);
+  const lateCps = late.rawCheckpoints.length;
+  assert.equal((await dispatch(base, { ...late.tools, mcp__node_repl__js: runRepl(new Map([["t1", { url: URL, tab: makeTab({ snapshotLines: [] }) }]])) })).outcome, "refused_thread_verification");
+  assert.equal(late.rawCheckpoints.length, lateCps);
 });
 
 test("dispatch.js bounds concurrency per provider, isolates providers, and releases slot on completion or throw", async () => {

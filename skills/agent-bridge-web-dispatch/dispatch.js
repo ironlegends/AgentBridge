@@ -580,10 +580,13 @@
     const startCp = starts[0];
     const timeouts = entries.filter(({ rev, obj }) => {
       const subtask = asRecord(obj.subtask);
-      return rev > startCp.rev && rev < pickupMissionRev && obj.provider === "gemini" && obj.mode === "two_stage" && obj.phase === "final" && obj.outcome === "timed_out_waiting_in_progress" && subtask.subtask_id === subtaskId && subtask.revision === assignedRev && subtask.status === "pending" && subtask.receipt_state === "pending_unacknowledged";
+      return rev > startCp.rev && obj.provider === "gemini" && obj.mode === "two_stage" && obj.phase === "final" && obj.outcome === "timed_out_waiting_in_progress" && subtask.subtask_id === subtaskId && subtask.revision === assignedRev && subtask.status === "pending" && subtask.receipt_state === "pending_unacknowledged";
     });
     if (timeouts.length !== 1) return refuse("refused_recovery_ineligible", { marker: workMarker });
     const timeoutCp = timeouts[0];
+    // Le timeout peut être écrit juste après la prise en charge (état pending relu un instant avant) :
+    // la réservation se fait alors sur la plus récente des deux révisions, ce qui garde le même CAS.
+    const claimBaseRev = Math.max(pickupMissionRev, timeoutCp.rev);
     if (entries.some(({ rev, obj }) => {
       const subtask = asRecord(obj.subtask);
       return (obj.stage === "work" && (obj.marker === workMarker || (rev > startCp.rev && typeof obj.marker === "string" && obj.marker.startsWith(`ab-dispatch:v2:work:${subtaskId}:`)))) ||
@@ -607,14 +610,14 @@
     let claimRes;
     try {
       claimRes = await callMcp(/** @type {WebDispatch.Tool} */ (checkpointTool), {
-        mission_id: missionId, actor_context_handle: handle, if_revision: pickupMissionRev,
+        mission_id: missionId, actor_context_handle: handle, if_revision: claimBaseRev,
         summary: JSON.stringify({ provider: "gemini", mode: "two_stage", stage: "work_recovery_claim", subtask_id: subtaskId, in_progress_revision: current.revision, start_marker: startMarker, marker: workMarker }),
       }, "mission_checkpoint", true);
     } catch (err) {
       return refuse("refused_recovery_claim", { marker: workMarker, error: redact(errorMessage(err)) });
     }
     const claim = asRecord(claimRes);
-    if (!isRecord(claimRes) || claim.revision !== pickupMissionRev + 1 || (claim.mission_id !== undefined && claim.mission_id !== missionId)) {
+    if (!isRecord(claimRes) || claim.revision !== claimBaseRev + 1 || (claim.mission_id !== undefined && claim.mission_id !== missionId)) {
       return refuse("refused_recovery_claim", { marker: workMarker, error: "ambiguous_claim_revision" });
     }
 
@@ -743,8 +746,14 @@
   if (isGemini) {
     startEv = await observeGeminiTurn(startMarker);
     startStage.uiModelEvidence = startEv;
-    if (gate.state === "in_progress") {
-      gate = await waitReceipt("in_progress", assigned.revision, 1, gate.subtask, 0);
+    // Une seule relecture, sans délai, après l'observation (jusqu'à 15 s) : un worker qui prend la
+    // tâche pendant cette fenêtre mène à l'étape work comme sur le chemin normal, et un timeout
+    // n'enregistre plus un état pending périmé.
+    if (gate.state === "in_progress" || gate.state === "timeout") {
+      const recheck = await waitReceipt("in_progress", assigned.revision, 1, gate.subtask, 0);
+      // Relecture en échec après un timeout : on garde le timeout (aucun envoi work) pour que la
+      // reprise opt-in reste possible.
+      gate = gate.state === "timeout" && recheck.state === "receipt_poll_failed" ? { ...gate, error: recheck.error } : recheck;
     }
   }
   if (gate.state !== "in_progress") {
