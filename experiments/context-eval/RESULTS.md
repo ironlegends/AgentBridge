@@ -1,7 +1,7 @@
 # Stage 5: context, catalogue cost, and client loading evidence
 
 December 11, 2026. [Issue #54](https://github.com/ironlegends/AgentBridge/issues/54) remains open.
-Local Rust catalogue sizing, compacted loopback/stdio/serve fixtures, and non-destructive CLI client checks (Claude Code and Codex CLI) are complete on this checkout; the hosted ChatGPT Web isolation/refresh probe (`--serve`) is implemented and awaiting explicit tunnel approval.
+Local Rust catalogue sizing, compacted loopback/stdio/serve fixtures, non-destructive CLI client checks (Claude Code and Codex CLI), and the hosted ChatGPT Web isolation/refresh probe (`--serve`) are complete.
 Keep the 46-tool default, `contracts/*.json`, edition seals, and installed skills unchanged, and do not add another Rust catalogue cache.
 
 ## 1. Native Rust catalogue listings (`a3eafd2`)
@@ -25,7 +25,7 @@ Note: `origin/main` advanced to `eaf49ed` only via web-dispatch skill changes (`
 - First/repeat `tools/list` router medians for Unified were `2.240 / 2.218 ms` (in-process router serialization, not network transfer or host cache).
 - Reproduce or re-verify raw captures via `python experiments/context-eval/probe.py run` and `python experiments/context-eval/probe.py verify <evidence-dir>`.
 
-## 2. Local CLI client measurements (2026-12-11, `C:/Users/iront/src/AgentBridge`)
+## 2. Local CLI client measurements (2026-12-11, public checkout)
 
 Observed using clean temporary configurations without modifying user configs (`~/.claude`, `~/.codex/config.toml`) or estimating tokens from byte counts.
 
@@ -39,7 +39,14 @@ Observed using clean temporary configurations without modifying user configs (`~
 - **Unfiltered `probe_a` (`--stdio A`, prompt calling `read_fixture_a_1`, `rc=0`)**: called `read_fixture_a_1` and replied `"fixture only"`. Wire log recorded `unsupported` (`393 B -> 400`), `initialize` (`300 B -> 200`), `notifications/initialized` (`54 B -> 202`), `tools/list` (`85 B -> 200`, `306 B`), and `tools/call` (`871 B -> 200`, `85 B`). Aggregated `usage` across the turn: `61,314` input (`52,096` cached), `64` output tokens.
 - **Filtered `probe_a` (`disabled_tools=["read_fixture_a_1"]`, `rc=0`)**: Codex still spawned `probe_a` and sent `initialize` (`200`), `notifications/initialized` (`202`), and `tools/list` (`85 B -> 200`, `306 B`), sent zero `tools/call` frames, and reported `"NONE"`. Aggregated `usage` (`2` assistant messages: commentary + final answer): `40,734` input (`31,744` cached), `55` output tokens. Thus `disabled_tools` hides filtered tools from the model after discovery, while still paying stdio startup and `tools/list` on the server pipe.
 
-## 3. Loopback fixture and hosted ChatGPT Web readiness
+## 3. Loopback fixture and hosted ChatGPT Web probe (`Piste 1`, 2026-12-11)
 
-- `hosted-loopback.mjs` exposes three modes (`node --test experiments/context-eval/hosted-loopback.test.mjs`): self-test HTTP loopback (`A`/`B`), newline-delimited `--stdio A|B`, and `--serve [--port N]` bound strictly to `127.0.0.1` with random 128-bit per-context paths (`/mcp/<token>`), `405 Allow: POST` on non-`POST`, local `stdin`-only mutations (`bump`, `disable`, `enable`, `quit`), and non-secret `stderr` JSONL telemetry.
-- Hosted ChatGPT Web probe (`Piste 1`) status: harness ready; awaiting explicit user approval to launch portable `cloudflared` (outside OpenAI Secure MCP Tunnels and leaving existing Tailscale Funnel ports `443`, `8443`, `10000` untouched) to measure cold `A`, cold `B`, warm `A`, `bump A` + refresh, and `disable A` (`403`) vs intact `B` (`200`).
+- `hosted-loopback.mjs` exposes three modes (`node --test experiments/context-eval/hosted-loopback.test.mjs`): self-test HTTP loopback (`A`/`B`), newline-delimited `--stdio A|B`, and `--serve [--port N]` bound strictly to `127.0.0.1` with random 128-bit per-context paths, `405 Allow: POST` on non-`POST`, local `stdin`-only mutations (`bump`, `disable`, `enable`, `quit`), and non-secret `stderr` JSONL telemetry.
+- **Hosted ChatGPT Web test** (`Latest` / `Extra High`, personal `Pro` workspace, default setting `Autoriser les outils a faible risque`, two temporary "No authentication" connectors `Probe A` and `Probe B` routed over a portable `cloudflared` `2026.12.0` Quick Tunnel; `27` server-side `hosted-serve` exchanges logged in UTC, zero existing connectors touched, both temporary connectors and tunnel deleted immediately after):
+  - **Creation (`20:03:15Z` A, `20:04:09Z` B)**: each connector ran `unsupported (400)` -> `initialize (200)` -> `notifications/initialized (202)` -> `tools/list (200, 306 B)` for rev `1` (`read_fixture_a_1`, `read_fixture_b_1`; `catalogue_sha256` `f57abf44...` and `891a3036...`).
+  - **Round 1 (`20:06:40Z` A cold, `20:08:04Z` B cold, `20:08:24Z` A warm)**: fresh chat ran `initialize` + `tools/call` on A (`200`, `"fixture only"`), `initialize` + `tools/call` on B (`200`, `"fixture only"`), and `tools/call` only on warm A (`200`), with zero `tools/list` calls during chat turns.
+  - **Round 2 after `bump A` to rev `2` (`read_fixture_a_2`, `cd38ba0f...`)**:
+    - *Before manual refresh (`20:09:48Z`)*: a fresh chat did **not** call `tools/list` or discover `read_fixture_a_2`; it reused cached `read_fixture_a_1` -> `tools/call` returned `400` (`INVALID_ARGUMENT`), ChatGPT re-ran `initialize` + `notifications/initialized` and retried stale `tools/call` (`400`), while B succeeded (`200`, `"fixture only"`).
+    - *After clicking `Actualiser les outils` on `Probe A` only (`20:10:19Z`)*: ChatGPT ran `unsupported (400)` -> `initialize (200)` -> `notifications/initialized (202)` -> `tools/list (200, rev 2, 306 B)`. In the next fresh chat (`20:11:12Z`), both A (`read_fixture_a_2`) and B (`read_fixture_b_1`) returned `200` (`"fixture only"`).
+  - **Round 3 after `disable A` (`20:12:32Z`)**: in a fresh chat, A returned HTTP `403` on `tools/call` and retry `initialize` (surfaced in UI as `FORBIDDEN: Client error '403 Forbidden'`), while B remained isolated and returned `200` (`"fixture only"`).
+  - **Scope limit**: testing two separate unauthenticated connectors isolates per-connector snapshot caching, manual-only tool refresh, and `403` revocation behavior; it does not test single-app multi-grant OAuth token or catalogue isolation.
