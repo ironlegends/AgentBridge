@@ -677,11 +677,14 @@ fn authenticated_stop_shuts_down_with_an_unavailable_supervisor() {
 #[test]
 fn loopback_probe_distinguishes_a_listener_from_a_closed_port() {
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
-    let port = listener.local_addr().unwrap().port();
-    assert!(!closed_loopback_port(port, Instant::now() + PORT_PROBE_TIMEOUT));
-    drop(listener);
-    assert!(!closed_loopback_port(port, Instant::now()));
-    assert!(closed_loopback_port(port, Instant::now() + PORT_PROBE_TIMEOUT));
+    let address = listener.local_addr().unwrap();
+    let client = TcpStream::connect(address).unwrap();
+    // The client owns this port throughout the test, but never listens on it.
+    let closed = client.local_addr().unwrap().port();
+    let deadline = || Instant::now() + Duration::from_secs(5);
+    assert!(!closed_loopback_port(address.port(), deadline()));
+    assert!(!closed_loopback_port(closed, Instant::now()));
+    assert!(closed_loopback_port(closed, deadline()));
 }
 
 #[test]
