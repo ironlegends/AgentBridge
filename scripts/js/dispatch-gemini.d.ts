@@ -1,7 +1,7 @@
 declare namespace DispatchGemini {
   type Awaitable<T> = T | Promise<T>;
   type Role = "button" | "menuitem" | "menuitemradio" | "alert" | "status";
-  /** Avis de quota lu dans la réponse visible du tour marqué ; « unknown » si illisible. */
+  /** Avis de quota du tour marqué ; « unknown » si rien n'a pu être lu. */
   type QuotaNotice = boolean | "unknown";
   type PickerMode =
     | "hydrogen_high"
@@ -27,11 +27,10 @@ declare namespace DispatchGemini {
     innerText?: () => Promise<string>;
     textContent?: () => Promise<string | null>;
     locator?: (selector: string) => Locator;
-    /** Évalue une fonction dans la page sur tous les éléments correspondants, sans attente. */
     evaluateAll?: <R, A>(pageFunction: (elements: PageElement[], arg: A) => R, arg: A) => Promise<R>;
   }
 
-  /** Sous-ensemble du DOM `Element` utilisé par les lectures exécutées dans la page. */
+  /** Sous-ensemble du DOM `Element` lu dans la page. */
   interface PageElement {
     innerText?: string;
     textContent?: string | null;
@@ -39,12 +38,6 @@ declare namespace DispatchGemini {
     closest?: (selector: string) => unknown;
     checkVisibility?: (options?: { visibilityProperty?: boolean }) => boolean;
     getBoundingClientRect?: () => { width: number; height: number };
-  }
-
-  /** Texte visible lu dans la page ; `long` signale un texte trop long, jamais un avis. */
-  interface NoticeRead {
-    text: string;
-    long: boolean;
   }
 
   interface Playwright {

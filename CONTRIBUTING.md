@@ -32,7 +32,6 @@ Run the independent native desktop application tests (separate Cargo workspace) 
 cargo test --locked --manifest-path app/src-tauri/Cargo.toml
 node --test app/tests/live-profile.test.cjs
 node --test skills/agent-bridge-web-dispatch/web-dispatch.test.mjs
-node --test skills/agent-bridge-web-dispatch/recovery-late-pickup.test.mjs
 npm --prefix workers/browser-playwright run test:unit
 npm --prefix scripts/js ci
 npm --prefix scripts/js run typecheck

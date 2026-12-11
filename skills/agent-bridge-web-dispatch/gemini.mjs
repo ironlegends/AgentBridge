@@ -27,51 +27,21 @@ const AX_INACTIVE_RE = /\b(?:hidden|invisible|disabled|unavailable|offscreen)\b/
 const SIGN_IN_BTN_RE = /^(?:se connecter|sign in)$/i;
 const CONSENT_BTN_RE = /^(?:toujours autoriser|always allow|autoriser une fois|allow once|autoriser cet outil|allow this tool)$/i;
 const STOP_BTN_RE = /^(?:interrompre la réponse|arrêter la réponse|arrêter la génération|arrêter|stop response|stop generating|stop)$/i;
-// Motifs des avis de quota de Gemini Web (anglais et français).
-// ATTENTION : ces motifs reprennent des libellés connus ou plausibles ; ils n'ont pas encore été
-// vérifiés sur l'interface réelle. Corriger ces seules listes quand le vrai libellé sera relevé.
-// Chaque motif s'applique à un texte déjà normalisé par normalizeQuotaText (espaces insécables
-// ramenées à une espace simple, apostrophes typographiques ramenées à « ' », blancs compactés).
-// Aucun motif ne se contente du mot « limit » / « limite » seul : chacun exige une tournure
-// complète (« You've reached your … limit », « limit resets », « 0 remaining », etc.).
-// Garde Unicode : « limit » / « limite » n'est jamais précédé d'une lettre ou d'un chiffre
-// (`\b` ASCII verrait une frontière dans « dé|limite »).
-// Cette liste sert aux zones globales de l'interface (alertes, statuts, snackbars hors du fil).
-export const GEMINI_QUOTA_NOTICE_PATTERNS = Object.freeze([
-  // « You've reached your limit », « You have reached your Pro limit », « You've hit your usage limit ».
-  /(?<![\p{L}\d])you(?:'ve| have) (?:reached|hit|used up|run out of) (?:your|the) (?:[\p{L}\d.+-]+ ){0,4}?(?<![\p{L}\d])(?:limit|quota)s?(?![\p{L}\d])/iu,
-  // « Your limit resets at 3 PM », « limits will reset tomorrow ».
-  /(?<![\p{L}\d])limits? (?:will )?resets?(?![\p{L}\d])/iu,
-  // « Usage limit reached », « Daily limit exceeded » (un qualificatif est obligatoire).
-  /(?<![\p{L}\d])(?:usage|daily|message|prompt|rate) (?<![\p{L}\d])limit (?:reached|exceeded)(?![\p{L}\d])/iu,
-  // « 0 remaining », « 0 prompts left » (ni « 10 remaining », ni « 1.0 remaining »).
-  /(?<![\p{L}\d_.,])0 (?:(?:prompts?|messages?|requests?|uses?|queries|credits?) )?(?:remaining|left)(?![\p{L}\d])/iu,
-  // « Vous avez atteint votre limite », « Vous avez atteint la limite quotidienne », « … épuisé votre quota ».
-  /(?<![\p{L}\d])vous avez (?:atteint|[ée]puis[ée]|utilis[ée]) (?:votre|vos|la|les) (?:[\p{L}\d.+'-]+ ){0,4}?(?<![\p{L}\d])(?:limites?|quotas?)(?![\p{L}\d])/iu,
-  // « Votre limite sera réinitialisée le 12 déc. », « limite … réinitialis… » (écart borné à 6 mots).
+// Avis de quota Gemini Web : libellés connus ou plausibles, pas encore relevés sur l'interface réelle.
+// `(?<![\p{L}\d])` remplace `\b` (ASCII), pour que « dé|limite » ne compte jamais comme « limite ».
+/** @param {string} en @param {string} fr @returns {RegExp} */
+const quotaReachedRe = (en, fr) => new RegExp(`(?<![\\p{L}\\d])(?:you(?:'ve| have) (?:reached|hit|used up|run out of) ${en}|vous avez (?:atteint|[ée]puis[ée]|utilis[ée]) ${fr}) (?:[\\p{L}\\d.+'-]+ ){0,4}?(?<![\\p{L}\\d])(?:limit|limite|quota)s?(?![\\p{L}\\d])`, 'iu');
+// Tour marqué : sa réponse peut contenir de la prose du modèle ou des résultats d'outils, donc seule
+// la tournure possessive adressée à l'utilisateur compte (« You've reached your … limit »).
+const QUOTA_TURN_RE = quotaReachedRe('your', '(?:votre|vos)');
+// Alertes, statuts et snackbars hors du fil : formes supplémentaires admises.
+const QUOTA_GLOBAL_RES = [
+  quotaReachedRe('(?:your|the)', '(?:votre|vos|la|les)'),
+  /(?<![\p{L}\d])(?:limits? (?:will )?resets?|(?:usage|daily|message|prompt|rate) limit (?:reached|exceeded)|limite (?:quotidienne |d'utilisation |de messages |de requ[êe]tes )?atteinte)(?![\p{L}\d])/iu,
   /(?<![\p{L}\d])limites? (?:\S+ ){0,6}?r[ée]initialis[ée]/iu,
-  // « Limite atteinte », « Limite quotidienne atteinte », « Limite d'utilisation atteinte ».
-  /(?<![\p{L}\d])limite (?:quotidienne |d'utilisation |de messages |de requ[êe]tes )?atteinte(?![\p{L}\d])/iu,
-  // « 0 restant », « 0 requêtes restantes ».
-  /(?<![\p{L}\d_.,])0 (?:(?:requ[êe]tes?|messages?|prompts?|utilisations?|cr[ée]dits?) )?restante?s?(?![\p{L}\d])/iu,
-]);
-// Sous-ensemble strict appliqué au tour marqué (réponse du modèle et bandeaux du tour). La réponse
-// peut contenir de la prose du modèle ou des résultats d'outils (« 0 remaining », « rate limit
-// exceeded », « the rate limit resets »…) : seule une tournure possessive adressée à l'utilisateur
-// compte (« you've reached your … limit », « vous avez atteint votre … limite »), jamais « the » / « la ».
-export const GEMINI_TURN_QUOTA_NOTICE_PATTERNS = Object.freeze([
-  /(?<![\p{L}\d])you(?:'ve| have) (?:reached|hit|used up|run out of) your (?:[\p{L}\d.+-]+ ){0,4}?(?<![\p{L}\d])(?:limit|quota)s?(?![\p{L}\d])/iu,
-  /(?<![\p{L}\d])vous avez (?:atteint|[ée]puis[ée]|utilis[ée]) (?:votre|vos) (?:[\p{L}\d.+'-]+ ){0,4}?(?<![\p{L}\d])(?:limites?|quotas?)(?![\p{L}\d])/iu,
-]);
-// Longueur maximale (après normalisation) d'un texte considéré comme avis de quota : un avis est
-// court, alors qu'une vraie réponse du modèle qui parlerait de limites serait bien plus longue.
-export const GEMINI_QUOTA_NOTICE_MAX_CHARS = 600;
-// Zones globales (hors fil) inspectées avant l'envoi : alertes, statuts et snackbars Material.
-const QUOTA_NOTICE_ROLES = /** @type {const} */ (['alert', 'status']);
-const QUOTA_NOTICE_SNACKBAR_SELECTOR = 'mat-snack-bar-container, .mat-mdc-snack-bar-container';
-const QUOTA_NOTICE_MAX_ELEMENTS = 20;
-// Longueur brute au-delà de laquelle un texte est marqué « long » dans la page (jamais un avis).
-const QUOTA_NOTICE_MAX_RAW_CHARS = 8000;
+  /(?<![\p{L}\d_.,])0 (?:(?:prompts?|messages?|requests?|uses?|queries|credits?|requ[êe]tes?|utilisations?|cr[ée]dits?) )?(?:remaining|left|restante?s?)(?![\p{L}\d])/iu,
+];
+const QUOTA_SNACKBAR = 'mat-snack-bar-container, .mat-mdc-snack-bar-container';
 const POST_ENTER_ATTEMPTS = 6;
 const POST_ENTER_POLL_MS = 300;
 const MENU_POLL_ATTEMPTS = 27;
@@ -91,122 +61,69 @@ const outcome = (status, reasonCode, extra = {}) => ({
 const defaultSleep = (ms) => (ms > 0 ? new Promise((r) => setTimeout(r, ms)) : Promise.resolve());
 /** @param {unknown} s @returns {string} */
 const normalizeWs = (s) => String(s || '').replace(/\u00a0/g, ' ').replace(/\s+/g, ' ').trim();
-/**
- * Normalise un texte avant comparaison aux motifs de quota : espaces insécables (U+00A0, U+202F,
- * U+2007) et fines ramenées à une espace, apostrophes typographiques ramenées à « ' ».
- * @param {unknown} s @returns {string}
- */
-const normalizeQuotaText = (s) => normalizeWs(String(s || '').replace(/[\u00a0\u2007\u2009\u202f]/g, ' ').replace(/[\u2018\u2019\u02bc\u2032]/g, "'"));
+// `\s` couvre déjà les espaces insécables et fines ; les apostrophes typographiques deviennent « ' ».
+/** @param {unknown} s @returns {string} */
+const quotaText = (s) => normalizeWs(s).replace(/[\u2018\u2019\u02bc\u2032]/g, "'");
 
 /**
- * Applique une liste de motifs à un texte normalisé. Un texte vide ou plus long que
- * GEMINI_QUOTA_NOTICE_MAX_CHARS n'est jamais un avis.
- * @param {unknown} text @param {readonly RegExp[]} patterns @returns {boolean}
+ * Dit si un texte visible est un avis de quota Gemini (motifs stricts du tour marqué si `turn`).
+ * Un texte vide ou de plus de 600 caractères n'est jamais un avis.
+ * @param {unknown} text @param {boolean} [turn] @returns {boolean}
  */
-function matchesQuotaPatterns(text, patterns) {
-  const norm = normalizeQuotaText(text);
-  if (!norm || norm.length > GEMINI_QUOTA_NOTICE_MAX_CHARS) return false;
-  return patterns.some((re) => re.test(norm));
+export function isGeminiQuotaNotice(text, turn = false) {
+  const t = quotaText(text);
+  return t.length > 0 && t.length <= 600 && (turn ? [QUOTA_TURN_RE] : QUOTA_GLOBAL_RES).some((re) => re.test(t));
 }
 
 /**
- * Indique si un texte visible d'une zone globale (alerte, statut, snackbar) est un avis de quota
- * Gemini (motifs GEMINI_QUOTA_NOTICE_PATTERNS).
- * @param {unknown} text @returns {boolean}
+ * Exécutée dans la page (autonome, sérialisée) : textes des éléments visibles, hors du fil si
+ * `skipThread`, au plus 20 retenus ; `false` marque un texte trop long pour être un avis.
+ * @param {DispatchGemini.PageElement[]} els @param {boolean} skipThread @returns {(string | false)[]}
  */
-export function isGeminiQuotaNotice(text) {
-  return matchesQuotaPatterns(text, GEMINI_QUOTA_NOTICE_PATTERNS);
-}
-
-/**
- * Indique si un texte lu dans le tour marqué est un avis de quota (sous-ensemble strict
- * GEMINI_TURN_QUOTA_NOTICE_PATTERNS, pour ne pas confondre la prose du modèle ou un résultat d'outil).
- * @param {unknown} text @returns {boolean}
- */
-export function isGeminiTurnQuotaNotice(text) {
-  return matchesQuotaPatterns(text, GEMINI_TURN_QUOTA_NOTICE_PATTERNS);
-}
-
-/**
- * Fonction exécutée dans la page par `evaluateAll` : lecture immédiate, sans aucune attente
- * Playwright. Ne retient que les éléments visibles (et, si demandé, hors `.conversation-container`),
- * au plus `opts.max` éléments retenus. Doit rester autonome (sérialisée vers la page).
- * @param {DispatchGemini.PageElement[]} els
- * @param {{ skipConversation: boolean, max: number, maxRaw: number }} opts
- * @returns {DispatchGemini.NoticeRead[]}
- */
-const readVisibleNoticeTexts = (els, opts) => {
-  /** @param {DispatchGemini.PageElement | null | undefined} el @returns {boolean} */
-  const hasArea = (el) => {
-    const r = el && typeof el.getBoundingClientRect === 'function' ? el.getBoundingClientRect() : null;
-    return Boolean(r && r.width > 0 && r.height > 0);
-  };
-  /** @type {DispatchGemini.NoticeRead[]} */
+const readVisibleTexts = (els, skipThread) => {
+  /** @type {(string | false)[]} */
   const out = [];
-  for (const el of Array.isArray(els) ? els : []) {
-    if (out.length >= opts.max) break;
+  /** @param {DispatchGemini.PageElement} e */
+  const hasBox = (e) => { const r = e.getBoundingClientRect?.(); return Boolean(r && r.width > 0 && r.height > 0); };
+  for (const el of els) {
+    if (out.length >= 20) break;
     try {
-      if (typeof el.checkVisibility === 'function' && !el.checkVisibility({ visibilityProperty: true })) continue;
-      // Élément sans boîte propre (par ex. `display: contents`) : visible si un enfant direct l'est.
-      const visible = hasArea(el) || Array.from(el.children || []).some(hasArea);
-      if (!visible) continue;
-      if (opts.skipConversation && typeof el.closest === 'function' && el.closest('.conversation-container')) continue;
-      const raw = typeof el.innerText === 'string' ? el.innerText : el.textContent;
-      const text = typeof raw === 'string' ? raw : '';
-      out.push(text.length > opts.maxRaw ? { text: '', long: true } : { text, long: false });
+      if (el.checkVisibility?.({ visibilityProperty: true }) === false) continue;
+      // Un élément sans boîte propre (`display: contents`) est visible si un enfant direct l'est.
+      if (!hasBox(el) && !Array.from(el.children || []).some(hasBox)) continue;
+      if (skipThread && el.closest?.('.conversation-container')) continue;
+      const text = String(el.innerText ?? el.textContent ?? '');
+      out.push(text.length > 8000 ? false : text);
     } catch {}
   }
   return out;
 };
 
 /**
- * Lit sans attendre les textes visibles d'un locator via `evaluateAll`. Renvoie null (repli sûr :
- * aucun avis) quand la méthode manque, échoue ou renvoie une forme inattendue ; `innerText()` et
- * `isVisible()` ne sont jamais appelés, pour ne pas attendre un élément éphémère.
- * @param {DispatchGemini.Locator | null | undefined} loc @param {boolean} skipConversation
- * @returns {Promise<DispatchGemini.NoticeRead[] | null>}
+ * Cherche un avis de quota dans les locators, lus chacun en un seul `evaluateAll` sans attente
+ * Playwright (jamais `innerText()` ni `isVisible()`). Toute lecture impossible vaut « pas d'avis ».
+ * Renvoie 'unknown' si aucun contenu n'a pu être lu ; jamais le texte lu.
+ * @param {(() => DispatchGemini.Locator | undefined)[]} getLocators @param {boolean} turn
+ * @returns {Promise<DispatchGemini.QuotaNotice>}
  */
-async function readVisibleTexts(loc, skipConversation) {
-  if (!loc || typeof loc.evaluateAll !== 'function') return null;
-  try {
-    const res = await loc.evaluateAll(readVisibleNoticeTexts, {
-      skipConversation, max: QUOTA_NOTICE_MAX_ELEMENTS, maxRaw: QUOTA_NOTICE_MAX_RAW_CHARS,
-    });
-    if (!Array.isArray(res)) return null;
-    return res.slice(0, QUOTA_NOTICE_MAX_ELEMENTS)
-      .filter((r) => isRecord(r) && typeof r.text === 'string' && typeof r.long === 'boolean');
-  } catch {
-    return null;
+async function findQuotaNotice(getLocators, turn) {
+  let read = false;
+  for (const getLoc of getLocators) {
+    /** @type {unknown} */
+    let res = null;
+    try { res = await getLoc()?.evaluateAll?.(readVisibleTexts, !turn); } catch {}
+    for (const text of Array.isArray(res) ? res.slice(0, 20) : []) {
+      if (typeof text === 'string' && isGeminiQuotaNotice(text, turn)) return true;
+      if (text === false || quotaText(text)) read = true;
+    }
   }
+  return read ? false : 'unknown';
 }
 
-/**
- * Indique si l'un des éléments visibles d'un locator (hors du fil de conversation) est un avis de quota.
- * @param {DispatchGemini.Locator | null | undefined} loc @returns {Promise<boolean>}
- */
-async function locatorHasQuotaNotice(loc) {
-  const items = await readVisibleTexts(loc, true);
-  return Boolean(items?.some((r) => !r.long && isGeminiQuotaNotice(r.text)));
-}
-
-/**
- * Cherche un avis de quota visible hors du fil (alerte, statut ou snackbar) qui empêche d'envoyer.
- * Lecture seule : ne clique jamais sur un bouton d'offre ou de mise à niveau. Toute erreur de
- * lecture vaut « pas d'avis » pour ne pas inventer de quota.
- * @param {GeminiTab} tab @returns {Promise<boolean>}
- */
-async function hasGlobalQuotaNotice(tab) {
-  for (const role of QUOTA_NOTICE_ROLES) {
-    try {
-      if (await locatorHasQuotaNotice(tab.playwright.getByRole(role))) return true;
-    } catch {}
-  }
-  try {
-    if (typeof tab.playwright.locator === 'function' &&
-      (await locatorHasQuotaNotice(tab.playwright.locator(QUOTA_NOTICE_SNACKBAR_SELECTOR)))) return true;
-  } catch {}
-  return false;
-}
+/** @param {GeminiTab} tab @returns {Promise<boolean>} */
+const hasGlobalQuotaNotice = async (tab) => (await findQuotaNotice([
+  () => tab.playwright.getByRole('alert'), () => tab.playwright.getByRole('status'), () => tab.playwright.locator?.(QUOTA_SNACKBAR),
+], false)) === true;
 
 /** @param {unknown} value @returns {value is InputRecord} */
 function isRecord(value) {
@@ -232,31 +149,8 @@ function hashGeminiThreadUrl(threadUrl) {
 
 /** @returns {DispatchGemini.ModelEvidence} */
 const unknownModelEvidence = () => ({
-  substitution: 'unknown', demandNotice: false, subsequentSelector: 'unknown', turnMatched: false, isLastTurn: false,
-  quotaNotice: 'unknown',
+  substitution: 'unknown', demandNotice: false, subsequentSelector: 'unknown', turnMatched: false, isLastTurn: false, quotaNotice: 'unknown',
 });
-
-/**
- * Lit, sans attendre, la réponse visible du tour qui porte le marqueur (`:scope > model-response`
- * et `:scope > model-response-disclaimers`, jamais `user-query`) et dit si c'est un avis de quota.
- * Ce texte peut contenir de la prose du modèle ou des résultats d'outils : seul le sous-ensemble
- * strict GEMINI_TURN_QUOTA_NOTICE_PATTERNS s'y applique.
- * Renvoie 'unknown' si aucun contenu visible et lisible n'a pu être lu.
- * @param {DispatchGemini.Locator} turn @returns {Promise<DispatchGemini.QuotaNotice>}
- */
-async function readTurnQuotaNotice(turn) {
-  let readAny = false;
-  for (const sel of [':scope > model-response', ':scope > model-response-disclaimers']) {
-    let items = null;
-    try { items = await readVisibleTexts(turn?.locator?.(sel), false); } catch {}
-    for (const r of items || []) {
-      if (!r.long && !normalizeQuotaText(r.text)) continue;
-      readAny = true;
-      if (!r.long && isGeminiTurnQuotaNotice(r.text)) return true;
-    }
-  }
-  return readAny ? false : 'unknown';
-}
 
 /** @param {GeminiTab} tab @returns {Promise<DispatchGemini.PickerMode>} */
 async function observePickerMode(tab) {
@@ -364,7 +258,6 @@ async function checkBlockingButtons(tab) {
   const consent = await hasRoleElement(tab, 'button', CONSENT_BTN_RE, true);
   if (consent === null) return 'permission_state_unavailable';
   if (consent) return 'consent_required';
-  // Avis de quota visible hors du fil : vérifié aux mêmes moments que les autres bloqueurs.
   if (await hasGlobalQuotaNotice(tab)) return 'quota_exceeded';
   return null;
 }
@@ -698,9 +591,7 @@ export async function sendGeminiAssignment(input) {
   }, POST_ENTER_ATTEMPTS, POST_ENTER_POLL_MS, sleepFn);
   if (sentRes?.err) return outcome('uncertain', sentRes.err);
   if (sentRes) return outcome('submitted', 'sent', { deduped: false, threadHash, ...(modelRestored ? { modelRestored: true } : {}) });
-  // Tour non confirmé après Entrée : un avis de quota global apparu entre-temps explique l'échec.
-  if (await hasGlobalQuotaNotice(tab)) return outcome('uncertain', 'quota_exceeded');
-  return outcome('uncertain', 'unconfirmed_after_enter');
+  return outcome('uncertain', (await hasGlobalQuotaNotice(tab)) ? 'quota_exceeded' : 'unconfirmed_after_enter');
 }
 
 /** @param {unknown} input @returns {Promise<DispatchGemini.ModelEvidence>} */
@@ -732,8 +623,9 @@ export async function observeGeminiModelEvidence(input) {
 
     const idx = matches[0];
     const turn = containers.nth(idx);
-    // Avis de quota : seulement la réponse visible de ce tour unique, indépendamment des bandeaux.
-    const quotaNotice = await readTurnQuotaNotice(turn);
+    // Quota : seulement la réponse visible et les bandeaux de ce tour, jamais `user-query`.
+    const quotaNotice = await findQuotaNotice([':scope > model-response', ':scope > model-response-disclaimers']
+      .map((sel) => () => turn?.locator?.(sel)), true);
     const disclaimers = turn?.locator?.(':scope > model-response-disclaimers');
     const dCount = disclaimers && typeof disclaimers.count === 'function' ? await disclaimers.count() : 0;
     if (!Number.isSafeInteger(dCount) || dCount < 1 || !disclaimers) return { ...unknownModelEvidence(), quotaNotice };

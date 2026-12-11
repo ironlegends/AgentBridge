@@ -164,15 +164,12 @@
   /** @param {WebDispatch.Provider} prov @param {WebDispatch.DeliveryStatus | null} deliveryStatus @param {string} outcome @param {unknown} reason @param {unknown} [transport] @param {unknown} [quotaNotice] @returns {WebDispatch.FailureClass | null} */
   const classifyFailure = (prov, deliveryStatus, outcome, reason, transport = null, quotaNotice = false) => {
     if (!FAILURE_OUTCOMES.has(outcome)) return null;
-    if (outcome === "timed_out_waiting_in_progress" || outcome === "timed_out_waiting_terminal") {
-      // Gemini : le tour du marqueur de l'étape a répondu par un avis de quota → quota, pas inactivité.
-      return prov === "gemini" && quotaNotice === true ? "quota" : "inactivity";
-    }
+    // Gemini : un timeout dont le tour marqué a répondu par un avis de quota est un quota.
+    if (outcome.startsWith("timed_out_")) return prov === "gemini" && quotaNotice === true ? "quota" : "inactivity";
     const text = typeof reason === "string" ? reason.trim() : "";
     if (prov === "gemini") {
       if (text === "sign_in_required") return "sign_in";
       if (text === "challenge_required") return "challenge";
-      // Avis de quota visible avant Entrée (not_sent) ou après Entrée sans tour confirmé (uncertain).
       if (text === "quota_exceeded") return "quota";
       if (deliveryStatus === "not_sent") {
         if (text === "consent_required") return "consent";
@@ -190,8 +187,7 @@
   const geminiRequestedModelLabel = geminiCfg ? GEMINI_REQUESTED_MODEL_LABELS[geminiCfg.requestedModel] : null;
   /** @returns {WebDispatch.UiEvidence} */
   const unknownUiEvidence = () => ({
-    substitution: "unknown", demandNotice: false, subsequentSelector: "unknown", turnMatched: false, isLastTurn: false,
-    quotaNotice: "unknown",
+    substitution: "unknown", demandNotice: false, subsequentSelector: "unknown", turnMatched: false, isLastTurn: false, quotaNotice: "unknown",
   });
   /** @param {unknown} e @returns {WebDispatch.UiEvidence} */
   const sanitizeUiEvidence = (e) => {
@@ -203,7 +199,6 @@
       subsequentSelector: isPickerMode(selector) ? selector : "unknown",
       turnMatched: Boolean(e.turnMatched),
       isLastTurn: Boolean(e.isLastTurn),
-      // Attribut normalisé seulement : jamais de texte de conversation dans le résultat ni les checkpoints.
       quotaNotice: typeof e.quotaNotice === "boolean" ? e.quotaNotice : "unknown",
     };
   };
@@ -584,8 +579,7 @@
     });
     if (timeouts.length !== 1) return refuse("refused_recovery_ineligible", { marker: workMarker });
     const timeoutCp = timeouts[0];
-    // Le timeout peut être écrit juste après la prise en charge (état pending relu un instant avant) :
-    // la réservation se fait alors sur la plus récente des deux révisions, ce qui garde le même CAS.
+    // Un timeout écrit juste après la prise en charge reste admis : la réservation se fait alors sur sa révision.
     const claimBaseRev = Math.max(pickupMissionRev, timeoutCp.rev);
     if (entries.some(({ rev, obj }) => {
       const subtask = asRecord(obj.subtask);
@@ -697,11 +691,8 @@
       cpErr = finalCpErr || cpErr;
     }
     return reply(ok, outcome, {
-      failureClass: ok ? null : classifyFailure(
-        provider, opts.deliveryStatus ?? null, outcome, opts.error ?? null, opts.classifyTransport ?? opts.transport ?? null,
-        // Seul le tour qui porte le marqueur de l'étape échue compte pour le quota.
-        (opts.stage === "work" ? workEv : startEv)?.quotaNotice,
-      ),
+      failureClass: ok ? null : classifyFailure(provider, opts.deliveryStatus ?? null, outcome, opts.error ?? null,
+        opts.classifyTransport ?? opts.transport ?? null, (opts.stage === "work" ? workEv : startEv)?.quotaNotice),
       mode: "two_stage", stage: opts.stage, assigned: true, sent: opts.sent, marker: opts.marker,
       deliveryStatus: opts.deliveryStatus, terminal: Boolean(opts.terminal), timedOut: Boolean(opts.timedOut),
       ...(recoverWorkStage ? { recovered: true } : {}),
@@ -746,13 +737,11 @@
   if (isGemini) {
     startEv = await observeGeminiTurn(startMarker);
     startStage.uiModelEvidence = startEv;
-    // Une seule relecture, sans délai, après l'observation (jusqu'à 15 s) : un worker qui prend la
-    // tâche pendant cette fenêtre mène à l'étape work comme sur le chemin normal, et un timeout
-    // n'enregistre plus un état pending périmé.
+    // Une relecture sans délai après l'observation (jusqu'à 15 s), aussi sur timeout : une prise en
+    // charge pendant l'observation mène à l'étape work. Si elle échoue après un timeout, le timeout
+    // est gardé sans envoi, pour que la reprise opt-in reste possible.
     if (gate.state === "in_progress" || gate.state === "timeout") {
       const recheck = await waitReceipt("in_progress", assigned.revision, 1, gate.subtask, 0);
-      // Relecture en échec après un timeout : on garde le timeout (aucun envoi work) pour que la
-      // reprise opt-in reste possible.
       gate = gate.state === "timeout" && recheck.state === "receipt_poll_failed" ? { ...gate, error: recheck.error } : recheck;
     }
   }
