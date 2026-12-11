@@ -9,9 +9,12 @@
     }
     if (!requested || read.disabled || read.getAttribute("aria-pressed") !== "true") return;
     clearInterval(timer);
-    const { gateway, liveProfile } = await window.__TAURI__.core.invoke("get_panel_state");
+    const { gateway, liveProfile, settings } = await window.__TAURI__.core.invoke("get_panel_state");
     if (!gateway.live || !(gateway.native || gateway.external) || !liveProfile.connected
         || liveProfile.activeProfile !== "read-only" || liveProfile.maxProfile !== "workspace-write") return;
+    // Persist a fresh witness in this disposable panel's preferences before clicking Quit.
+    const theme = settings.theme === "dark" ? "light" : "dark";
+    await window.__TAURI__.core.invoke("save_panel_settings", { settings: { ...settings, theme } });
     document.getElementById("settingsNavBtn").click();
     document.getElementById("quitAppBtn").click();
   }, 100);

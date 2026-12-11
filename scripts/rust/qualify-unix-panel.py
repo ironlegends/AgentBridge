@@ -61,13 +61,22 @@ def qualify(work, archives):
     config = work / "workstation-app.json"
     config.write_text(json.dumps({"version": 1, "arguments": args}), encoding="utf-8")
 
+    data = (Path(env["HOME"]) / "Library/Application Support/AgentBridge" if mac
+            else Path(env["XDG_DATA_HOME"]) / "agent-bridge")
+    data.mkdir(parents=True, exist_ok=True)
+    preferences = data / "panel-settings.json"
+
     def exercise(owned):
+        before = json.loads(preferences.read_text())["theme"] if preferences.exists() else "system"
+        expected = "light" if before == "dark" else "dark"
         command = [panel, "--config", config] if owned else [panel]
         with subprocess.Popen(command, env=env, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE) as app:
             try:
                 _, events = app.communicate(timeout=60)
             finally:
                 package["terminate"](app)
+        if not preferences.exists() or json.loads(preferences.read_text())["theme"] != expected:
+            raise RuntimeError("panel quit before the WebView confirmed the new profile")
         lines = [line.split()[1:] for line in events.splitlines()]
         marker = f"pid={app.pid}".encode()
         if (app.returncode or [marker, b"quit-clean"] not in lines
@@ -76,9 +85,6 @@ def qualify(work, archives):
 
     exercise(True)
     exercise(True)  # Relaunch with the same database, ports and OAuth state.
-    data = (Path(env["HOME"]) / "Library/Application Support/AgentBridge" if mac
-            else Path(env["XDG_DATA_HOME"]) / "agent-bridge")
-    data.mkdir(parents=True, exist_ok=True)
     log = work / "workstation.log"
     (data / "operator-connection.json").write_text(json.dumps({
         "version": 1, "controlPort": ui_port, "gatewayPort": port, "stdoutLog": str(log),
