@@ -651,17 +651,26 @@ impl OAuthServer {
         {
             return Err(OAuthError::bad("invalid_client_or_redirect",400))
         }
-        let challenge=required("code_challenge");
-        if required("response_type")!="code" || required("code_challenge_method")!="S256"
-            || !token_shape(challenge)
-        {return Err(OAuthError::bad("pkce_required",400));}
         let state=required("state");
-        if state.is_empty() || state.len()>2048{return Err(OAuthError::bad("state_required",400))}
+        let valid_state=!state.is_empty() && state.len()<=2048;
+        // Only the pilot returns protocol errors to an already verified callback.
+        let request_error=|legacy,code|if metadata && valid_state{
+            self.authorization_redirect(redirect,state,"error",code)
+        }else{Err(OAuthError::bad(legacy,400))};
+        let response_type=required("response_type");
+        let challenge=required("code_challenge");
+        if response_type!="code" || required("code_challenge_method")!="S256"
+            || !token_shape(challenge)
+        {
+            let code=if !response_type.is_empty() && response_type!="code"{"unsupported_response_type"}else{"invalid_request"};
+            return request_error("pkce_required",code);
+        }
+        if !valid_state{return Err(OAuthError::bad("state_required",400))}
         if input.get("scope").is_some_and(|s|s!=SCOPE){
-            return Err(OAuthError::bad("invalid_scope",400))
+            return request_error("invalid_scope","invalid_scope")
         }
         if input.get("resource").is_some_and(|s|s!=&self.policy.resource){
-            return Err(OAuthError::bad("invalid_target",400))
+            return request_error("invalid_target","invalid_target")
         }
         let binding=Binding{
             client_id:client_id.to_owned(),redirect:redirect.to_owned(),
@@ -729,10 +738,15 @@ impl OAuthServer {
         self.codes.insert(digest(&code),Code{
             binding:pending.binding,expires:expiry_ms(now,CODE_TTL_MS)?
         });
+        self.authorization_redirect(redirect,state,"code",&code)
+    }
+
+    fn authorization_redirect(&self,redirect:&str,state:&str,parameter:&str,value:&str)
+        ->Result<AuthorizationFlow>{
         let mut callback=url::Url::parse(redirect)
             .map_err(|_|OAuthError::Uncertain("client_callback_changed"))?;
         callback.query_pairs_mut()
-            .append_pair("code",&code)
+            .append_pair(parameter,value)
             .append_pair("state",state)
             .append_pair("iss",&self.policy.base);
         Ok(AuthorizationFlow::RedirectToGoogle(callback.to_string()))
