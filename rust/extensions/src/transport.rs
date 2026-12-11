@@ -2,8 +2,9 @@ use crate::{error, Result};
 use reqwest::header::{HeaderMap, HeaderName, HeaderValue};
 use reqwest::Url;
 use rmcp::model::{
-    CallToolRequestParams, CallToolResponse, ClientCapabilities, ClientConfig, Implementation,
-    PaginatedRequestParams, ProtocolVersion,
+    CallToolRequestParams, CallToolResponse, CallToolResult, CancelTaskParams, ClientCapabilities,
+    ClientConfig, GetTaskParams, Implementation, PaginatedRequestParams, ProtocolVersion, Task,
+    TaskPayload, TASKS_EXTENSION_ID,
 };
 use crate::stdio::{self, StdioChild, StdioLaunch, StdioLauncher, StdioSpec, StderrTail};
 use rmcp::service::{ClientLifecycleMode, ClientServiceExt, RoleClient, RunningService};
@@ -30,6 +31,11 @@ const REQUEST_DEADLINE: Duration = Duration::from_secs(12);
 /// HTTP an unanswered `server/discover` ends the single-request worker at the
 /// request deadline, so the SDK's 10-second fallback never sends `initialize`.
 const OPEN_DEADLINE: Duration = Duration::from_secs(24);
+/// Attente totale d'une tâche (SEP-2663) créée par une extension. L'appelant
+/// reçoit toujours un résultat final ou une erreur, jamais une tâche.
+const TASK_DEADLINE: Duration = Duration::from_secs(60);
+/// Délai de la seule demande d'annulation envoyée pour une tâche laissée ouverte.
+const CANCEL_DEADLINE: Duration = Duration::from_secs(2);
 
 /// The session runtime. Dropping it never waits for blocking work, such as a
 /// system DNS lookup, so every close stays bounded.
@@ -278,7 +284,10 @@ impl Session {
         if cancel.is_some_and(CancellationToken::is_cancelled) {
             return Err(error("Extension call cancelled due to revocation"));
         }
-        let identity = ClientConfig::new(ClientCapabilities::default(),
+        // Une extension peut répondre par une tâche : elle est attendue ici.
+        let mut capabilities = ClientCapabilities::default();
+        capabilities.extensions = Some([(TASKS_EXTENSION_ID.to_owned(), Default::default())].into());
+        let identity = ClientConfig::new(capabilities,
             Implementation::new("agent-bridge", env!("CARGO_PKG_VERSION")))
             .with_protocol_version(ProtocolVersion::V_2026_07_28);
         let lifecycle = ClientLifecycleMode::Auto {
@@ -330,11 +339,16 @@ impl Session {
 
     fn run_cancellable<T, F>(&self, future: F, cancel: Option<&CancellationToken>) -> Result<T>
     where F: Future<Output = std::result::Result<T, rmcp::ServiceError>> {
+        self.run_within(future, cancel, REQUEST_DEADLINE)
+    }
+
+    fn run_within<T, F>(&self, future: F, cancel: Option<&CancellationToken>, limit: Duration) -> Result<T>
+    where F: Future<Output = std::result::Result<T, rmcp::ServiceError>> {
         if cancel.is_some_and(CancellationToken::is_cancelled) {
             return Err(error("Extension call cancelled due to revocation"));
         }
         self.runtime.block_on(async {
-            let fut = tokio::time::timeout(REQUEST_DEADLINE, future);
+            let fut = tokio::time::timeout(limit, future);
             match cancel {
                 Some(token) => {
                     tokio::pin!(fut);
@@ -423,8 +437,8 @@ impl Session {
         Err(error("Extension catalog exceeds pagination limit"))
     }
 
-    /// Sends exactly one `tools/call`. Only a completed result is accepted:
-    /// an input request or a task is refused and nothing is resent.
+    /// Sends exactly one `tools/call`. A completed result is returned and a
+    /// task is awaited; an input request is refused and nothing is resent.
     #[allow(dead_code)]
     pub fn call_tool(&mut self, name: &str, arguments: Map<String, Value>) -> Result<Value> {
         self.call_tool_cancellable(name, arguments, None)
@@ -436,7 +450,55 @@ impl Session {
         match self.run_cancellable(self.service()?.call_tool_once(params), cancel)? {
             CallToolResponse::Complete(result) => serde_json::to_value(result)
                 .map_err(|_| error("Invalid extension tool result")),
+            CallToolResponse::Task(created) => {
+                let mut open = true;
+                let outcome = self.await_task(&created.task, &mut open, cancel);
+                // Une tâche laissée ouverte (entrée demandée, délai dépassé,
+                // session non moderne) est annulée une fois, brièvement.
+                if let (true, Ok(service)) = (open, self.service()) {
+                    let _ = self.run_within(service.cancel_task(CancelTaskParams::new(created.task.task_id.clone())), cancel, CANCEL_DEADLINE);
+                }
+                outcome
+            }
             _ => Err(error("Extension reply is not a completed result")),
+        }
+    }
+
+    /// Interroge `tasks/get` au rythme proposé (borné) jusqu'à un état final.
+    fn await_task(&self, created: &Task, open: &mut bool, cancel: Option<&CancellationToken>) -> Result<Value> {
+        // L'extension n'est définie qu'en 2026-07-28 et seulement si le serveur l'annonce.
+        let negotiated = self.service()?.peer_info().is_some_and(|info|
+            info.protocol_version == ProtocolVersion::V_2026_07_28 && info.capabilities.supports_tasks());
+        if !negotiated { return Err(error("Extension returned a task it did not negotiate")); }
+        let deadline = Instant::now() + TASK_DEADLINE;
+        let mut interval = created.poll_interval_ms;
+        loop {
+            let left = deadline.saturating_duration_since(Instant::now());
+            if left.is_zero() { return Err(error("Extension task did not finish in time")); }
+            let wait = Duration::from_millis(interval.unwrap_or(1000).clamp(250, 5000)).min(left);
+            self.run_cancellable(async { tokio::time::sleep(wait).await; Ok::<_, rmcp::ServiceError>(()) }, cancel)?;
+            let left = deadline.saturating_duration_since(Instant::now()).min(REQUEST_DEADLINE);
+            if left.is_zero() { return Err(error("Extension task did not finish in time")); }
+            let polled = self.run_within(
+                self.service()?.get_task(GetTaskParams::new(created.task_id.clone())), cancel, left)?.task;
+            if polled.task.task_id != created.task_id {
+                return Err(error("Extension returned another task"));
+            }
+            *open = !polled.task.status.is_terminal();
+            match polled.payload {
+                TaskPayload::Working => interval = polled.task.poll_interval_ms,
+                TaskPayload::Completed { mut result } => {
+                    // Comme pour une réponse directe, un résultat sans contenu reste valide.
+                    if !result.contains_key("content") && result.keys().all(|k| k == "_meta" || k == "resultType") {
+                        result.insert("content".into(), Value::Array(Vec::new()));
+                    }
+                    let result: CallToolResult = serde_json::from_value(Value::Object(result))
+                        .map_err(|_| error("Invalid extension tool result"))?;
+                    return serde_json::to_value(result).map_err(|_| error("Invalid extension tool result"));
+                }
+                TaskPayload::InputRequired { .. } => return Err(error("Extension task requires input that cannot be relayed")),
+                _ => return Err(error("Extension task failed or was cancelled")),
+            }
         }
     }
 }
@@ -1093,34 +1155,74 @@ mod modern_tests {
         server.join().unwrap();
     }
 
-    /// An input request or a task is refused after the single call; the
-    /// client never answers it or polls, so the tool is not run twice.
+    /// Une demande d'entrée est refusée sans second appel. Une tâche est
+    /// attendue par `tasks/get` seulement si le serveur a annoncé l'extension ;
+    /// une tâche laissée ouverte est annulée une fois, jamais une tâche
+    /// terminée. L'appel n'est jamais renvoyé. Un `null` simule une erreur HTTP.
     #[test]
-    fn input_requests_and_tasks_are_refused_without_a_second_call() {
-        for kind in ["input_required", "task"] {
+    fn input_requests_are_refused_and_tasks_are_awaited_without_a_second_call() {
+        let task = |status: &str, extra: Value| {
+            let mut task = json!({"taskId":"fixture-task","status":status,"createdAt":"2026-11-25T00:00:00Z",
+                "lastUpdatedAt":"2026-11-25T00:00:00Z","ttlMs":null,"pollIntervalMs":250});
+            task.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+            task
+        };
+        let mut created = task("working", json!({}));
+        created["resultType"] = json!("task");
+        let done = json!({"result":{"content":[{"type":"text","text":"done"}],"isError":false}});
+        let input = json!({"inputRequests":{"confirm":{"method":"elicitation/create",
+            "params":{"mode":"form","message":"Confirm?","requestedSchema":{"type":"object","properties":{}}}}}});
+        let cancel = ("tasks/cancel", json!({}));
+        let cases = vec![
+            ("input_required", true, json!({"resultType":"input_required","requestState":"fixture-state",
+                "inputRequests":input["inputRequests"]}), vec![], false),
+            ("completed", true, created.clone(),
+                vec![("tasks/get", task("working", json!({}))), ("tasks/get", task("completed", done.clone()))], true),
+            ("contentless", true, created.clone(),
+                vec![("tasks/get", task("completed", json!({"result":{"_meta":{}}})))], true),
+            ("input in task", true, created.clone(),
+                vec![("tasks/get", task("input_required", input.clone())), cancel.clone()], false),
+            ("failed", true, created.clone(),
+                vec![("tasks/get", task("failed", json!({"error":{"code":-32603,"message":"boom"}})))], false),
+            ("other task", true, created.clone(),
+                vec![("tasks/get", task("completed", json!({"taskId":"other-task"}))), cancel.clone()], false),
+            ("poll error", true, created.clone(), vec![("tasks/get", Value::Null), cancel.clone()], false),
+            ("not negotiated", false, created.clone(), vec![cancel.clone()], false),
+        ];
+        for (label, negotiated, first, script, ok) in cases {
             let (listener, address) = fixture();
             let server = thread::spawn(move || {
                 let mut discover = accept(&listener);
                 let incoming = receive(&mut discover);
-                reply(&mut discover, "200 OK", &discovered(&incoming.body["id"]), "application/json");
+                let extensions = if negotiated { json!({"io.modelcontextprotocol/tasks":{}}) } else { json!({}) };
+                reply(&mut discover, "200 OK", &success(&incoming.body["id"], json!({"resultType":"complete",
+                    "supportedVersions":[VERSION],"capabilities":{"tools":{},"extensions":extensions},"ttlMs":0,
+                    "cacheScope":"private","_meta":{"io.modelcontextprotocol/serverInfo":{"name":"fixture","version":"0"}}})),
+                    "application/json");
                 drop(discover);
                 let mut call = accept(&listener);
                 let incoming = receive(&mut call);
                 assert_eq!(incoming.body["method"], "tools/call");
-                let result = if kind == "task" {
-                    json!({"resultType":"task","taskId":"fixture-task","status":"working",
-                        "createdAt":"2026-11-25T00:00:00Z","lastUpdatedAt":"2026-11-25T00:00:00Z","ttlMs":null})
-                } else {
-                    json!({"resultType":"input_required","inputRequests":{"confirm":{"method":"elicitation/create",
-                        "params":{"mode":"form","message":"Confirm?","requestedSchema":{"type":"object","properties":{}}}}},
-                        "requestState":"fixture-state"})
-                };
-                reply(&mut call, "200 OK", &success(&incoming.body["id"], result), "application/json");
+                assert!(incoming.body["params"]["_meta"]["io.modelcontextprotocol/clientCapabilities"]
+                    ["extensions"]["io.modelcontextprotocol/tasks"].is_object());
+                reply(&mut call, "200 OK", &success(&incoming.body["id"], first), "application/json");
                 drop(call);
+                for (method, result) in script {
+                    let mut next = accept(&listener);
+                    let incoming = receive(&mut next);
+                    assert_eq!(incoming.body["method"], method, "{label}");
+                    assert_eq!(incoming.body["params"]["taskId"], "fixture-task");
+                    if result.is_null() { reply(&mut next, "500 Internal Server Error", "", "text/plain"); continue; }
+                    let mut result = result;
+                    result["resultType"] = json!("complete");
+                    reply(&mut next, "200 OK", &success(&incoming.body["id"], result), "application/json");
+                }
                 expect_silence(&listener, "Unexpected continuation, poll or replay");
             });
             let mut session = open(&address).unwrap();
-            assert!(session.call_tool("echo", Map::new()).is_err(), "{kind}");
+            let outcome = session.call_tool("echo", Map::new());
+            assert_eq!(outcome.is_ok(), ok, "{label}");
+            if label == "completed" { assert_eq!(outcome.unwrap()["content"][0]["text"], "done"); }
             server.join().unwrap();
         }
     }
