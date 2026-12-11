@@ -219,6 +219,29 @@ class CheckDocFactsTests(unittest.TestCase):
                 ["workspace_crate_count_mismatch"],
             )
 
+    def test_late_pickup_recovery_tests_required_in_ci_and_docs(self) -> None:
+        token = "skills/agent-bridge-web-dispatch/recovery-late-pickup.test.mjs"
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = _copy_fixture_repo(Path(tmp))
+            ci = repo / ".github/workflows/ci.yml"
+            ci.write_text(
+                ci.read_text(encoding="utf-8").replace(f"run: node --test {token}", "run: echo skipped"),
+                encoding="utf-8",
+            )
+            report = DOC_FACTS.run_checks(repo)
+            self.assertFalse(report["ok"])
+            self.assertEqual([d["category"] for d in report["diagnostics"]], ["ci_workflow_mismatch"])
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = _copy_fixture_repo(Path(tmp))
+            contrib = repo / "CONTRIBUTING.md"
+            contrib.write_text(
+                contrib.read_text(encoding="utf-8").replace(f"node --test {token}\n", ""),
+                encoding="utf-8",
+            )
+            report = DOC_FACTS.run_checks(repo)
+            self.assertFalse(report["ok"])
+            self.assertEqual([d["category"] for d in report["diagnostics"]], ["ci_workflow_mismatch"])
+
     def test_ci_command_deleted_commented_or_moved_fails(self) -> None:
         token = "skills/agent-bridge-web-dispatch/portable-contract.test.mjs"
         # 1. Deleted from quick-rust

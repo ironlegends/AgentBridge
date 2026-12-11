@@ -1016,6 +1016,10 @@ def _check_ci_and_docs(repo: Path) -> list[dict[str, Any]]:
                 lambda a: a == ["node", "--test", "skills/agent-bridge-web-dispatch/web-dispatch.test.mjs"],
             ),
             (
+                "node --test skills/agent-bridge-web-dispatch/recovery-late-pickup.test.mjs",
+                lambda a: a == ["node", "--test", "skills/agent-bridge-web-dispatch/recovery-late-pickup.test.mjs"],
+            ),
+            (
                 "npm --prefix workers/browser-playwright run test:unit",
                 lambda a: a == ["npm", "--prefix", "workers/browser-playwright", "run", "test:unit"],
             ),
@@ -1146,6 +1150,7 @@ def _check_ci_and_docs(repo: Path) -> list[dict[str, Any]]:
             (
                 "app/tests/live-profile.test.cjs",
                 "skills/agent-bridge-web-dispatch/web-dispatch.test.mjs",
+                "skills/agent-bridge-web-dispatch/recovery-late-pickup.test.mjs",
                 "workers/browser-playwright",
                 "test:unit",
                 "scripts/js",
@@ -1174,6 +1179,7 @@ def _check_ci_and_docs(repo: Path) -> list[dict[str, Any]]:
             (
                 "live-profile.test.cjs",
                 "web-dispatch.test.mjs",
+                "recovery-late-pickup.test.mjs",
                 "workers/browser-playwright",
                 "scripts/js",
                 "typecheck",

@@ -27,6 +27,24 @@ declare namespace DispatchGemini {
     innerText?: () => Promise<string>;
     textContent?: () => Promise<string | null>;
     locator?: (selector: string) => Locator;
+    /** Évalue une fonction dans la page sur tous les éléments correspondants, sans attente. */
+    evaluateAll?: <R, A>(pageFunction: (elements: PageElement[], arg: A) => R, arg: A) => Promise<R>;
+  }
+
+  /** Sous-ensemble du DOM `Element` utilisé par les lectures exécutées dans la page. */
+  interface PageElement {
+    innerText?: string;
+    textContent?: string | null;
+    children?: ArrayLike<PageElement>;
+    closest?: (selector: string) => unknown;
+    checkVisibility?: (options?: { visibilityProperty?: boolean }) => boolean;
+    getBoundingClientRect?: () => { width: number; height: number };
+  }
+
+  /** Texte visible lu dans la page ; `long` signale un texte trop long, jamais un avis. */
+  interface NoticeRead {
+    text: string;
+    long: boolean;
   }
 
   interface Playwright {

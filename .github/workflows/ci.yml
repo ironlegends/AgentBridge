@@ -467,6 +467,9 @@ jobs:
       - name: Verify web-dispatch unit tests
         run: node --test skills/agent-bridge-web-dispatch/web-dispatch.test.mjs
 
+      - name: Verify Gemini late pickup recovery tests
+        run: node --test skills/agent-bridge-web-dispatch/recovery-late-pickup.test.mjs
+
       - name: Verify browser worker protocol and validation tests
         run: npm --prefix workers/browser-playwright run test:unit
 
