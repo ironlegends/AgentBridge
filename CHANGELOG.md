@@ -12,6 +12,7 @@ User-visible changes are grouped by version and dated using the UTC publication 
 
 ### Changed
 
+- **Gemini quota notices and late pickup:** Gemini web dispatch reports `failureClass: "quota"` for a visible English or French quota notice before typing (`not_sent`), after an unconfirmed Enter (`uncertain`), or in the timed-out `two_stage` marker turn. Only a `quotaNotice` attribute is stored, never the text. In `two_stage`, a worker that picks up during the Stage 1 observation now gets Stage 2 once instead of a stale timeout, and `recoverWorkStage: true` accepts a timeout checkpoint written just after the pickup. [#100](https://github.com/ironlegends/AgentBridge/pull/100)
 - **Gemini web dispatch blocking codes:** Replaces `permission_required` in `gemini.mjs` with `sign_in_required`, `consent_required`, and `challenge_required` for Google sign-in prompts, active consent buttons, `accounts.google.com`, and Google `/sorry` redirects. Blockers are checked again right before Enter, and a redirect after Enter makes the send `uncertain`. [#89](https://github.com/ironlegends/AgentBridge/pull/89)
 - **Approvals client names:** Pending connection requests name the client as Codex, Claude or Antigravity, from the name it declares at registration or from Antigravity's callback, and as Client otherwise. Approvals and `agent-bridge oauth approve` mark a declared name as not verified. Clients registered earlier show Client until they register again. [#87](https://github.com/ironlegends/AgentBridge/pull/87)
 

@@ -27,6 +27,22 @@ const AX_INACTIVE_RE = /\b(?:hidden|invisible|disabled|unavailable|offscreen)\b/
 const SIGN_IN_BTN_RE = /^(?:se connecter|sign in)$/i;
 const CONSENT_BTN_RE = /^(?:toujours autoriser|always allow|autoriser une fois|allow once|autoriser cet outil|allow this tool)$/i;
 const STOP_BTN_RE = /^(?:interrompre la réponse|arrêter la réponse|arrêter la génération|arrêter|stop response|stop generating|stop)$/i;
+// Avis de quota Gemini Web : libellés connus ou plausibles, pas encore relevés sur l'interface réelle.
+// `(?<![\p{L}\d])` remplace `\b` (ASCII), pour que « dé|limite » ne compte jamais comme « limite ».
+// Les mots intercalés n'admettent le point que suivi de chiffres (« 2.5 »), jamais en fin de phrase.
+/** @param {string} en @param {string} fr @returns {RegExp} */
+const quotaReachedRe = (en, fr) => new RegExp(`(?<![\\p{L}\\d])(?:you(?:'ve| have) (?:reached|hit|used up|run out of) ${en}|vous avez (?:atteint|[ée]puis[ée]|utilis[ée]) ${fr}) (?:[\\p{L}\\d+'-]+(?:\\.\\d+)? ){0,4}?(?:limit|limite|quota|cap)s?(?![\\p{L}\\d])`, 'iu');
+// Tour marqué : sa réponse peut contenir de la prose du modèle ou des résultats d'outils, donc seule
+// la tournure possessive adressée à l'utilisateur compte (« You've reached your … limit »).
+const QUOTA_TURN_RE = quotaReachedRe('your', '(?:votre|vos)');
+// Alertes, statuts et snackbars hors du fil : formes supplémentaires admises.
+const QUOTA_GLOBAL_RES = [
+  quotaReachedRe('(?:your|the)', '(?:votre|vos|la|les)'),
+  /(?<![\p{L}\d])(?:limits? (?:will )?resets?|(?:usage|daily|message|prompt|rate) limit (?:reached|exceeded)|limite (?:quotidienne |d'utilisation |de messages |de requ[êe]tes )?atteinte)(?![\p{L}\d])/iu,
+  /(?<![\p{L}\d])limites? (?:\S+ ){0,6}?r[ée]initialis[ée]/iu,
+  /(?<![\p{L}\d_.,])0 (?:(?:prompts?|messages?|requests?|uses?|queries|credits?|requ[êe]tes?|utilisations?|cr[ée]dits?) )?(?:remaining|left|restante?s?)(?![\p{L}\d])/iu,
+];
+const QUOTA_SNACKBAR = 'mat-snack-bar-container, .mat-mdc-snack-bar-container';
 const POST_ENTER_ATTEMPTS = 6;
 const POST_ENTER_POLL_MS = 300;
 const MENU_POLL_ATTEMPTS = 27;
@@ -46,6 +62,67 @@ const outcome = (status, reasonCode, extra = {}) => ({
 const defaultSleep = (ms) => (ms > 0 ? new Promise((r) => setTimeout(r, ms)) : Promise.resolve());
 /** @param {unknown} s @returns {string} */
 const normalizeWs = (s) => String(s || '').replace(/\u00a0/g, ' ').replace(/\s+/g, ' ').trim();
+// `\s` couvre déjà les espaces insécables et fines ; les apostrophes typographiques deviennent « ' ».
+/** @param {unknown} s @returns {string} */
+const quotaText = (s) => normalizeWs(s).replace(/[\u2018\u2019\u02bc\u2032]/g, "'");
+
+/**
+ * Dit si un texte visible est un avis de quota Gemini (motifs stricts du tour marqué si `turn`).
+ * Un texte vide ou de plus de 600 caractères n'est jamais un avis.
+ * @param {unknown} text @param {boolean} [turn] @returns {boolean}
+ */
+export function isGeminiQuotaNotice(text, turn = false) {
+  const t = quotaText(text);
+  return t.length > 0 && t.length <= 600 && (turn ? [QUOTA_TURN_RE] : QUOTA_GLOBAL_RES).some((re) => re.test(t));
+}
+
+/**
+ * Exécutée dans la page (autonome, sérialisée) : textes des éléments visibles, hors du fil si
+ * `skipThread`, au plus 20 retenus ; `false` marque un texte trop long pour être un avis.
+ * @param {DispatchGemini.PageElement[]} els @param {boolean} skipThread @returns {(string | false)[]}
+ */
+const readVisibleTexts = (els, skipThread) => {
+  /** @type {(string | false)[]} */
+  const out = [];
+  for (const el of els) {
+    if (out.length >= 20) break;
+    try {
+      const r = el.getBoundingClientRect?.();
+      if (el.checkVisibility?.({ visibilityProperty: true }) === false || !r || r.width <= 0 || r.height <= 0) continue;
+      // Hors du fil : ni dans un tour, ni englobant un tour.
+      if (skipThread && (el.closest?.('.conversation-container') || el.querySelector?.('.conversation-container, user-query, model-response'))) continue;
+      const text = String(el.innerText ?? el.textContent ?? '');
+      out.push(text.length > 8000 ? false : text);
+    } catch {}
+  }
+  return out;
+};
+
+/**
+ * Cherche un avis de quota dans les locators, lus chacun en un seul `evaluateAll` sans attente
+ * Playwright (jamais `innerText()` ni `isVisible()`). Toute lecture impossible vaut « pas d'avis ».
+ * Renvoie 'unknown' si aucun contenu n'a pu être lu ; jamais le texte lu.
+ * @param {(() => DispatchGemini.Locator | undefined)[]} getLocators @param {boolean} turn
+ * @returns {Promise<DispatchGemini.QuotaNotice>}
+ */
+async function findQuotaNotice(getLocators, turn) {
+  let read = false;
+  for (const getLoc of getLocators) {
+    /** @type {unknown} */
+    let res = null;
+    try { res = await getLoc()?.evaluateAll?.(readVisibleTexts, !turn); } catch {}
+    for (const text of Array.isArray(res) ? res : []) {
+      if (typeof text === 'string' && isGeminiQuotaNotice(text, turn)) return true;
+      if (text === false || quotaText(text)) read = true;
+    }
+  }
+  return read ? false : 'unknown';
+}
+
+/** @param {GeminiTab} tab @returns {Promise<boolean>} */
+const hasGlobalQuotaNotice = async (tab) => (await findQuotaNotice([
+  () => tab.playwright.getByRole('alert'), () => tab.playwright.getByRole('status'), () => tab.playwright.locator?.(QUOTA_SNACKBAR),
+], false)) === true;
 
 /** @param {unknown} value @returns {value is InputRecord} */
 function isRecord(value) {
@@ -71,7 +148,7 @@ function hashGeminiThreadUrl(threadUrl) {
 
 /** @returns {DispatchGemini.ModelEvidence} */
 const unknownModelEvidence = () => ({
-  substitution: 'unknown', demandNotice: false, subsequentSelector: 'unknown', turnMatched: false, isLastTurn: false,
+  substitution: 'unknown', demandNotice: false, subsequentSelector: 'unknown', turnMatched: false, isLastTurn: false, quotaNotice: 'unknown',
 });
 
 /** @param {GeminiTab} tab @returns {Promise<DispatchGemini.PickerMode>} */
@@ -377,6 +454,8 @@ export async function sendGeminiAssignment(input) {
 
     const blockErr = await checkBlockingButtons(tab);
     if (blockErr) return outcome('not_sent', blockErr);
+    // Quota : avant toute frappe seulement, pour ne jamais laisser le corps et le marqueur dans le composeur.
+    if (await hasGlobalQuotaNotice(tab)) return outcome('not_sent', 'quota_exceeded');
     if (initial.idx !== null && !/Value:\s*$/.test(initial.line)) return outcome('not_sent', 'draft_present');
 
     const stopActive = await hasRoleElement(tab, 'button', STOP_BTN_RE, true);
@@ -512,7 +591,7 @@ export async function sendGeminiAssignment(input) {
   }, POST_ENTER_ATTEMPTS, POST_ENTER_POLL_MS, sleepFn);
   if (sentRes?.err) return outcome('uncertain', sentRes.err);
   if (sentRes) return outcome('submitted', 'sent', { deduped: false, threadHash, ...(modelRestored ? { modelRestored: true } : {}) });
-  return outcome('uncertain', 'unconfirmed_after_enter');
+  return outcome('uncertain', (await hasGlobalQuotaNotice(tab)) ? 'quota_exceeded' : 'unconfirmed_after_enter');
 }
 
 /** @param {unknown} input @returns {Promise<DispatchGemini.ModelEvidence>} */
@@ -544,9 +623,12 @@ export async function observeGeminiModelEvidence(input) {
 
     const idx = matches[0];
     const turn = containers.nth(idx);
+    // Quota : seulement la réponse visible et les bandeaux de ce tour, jamais `user-query`.
+    const quotaNotice = await findQuotaNotice([':scope > model-response', ':scope > model-response-disclaimers']
+      .map((sel) => () => turn?.locator?.(sel)), true);
     const disclaimers = turn?.locator?.(':scope > model-response-disclaimers');
     const dCount = disclaimers && typeof disclaimers.count === 'function' ? await disclaimers.count() : 0;
-    if (!Number.isSafeInteger(dCount) || dCount < 1 || !disclaimers) return unknownModelEvidence();
+    if (!Number.isSafeInteger(dCount) || dCount < 1 || !disclaimers) return { ...unknownModelEvidence(), quotaNotice };
 
     let substituted = false;
     let demandNotice = false;
@@ -567,6 +649,7 @@ export async function observeGeminiModelEvidence(input) {
       subsequentSelector,
       turnMatched: true,
       isLastTurn,
+      quotaNotice,
     };
   } catch {
     return unknownModelEvidence();
