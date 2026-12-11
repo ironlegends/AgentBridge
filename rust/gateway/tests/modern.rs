@@ -340,17 +340,27 @@ fn events_poll_reuses_the_handler_and_maps_errors() {
     assert_eq!(gw.handle_modern(req("tools/call", json!({"name":"source"}))).unwrap().error.unwrap().code, -32602);
     let (plain, _) = gateway();
     assert_eq!(plain.handle_modern(req("events/list", json!({}))).unwrap().error.unwrap().code, -32601);
-    let named = json!({"name":"thing.happened"});
+    let named = |method: &str, name: &str| {
+        let mut params = json!({"name":name,"arguments":{}});
+        if matches!(method, "events/subscribe" | "events/unsubscribe") {
+            params["delivery"] = json!({"url":"https://fixture.invalid/hook"});
+            if method == "events/subscribe" {
+                params["delivery"]["mode"] = json!("webhook");
+                params["delivery"]["secret"] = json!(format!("whsec_{}", "A".repeat(32)));
+            }
+        }
+        req(method, params)
+    };
     for method in ["events/poll", "events/stream", "events/subscribe", "events/unsubscribe"] {
-        assert_eq!(plain.handle_modern(req(method, named.clone())).unwrap().error.unwrap().code, -32601);
-        assert_eq!(gw.handle_modern(req(method, json!({"name":"nope"}))).unwrap().error.unwrap().code, -32023);
+        assert_eq!(plain.handle_modern(named(method, "thing.happened")).unwrap().error.unwrap().code, -32601);
+        assert_eq!(gw.handle_modern(named(method, "nope")).unwrap().error.unwrap().code, -32023);
     }
     for (method, mode) in [("events/stream", "push"), ("events/subscribe", "webhook")] {
-        let error = gw.handle_modern(req(method, named.clone())).unwrap().error.unwrap();
+        let error = gw.handle_modern(named(method, "thing.happened")).unwrap().error.unwrap();
         assert_eq!(error.code, -32026);
         assert_eq!(error.data, Some(json!({"feature":"deliveryMode","value":mode})));
     }
-    let missing = gw.handle_modern(req("events/unsubscribe", named.clone())).unwrap().error.unwrap();
+    let missing = gw.handle_modern(named("events/unsubscribe", "thing.happened")).unwrap().error.unwrap();
     assert_eq!((missing.code, missing.data), (-32023, Some(json!({"kind":"subscription"}))));
     for cursor in [None, Some(Value::Null)] {
         let mut params = json!({"name":"thing.happened","maxAgeMs":315_360_000_001u64});
