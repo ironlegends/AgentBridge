@@ -50,6 +50,8 @@ Release assets, checksums, and qualification artifacts are hosted under the sign
 - Rust source archive and MPL source companion
 - `SHA256SUMS` and detached P-256 signature `SHA256SUMS.sig`
 
+The [standalone Windows x64 CLI](https://github.com/ironlegends/AgentBridge/releases/tag/cli-v2.7.0) uses the same source commit as v2.7.0. Download `agent-bridge-2.7.0-x86_64-pc-windows-msvc.zip`, `SHA256SUMS`, and `SHA256SUMS.sig` together from that page. After verification, extract the ZIP and run `.\agent-bridge.exe --version`.
+
 Verify `SHA256SUMS.sig` over `SHA256SUMS` with a trusted copy of the pinned Agent Bridge release public key ([`licenses/agent-bridge-release-public.pem`](../licenses/agent-bridge-release-public.pem)), then compare each archive's SHA-256 with its entry in `SHA256SUMS`:
 
 ```sh

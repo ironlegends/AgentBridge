@@ -38,7 +38,7 @@ Agent Bridge follows Semantic Versioning 2.0.0. The public API is the documented
 
 A 2.x minor release adds or deprecates; it does not remove. A deprecated option keeps working and prints a notice on stderr until the next major release. The browser Learn reader options are deprecated in 2.1.0 and reserved for removal in 3.0.0.
 
-The product version is set only in `rust/cli/Cargo.toml` and `app/src-tauri/Cargo.toml`, with the same value. `tauri.conf.json` has no version, so Tauri reads the app manifest. The MCP status, build metadata and archive names read it from Cargo. `scripts/rust/repository_hygiene.py` refuses two different values, a version that is not `X.Y.Z` or `X.Y.Z-alpha|beta|rc.N`, and a version in `tauri.conf.json`. A release tag is `v` followed by that version.
+The product version is set only in `rust/cli/Cargo.toml` and `app/src-tauri/Cargo.toml`, with the same value. `tauri.conf.json` has no version, so Tauri reads the app manifest. The MCP status, build metadata and archive names read it from Cargo. `scripts/rust/repository_hygiene.py` refuses two different values, a version that is not `X.Y.Z` or `X.Y.Z-alpha|beta|rc.N`, and a version in `tauri.conf.json`. A product release tag is `v` followed by that version. The supplemental `cli-v2.7.0` download uses the same source commit as `v2.7.0` and has its own signed checksum manifest.
 
 ## Archive privacy and provenance
 
