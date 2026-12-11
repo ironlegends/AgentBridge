@@ -187,6 +187,8 @@ pub struct GatewayConfig {
     /// negotiates down to the server's preferred version. When `true`, an
     /// unsupported version returns a `-32602` Invalid Params protocol error.
     pub strict_version_negotiation: bool,
+    /// Modern poll sources. An empty list leaves the Events extension unadvertised.
+    pub events: Vec<modern::EventDefinition>,
 }
 
 impl GatewayConfig {
@@ -201,6 +203,7 @@ impl GatewayConfig {
             catalog_ttl_ms: 0,
             catalog_partition: None,
             strict_version_negotiation: false,
+            events: Vec::new(),
         }
     }
 
@@ -230,6 +233,11 @@ impl GatewayConfig {
 
     pub fn with_catalog_partition(mut self, partition: impl Into<String>) -> Self {
         self.catalog_partition = Some(partition.into());
+        self
+    }
+
+    pub fn with_events(mut self, events: Vec<modern::EventDefinition>) -> Self {
+        self.events = events;
         self
     }
 

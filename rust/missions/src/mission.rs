@@ -526,3 +526,42 @@ pub fn transition_mission(
 pub fn create_context(conn: &mut Connection) -> Result<ContextCreated> {
     crate::store::create_context(conn)
 }
+
+/// Poll an attached member's journal from a mission-local ordinal. A global
+/// sequence would reveal activity in other missions. A fresh poll starts now;
+/// event details stay behind the mission tools.
+pub fn poll_events(
+    conn: &Connection, actor_handle: &str, mission_id: &str,
+    cursor: Option<&str>, max_age_ms: Option<i64>, max_events: i64,
+) -> Result<serde_json::Value> {
+    require_id("mis", mission_id)?;
+    if !(1..=100).contains(&max_events) || max_age_ms.is_some_and(|ms| ms < 0) {
+        return Err(invalid("Event poll limits are out of range."));
+    }
+    membership(conn, mission_id, &require_context(conn, actor_handle)?, false)?;
+    let count: i64 = conn.query_row(
+        "SELECT COUNT(*) FROM events WHERE mission_id=?1", params![mission_id], |row| row.get(0))?;
+    let Some(cursor) = cursor else {
+        return Ok(serde_json::json!({"events":[],"cursor":count.to_string(),"truncated":false,"hasMore":false}));
+    };
+    let after: i64 = cursor.parse().ok().filter(|rank| (0..=count).contains(rank))
+        .ok_or_else(|| invalid("Unknown event cursor."))?;
+    // Match store::now() for text comparison. An unrepresentable age excludes nothing.
+    let floor = max_age_ms.and_then(chrono::Duration::try_milliseconds)
+        .and_then(|age| chrono::Utc::now().checked_sub_signed(age))
+        .map(|at| format!("{}.{:07}+00:00", at.format("%Y-%m-%dT%H:%M:%S"), at.timestamp_subsec_nanos() / 100))
+        .unwrap_or_default();
+    let mut statement = conn.prepare(
+        "SELECT event_type,created_at FROM events WHERE mission_id=?1 ORDER BY event_seq LIMIT -1 OFFSET ?2")?;
+    let mut rows = statement.query(params![mission_id, after])?;
+    let (mut events, mut last, mut truncated, mut has_more) = (Vec::new(), after, false, false);
+    while let Some(row) = rows.next()? {
+        let (kind, at): (String, String) = (row.get(0)?, row.get(1)?);
+        if at < floor { truncated = true; last += 1; continue; }
+        if events.len() as i64 == max_events { has_more = true; break; }
+        last += 1;
+        events.push(serde_json::json!({"eventId": format!("{mission_id}:{last}"), "timestamp": at,
+            "data": {"mission_id": mission_id, "event_type": kind}}));
+    }
+    Ok(serde_json::json!({"events":events,"cursor":last.to_string(),"truncated":truncated,"hasMore":has_more}))
+}

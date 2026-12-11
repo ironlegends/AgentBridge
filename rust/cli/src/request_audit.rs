@@ -125,6 +125,11 @@ const METHODS: &[&str] = &[
     "notifications/initialized",
     "ping",
     "server/discover",
+    "events/list",
+    "events/poll",
+    "events/stream",
+    "events/subscribe",
+    "events/unsubscribe",
     "tools/list",
     "tools/call",
 ];
@@ -759,7 +764,9 @@ mod tests {
     #[test]
     fn request_audit_classifies_methods_independently_of_the_tool_name() {
         let audit = Arc::new(RequestAudit::new().unwrap());
-        for method in ["ping", "tools/list", "tools/call"] {
+        let methods = ["ping", "tools/list", "tools/call", "events/list", "events/poll",
+            "events/stream", "events/subscribe", "events/unsubscribe"];
+        for method in methods {
             let observation = RequestObservation::new(Some(audit.clone()));
             let frame = serde_json::json!({"jsonrpc":"2.0", "id":1,
                 "method":method, "params":{"name":7}});
@@ -767,13 +774,11 @@ mod tests {
         }
 
         let snapshot = audit.snapshot();
-        assert_eq!(snapshot.records.len(), 3);
-        assert_eq!(snapshot.records[0].method, "ping");
-        assert_eq!(snapshot.records[0].tool_name, None);
-        assert_eq!(snapshot.records[1].method, "tools/list");
-        assert_eq!(snapshot.records[1].tool_name, None);
-        assert_eq!(snapshot.records[2].method, "tools/call");
-        assert_eq!(snapshot.records[2].tool_name, Some("other"));
+        assert_eq!(snapshot.records.len(), methods.len());
+        for (record, method) in snapshot.records.iter().zip(methods) {
+            assert_eq!(record.method, method);
+            assert_eq!(record.tool_name, (method == "tools/call").then_some("other"));
+        }
     }
 
     #[test]

@@ -10,11 +10,13 @@
 //! metadata is never an authenticated identity or an authorization input;
 //! transports keep their own authentication in front of this router.
 //!
-//! Only `server/discover`, `tools/list` and `tools/call` are served. Tasks,
+//! Only `server/discover`, `tools/list` and `tools/call` are served, plus
+//! `events/list` and `events/poll` when the host configures event types. Tasks,
 //! Multi Round-Trip Requests, subscriptions, resources and prompts are not
 //! advertised, and their continuation fields are refused before dispatch.
 
-use super::{parse_request_id, JsonRpcError, JsonRpcId, JsonRpcResponse, McpGateway, ToolDefinition, ToolHandler};
+use super::{parse_request_id, JsonRpcError, JsonRpcId, JsonRpcResponse, McpGateway, ToolContent,
+    ToolDefinition, ToolDispatchError, ToolHandler};
 use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
 
@@ -38,6 +40,29 @@ pub const HEADER_MISMATCH: i64 = -32020;
 pub const MISSING_REQUIRED_CLIENT_CAPABILITY: i64 = -32021;
 /// The requested protocol revision is not served.
 pub const UNSUPPORTED_PROTOCOL_VERSION: i64 = -32022;
+
+/// Poll-only Events extension (SEP-3415).
+pub const EVENTS_EXTENSION: &str = "io.modelcontextprotocol/events";
+/// The event type or subscription does not exist.
+pub const EVENT_NOT_FOUND: i64 = -32023;
+/// The principal cannot read this event source.
+pub const EVENT_FORBIDDEN: i64 = -32024;
+/// The event exists but does not offer the requested delivery mode.
+pub const EVENT_UNSUPPORTED: i64 = -32026;
+/// Suggested delay between polls.
+const NEXT_POLL_MS: u64 = 5_000;
+
+/// A poll source uses the same [`ToolHandler`] without becoming a listed tool.
+/// It receives the event arguments plus `cursor`, `max_age_ms` and `max_events`,
+/// and returns a JSON page as text. A tool error maps to `Forbidden`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EventDefinition {
+    pub name: String,
+    pub description: String,
+    pub input_schema: Value,
+    pub payload_schema: Value,
+    pub handler: String,
+}
 
 /// Continuation and task fields belong to extensions this server does not
 /// advertise. They are refused so that a forged state never reaches a tool.
@@ -139,6 +164,9 @@ impl<H: ToolHandler> McpGateway<H> {
             "server/discover" => &["_meta"],
             "tools/list" => &["_meta", "cursor"],
             "tools/call" => &["_meta", "name", "arguments"],
+            "events/list" if !self.config.events.is_empty() => &["_meta", "cursor"],
+            "events/poll" if !self.config.events.is_empty() =>
+                &["_meta", "name", "arguments", "cursor", "maxAgeMs", "maxEvents"],
             _ => &[],
         };
         if !allowed.is_empty() && params.keys().any(|key| !allowed.contains(&key.as_str())) {
@@ -153,6 +181,9 @@ impl<H: ToolHandler> McpGateway<H> {
                     "supportedVersions": MODERN_VERSIONS,
                     "capabilities": {"tools": {}},
                 });
+                if !self.config.events.is_empty() {
+                    result["capabilities"]["extensions"] = json!({EVENTS_EXTENSION: {}});
+                }
                 if let Some(instructions) = &self.config.instructions {
                     result["instructions"] = json!(instructions);
                 }
@@ -169,6 +200,21 @@ impl<H: ToolHandler> McpGateway<H> {
                 JsonRpcResponse::success(id, json!({"tools": self.modern_catalog.tools}))
             }
             "tools/call" => self.handle_tools_call(id, Some(Value::Object(params.clone()))),
+            "events/list" if !self.config.events.is_empty() => {
+                if params.get("cursor").is_some_and(|v| !v.is_null()) {
+                    return Some(JsonRpcResponse::error(id, JsonRpcError::invalid_params("unknown events cursor")));
+                }
+                let events: Vec<Value> = self.config.events.iter().map(|e| json!({
+                    "name": e.name, "description": e.description, "delivery": ["poll"],
+                    "inputSchema": e.input_schema, "payloadSchema": e.payload_schema,
+                })).collect();
+                JsonRpcResponse::success(id, json!({"events": events}))
+            }
+            "events/poll" | "events/stream" | "events/subscribe" | "events/unsubscribe"
+                if !self.config.events.is_empty() => match self.dispatch_event(method, params) {
+                Ok(result) => JsonRpcResponse::success(id, result),
+                Err(error) => JsonRpcResponse::error(id, error),
+            },
             _ => JsonRpcResponse::error(
                 id,
                 JsonRpcError::method_not_found(format!("method not found: {method}")),
@@ -193,6 +239,69 @@ impl<H: ToolHandler> McpGateway<H> {
             }
         }
         Some(response)
+    }
+
+    /// Resolve the event name before distinguishing unavailable delivery modes.
+    fn dispatch_event(&self, method: &str, params: &Map<String, Value>) -> Result<Value, JsonRpcError> {
+        let Some(Value::String(name)) = params.get("name") else {
+            return Err(JsonRpcError::invalid_params("event name must be a string"));
+        };
+        let event = self.config.events.iter().find(|e| &e.name == name).ok_or_else(|| {
+            JsonRpcError::new(EVENT_NOT_FOUND, "NotFound", Some(json!({"kind": "event"})))
+        })?;
+        if method == "events/unsubscribe" {
+            return Err(JsonRpcError::new(EVENT_NOT_FOUND, "NotFound", Some(json!({"kind":"subscription"}))));
+        }
+        if method != "events/poll" {
+            let mode = if method == "events/stream" { "push" } else { "webhook" };
+            return Err(JsonRpcError::new(EVENT_UNSUPPORTED, "Unsupported",
+                Some(json!({"feature":"deliveryMode","value":mode}))));
+        }
+        let mut arguments = match params.get("arguments") {
+            None | Some(Value::Null) => Map::new(),
+            Some(Value::Object(args)) => args.clone(),
+            Some(_) => return Err(JsonRpcError::invalid_params("events/poll arguments must be an object")),
+        };
+        let reserved = ["cursor", "max_age_ms", "max_events"];
+        if reserved.iter().any(|key| arguments.contains_key(*key)) {
+            return Err(JsonRpcError::invalid_params("unexpected event argument"));
+        }
+        let number = |key: &str, range: std::ops::RangeInclusive<u64>| match params.get(key) {
+            None | Some(Value::Null) => Ok(None),
+            Some(v) => v.as_u64().filter(|n| range.contains(n)).map(Some)
+                .ok_or_else(|| JsonRpcError::invalid_params(format!("invalid {key}"))),
+        };
+        match params.get("cursor") {
+            None | Some(Value::Null) => {}
+            Some(Value::String(cursor)) => { arguments.insert("cursor".into(), json!(cursor)); }
+            Some(_) => return Err(JsonRpcError::invalid_params("invalid cursor")),
+        }
+        // Fresh polls start at the current watermark. Only replay has an age limit.
+        let replay = arguments.contains_key("cursor");
+        let max_age = if replay { 315_360_000_000 } else { u64::MAX };
+        if let Some(age) = number("maxAgeMs", 0..=max_age)?.filter(|_| replay) {
+            arguments.insert("max_age_ms".into(), json!(age));
+        }
+        if let Some(max) = number("maxEvents", 1..=u64::MAX)? { arguments.insert("max_events".into(), json!(max.min(100))); }
+        let result = match self.handler.call(&event.handler, arguments) {
+            Ok(result) => result,
+            Err(ToolDispatchError::Protocol(error)) => return Err(error),
+            Err(ToolDispatchError::ToolError { message, .. }) => return Err(
+                JsonRpcError::new(EVENT_FORBIDDEN, "Forbidden", Some(json!({"reason": message})))),
+        };
+        let text = match result.content.first() { Some(ToolContent::Text { text }) => text.as_str(), _ => "" };
+        if result.is_error {
+            return Err(JsonRpcError::new(EVENT_FORBIDDEN, "Forbidden", Some(json!({"reason": text}))));
+        }
+        let mut page: Value = serde_json::from_str(text)
+            .map_err(|_| JsonRpcError::internal_error("invalid event source result"))?;
+        let Some(events) = page.get_mut("events").and_then(Value::as_array_mut) else {
+            return Err(JsonRpcError::internal_error("invalid event source result"));
+        };
+        events.iter_mut().filter_map(Value::as_object_mut)
+            .for_each(|e| { e.insert("name".into(), json!(event.name)); });
+        page["nextPollMs"] = json!(NEXT_POLL_MS);
+        Ok(page)
     }
 
     /// Route one parsed message to the era its markers select. This is the

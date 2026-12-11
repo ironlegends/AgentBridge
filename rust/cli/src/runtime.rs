@@ -151,6 +151,9 @@ pub fn inspect_revision(project: &Path, database: &Path, settings: &Path) -> Res
     }
 }
 
+/// Internal poll handler and signing name, never a published tool.
+const MISSION_EVENTS: &str = "agent_bridge_mission_events";
+
 pub fn missions(database_path: &Path) -> Result<Router, RuntimeError> {
     mission_transport(database_path, false).map(|(router, _)| router)
 }
@@ -858,12 +861,15 @@ fn open_qualified(
         }
     }
     let mut handlers = ToolMapHandler::new();
-    for tool in &catalog {
-        if tool.name == "agent_bridge_status" {
+    // Journal visibility follows mission reads and shares their actor checks.
+    let events = selected.allows("agent_bridge_mission_get");
+    let names: Vec<String> = catalog.iter().map(|tool| tool.name.clone())
+        .chain(events.then(|| MISSION_EVENTS.to_owned())).collect();
+    for name in names {
+        if name == "agent_bridge_status" {
             continue;
         }
         let connection = Arc::clone(&database);
-        let name = tool.name.clone();
         handlers.register(name.clone(), move |args| {
             if !cancellation && tool_docs::uses_cancellation_option(&name, &args) {
                 return Err(ToolDispatchError::invalid_params("Cancellation requires a catalogue that advertises it."));
@@ -879,6 +885,11 @@ fn open_qualified(
                 Ok(value) => {
                     Ok(ToolCallResult::text(value.to_string()))
                 },
+                // Only a denied poll maps to Forbidden, not a Core failure.
+                Err(error) if name == MISSION_EVENTS && error.code == "INVALID_PAYLOAD" =>
+                    Err(ToolDispatchError::invalid_params(format!("CORE_{}: {}", error.code, error.message))),
+                Err(error) if name == MISSION_EVENTS && error.code != "SECURITY_DENIED" =>
+                    Err(ToolDispatchError::internal("Core unavailable")),
                 Err(error) => Ok(ToolCallResult::tool_error(format!("CORE_{}: {}", error.code, error.message))),
             }
         });
@@ -964,6 +975,21 @@ fn open_qualified(
         Ok(ToolCallResult::text(result.to_string()))
     });
     let mut config=GatewayConfig::new("agent-bridge", version).with_catalog_ttl_ms(CATALOG_TTL_MS);
+    if events {
+        config = config.with_events(vec![agent_bridge_gateway::modern::EventDefinition {
+            name: "mission.event".into(),
+            description: "A new entry in the journal of a mission the actor is attached to. Read the details with the mission tools.".into(),
+            input_schema: json!({"type":"object","required":["actor_context_handle","mission_id"],
+                "additionalProperties":false,"properties":{
+                "actor_context_handle":{"type":"string","description":if cfg!(windows) && _recoverable_actors {
+                    "Private context handle or one-use proof for agent_bridge_mission_events."
+                } else { "Private context handle." }},
+                "mission_id":{"type":"string","pattern":"^mis_[0-9a-f]{32}$"}}}),
+            payload_schema: json!({"type":"object","required":["mission_id","event_type"],"properties":{
+                "mission_id":{"type":"string"},"event_type":{"type":"string"}}}),
+            handler: MISSION_EVENTS.into(),
+        }]);
+    }
     if selected.is_unified() {
         if let Some(work) = &workspace {
             stdio_output::attach(&mut catalog, &mut handlers);
@@ -1696,6 +1722,33 @@ mod session_transport_tests {
         drop(CoreDatabase::initialize_new(&db).unwrap());
         let router = missions(&db).unwrap();
         (AuditFixture(path), router)
+    }
+
+    #[test]
+    fn mission_events_are_polled_through_the_modern_router() {
+        let (_fixture, router) = mission_fixture();
+        let call = |method: &str, mut params: Value| {
+            params["_meta"] = json!({"io.modelcontextprotocol/protocolVersion":"2026-07-28",
+                "io.modelcontextprotocol/clientCapabilities":{}});
+            serde_json::to_value(router.handle_modern(json!({"jsonrpc":"2.0","id":1,"method":method,"params":params})).unwrap()).unwrap()
+        };
+        let tool = |name: &str, arguments: Value| -> Value {
+            serde_json::from_str(call("tools/call", json!({"name":name,"arguments":arguments}))["result"]["content"][0]["text"].as_str().unwrap()).unwrap()
+        };
+        assert!(call("server/discover", json!({}))["result"]["capabilities"]["extensions"]["io.modelcontextprotocol/events"].is_object());
+        let (owner, stranger) = (tool("agent_bridge_context_create", json!({})), tool("agent_bridge_context_create", json!({})));
+        let mission = tool("agent_bridge_mission_create", json!({"actor_context_handle":owner["context_handle"],
+            "goal":"Watch","idempotency_key":"watch"}));
+        let poll = |actor: &Value, cursor: Value| call("events/poll", json!({"name":"mission.event","cursor":cursor,
+            "arguments":{"actor_context_handle":actor["context_handle"],"mission_id":mission["mission_id"]}}));
+        let start = poll(&owner, Value::Null)["result"]["cursor"].clone();
+        tool("agent_bridge_mission_checkpoint", json!({"actor_context_handle":owner["context_handle"],
+            "mission_id":mission["mission_id"],"summary":"step","if_revision":mission["revision"]}));
+        let polled = poll(&owner, start);
+        assert_eq!(polled["result"]["events"][0]["name"], "mission.event", "{polled}");
+        assert_eq!(poll(&stranger, Value::Null)["error"]["code"], -32024);
+        assert_eq!(poll(&owner, json!("x"))["error"]["code"], -32602);
+        assert_eq!(call("tools/call", json!({"name":MISSION_EVENTS,"arguments":{}}))["error"]["code"], -32602);
     }
 
     const INIT: &str = r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26"}}"#;

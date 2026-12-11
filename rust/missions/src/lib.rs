@@ -248,6 +248,11 @@ fn dispatch_core(
             }
             _ => Err(invalid("Mission list view must be attached or invitations.")),
         },
+        "Mission.Events" => crate::mission::poll_events(
+            conn, actor, required(payload, "mission_id")?,
+            payload.get("cursor").and_then(Value::as_str),
+            payload.get("max_age_ms").and_then(Value::as_i64), maybe_int(payload, "max_events", 50)?,
+        ),
         "Mission.Observe" => to_value(observe_mission(
             conn, actor, required(payload, "mission_id")?
         )?),
@@ -304,7 +309,7 @@ fn dispatch_core(
         | "Mission.Transfer" | "Mission.Checkpoint" | "Mission.Checkpoints"
         | "Mission.SetOrchestrator" | "Mission.Transition"
         | "Mission.Subtask.Create" | "Mission.Subtask.Assign" | "Mission.Subtask.Update"
-        | "Mission.Subtask.List" => payload.get("mission_id").and_then(Value::as_str),
+        | "Mission.Subtask.List" | "Mission.Events" => payload.get("mission_id").and_then(Value::as_str),
         _ => None,
     };
     context.observe_mission_success(conn, selector, method == "Mission.Observe", observe_activity);
@@ -333,6 +338,9 @@ fn tool_contract(name: &str) -> Result<(&'static str, &'static [&'static str])> 
             &["actor_context_handle","mission_id","if_revision","target_context_id"]),
         "agent_bridge_mission_handoff" => ("Mission.Handoff",
             &["actor_context_handle","mission_id"]),
+        // Only the Events extension routes to this unpublished handler.
+        "agent_bridge_mission_events" => ("Mission.Events",
+            &["actor_context_handle","mission_id","cursor","max_age_ms","max_events"]),
         "agent_bridge_mission_checkpoints" => ("Mission.Checkpoints",
             &["actor_context_handle","mission_id","limit"]),
         "agent_bridge_mission_checkpoint" => ("Mission.Checkpoint",

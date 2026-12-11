@@ -300,3 +300,72 @@ fn tool_errors_remain_complete_results_in_the_modern_era() {
     assert_eq!(result["isError"], true);
     assert_eq!(result["resultType"], "complete");
 }
+
+#[test]
+fn events_poll_reuses_the_handler_and_maps_errors() {
+    use agent_bridge_gateway::modern::EventDefinition;
+    let mut handlers = ToolMapHandler::new();
+    handlers.register("source", |args| match args.get("who").and_then(Value::as_str) {
+        Some("stranger") => Ok(ToolCallResult::tool_error("denied")),
+        _ => Ok(ToolCallResult::text(json!({"events":[{"eventId":"e1","timestamp":"t","data":{"seen":args}}],
+            "cursor":"1","truncated":false,"hasMore":false}).to_string())),
+    });
+    let event = EventDefinition { name: "thing.happened".into(), description: "d".into(),
+        input_schema: json!({"type":"object"}), payload_schema: json!({"type":"object"}), handler: "source".into() };
+    let gw = McpGateway::new(GatewayConfig::new("fixture", "1").with_events(vec![event]), vec![], handlers);
+    let discovered = gw.handle_modern(req("server/discover", json!({}))).unwrap().result.unwrap();
+    assert_eq!(discovered["capabilities"]["extensions"], json!({"io.modelcontextprotocol/events":{}}));
+    let listed = gw.handle_modern(req("events/list", json!({}))).unwrap().result.unwrap();
+    assert_eq!(listed["events"][0]["delivery"], json!(["poll"]));
+    let polled = gw.handle_modern(req("events/poll", json!({"name":"thing.happened",
+        "arguments":{"who":"me"},"cursor":"0","maxAgeMs":1000,"maxEvents":500}))).unwrap().result.unwrap();
+    assert_eq!(polled["events"][0]["name"], "thing.happened");
+    assert_eq!(polled["events"][0]["data"]["seen"],
+        json!({"who":"me","cursor":"0","max_age_ms":1000,"max_events":100}));
+    assert_eq!((polled["nextPollMs"].as_u64().is_some(), &polled["resultType"]), (true, &json!("complete")));
+    for (params, code) in [
+        (json!({"name":"nope"}), -32023),
+        (json!({"arguments":{}}), -32602),
+        (json!({"name":"thing.happened","cursor":"0","maxAgeMs":9007199254740991u64}), -32602),
+        (json!({"name":"thing.happened","arguments":{"who":"stranger"}}), -32024),
+        (json!({"name":"thing.happened","arguments":{"cursor":"9"}}), -32602),
+        (json!({"name":"thing.happened","maxEvents":0}), -32602),
+        (json!({"name":"thing.happened","cursor":7}), -32602),
+        (json!({"name":"thing.happened","extra":true}), -32602),
+    ] {
+        let error = gw.handle_modern(req("events/poll", params.clone())).unwrap().error.unwrap();
+        assert_eq!(error.code, code, "{params}");
+    }
+    // An event source is not a tool, and a plain router offers no Events extension.
+    assert_eq!(gw.handle_modern(req("tools/call", json!({"name":"source"}))).unwrap().error.unwrap().code, -32602);
+    let (plain, _) = gateway();
+    assert_eq!(plain.handle_modern(req("events/list", json!({}))).unwrap().error.unwrap().code, -32601);
+    let named = |method: &str, name: &str| {
+        let mut params = json!({"name":name,"arguments":{}});
+        if matches!(method, "events/subscribe" | "events/unsubscribe") {
+            params["delivery"] = json!({"url":"https://fixture.invalid/hook"});
+            if method == "events/subscribe" {
+                params["delivery"]["mode"] = json!("webhook");
+                params["delivery"]["secret"] = json!(format!("whsec_{}", "A".repeat(32)));
+            }
+        }
+        req(method, params)
+    };
+    for method in ["events/poll", "events/stream", "events/subscribe", "events/unsubscribe"] {
+        assert_eq!(plain.handle_modern(named(method, "thing.happened")).unwrap().error.unwrap().code, -32601);
+        assert_eq!(gw.handle_modern(named(method, "nope")).unwrap().error.unwrap().code, -32023);
+    }
+    for (method, mode) in [("events/stream", "push"), ("events/subscribe", "webhook")] {
+        let error = gw.handle_modern(named(method, "thing.happened")).unwrap().error.unwrap();
+        assert_eq!(error.code, -32026);
+        assert_eq!(error.data, Some(json!({"feature":"deliveryMode","value":mode})));
+    }
+    let missing = gw.handle_modern(named("events/unsubscribe", "thing.happened")).unwrap().error.unwrap();
+    assert_eq!((missing.code, missing.data), (-32023, Some(json!({"kind":"subscription"}))));
+    for cursor in [None, Some(Value::Null)] {
+        let mut params = json!({"name":"thing.happened","maxAgeMs":315_360_000_001u64});
+        if let Some(cursor) = cursor { params["cursor"] = cursor; }
+        let fresh = gw.handle_modern(req("events/poll", params)).unwrap().result.unwrap();
+        assert_eq!(fresh["events"][0]["data"]["seen"], json!({}));
+    }
+}
