@@ -69,6 +69,7 @@ fn supported(name: &str) -> bool {
             | "agent_bridge_mission_subtask_list"
             | "agent_bridge_mission_subtask_update"
             | "agent_bridge_mission_complete"
+            | "agent_bridge_mission_events"
             | crate::mission_focus::SEARCH
             | crate::mission_focus::CALL
     )

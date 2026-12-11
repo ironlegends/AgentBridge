@@ -300,3 +300,44 @@ fn tool_errors_remain_complete_results_in_the_modern_era() {
     assert_eq!(result["isError"], true);
     assert_eq!(result["resultType"], "complete");
 }
+
+#[test]
+fn events_poll_reuses_the_handler_and_maps_errors() {
+    use agent_bridge_gateway::modern::EventDefinition;
+    let mut handlers = ToolMapHandler::new();
+    handlers.register("source", |args| match args.get("who").and_then(Value::as_str) {
+        Some("stranger") => Ok(ToolCallResult::tool_error("denied")),
+        _ => Ok(ToolCallResult::text(json!({"events":[{"eventId":"e1","timestamp":"t","data":{"seen":args}}],
+            "cursor":"1","truncated":false,"hasMore":false}).to_string())),
+    });
+    let event = EventDefinition { name: "thing.happened".into(), description: "d".into(),
+        input_schema: json!({"type":"object"}), payload_schema: json!({"type":"object"}), handler: "source".into() };
+    let gw = McpGateway::new(GatewayConfig::new("fixture", "1").with_events(vec![event]), vec![], handlers);
+    let discovered = gw.handle_modern(req("server/discover", json!({}))).unwrap().result.unwrap();
+    assert_eq!(discovered["capabilities"]["extensions"], json!({"io.modelcontextprotocol/events":{}}));
+    let listed = gw.handle_modern(req("events/list", json!({}))).unwrap().result.unwrap();
+    assert_eq!(listed["events"][0]["delivery"], json!(["poll"]));
+    let polled = gw.handle_modern(req("events/poll", json!({"name":"thing.happened",
+        "arguments":{"who":"me"},"cursor":"0","maxAgeMs":1000,"maxEvents":500}))).unwrap().result.unwrap();
+    assert_eq!(polled["events"][0]["name"], "thing.happened");
+    assert_eq!(polled["events"][0]["data"]["seen"],
+        json!({"who":"me","cursor":"0","max_age_ms":1000,"max_events":100}));
+    assert_eq!((polled["nextPollMs"].as_u64().is_some(), &polled["resultType"]), (true, &json!("complete")));
+    for (params, code) in [
+        (json!({"name":"nope"}), -32023),
+        (json!({"arguments":{}}), -32602),
+        (json!({"name":"thing.happened","maxAgeMs":9007199254740991u64}), -32602),
+        (json!({"name":"thing.happened","arguments":{"who":"stranger"}}), -32024),
+        (json!({"name":"thing.happened","arguments":{"cursor":"9"}}), -32602),
+        (json!({"name":"thing.happened","maxEvents":0}), -32602),
+        (json!({"name":"thing.happened","cursor":7}), -32602),
+        (json!({"name":"thing.happened","extra":true}), -32602),
+    ] {
+        let error = gw.handle_modern(req("events/poll", params.clone())).unwrap().error.unwrap();
+        assert_eq!(error.code, code, "{params}");
+    }
+    // Le gestionnaire n'est pas un outil, et sans types configurés rien n'est servi.
+    assert_eq!(gw.handle_modern(req("tools/call", json!({"name":"source"}))).unwrap().error.unwrap().code, -32602);
+    let (plain, _) = gateway();
+    assert_eq!(plain.handle_modern(req("events/list", json!({}))).unwrap().error.unwrap().code, -32601);
+}
