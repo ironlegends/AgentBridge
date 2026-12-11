@@ -5,6 +5,7 @@ use crate::audit_history::{
     AuditHistorySink, PersistedAuditRecord, PersistedErrorCode, WireUsage,
 };
 use crate::capability_manifest::audit_tool_name;
+use agent_bridge_gateway::trace::TraceContext;
 use crate::client_sessions::{Client, ClientSessions};
 use crate::runtime::RuntimeError;
 use agent_bridge_missions::ActivityAttribution;
@@ -186,6 +187,9 @@ struct Record {
     response: Option<(u64, Option<bool>)>,
     #[serde(flatten)]
     activity: Option<ActivityAttribution>,
+    /// Identifiant de trace W3C validé, lu dans `params._meta.traceparent`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    trace_id: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -303,6 +307,7 @@ impl RequestAudit {
             boot_id: self.boot_id.clone(),
             session_id: None,
             activity: None,
+            trace_id: None,
             provider: None,
             client_id_sha256: None,
             catalogue_sha256: None,
@@ -426,7 +431,8 @@ fn to_persisted_record(record: &Record) -> PersistedAuditRecord {
         record.http_status,
         error_code,
         record.duration_ms,
-    ).with_activity(record.activity.as_ref());
+    ).with_activity(record.activity.as_ref())
+        .with_trace_id(record.trace_id.as_deref());
     if record.provider.is_some() && matches!(record.method, "tools/list" | "tools/call")
         && record.outcome != Outcome::TransportError
     {
@@ -471,6 +477,24 @@ struct Frame<'a> {
 struct CallFrame<'a> {
     #[serde(borrow)]
     params: Option<JsonObject<CallParams<'a>>>,
+}
+
+#[derive(Deserialize)]
+struct TraceFrame<'a> {
+    #[serde(borrow)]
+    params: Option<JsonObject<TraceParams<'a>>>,
+}
+
+#[derive(Deserialize)]
+struct TraceParams<'a> {
+    #[serde(borrow, rename = "_meta")]
+    meta: Option<JsonObject<TraceMeta<'a>>>,
+}
+
+#[derive(Deserialize)]
+struct TraceMeta<'a> {
+    #[serde(borrow)]
+    traceparent: Option<Cow<'a, str>>,
 }
 
 #[derive(Deserialize)]
@@ -535,6 +559,7 @@ impl RequestObservation {
                 request_bytes: None,
                 response: None,
                 activity: None,
+                trace_id: None,
             })))
         }));
         Self { audit, started, details, completion: Completion::Pending }
@@ -601,10 +626,18 @@ impl RequestDetails {
                 let name = params.as_ref().and_then(|JsonObject(params)| params.name.as_deref());
                 audit_tool_name(name)
             });
+            // Seul l'identifiant de trace validé est gardé ; jamais `baggage`.
+            let trace_id = serde_json::from_slice::<JsonObject<TraceFrame<'_>>>(bytes).ok()
+                .and_then(|JsonObject(frame)| frame.params)
+                .and_then(|JsonObject(params)| params.meta)
+                .and_then(|JsonObject(meta)| meta.traceparent)
+                .and_then(|parent| TraceContext::parse(&parent, None))
+                .map(|context| context.trace_id().to_owned());
             self.update(|record| {
                 record.method = method;
                 record.tool_name = tool_name;
                 record.request_bytes = Some(bytes.len() as u64);
+                record.trace_id = trace_id;
             });
         }
     }
@@ -799,6 +832,31 @@ mod tests {
             let record = snapshot.records.last().unwrap();
             assert_eq!(record.method, expected_method, "{frame}");
             assert_eq!(record.tool_name, expected_tool, "{frame}");
+        }
+    }
+
+    #[test]
+    fn request_audit_keeps_only_a_valid_trace_id() {
+        let audit = Arc::new(RequestAudit::new().unwrap());
+        let id = "4bf92f3577b34da6a3ce929d0e0e4736";
+        for (meta, expected) in [
+            (serde_json::json!({"traceparent": format!("00-{id}-00f067aa0ba902b7-01"), "baggage": "role=admin"}), Some(id)),
+            (serde_json::json!({"traceparent": format!("00-{}-00f067aa0ba902b7-01", id.to_uppercase())}), None),
+            (serde_json::json!({"traceparent": "00-00000000000000000000000000000000-00f067aa0ba902b7-01"}), None),
+            (serde_json::json!({"traceparent": 1}), None),
+            (serde_json::json!("x"), None),
+        ] {
+            let observation = RequestObservation::new(Some(audit.clone()));
+            let frame = serde_json::json!({"method":"tools/list","params":{"_meta":meta}});
+            observation.details().observe_frame(frame.to_string().as_bytes());
+            observation.complete(StatusCode::OK);
+            let snapshot = serde_json::to_value(audit.snapshot()).unwrap();
+            let record = snapshot["records"].as_array().unwrap().last().unwrap().clone();
+            assert_eq!(record.get("trace_id").and_then(|v| v.as_str()), expected, "{meta}");
+            assert!(!snapshot.to_string().contains("role=admin"));
+            let persisted = to_persisted_record(&audit.snapshot().records.last().unwrap().clone());
+            assert_eq!(persisted.trace_id.as_deref(), expected);
+            assert!(persisted.validate_persisted_record());
         }
     }
 
@@ -1181,6 +1239,12 @@ mod activity_correlation_tests {
         let mut invalid=old.clone();
         invalid["mission_id"]=json!(format!("mis_{}", "a".repeat(32)));
         assert!(!serde_json::from_value::<PersistedAuditRecord>(invalid).unwrap().validate_persisted_record());
+        for (trace, ok) in [("4bf92f3577b34da6a3ce929d0e0e4736", true), ("00000000000000000000000000000000", false),
+            ("4BF92F3577B34DA6A3CE929D0E0E4736", false), ("4bf92f", false)] {
+            let mut traced=old.clone();
+            traced["trace_id"]=json!(trace);
+            assert_eq!(serde_json::from_value::<PersistedAuditRecord>(traced).unwrap().validate_persisted_record(), ok, "{trace}");
+        }
         let mut invalid=old;
         invalid["context_id"]=json!(format!("ctx_{}", "b".repeat(32)));
         invalid["outcome"]=json!("tool_error");

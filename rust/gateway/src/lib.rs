@@ -22,6 +22,7 @@
 
 pub mod stdio;
 pub mod modern;
+pub mod trace;
 
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Number, Value};
@@ -821,7 +822,9 @@ impl<H: ToolHandler> McpGateway<H> {
             );
         }
 
-        match self.handler.call(&name, arguments) {
+        // Le contexte de trace ne vit que pendant l'appel synchrone de l'outil.
+        let trace = trace::TraceContext::from_meta(map.get("_meta"));
+        match trace::in_scope(trace, || self.handler.call(&name, arguments)) {
             Ok(result) => serialize_success(id, result),
             Err(ToolDispatchError::ToolError { message, content }) => {
                 let resolved_content = if content.is_empty() {

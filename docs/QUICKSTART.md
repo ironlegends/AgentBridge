@@ -593,8 +593,9 @@ full, a new record replaces its oldest entry. Expired entries are removed on the
 next read or insertion. `evicted_verified` and `evicted_unverified` count both
 capacity and age evictions since startup. `evicted` is their sum. A restart
 starts a new boot ID, sequence and counters. The audit stores allowlisted method
-and tool names, completion time, elapsed milliseconds and error codes. It omits
-credentials, request arguments, results, and mission handles.
+and tool names, completion time, elapsed milliseconds and error codes. A request
+with a valid W3C `traceparent` in `params._meta` also records its `trace_id`.
+It omits credentials, request arguments, results, `baggage`, and mission handles.
 
 If the quota prevents the assigned agent from continuing, the attached
 mission owner can release the subtask through an already authorized client.

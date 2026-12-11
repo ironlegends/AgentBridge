@@ -6,6 +6,8 @@ User-visible changes are grouped by version and dated using the UTC publication 
 
 ### Added
 
+- **W3C trace context:** A valid `traceparent` in request `params._meta` adds its `trace_id` to the [request audit and history](docs/MCP-MODERNIZATION.md#trace-context-sep-414), and extension calls receive a child `traceparent` and a valid `tracestate`. Invalid values are ignored; `baggage` is never read or forwarded. [#111](https://github.com/ironlegends/AgentBridge/issues/111)
+
 - **MCP Events extension (poll):** Attached members can [poll their mission journal](docs/MCP-MODERNIZATION.md#mission-journal-polling) via mission-only HTTP and eligible foreground stdio views. MCP `2026-07-28` clients discover `mission.event` with `events/list` and read entry types with `events/poll`. Cursors are mission-local; details stay behind the mission tools. No new tool, unified workstation Web capability, stream or webhook. [#106](https://github.com/ironlegends/AgentBridge/issues/106)
 
 - **Remote worker attempt mandate (opt-in):** The `remote_attempts` manifest selection adds `agent_bridge_mission_attempt` (48 tools, own seal, fresh OAuth consent) for 1 to 8 operator-approved worker conversations. Only a fresh commit authorizes a send, a committed attempt holds its conversation across restarts, and keeps its subtask and mission open, until the owner reconciles or reviews it, and handoff receipts record takeovers. Works on Windows, macOS and Linux; the default 46 tools are unchanged. [#92](https://github.com/ironlegends/AgentBridge/pull/92)

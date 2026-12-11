@@ -302,3 +302,13 @@ Each `desktop_mcp_tool_call` used to open a session: a new contained child and h
 - `extensions refresh-check`, `describe` and the public documentation refresh still open their own session. No new process, service or setting is added.
 
 Validation: Windows workspace 342 passed, 0 failed, 0 ignored. The stdio regression covers reuse with one handshake, idle shutdown, a changed entry, a refused call to a disabled server, a registry without launcher, the replaced broken session with a single `tools/call` and no other child evicted, a call without reply, pool drop, and the slot yield to a fifth server through a caller without a pool. Linux (WSL Ubuntu 24.04): extensions crate passed, 0 ignored. Real Obscura through the contained launcher (`browser_navigate` on `https://example.com/`): about 2 seconds per call without the pool; with it, 2.0 seconds, then 150 ms and 80 ms; the child was closed after the idle bound.
+
+## Trace context (SEP-414)
+
+A client can put a W3C trace context in `params._meta` of any request, in both eras.
+
+- `traceparent` is checked against the W3C format: lowercase hexadecimal, a non-zero trace and parent id, and no version `ff`. A later version is read from its first 55 characters. An invalid value is ignored and never refuses the request.
+- `tracestate` is kept only with a valid `traceparent`, at most 512 characters and 32 unique members that follow the W3C key and value grammar. An invalid one is dropped alone; a valid one is sent on without blanks or empty members.
+- `baggage` is never read, stored or forwarded, so no decision can depend on it. Its size is bounded only by the request frame limit.
+- The request audit and its persisted history record the 32-character `trace_id` of the outer request. History written before this change still opens; an earlier release that reads newer history counts traced records as lost.
+- During a `tools/call`, `desktop_mcp_tool_call` sends the extension a child `traceparent`: the same trace id, a new random parent id, the sampled and random flags only, version `00`. A valid `tracestate` goes with it. Discovery, listing and a cached result send nothing.

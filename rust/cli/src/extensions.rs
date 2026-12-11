@@ -35,6 +35,15 @@ pub(crate) fn with_authenticated_cache<T>(request:Option<CacheRequest>,f:impl Fn
     f()
 }
 
+/// Contexte de trace enfant pour l'appel sortant, dérivé de la requête
+/// `tools/call` en cours. `baggage` n'est jamais transmis.
+fn outbound_trace() -> Option<(String, Option<String>)> {
+    let context = agent_bridge_gateway::trace::current()?;
+    let mut span = [0u8; 8];
+    getrandom::fill(&mut span).ok()?;
+    Some((context.child(span), context.tracestate().map(str::to_owned)))
+}
+
 fn authenticated_cache()->Option<CacheRequest>{
     AUTHENTICATED_CACHE.with(|slot|slot.borrow().clone())
 }
@@ -346,7 +355,7 @@ impl ExtensionScope {
         // Registration is inside both the live profile and journal gates.
         // No slow upstream effect holds either lock.
         drop(active);
-        Ok(admitted.execute(params)?)
+        Ok(agent_bridge_extensions::with_outbound_trace(outbound_trace(), || admitted.execute(params))?)
     }
 
     /// Attaches the status tracker for one-shot operator probes without pooling.
@@ -751,6 +760,25 @@ mod connection_tests {
             assert!(std::thread::spawn(||authenticated_cache().is_none()).join().unwrap());
         });
         assert!(authenticated_cache().is_none());
+    }
+
+    #[test]
+    fn outbound_trace_is_a_fresh_child_of_the_current_request_only() {
+        use agent_bridge_gateway::trace::{in_scope, TraceContext};
+        let id = "4bf92f3577b34da6a3ce929d0e0e4736";
+        let parent = format!("00-{id}-00f067aa0ba902b7-01");
+        assert!(outbound_trace().is_none());
+        for (state, forwarded) in [(Some("rojo=1"), Some("rojo=1")), (Some("Bad=1"), None), (None, None)] {
+            let context = TraceContext::parse(&parent, state);
+            let (child, kept) = in_scope(context, outbound_trace).expect("contexte enfant");
+            let (other, _) = in_scope(TraceContext::parse(&parent, state), outbound_trace).unwrap();
+            assert_eq!(kept.as_deref(), forwarded);
+            assert!(child.starts_with(&format!("00-{id}-")) && child.ends_with("-01") && child.len() == 55);
+            assert!(TraceContext::parse(&child, None).is_some());
+            assert_ne!(child, parent);
+            assert_ne!(child, other);
+        }
+        assert!(outbound_trace().is_none());
     }
 
     #[test]
