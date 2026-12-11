@@ -1153,6 +1153,7 @@ test("recoverWorkStage enforces immutable mission_revision CAS, thread binding, 
     (s) => { s.addCp(startCp(), 11); s.addCp(toCp, 12); s.mutate({ status: "in_progress", revision: 3 }); },
     (s) => { s.addCp(startCp("a".repeat(64)), 11); s.mutate({ status: "in_progress", revision: 3 }); },
     (s) => { s.mutate({ status: "in_progress", revision: 3 }); s.addCp(startCp("a".repeat(64)), 20); s.addCp(toCp, 21); },
+    (s) => { s.addCp(startCp("a".repeat(64)), 11); s.mutate({ status: "in_progress", revision: 3 }); s.addCp("{}"); s.addCp(toCp); },
   ]) {
     const st = makeStore();
     st.mutate({ assignee_context_id: CTX, status: "pending", revision: 2 });
@@ -1532,9 +1533,9 @@ const pageLoc = (items) => ({
   count: async () => items.length,
   nth: () => ({ isVisible: never, innerText: never }),
   ...(items.some((i) => i.noEval) ? {} : {
-    evaluateAll: async (fn, arg) => fn(items.map(({ text = "", visible = true, inThread = false }) => ({
+    evaluateAll: async (fn, arg) => fn(items.map(({ text = "", visible = true, inThread = false, wrapsTurn = false }) => ({
       innerText: text, checkVisibility: () => visible, getBoundingClientRect: () => ({ width: visible ? 9 : 0, height: 9 }),
-      closest: (sel) => (inThread && sel === ".conversation-container" ? {} : null),
+      closest: (sel) => (inThread && sel === ".conversation-container" ? {} : null), querySelector: () => (wrapsTurn ? {} : null),
     })), arg),
   }),
 });
@@ -1548,7 +1549,7 @@ function makeQuotaTab({ alerts = () => [], replyFor = () => "", onSend = null, r
   tab.playwright.locator = (sel) => (sel !== ".conversation-container" ? zone(sel.includes("snack-bar") ? "snackbar" : "none") : {
     count: async () => turns.length,
     nth: (i) => ({ locator: (sub) => (sub === ":scope > user-query"
-      ? { count: async () => 1, first: () => ({ innerText: async () => turns[i].query }) }
+      ? { ...pageLoc([{ text: QUOTA_EN }]), count: async () => 1, first: () => ({ innerText: async () => turns[i].query }) }
       : pageLoc(sub === ":scope > model-response" && turns[i].reply ? [{ text: turns[i].reply }] : [])) }),
   });
   return tab;
@@ -1565,7 +1566,7 @@ test("Gemini quota patterns: anchored EN/FR notices, strict possessive turn subs
   for (const [text, global, turn] of [
     [QUOTA_EN, true, true], [QUOTA_FR, true, true],
     ["You have reached your Pro limit. Try again later.", true, true],
-    ["You’ve hit your usage limit for Deep Research.", true, true],
+    ["You’ve hit your usage limit for Deep Research.", true, true], ["You've hit your daily cap.", true, true],
     ["Vous avez atteint votre limite d’utilisation", true, true],
     ["Vous avez épuisé votre quota", true, true],
     ["Limit resets tomorrow", true, false], ["Usage limit reached", true, false], ["Deep Research: 0 remaining", true, false],
@@ -1576,6 +1577,7 @@ test("Gemini quota patterns: anchored EN/FR notices, strict possessive turn subs
     ["", false, false], ["limit", false, false], ["There is no limit to what we can do.", false, false],
     ["Rate limit details are in the API docs.", false, false], ["10 remaining", false, false], ["1.0 remaining", false, false],
     ["Ces zones délimitées sont réinitialisées", false, false], ["Prélimite atteinte", false, false],
+    ["You have used up your free trial. The limit is 3.", false, false], ["Vous avez utilisé votre essai gratuit. La limite est 3.", false, false],
     ["Another model was used for this response. This didn’t count toward your limit.", false, false],
     ["Un autre modèle a été utilisé pour cette réponse. Cela n’a pas été comptabilisé dans votre limite.", false, false],
     [`${"x".repeat(600)} You've reached your limit`, false, false],
@@ -1593,9 +1595,15 @@ test("Gemini quota notice before or after Enter returns quota_exceeded and dispa
     [{ text: QUOTA_EN, inThread: true }, "submitted:sent:1"],
     [{ text: "Your message mentions a limit." }, "submitted:sent:1"],
     [{ text: QUOTA_EN, noEval: true }, "submitted:sent:1"],
+    [{ text: QUOTA_EN, wrapsTurn: true }, "submitted:sent:1"],
+    // Apparu pendant la frappe : pas d'abandon avec le corps et le marqueur dans le composeur.
+    [{ text: QUOTA_EN, late: true }, "submitted:sent:1"],
   ]) {
-    let sends = 0;
-    const res = await send(makeQuotaTab({ alerts: () => [alert], onSend: () => { sends += 1; } }));
+    let sends = 0, typed = false;
+    const tab = makeQuotaTab({ alerts: () => (alert.late && !typed ? [] : [alert]), onSend: () => { sends += 1; } });
+    const typeText = tab.ax.typeText;
+    tab.ax.typeText = (...a) => { typed = true; return typeText(...a); };
+    const res = await send(tab);
     assert.equal(`${res.status}:${res.reasonCode}:${sends}`, expected, JSON.stringify(alert));
   }
   let sent = false;

@@ -34,8 +34,8 @@ declare namespace DispatchGemini {
   interface PageElement {
     innerText?: string;
     textContent?: string | null;
-    children?: ArrayLike<PageElement>;
     closest?: (selector: string) => unknown;
+    querySelector?: (selectors: string) => unknown;
     checkVisibility?: (options?: { visibilityProperty?: boolean }) => boolean;
     getBoundingClientRect?: () => { width: number; height: number };
   }

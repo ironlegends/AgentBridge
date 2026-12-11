@@ -29,8 +29,9 @@ const CONSENT_BTN_RE = /^(?:toujours autoriser|always allow|autoriser une fois|a
 const STOP_BTN_RE = /^(?:interrompre la réponse|arrêter la réponse|arrêter la génération|arrêter|stop response|stop generating|stop)$/i;
 // Avis de quota Gemini Web : libellés connus ou plausibles, pas encore relevés sur l'interface réelle.
 // `(?<![\p{L}\d])` remplace `\b` (ASCII), pour que « dé|limite » ne compte jamais comme « limite ».
+// Les mots intercalés n'admettent le point que suivi de chiffres (« 2.5 »), jamais en fin de phrase.
 /** @param {string} en @param {string} fr @returns {RegExp} */
-const quotaReachedRe = (en, fr) => new RegExp(`(?<![\\p{L}\\d])(?:you(?:'ve| have) (?:reached|hit|used up|run out of) ${en}|vous avez (?:atteint|[ée]puis[ée]|utilis[ée]) ${fr}) (?:[\\p{L}\\d.+'-]+ ){0,4}?(?<![\\p{L}\\d])(?:limit|limite|quota)s?(?![\\p{L}\\d])`, 'iu');
+const quotaReachedRe = (en, fr) => new RegExp(`(?<![\\p{L}\\d])(?:you(?:'ve| have) (?:reached|hit|used up|run out of) ${en}|vous avez (?:atteint|[ée]puis[ée]|utilis[ée]) ${fr}) (?:[\\p{L}\\d+'-]+(?:\\.\\d+)? ){0,4}?(?:limit|limite|quota|cap)s?(?![\\p{L}\\d])`, 'iu');
 // Tour marqué : sa réponse peut contenir de la prose du modèle ou des résultats d'outils, donc seule
 // la tournure possessive adressée à l'utilisateur compte (« You've reached your … limit »).
 const QUOTA_TURN_RE = quotaReachedRe('your', '(?:votre|vos)');
@@ -83,15 +84,13 @@ export function isGeminiQuotaNotice(text, turn = false) {
 const readVisibleTexts = (els, skipThread) => {
   /** @type {(string | false)[]} */
   const out = [];
-  /** @param {DispatchGemini.PageElement} e */
-  const hasBox = (e) => { const r = e.getBoundingClientRect?.(); return Boolean(r && r.width > 0 && r.height > 0); };
   for (const el of els) {
     if (out.length >= 20) break;
     try {
-      if (el.checkVisibility?.({ visibilityProperty: true }) === false) continue;
-      // Un élément sans boîte propre (`display: contents`) est visible si un enfant direct l'est.
-      if (!hasBox(el) && !Array.from(el.children || []).some(hasBox)) continue;
-      if (skipThread && el.closest?.('.conversation-container')) continue;
+      const r = el.getBoundingClientRect?.();
+      if (el.checkVisibility?.({ visibilityProperty: true }) === false || !r || r.width <= 0 || r.height <= 0) continue;
+      // Hors du fil : ni dans un tour, ni englobant un tour.
+      if (skipThread && (el.closest?.('.conversation-container') || el.querySelector?.('.conversation-container, user-query, model-response'))) continue;
       const text = String(el.innerText ?? el.textContent ?? '');
       out.push(text.length > 8000 ? false : text);
     } catch {}
@@ -112,7 +111,7 @@ async function findQuotaNotice(getLocators, turn) {
     /** @type {unknown} */
     let res = null;
     try { res = await getLoc()?.evaluateAll?.(readVisibleTexts, !turn); } catch {}
-    for (const text of Array.isArray(res) ? res.slice(0, 20) : []) {
+    for (const text of Array.isArray(res) ? res : []) {
       if (typeof text === 'string' && isGeminiQuotaNotice(text, turn)) return true;
       if (text === false || quotaText(text)) read = true;
     }
@@ -258,7 +257,6 @@ async function checkBlockingButtons(tab) {
   const consent = await hasRoleElement(tab, 'button', CONSENT_BTN_RE, true);
   if (consent === null) return 'permission_state_unavailable';
   if (consent) return 'consent_required';
-  if (await hasGlobalQuotaNotice(tab)) return 'quota_exceeded';
   return null;
 }
 
@@ -456,6 +454,8 @@ export async function sendGeminiAssignment(input) {
 
     const blockErr = await checkBlockingButtons(tab);
     if (blockErr) return outcome('not_sent', blockErr);
+    // Quota : avant toute frappe seulement, pour ne jamais laisser le corps et le marqueur dans le composeur.
+    if (await hasGlobalQuotaNotice(tab)) return outcome('not_sent', 'quota_exceeded');
     if (initial.idx !== null && !/Value:\s*$/.test(initial.line)) return outcome('not_sent', 'draft_present');
 
     const stopActive = await hasRoleElement(tab, 'button', STOP_BTN_RE, true);
