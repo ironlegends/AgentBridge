@@ -103,6 +103,7 @@ pub(super) enum Receipt {
 pub(crate) enum Progress {
     Preparing,
     AwaitingConsent,
+    Incomplete { command_pid: Option<u32> },
     Started { command_pid: u32 },
     Failed { stage: String, win32_error: Option<u32> },
     Completed { command_pid: u32, exit_code: Option<i32>, error: Option<String>, win32_error: Option<u32> },
@@ -136,14 +137,13 @@ pub(super) fn output_frame(bytes: &[u8]) -> io::Result<Vec<u8>> {
 pub(super) struct Decoder {
     nonce: String,
     buffer: Vec<u8>,
-    poisoned: bool,
     pub(super) progress: Progress,
 }
 
 impl Decoder {
     pub(super) fn new(nonce: String) -> io::Result<Self> {
         if !valid_nonce(&nonce) { return Err(invalid("Invalid elevation nonce")); }
-        Ok(Self { nonce, buffer: Vec::new(), poisoned: false, progress: Progress::Preparing })
+        Ok(Self { nonce, buffer: Vec::new(), progress: Progress::Preparing })
     }
 
     fn terminal(&self) -> bool {
@@ -151,15 +151,14 @@ impl Decoder {
     }
 
     pub(super) fn feed(&mut self, input: &[u8]) -> io::Result<Vec<u8>> {
-        if self.poisoned { return Err(invalid("Elevation stream is invalid")); }
-        let previous = self.progress.clone();
+        if matches!(self.progress, Progress::Incomplete { .. }) {
+            return Err(invalid("Elevation stream is invalid"));
+        }
         let result = self.feed_frames(input);
         if result.is_err() {
             // Do not publish a terminal success from an invalid batch, and
             // never resume parsing a stream after a protocol violation.
-            self.progress = previous;
-            self.poisoned = true;
-            self.buffer.clear();
+            self.invalidate();
         }
         result
     }
@@ -234,12 +233,21 @@ impl Decoder {
         Ok(output)
     }
 
-    pub(super) fn eof(&self) -> io::Result<()> {
-        if !self.poisoned && self.buffer.is_empty() && self.terminal() {
-            Ok(())
-        } else {
-            Err(invalid("Elevation stream ended without a complete terminal receipt"))
-        }
+    fn invalidate(&mut self) {
+        // A prior start can require cleanup. Only the owned Job authorizes it.
+        let command_pid = match self.progress {
+            Progress::Started { command_pid } | Progress::Completed { command_pid, .. } => Some(command_pid),
+            Progress::Incomplete { command_pid } => command_pid,
+            _ => None,
+        };
+        self.progress = Progress::Incomplete { command_pid };
+        self.buffer.clear();
+    }
+
+    pub(super) fn eof(&mut self) -> io::Result<()> {
+        if self.buffer.is_empty() && self.terminal() { return Ok(()); }
+        self.invalidate();
+        Err(invalid("Elevation stream ended without a complete terminal receipt"))
     }
 }
 
@@ -284,6 +292,8 @@ mod tests {
         assert!(decoder.feed(&pending()).unwrap().is_empty());
         assert_eq!(decoder.progress, Progress::AwaitingConsent);
         assert!(decoder.eof().is_err());
+        assert!(decoder.feed(&started()).is_err(), "consent channel already lost");
+        assert_eq!(decoder.progress, Progress::Incomplete { command_pid: None });
     }
 
     #[test]
@@ -306,6 +316,7 @@ mod tests {
             Receipt::Failed { version: 1, nonce: NONCE.into(), stage: "x".repeat(100), win32_error: None },
         ] {
             let mut decoder = Decoder::new(NONCE.into()).unwrap();
+            if matches!(receipt, Receipt::Started { .. }) { decoder.feed(&pending()).unwrap(); }
             assert!(decoder.feed(&receipt_frame(&receipt).unwrap()).is_err());
         }
         let mut decoder = Decoder::new(NONCE.into()).unwrap();
@@ -342,7 +353,8 @@ mod tests {
         assert_eq!(decoder.feed(&output_frame(&completed()).unwrap()).unwrap(), completed());
         assert_eq!(decoder.progress, Progress::Started { command_pid: 123 });
         assert!(decoder.eof().is_err());
-        decoder.feed(&completed()).unwrap(); decoder.eof().unwrap();
+        assert!(decoder.feed(&completed()).is_err(), "a truncated relay cannot recover");
+        assert_eq!(decoder.progress, Progress::Incomplete { command_pid: Some(123) });
         assert!(decoder.feed(&output_frame(b"late output").unwrap()).is_err());
         assert!(Decoder::new(NONCE.into()).unwrap().feed(&completed()).is_err());
         assert!(Decoder::new(NONCE.into()).unwrap().feed(&output_frame(b"early output").unwrap()).is_err());
@@ -414,6 +426,7 @@ mod tests {
             let mut wire = pending(); wire.extend(started()); wire.extend(completed());
             wire.extend(trailing);
             assert!(decoder.feed(&wire).is_err());
+            assert_eq!(decoder.progress, Progress::Incomplete { command_pid: Some(123) });
             assert!(decoder.eof().is_err());
         }
         let mut decoder = Decoder::new(NONCE.into()).unwrap();
@@ -422,6 +435,7 @@ mod tests {
         decoder.feed(&completed()).unwrap();
         decoder.eof().unwrap();
         assert!(decoder.feed(&[0]).is_err());
+        assert_eq!(decoder.progress, Progress::Incomplete { command_pid: Some(123) });
         assert!(decoder.eof().is_err());
     }
 
