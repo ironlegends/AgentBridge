@@ -66,6 +66,16 @@ fn four_native_handlers_cross_the_real_mcp_schema_boundary() {
     let status = text_value(&invoke(&gateway, "desktop_agent_desktop", json!({"action":"status"})));
     assert_eq!(status["configured"], false);
     assert_eq!(status["desktops"].as_array().unwrap().len(), 0);
+    for (args, expected) in [
+        (json!({"action":"start"}), "AGENT_DESKTOP_SELECTION_REQUIRED"),
+        (json!({"action":"start","desktop_number":2}), "AGENT_DESKTOP_NOT_CONFIGURED"),
+        (json!({"action":"stop"}), "AGENT_DESKTOP_LEASE_REQUIRED"),
+        (json!({"action":"stop","lease_id":bundle::uuid().unwrap()}), "AGENT_DESKTOP_LEASE_EXPIRED"),
+    ] {
+        let reply = invoke(&gateway, "desktop_agent_desktop", args);
+        assert_eq!(reply["result"]["isError"], true, "{reply}");
+        assert_eq!(reply["result"]["content"][0]["text"], expected);
+    }
     let list = text_value(&invoke(&gateway, "desktop_ui_windows", json!({"app":"agent-bridge-native-fixture-not-running"})));
     assert!(list.as_array().unwrap().is_empty());
     let wrong = invoke(&gateway, "desktop_ui_action", json!({"window_id":"not-a-uuid",
@@ -75,6 +85,8 @@ fn four_native_handlers_cross_the_real_mcp_schema_boundary() {
         let invalid=invoke(&gateway,"desktop_ui_windows",arguments);assert!(invalid.get("error").is_some(),"{invalid}");
     }
     profile.set(DesktopProfile::ReadOnly).unwrap();
+    let status = invoke(&gateway, "desktop_agent_desktop", json!({"action":"status"}));
+    assert_eq!(status["result"]["content"][0]["text"], "PROFILE_FULL_CONTROL_REQUIRED");
     let denied = invoke(&gateway, "desktop_ui_windows", json!({"app":"agent-bridge-native-fixture-not-running"}));
     assert_eq!(denied["result"]["isError"], true);
     ui_owner.shutdown().unwrap(); desktop_owner.shutdown().unwrap();

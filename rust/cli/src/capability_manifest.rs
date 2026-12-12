@@ -91,11 +91,6 @@ fn is_false(value: &bool) -> bool { !*value }
 pub(crate) fn strict_hash(hash: &str) -> bool {
     hash.len() == 64 && hash.bytes().all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
 }
-fn desktop_guid(guid: &str) -> bool {
-    guid.len() == 36 && guid.bytes().enumerate().all(|(index, byte)|
-        if [8,13,18,23].contains(&index) { byte == b'-' }
-        else { byte.is_ascii_hexdigit() })
-}
 pub(crate) fn decode_selection(bytes: &[u8]) -> Result<UnifiedSelection, RuntimeError> {
     if bytes.len() > 128 * 1024 { return Err("Unified selection exceeds its private setting limit".into()); }
     let selected: UnifiedSelection = serde_json::from_slice(bytes)?;
@@ -146,15 +141,7 @@ pub(crate) fn decode_selection(bytes: &[u8]) -> Result<UnifiedSelection, Runtime
             return Err("Unified allowed-roots must select 1..32 physical directories".into());
         }
     }
-    let mut ids = std::collections::BTreeSet::new();
-    let mut numbers = std::collections::BTreeSet::new();
-    if selected.agent_desktop.desktops.len() > 16 { return Err("Too many selected Agent Desktops".into()); }
-    for desktop in &selected.agent_desktop.desktops {
-        if desktop.desktop_number < 2 || !desktop_guid(&desktop.desktop_id)
-            || !ids.insert(desktop.desktop_id.to_ascii_lowercase())
-            || !numbers.insert(desktop.desktop_number)
-        { return Err("Agent Desktop bindings must be unique real GUIDs outside desktop 1".into()); }
-    }
+    crate::agent_desktop::bindings_valid(&selected.agent_desktop.desktops)?;
     Ok(selected)
 }
 fn canonical_value(value: &Value) -> Value {
@@ -248,7 +235,7 @@ impl QualifiedManifest {
         windows_config(&self.selection)
     }
     pub(crate) fn desktop_config(&self)->crate::agent_desktop::AgentDesktopConfig {
-        desktop_config(&self.selection)
+        self.selection.agent_desktop.clone()
     }
     pub(crate) fn preflight_providers(&self)->Result<(),RuntimeError> {
         self.verify()?;
@@ -440,18 +427,6 @@ fn windows_config(selection: &UnifiedSelection) -> crate::windows_tools::Windows
         state_root: selection.windows.state_root.clone(),
     }
 }
-fn desktop_config(selection: &UnifiedSelection) -> crate::agent_desktop::AgentDesktopConfig {
-    crate::agent_desktop::AgentDesktopConfig {
-        bundle_root: selection.agent_desktop.bundle_root.clone(),
-        manifest_sha256: selection.agent_desktop.manifest_sha256.clone(),
-        state_root: selection.agent_desktop.state_root.clone(),
-        desktops: selection.agent_desktop.desktops.iter().map(|binding|
-            crate::agent_desktop::DesktopBinding {
-                desktop_id: binding.desktop_id.clone(),
-                desktop_number: binding.desktop_number,
-            }).collect(),
-    }
-}
 pub(crate) fn collect_resource_seal_errors(selection: &UnifiedSelection) -> Vec<String> {
     let mut errors = Vec::new();
     if let Err(error) = crate::browser_owned::validate_bundle(&browser_config(selection)) {
@@ -460,7 +435,7 @@ pub(crate) fn collect_resource_seal_errors(selection: &UnifiedSelection) -> Vec<
     if let Err(error) = crate::windows_tools::validate_bundle(&windows_config(selection)) {
         errors.push(format!("windows bundle: {error}"));
     }
-    if let Err(error) = crate::agent_desktop::validate_bundle(&desktop_config(selection)) {
+    if let Err(error) = crate::agent_desktop::validate_bundle(&selection.agent_desktop) {
         errors.push(format!("agent_desktop bundle: {error}"));
     }
     errors
@@ -468,7 +443,7 @@ pub(crate) fn collect_resource_seal_errors(selection: &UnifiedSelection) -> Vec<
 pub(crate) fn verify_resource_seals(selection: &UnifiedSelection) -> Result<(), RuntimeError> {
     crate::browser_owned::validate_bundle(&browser_config(selection))?;
     crate::windows_tools::validate_bundle(&windows_config(selection))?;
-    crate::agent_desktop::validate_bundle(&desktop_config(selection))?;
+    crate::agent_desktop::validate_bundle(&selection.agent_desktop)?;
     Ok(())
 }
 
@@ -645,8 +620,15 @@ mod tests {
         assert!(decode_selection(&serde_json::to_vec(&missing).unwrap()).is_err());
         let mut broad = valid.clone(); broad["file_scope"] = json!({"kind":"workspace","roots":["C:/"]});
         assert!(decode_selection(&serde_json::to_vec(&broad).unwrap()).is_err());
-        let mut user_desktop = valid.clone(); user_desktop["agent_desktop"]["desktops"][0]["desktop_number"]=json!(1);
-        assert!(decode_selection(&serde_json::to_vec(&user_desktop).unwrap()).is_err());
+        let mut chosen = valid.clone();
+        let id = valid["agent_desktop"]["desktops"][0]["desktop_id"].as_str().unwrap();
+        for (count, number, guid) in [(1, 1, id), (1, 129, id), (1, 2, "00000000-0000-0000-0000-000000000000"),
+            (2, 2, id), (17, 2, id)] {
+            let entry = json!({"desktop_id":guid,"desktop_number":number});
+            chosen["agent_desktop"]["desktops"] = Value::Array(vec![entry; count]);
+            let error = decode_selection(&serde_json::to_vec(&chosen).unwrap()).unwrap_err().to_string();
+            assert_eq!(error, if count > 16 { "AGENT_DESKTOP_POOL_LIMIT" } else { "AGENT_DESKTOP_BINDING_INVALID" });
+        }
         let duplicate = serde_json::to_string(&valid).unwrap().replacen(
             "\"version\":1", "\"version\":1,\"version\":1",1);
         assert!(decode_selection(duplicate.as_bytes()).is_err(), "duplicate selection fields are ambiguous");

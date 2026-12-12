@@ -53,6 +53,17 @@ impl State {
     fn new() -> Self { Self { child: None, connected: false, input: vec![], writes: VecDeque::new(), write_offset: 0,
         stderr_bytes: 0, last_sent: Instant::now(), last_heartbeat: None, sequence: 0,
         current_desktop: None, leases: BTreeMap::new(), revoked:VecDeque::new(), pending: None, next_id: 1 } }
+    fn fresh(&self) -> bool {
+        self.connected && self.last_heartbeat.is_some_and(|beat| beat.elapsed() <= EXPIRY)
+    }
+    fn retain_current(&self, epoch: u64, leases: &mut BTreeMap<String, super::LeaseRecord>) -> Result<(), RuntimeError> {
+        if !self.fresh() {
+            leases.clear();
+            return Err("AGENT_DESKTOP_HEARTBEAT_EXPIRED".into());
+        }
+        leases.retain(|id, record| record.lease.connection == epoch && !self.revoked.iter().any(|(revoked, _)| revoked == id));
+        Ok(())
+    }
     fn enqueue(&mut self, value: Value) -> Result<(), RuntimeError> {
         let bytes = serde_json::to_vec(&value)?;
         if bytes.is_empty() || bytes.len() > FRAME_LIMIT || self.writes.len() >= 16 { return Err("NATIVE_FRAME_LIMIT".into()); }
@@ -216,7 +227,11 @@ impl NativeClient {
         writeln!(file,"{value}")?;file.flush()?;Ok(())
     }
     pub(crate) fn fresh(&self) -> bool {
-        self.state.lock().map(|state| state.connected && state.last_heartbeat.is_some_and(|beat| beat.elapsed() <= EXPIRY)).unwrap_or(false)
+        self.state.lock().is_ok_and(|state| state.fresh())
+    }
+    pub(super) fn retain_current(&self, leases: &mut BTreeMap<String, super::LeaseRecord>) -> Result<(), RuntimeError> {
+        let state = self.state.lock().map_err(|_| "NATIVE_STATE_UNAVAILABLE")?;
+        state.retain_current(self.epoch(), leases)
     }
     pub(crate) fn current_desktop(&self) -> Result<String, RuntimeError> {
         let value = self.call("desktops", json!({}), Duration::from_secs(2))?;
@@ -310,4 +325,28 @@ impl NativeClient {
         }
         Ok(())
     }
+}
+
+#[test]
+fn late_revocation_and_transport_loss_filter_the_whole_status() {
+    use super::{DesktopBinding, DesktopLease, LeaseRecord};
+    let mut state = State::new();
+    state.connected = true;
+    state.last_heartbeat = Some(Instant::now());
+    let [a, b] = [2, 3].map(|n| format!("00000000-0000-0000-0000-{n:012}"));
+    let mut records = BTreeMap::new();
+    for (number, id) in [(2, &a), (3, &b)] {
+        let desktop = DesktopBinding { desktop_number: number, desktop_id: id.clone() };
+        let lease = DesktopLease { id: id.clone(), generation: 1, connection: 7, desktop, authority: Arc::new(()) };
+        records.insert(id.clone(), LeaseRecord { lease, task: None, ready: true });
+    }
+    let mut lost = records.clone();
+    state.accept(json!({"v":1,"event":"revoked","lease_id":a,"generation":1,"reason":"user_exit"})).unwrap();
+    state.retain_current(7, &mut records).unwrap();
+    assert!(!records.contains_key(&a) && records.contains_key(&b));
+    state.retain_current(8, &mut records).unwrap();
+    assert!(records.is_empty());
+    state.connected = false;
+    assert!(state.retain_current(7, &mut lost).is_err());
+    assert!(lost.is_empty());
 }
