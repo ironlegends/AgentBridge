@@ -136,19 +136,16 @@ fn strip_parameter_headers(schema: &mut Value) {
 
 impl<H: ToolHandler> McpGateway<H> {
     /// La vue ouvre la première page. Seul le protocole moderne autorise les ressources des compétences.
-    pub(super) fn handle_resource(&self, id: JsonRpcId, method: &str, params: &Map<String, Value>, modern: bool) -> JsonRpcResponse {
+    pub(super) fn dispatch_resource(&self, method: &str, params: &Map<String, Value>, modern: bool) -> Result<Value, JsonRpcError> {
         let app = self.app();
-        if !modern && app.is_none() { return JsonRpcResponse::error(id, JsonRpcError::method_not_found(method)); }
+        if !modern && app.is_none() { return Err(JsonRpcError::method_not_found(method)); }
         let uri = params.get("uri").and_then(Value::as_str);
         if let Some(view) = app.filter(|v| method == "resources/read" && uri == Some(v.uri)) {
-            return JsonRpcResponse::success(id, view.contents());
+            return Ok(view.contents());
         }
         let first = method == "resources/list" && !params.contains_key("cursor");
         let mut result = if modern && self.skills().is_some() {
-            match self.dispatch_skill(method, params) {
-                Ok(result) => result,
-                Err(error) => return JsonRpcResponse::error(id, error),
-            }
+            self.dispatch_skill(method, params)?
         } else if first {
             json!({"resources": []})
         } else {
@@ -157,14 +154,14 @@ impl<H: ToolHandler> McpGateway<H> {
                 "resources/list" => "resources/list params.cursor was not issued",
                 _ => "unknown resource uri",
             };
-            return JsonRpcResponse::error(id, JsonRpcError::invalid_params(message));
+            return Err(JsonRpcError::invalid_params(message));
         };
         if let Some(view) = app.filter(|_| first) {
             if let Some(resources) = result.get_mut("resources").and_then(Value::as_array_mut) {
                 resources.insert(0, view.listing());
             }
         }
-        JsonRpcResponse::success(id, result)
+        Ok(result)
     }
 
     /// Serve one request under the stateless 2026-07-28 rules. Notifications
@@ -225,22 +222,40 @@ impl<H: ToolHandler> McpGateway<H> {
             return Some(JsonRpcResponse::error(id, JsonRpcError::invalid_params("Invalid Tasks or form capability")));
         }
         let negotiated = extension.is_some();
-        if let Some((handler, subject)) = provider.filter(|(t, _)| match method {
-            "tools/call" => params.get("name").and_then(Value::as_str) == Some(t.tool) && (negotiated || form.is_some()),
-            "tasks/get" | "tasks/update" | "tasks/cancel" => true,
-            _ => false,
-        }) {
-            let keys: &[&str] = match method {
-                "tools/call" if negotiated => &["_meta", "name", "arguments"],
-                "tools/call" => &["_meta", "name", "arguments", "inputResponses", "requestState"],
-                _ if !negotiated => return Some(JsonRpcResponse::error(id,
-                    JsonRpcError::new(MISSING_REQUIRED_CLIENT_CAPABILITY, "Tasks capability required", None))),
-                "tasks/update" => &["_meta", "taskId", "inputResponses"],
-                _ => &["_meta", "taskId"],
-            };
-            if params.keys().any(|key| !keys.contains(&key.as_str())) {
-                return Some(JsonRpcResponse::error(id, JsonRpcError::invalid_params("Unexpected task parameter")));
-            }
+        let task_method = matches!(method, "tasks/get" | "tasks/update" | "tasks/cancel");
+        let task = provider.filter(|(t, _)| task_method || (method == "tools/call"
+            && params.get("name").and_then(Value::as_str) == Some(t.tool) && (negotiated || form.is_some())));
+        if task_method && task.is_some() && !negotiated {
+            return Some(JsonRpcResponse::error(id, JsonRpcError::new(
+                MISSING_REQUIRED_CLIENT_CAPABILITY, "Tasks capability required", None)));
+        }
+        if task.is_none() && CONTINUATIONS.iter().any(|key| params.contains_key(*key)) {
+            return Some(JsonRpcResponse::error(
+                id,
+                JsonRpcError::invalid_params("continuations and tasks are not supported by this server"),
+            ));
+        }
+        let resources = || self.skills().is_some() || self.app().is_some();
+        let allowed: &[&str] = match method {
+            "server/discover" => &["_meta"],
+            "tools/list" => &["_meta", "cursor"],
+            "tools/call" if task.is_some() && !negotiated => &["_meta", "name", "arguments", "inputResponses", "requestState"],
+            "tools/call" => &["_meta", "name", "arguments"],
+            "tasks/update" if task.is_some() => &["_meta", "taskId", "inputResponses"],
+            _ if task_method && task.is_some() => &["_meta", "taskId"],
+            "events/poll" if !self.config.events.is_empty() =>
+                &["_meta", "name", "arguments", "cursor", "maxAgeMs", "maxEvents"],
+            "skills/list" if self.skills().is_some() => &["_meta", "cursor"],
+            "skills/get" if self.skills().is_some() => &["_meta", "uri"],
+            "resources/list" if resources() => &["_meta", "cursor"],
+            "resources/read" if resources() => &["_meta", "uri"],
+            _ => &[],
+        };
+        if !allowed.is_empty() && params.keys().any(|key| !allowed.contains(&key.as_str())) {
+            let message = if task.is_some() { "Unexpected task parameter" } else { "unexpected modern request parameter" };
+            return Some(JsonRpcResponse::error(id, JsonRpcError::invalid_params(message)));
+        }
+        if let Some((handler, subject)) = task {
             return Some(match (handler.call)(subject, method, params) {
                 Ok(Value::Object(mut result)) => {
                     result.entry("resultType").or_insert_with(|| json!("complete"));
@@ -251,35 +266,10 @@ impl<H: ToolHandler> McpGateway<H> {
                 Err(error) => JsonRpcResponse::error(id, error),
             });
         }
-        if CONTINUATIONS.iter().any(|key| params.contains_key(*key)) {
-            return Some(JsonRpcResponse::error(
-                id,
-                JsonRpcError::invalid_params("continuations and tasks are not supported by this server"),
-            ));
-        }
-        let resources = || self.skills().is_some() || self.app().is_some();
-        let allowed: &[&str] = match method {
-            "server/discover" => &["_meta"],
-            "tools/list" => &["_meta", "cursor"],
-            "tools/call" => &["_meta", "name", "arguments"],
-            "events/poll" if !self.config.events.is_empty() =>
-                &["_meta", "name", "arguments", "cursor", "maxAgeMs", "maxEvents"],
-            "skills/list" if self.skills().is_some() => &["_meta", "cursor"],
-            "skills/get" if self.skills().is_some() => &["_meta", "uri"],
-            "resources/list" if resources() => &["_meta", "cursor"],
-            "resources/read" if resources() => &["_meta", "uri"],
-            _ => &[],
-        };
-        if !allowed.is_empty() && params.keys().any(|key| !allowed.contains(&key.as_str())) {
-            return Some(JsonRpcResponse::error(
-                id,
-                JsonRpcError::invalid_params("unexpected modern request parameter"),
-            ));
-        }
         // Modern clients declare UI support independently on every request.
         let catalog_result = matches!(method, "server/discover" | "tools/list");
         let ui = if catalog_result {
-            self.app().filter(|app| app.supported_by(&params["_meta"][CAPABILITIES_KEY]))
+            self.app().filter(|app| app.supported_by(caps))
         } else { None };
         let mut response = match method {
             "server/discover" => {
@@ -292,14 +282,11 @@ impl<H: ToolHandler> McpGateway<H> {
                 if !self.config.events.is_empty() {
                     result["capabilities"]["extensions"][EVENTS_EXTENSION] = json!({});
                 }
+                if resources() { result["capabilities"]["resources"] = json!({}); }
                 if self.skills().is_some() {
                     result["capabilities"]["extensions"][SKILLS_EXTENSION] = json!({"directoryRead": false});
-                    result["capabilities"]["resources"] = json!({});
                 }
-                if self.app().is_some() {
-                    result["capabilities"]["extensions"][crate::apps::UI_EXTENSION] = json!({});
-                    result["capabilities"]["resources"] = json!({});
-                }
+                if self.app().is_some() { result["capabilities"]["extensions"][crate::apps::UI_EXTENSION] = json!({}); }
                 if let Some(instructions) = &self.config.instructions {
                     result["instructions"] = json!(instructions);
                 }
@@ -322,15 +309,11 @@ impl<H: ToolHandler> McpGateway<H> {
             }
             "tools/call" => self.handle_tools_call(id, Some(Value::Object(params.clone()))),
             "events/list" | "events/poll" | "events/stream" | "events/subscribe" | "events/unsubscribe"
-                if !self.config.events.is_empty() => match self.dispatch_event(method, params, false) {
-                Ok(result) => JsonRpcResponse::success(id, result),
-                Err(error) => JsonRpcResponse::error(id, error),
-            },
-            "skills/list" | "skills/get" if self.skills().is_some() => match self.dispatch_skill(method, params) {
-                Ok(result) => JsonRpcResponse::success(id, result),
-                Err(error) => JsonRpcResponse::error(id, error),
-            },
-            "resources/list" | "resources/read" if resources() => self.handle_resource(id, method, params, true),
+                if !self.config.events.is_empty() => JsonRpcResponse::from_result(id, self.dispatch_event(method, params, false)),
+            "skills/list" | "skills/get" if self.skills().is_some() =>
+                JsonRpcResponse::from_result(id, self.dispatch_skill(method, params)),
+            "resources/list" | "resources/read" if resources() =>
+                JsonRpcResponse::from_result(id, self.dispatch_resource(method, params, true)),
             _ => JsonRpcResponse::error(
                 id,
                 JsonRpcError::method_not_found(format!("method not found: {method}")),

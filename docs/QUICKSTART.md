@@ -2,14 +2,14 @@
 
 Use ChatGPT Web or Gemini Web as a local agent with Agent Bridge. Your AI stays in its web chat and uses your provider's applicable subscription allowance; Agent Bridge runs authorized local tools without a separate model API key. Quotas are provider-controlled and may be shared with other products.
 
-**Windows users:** start with the [portable release](https://github.com/ironlegends/AgentBridge/releases) and [installation instructions](#install-the-windows-release-portable-zip). Developers can build the headless CLI or desktop app from source. Local MCP clients are also supported.
+For a desktop installation, choose the [signed release](https://github.com/ironlegends/AgentBridge/releases/latest) for [Windows x64](#install-the-windows-release-portable-zip), macOS Apple Silicon or Ubuntu 24.04 x64. [Release notes](RELEASE-v2.8.0.md) cover verification and rollback. For just the Windows CLI, verify and extract `agent-bridge-2.8.0-x86_64-pc-windows-msvc.zip` and run `.\agent-bridge.exe --version`.
 
 ---
 
 ## 1. Prerequisites & Build
 
 - **Rust toolchain.** Rust and Cargo 1.99.1 were used for Windows x86-64 MSVC qualification. The minimum supported Rust version is undetermined. Use `--locked` for both Cargo workspaces.
-- **Native desktop app.** Windows build and test qualification uses the MSVC build tools and WebView2 Runtime. The platform WebViews are WKWebView on macOS and WebKitGTK on Linux. Current desktop build and test evidence covers Windows.
+- **Native desktop app.** Windows build and test qualification uses the MSVC build tools and WebView2 Runtime. The platform WebViews are WKWebView on macOS and WebKitGTK on Linux. See [native qualification and limits](UNIX-PARITY.md#capability-matrix).
 - **Optional browser tools:** the qualified Windows portable app ships a pinned browser bundle. The separate native Chrome CDP CLI mode uses a qualified Chrome installation; see [browser modes](#native-chrome-browser-mode-windows-macos-and-linux).
 
 Build the single standalone CLI executable:
@@ -56,9 +56,9 @@ Run `app/src-tauri/target/debug/agent-bridge-desktop-app` from the repository or
 3. Extract the archive into a new, user-writable versioned directory, for example `%LOCALAPPDATA%\Programs\AgentBridge\<version>`. Do not extract over a previous version. `release-manifest.json` lists every member with its SHA-256.
 4. Point the native configuration (below) at the bundled resources under `resources/automation/` and start `agent-bridge-desktop-app.exe --config <absolute-path>`.
 
-**Update:** extract the new version side by side and stop the running application (Quit, or Stop then exit). If the upgrade changes the database schema, complete the [offline database migration](#3-directory-layout-three-disjoint-roots) before starting the new executable. Repoint the login task and shortcut to the new executable, then start it.
+**Update.** Extract into a new directory and quit the running application. Back up the settings, database and private `audit-history` with all writers stopped. Keep the selected automation directories in place. Run the new CLI with `manifest check <private-settings-directory> --project <absolute-project-directory>` for an existing unified selection. Add `--release <extracted-directory>` only to check that selection against those exact bundled resources. The 2.8.0 browser worker has a new digest. Changing the selection requires new consent. Follow the [offline migration steps](#3-directory-layout-three-disjoint-roots) if the schema changes, then update the login task and shortcut.
 
-**Rollback:** stop the new version. After a schema change, follow the [offline database restore instructions](#3-directory-layout-three-disjoint-roots) before restarting the previous executable. Then repoint the login task and shortcut to the previous directory. The private state directories are outside the installation directory. A change of the unified capability identity, such as a new resource bundle, requires a new OAuth authorization. See [UNIFIED-DESKTOP.md](UNIFIED-DESKTOP.md).
+**Rollback.** Quit the new version. Preserve its private history separately and restore the previous history before starting an older writer. Older versions can permanently discard [traced records](MCP-MODERNIZATION.md#trace-context-sep-414). After a schema change follow the [offline restore instructions](#3-directory-layout-three-disjoint-roots). Restore the previous task, shortcut and authorized selection. See [unified desktop](UNIFIED-DESKTOP.md).
 
 ### Managed Windows x64 installation from a signed archive
 
@@ -354,6 +354,8 @@ agent-bridge gemini serve \
   18855
 ```
 
+Polling is the default on this listener. Append `--mission-webhooks` to opt into [signed HTTPS delivery](MCP-MODERNIZATION.md#signed-mission-webhooks) on Windows, macOS or Linux. Eligible OAuth clients can also [resume tasks and answer confirmations](MCP-MODERNIZATION.md#mission-tasks-and-confirmations).
+
 Use audience `missions` for its local OAuth commands. Verify `agent_bridge_status` for that service; use `desktop_policy_status` for a Workstation connection.
 
 The unauthenticated `agent-bridge start` / `serve` mission HTTP listener is local-only and is not the upstream for this Web connection guide. Local MCP clients can continue using it without a tunnel.
@@ -401,7 +403,7 @@ agent-bridge start \
 agent-bridge stop --state-dir /path/to/private/lifecycle
 ```
 
-`stop` above controls that local Missions service, not a `gemini workstation` process. Do not run it on the same port as the OAuth Missions relay.
+Scripts can capture the JSON receipt from `start` on Windows, macOS and Linux. The service keeps running after the command exits. Use `stop` with the same state directory to shut down the local Missions service. The OAuth Missions relay needs a separate port and `gemini workstation` has its own shutdown controls.
 
 ### Official references
 

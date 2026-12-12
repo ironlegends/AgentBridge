@@ -285,7 +285,7 @@ impl OAuthServer {
                 // This does not inspect or forward the MCP body: validation
                 // before ACTUAL dispatch is a distinct mandatory call.
                 match self.authorize_mcp_at(request.authorization,now){
-                    Ok(identity)=>Ok(HttpAction::McpAuthorized(identity)),
+                    Ok((identity, _))=>Ok(HttpAction::McpAuthorized(identity)),
                     Err(OAuthError::Bad{code:"invalid_token",..})=>{
                         Ok(HttpAction::Reply(HttpResponse::unauthorized(&format!(
                             "{}/.well-known/oauth-protected-resource",self.policy.base

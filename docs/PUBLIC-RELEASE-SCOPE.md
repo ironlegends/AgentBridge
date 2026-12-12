@@ -4,7 +4,7 @@ This document defines the minimum supported release boundary, not a claim that t
 
 ## Target
 
-The initial supported distribution is Windows x86-64, running as a standard interactive Windows user with the locally configured native Tauri application owning the MCP listener and optional secure tunnel. The `2.7.0` release line targets three graphical packages: Windows x64, macOS Apple Silicon (ARM64), and Linux x64 (Ubuntu 24.04 qualification target); each platform package requires independent native qualification recorded with its signed GitHub release. Linux and macOS components remain under development until their own release matrices are satisfied; a successful graphical build does not establish feature parity with Windows.
+Agent Bridge 2.8.0 targets Windows 10/11 x64, macOS Apple Silicon and Ubuntu 24.04 x64. Each desktop package requires its own native qualification. Windows also has a standalone CLI ZIP. The local Tauri app runs as a standard interactive user and can own the MCP listener and optional secure tunnel. See the [platform matrix](UNIX-PARITY.md#capability-matrix) for the operation-level limits.
 
 | Capability | Release boundary |
 | --- | --- |
@@ -34,11 +34,12 @@ Agent Bridge follows Semantic Versioning 2.0.0. The public API is the documented
 | `2.5.0` | Scheduled missions, approved reviews, desktop Git checkpoints, generic OAuth clients, and three graphical packages (Windows x64, macOS ARM64, Linux x64). |
 | `2.6.0` | Local `agent-bridge manifest generate` and `agent-bridge manifest check` CLI commands, optional bounded project read batches (default 46 tools unchanged), retired optional remote desktop controller, and public Ruff/ty CI checks; targets Windows x64, macOS ARM64, and Linux x64 graphical packages with qualification evidence recorded on the signed GitHub release. |
 | `2.7.0` | Cross-client mission dispatch with worker invitation discovery (opt-in 46-tool `invitations` edition), opt-in late Gemini pickup recovery, Linux and macOS `stdio` mission cancellation, and OAuth metadata without `none` for ChatGPT plugin registration (default 46 tools unchanged); published for Windows x64, macOS ARM64, and Linux x64 graphical packages with qualification evidence recorded on the signed GitHub release. |
+| `2.8.0` | Durable mission Tasks and confirmations, polling and opt-in webhooks, documentary Skills, read-only Apps, outbound `rmcp` 3.13.0, trace context and isolated ChatGPT CIMD. [Upgrade and rollback](RELEASE-v2.8.0.md#upgrade-and-rollback). |
 | `3.0.0` | Removals or changes that break the 2.x public API. |
 
 A 2.x minor release adds or deprecates; it does not remove. A deprecated option keeps working and prints a notice on stderr until the next major release. The browser Learn reader options are deprecated in 2.1.0 and reserved for removal in 3.0.0.
 
-The product version is set only in `rust/cli/Cargo.toml` and `app/src-tauri/Cargo.toml`, with the same value. `tauri.conf.json` has no version, so Tauri reads the app manifest. The MCP status, build metadata and archive names read it from Cargo. `scripts/rust/repository_hygiene.py` refuses two different values, a version that is not `X.Y.Z` or `X.Y.Z-alpha|beta|rc.N`, and a version in `tauri.conf.json`. A product release tag is `v` followed by that version. The supplemental `cli-v2.7.0` download uses the same source commit as `v2.7.0` and has its own signed checksum manifest.
+The product version is set only in `rust/cli/Cargo.toml` and `app/src-tauri/Cargo.toml`, with the same value. `tauri.conf.json` has no version, so Tauri reads the app manifest. The MCP status, build metadata and archive names read it from Cargo. `scripts/rust/repository_hygiene.py` refuses two different values, a version that is not `X.Y.Z` or `X.Y.Z-alpha|beta|rc.N`, and a version in `tauri.conf.json`. A product release tag is `v` followed by that version. From `v2.8.0` the Windows CLI shares the desktop release and signed checksum list. The older `cli-v2.7.0` has its own list.
 
 ## Archive privacy and provenance
 

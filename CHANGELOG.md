@@ -4,6 +4,10 @@ User-visible changes are grouped by version and dated using the UTC publication 
 
 ## [Unreleased]
 
+## [2.8.0] - 2026-12-12
+
+See the [release notes](docs/RELEASE-v2.8.0.md) for the three desktop packages, Windows CLI and safe rollback.
+
 ### Added
 
 - **Isolated ChatGPT CIMD pilot (opt-in):** A separate read-only Workstation issuer can advertise Client ID Metadata Documents and public PKCE (`none`) instead of Dynamic Client Registration (DCR). It admits only ChatGPT's stable document and exact callback, with local enrollment and owner approval. The existing issuer, grants and catalogue stay unchanged. Document reuse is capped at 60 seconds and requires explicit fresh cache headers. Hosted qualification, other CIMD clients and `private_key_jwt` are outside this pilot. [#105](https://github.com/ironlegends/AgentBridge/issues/105)
@@ -32,6 +36,8 @@ User-visible changes are grouped by version and dated using the UTC publication 
 
 ### Fixed
 
+- Windows desktop builds verify tunnel downloads with the updated SHA-256 API.
+- On Windows, scripts that capture `agent-bridge start` output can read the startup receipt while the local service keeps running.
 - **Unix OAuth restarts** — After a clean stop, the OAuth writer releases its lock even if a child process is still starting. A running owner or an unexpected `running.lock` marker still blocks a second instance.
 
 - Web dispatch now refuses a request containing `remoteAttempt` before assignment or delivery. This protects callers that require a supervised send while host qualification is pending. [Worker dispatch](docs/WEB-DISPATCH.md#supervised-remote-attempts)

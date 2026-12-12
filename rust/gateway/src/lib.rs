@@ -134,6 +134,13 @@ pub struct JsonRpcResponse {
 }
 
 impl JsonRpcResponse {
+    fn from_result(id: JsonRpcId, result: Result<Value, JsonRpcError>) -> Self {
+        match result {
+            Ok(value) => Self::success(id, value),
+            Err(error) => Self::error(id, error),
+        }
+    }
+
     pub fn success(id: JsonRpcId, result: Value) -> Self {
         Self {
             jsonrpc: JSONRPC_VERSION,
@@ -687,17 +694,11 @@ impl<H: ToolHandler> McpGateway<H> {
             "initialize" => self.handle_initialize(id, params),
             "ping" => self.handle_ping(id, params),
             // Legacy sessions can subscribe by webhook but cannot poll.
-            "events/list" | "events/subscribe" | "events/unsubscribe" if self.config.webhooks() => {
-                let params = match params { None | Some(Value::Null) => Map::new(), Some(Value::Object(map)) => map,
-                    Some(_) => return Some(JsonRpcResponse::error(id, JsonRpcError::invalid_params("params must be an object"))) };
-                match self.dispatch_event(&method, &params, true) {
-                    Ok(result) => JsonRpcResponse::success(id, result),
-                    Err(error) => JsonRpcResponse::error(id, error),
-                }
-            }
+            "events/list" | "events/subscribe" | "events/unsubscribe" if self.config.webhooks() =>
+                self.legacy_extension(id, &method, params),
             "tools/list" => self.handle_tools_list(id, params),
             "tools/call" => self.handle_tools_call(id, params),
-            "resources/list" | "resources/read" if self.app().is_some() => self.handle_app(id, &method, params),
+            "resources/list" | "resources/read" if self.app().is_some() => self.legacy_extension(id, &method, params),
             _ => JsonRpcResponse::error(
                 id,
                 JsonRpcError::method_not_found(format!("method not found: {method}")),
@@ -796,17 +797,20 @@ impl<H: ToolHandler> McpGateway<H> {
     }
 
     /// `resources/list` et `resources/read` de l'ère `initialize` : la vue seule.
-    fn handle_app(&self, id: JsonRpcId, method: &str, params: Option<Value>) -> JsonRpcResponse {
+    fn legacy_extension(&self, id: JsonRpcId, method: &str, params: Option<Value>) -> JsonRpcResponse {
         let params = match params {
             None | Some(Value::Null) => Map::new(),
             Some(Value::Object(map)) => map,
             Some(_) => return JsonRpcResponse::error(id, JsonRpcError::invalid_params("params must be an object")),
         };
+        if method.starts_with("events/") {
+            return JsonRpcResponse::from_result(id, self.dispatch_event(method, &params, true));
+        }
         let allowed = if method == "resources/list" { "cursor" } else { "uri" };
         if params.keys().any(|key| key != "_meta" && key != allowed) {
             return JsonRpcResponse::error(id, JsonRpcError::invalid_params(format!("unexpected {method} parameter")));
         }
-        self.handle_resource(id, method, &params, false)
+        JsonRpcResponse::from_result(id, self.dispatch_resource(method, &params, false))
     }
 
     fn handle_ping(&self, id: JsonRpcId, params: Option<Value>) -> JsonRpcResponse {

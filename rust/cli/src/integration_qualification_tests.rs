@@ -142,6 +142,10 @@ fn listed_digest(attached: &Attached) -> String {
     assert_eq!(modern["result"]["ttlMs"],crate::runtime::CATALOG_TTL_MS);
     assert_eq!(modern["result"]["cacheScope"],"private");
     let mut ordered=tools.clone();
+    // Only the stateless legacy listing annotates the view without UI negotiation.
+    let mission_list = ordered.iter_mut().find(|t| t["name"] == MISSIONS_VIEW.tool).unwrap();
+    assert_eq!(mission_list.as_object_mut().unwrap().remove("_meta"),
+        Some(json!({"ui": {"resourceUri": "ui://agent-bridge/missions.html"}})));
     ordered.sort_by(|a,b|a["name"].as_str().cmp(&b["name"].as_str()));
     assert_eq!(modern["result"]["tools"].as_array().unwrap(),&ordered);
     let catalogue:Vec<_>=attached.runtime.router.published_tools().into_iter().cloned().collect();

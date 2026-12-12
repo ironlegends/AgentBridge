@@ -578,6 +578,10 @@ fn webhook_subject_stays_active_only_while_its_grant_does() {
     let mut fixture = Fixture::for_audience(CapabilityIdentity::Legacy, Audience::Missions);
     let authorization = format!("Bearer {}", fixture.access);
     let identity = fixture.server.authorize_mcp(Some(&authorization)).unwrap();
+    let mut other = identity.clone();
+    other.resource.push_str("/other");
+    assert!(fixture.server.mcp_subject(Some(&authorization), &other).is_err());
+    assert!(fixture.server.webhook_subject(Some(&authorization), &other).is_err());
     let subject = fixture.server.webhook_subject(Some(&authorization), &identity).unwrap();
     assert!(fixture.server.webhook_subject_active(&subject));
     assert!(fixture.server.webhook_subject(Some("Bearer nope"), &identity).is_err());
