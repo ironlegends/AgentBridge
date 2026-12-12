@@ -325,6 +325,30 @@ fn init_env(sb: &TempSandbox) -> (PathBuf, PathBuf, PathBuf) {
     (ws, db, settings)
 }
 
+#[cfg(windows)]
+#[test]
+fn start_releases_redirected_output_while_the_host_is_running() {
+    let sandbox = TempSandbox::new("start-pipes");
+    let (_, db, _) = init_env(&sandbox);
+    let state = sandbox.path().join("state");
+    let port = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap().local_addr().unwrap().port();
+    let mut launcher = Command::new(bin()).arg("start").arg("--state-dir").arg(&state)
+        .arg("--database").arg(db).arg("--port").arg(port.to_string())
+        .stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+    assert!(launcher.wait().unwrap().success());
+
+    // Stop even on regression so the reader gets EOF and the test leaves no service.
+    let (send, receive) = std::sync::mpsc::channel();
+    let reader = std::thread::spawn(move || send.send(launcher.wait_with_output()).unwrap());
+    let receipt = receive.recv_timeout(std::time::Duration::from_secs(5));
+    let stop = Command::new(bin()).args(["stop", "--state-dir"]).arg(state).output().unwrap();
+    assert!(stop.status.success(), "{stop:?}");
+    reader.join().unwrap();
+    let output = receipt.expect("service kept the caller's pipes open").unwrap();
+    assert!(output.stderr.is_empty());
+    assert_eq!(serde_json::from_slice::<Value>(&output.stdout).unwrap()["status"], "started");
+}
+
 #[test]
 fn cli_basics_and_window_consent_gap_regressions() {
     let sb = TempSandbox::new("cli-basics");

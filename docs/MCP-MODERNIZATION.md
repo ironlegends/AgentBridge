@@ -1,12 +1,17 @@
-# MCP modernization (Agent Bridge 2.1)
+# MCP support in Agent Bridge 2.8
 
-Tracking: #125 (epic), #126 (gateway), #127 (extension client), #128 (cache/search), #129 (skills), #130 (Tasks/MRTR), #131 (files), #132 (Apps), #133 (qualification).
+Capabilities depend on the active catalogue, transport and grant. Use `server/discover` on MCP `2026-07-28`. A client-supplied identifier never establishes authority. These routes share the same limits on Windows, macOS and Linux.
 
-## Isolation and scope
+| Goal | Where to start |
+| --- | --- |
+| Follow an OAuth mission subtask or confirm creation | [Durable Tasks and multi-round trips](#mission-tasks-and-confirmations) |
+| Read journal changes or opt into HTTPS delivery | [Polling](#mission-journal-polling) and [signed webhooks](#signed-mission-webhooks) |
+| Inspect an active skill without running it | [Skills and resources](#skills-over-mcp-129) |
+| Display attached missions without calling tools | [Read-only Apps view](#mcp-apps-missions-view-132) |
+| Call a task-capable extension | [Outbound Tasks](#outbound-tasks) |
+| Correlate calls or prepare a downgrade | [Trace context](#trace-context-sep-414) |
 
-Branch feat/mcp-2026-07-28, initial baseline 66e2b9646d8c4d40909fb3e0193e2252c7a553ac (local origin/main). Do not merge active parity branches or deploy/restart the running workstation. Reconcile with #91, #93, #95, #100, #112, #115 and #120–#123 after independent qualification. No GitHub CI runs requested.
-
-The initial experiment used the existing gateway with no new dependencies, behind a disabled modern-preview feature. The fourth slice below replaces that feature with dual-era routing in the production gateway and transports; rollout to a running workstation still waits for the owner and #115. Compare the official rmcp 3.x implementation before choosing a production strategy; measure isolated builds, RSS, latency and handler compatibility. Keep one engine and the existing operator/OAuth/security boundaries.
+The implementation history below dates from the 2.1 prototype. Its early feature flags, exclusions and test results describe those revisions. The linked sections above describe the current contract.
 
 ## Initial prototype (#126)
 
@@ -291,7 +296,7 @@ Slices 12 to 15 below delivered the follow-ups: live-profile tool gates, per-ser
 
 On MCP `2026-07-28`, OAuth Missions and Workstation views that publish `agent_bridge_mission_subtask_create` advertise [Tasks](https://modelcontextprotocol.io/extensions/tasks/overview) in `server/discover`. Use the same grant, resource and catalogue after reconnecting. A refreshed token for that grant works. A new grant, anonymous loopback and stdio cannot resume it. Client metadata never establishes identity.
 
-1. Call `agent_bridge_mission_subtask_create` with the usual owner credentials, mission, goal and stable idempotency key. Include `"extensions":{"io.modelcontextprotocol/tasks":{}}` in `params._meta["io.modelcontextprotocol/clientCapabilities"]` on each request. The server commits the operation and execution in SQLite before returning `resultType: "task"`. Without Tasks or form support, the original tool still returns immediately.
+1. Call `agent_bridge_mission_subtask_create` with the usual owner credentials, mission, goal and stable idempotency key. Include `"extensions":{"io.modelcontextprotocol/tasks":{}}` in `params._meta["io.modelcontextprotocol/clientCapabilities"]` on each request. The server commits the operation and execution in SQLite before returning `resultType: "task"`. Clients that declare neither Tasks nor form support still receive the immediate tool result.
 2. Send `tasks/get` with `taskId`. For HTTP, set `Mcp-Method` to the method and `Mcp-Name` to the exact task ID. Poll at the suggested interval. A working task reports the subtask ID in `statusMessage`. The assigned worker uses the ordinary mission tools to report progress. Creating a task never starts a browser or sends a message.
 3. If the client also declares `"elicitation":{"form":{}}`, creation waits for confirmation. While `input_required`, read `inputRequests.confirm` from `tasks/get`. Call `tasks/update` with the ID and `"inputResponses":{"confirm":{"action":"accept","content":{"confirm":true}}}` to create the step. Declining or cancelling ends it without creating a subtask. Repeated or unknown input IDs have no effect.
 4. Poll after update or cancellation. `completed` carries the final tool `result`, `failed` carries an `error` if the mission closed before confirmation, and `cancelled` has no result. `tasks/cancel` is cooperative. It can stop a pending prompt. Once started, the step may still finish if cancellation is absent from either catalogue, the original actor required a signed proof, or an attempt requires reconciliation. Use the regular signed update for a signed actor.
@@ -376,4 +381,4 @@ Both MCP eras accept [W3C Trace Context](https://www.w3.org/TR/trace-context/) i
 - Only approved stdio extensions receive `tracestate`. It requires a valid parent, at most 512 bytes, at most 32 members including empty entries, and unique keys following the W3C simple or multi-tenant grammar. The bridge removes empty entries and surrounding whitespace. Invalid state is dropped independently. HTTP documentation searches never forward this free-form field.
 - The bridge ignores `baggage` within the existing request frame limit. It retains and forwards zero bytes of that field.
 
-**Downgrade precaution.** The new reader accepts existing history. Older readers reject traced records as unknown. The `audit recent` command counts them in `corrupt_records`, while diagnostics include them in `lost`. An older writer can permanently discard those records during retention. Stop all writers and back up the private `audit-history` directory with owner-only permissions before downgrading. Keep the backup separate from the older writer.
+**Downgrade precaution.** Version 2.8 reads existing history. Version 2.7 rejects records with a trace ID or an `events/*`, `skills/*`, `resources/*` or `tasks/*` method. Its `audit recent` command counts them in `corrupt_records` without changing the files. Diagnostics include them in `lost`. Rewriting a segment during retention can permanently erase their contents. Stop all writers, keep an owner-only copy of the new `audit-history` directory and restore the pre-upgrade history before starting 2.7.

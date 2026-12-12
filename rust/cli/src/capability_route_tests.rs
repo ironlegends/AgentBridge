@@ -953,6 +953,8 @@ async fn tasks_are_negotiated_per_request_and_bound_to_the_grant() {
     let caps = json!({"extensions":{(TASKS):{}}, "elicitation":{"form":{}}});
     let seed = task_wire(app, access, "tools/call", create.clone(), caps.clone()).await;
     assert_eq!(seed["result"]["resultType"], "task");
+    let info = agent_bridge_gateway::modern::SERVER_INFO_KEY;
+    assert_eq!(seed["result"]["_meta"], json!({(info):discover["result"]["_meta"][info]}));
     let task = json!({"taskId":seed["result"]["taskId"]});
     create["arguments"] = json!({"goal":"verify","idempotency_key":"task",
         "mission_id":mission["mission_id"],"actor_context_handle":handle});
@@ -967,6 +969,9 @@ async fn tasks_are_negotiated_per_request_and_bound_to_the_grant() {
     let pending = get(access, caps.clone()).await;
     assert_eq!(pending["result"]["status"], "input_required");
     assert_eq!(pending["result"]["inputRequests"]["confirm"]["method"], "elicitation/create");
+    let extra = json!({"taskId":task["taskId"],"inputResponses":{}});
+    assert_eq!(task_wire(app, access, "tasks/cancel", extra, caps.clone()).await["error"]["code"], -32602);
+    assert_eq!(get(access, caps.clone()).await["result"]["status"], "input_required");
     let cancelled = task_wire(app, access, "tasks/cancel", task.clone(), caps.clone()).await;
     assert_eq!(cancelled["result"]["resultType"], "complete");
     assert_eq!(get(access, caps.clone()).await["result"]["status"], "cancelled");

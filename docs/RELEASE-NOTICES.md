@@ -1,4 +1,12 @@
-# Windows 2.0 Attribution and Toolchain Record
+# Windows attribution and toolchain records
+
+## 2.8.0 inventory
+
+The locked x64 Windows desktop closure has 370 packages, 685 notice files and 17 review items. The separately resolved CLI has 192 packages, 336 notice files and 12 review items. The nine LLVM exceptions, two bundled SQLite checks, ring and WebView2 retain their recorded versions and notices. Desktop build metadata covers `tauri@2.13.0`, `tauri-plugin-dialog@2.9.0`, `tauri-plugin-fs@2.8.0` and `tauri-plugin-opener@2.7.3`.
+
+The MPL source companion contains the unmodified crates for cssparser 0.38.0, cssparser-macros 0.7.1, dtoa-short 0.3.5, option-ext 0.2.0 and selectors 0.41.0. Verify them against `app/src-tauri/Cargo.lock`.
+
+## Windows 2.0 attribution and toolchain record
 
 This historical record covers the `2.0.0-rc.1` Rust CLI candidate and the
 `2.0.0` desktop release for `x86_64-pc-windows-msvc`. The counted inventories

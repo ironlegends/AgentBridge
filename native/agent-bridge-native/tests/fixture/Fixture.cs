@@ -109,7 +109,9 @@ internal static class Fixture
                 native_keys = nativeKeys.ReadText(), native_keys_hwnd = nativeKeys.Handle.ToInt64(),
                 scroll_offset = scroll.VerticalOffset, closed, rendered });
             string temporary = state + ".pending";
-            File.WriteAllText(temporary, json); File.Move(temporary, state, true);
+            File.WriteAllText(temporary, json);
+            if (File.Exists(state)) File.Replace(temporary, state, null);
+            else File.Move(temporary, state);
         }
         invoke.Click += (_, _) => { invoked++; Write(); };
         hover.MouseEnter += (_, _) => { hovered++; Write(); };

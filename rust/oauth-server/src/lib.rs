@@ -221,7 +221,7 @@ impl OAuthServer {
     }
 
     pub fn authorize_mcp(&self,authorization:Option<&str>)->Result<AuthorizedIdentity>{
-        self.authorize_mcp_at(authorization,now_ms()?)
+        self.authorize_mcp_at(authorization,now_ms()?).map(|(identity, _)| identity)
     }
 
     /// Charge one explicitly admitted item of an authenticated read batch.
@@ -229,13 +229,11 @@ impl OAuthServer {
     /// bearer and its capability before using the existing private limiter.
     pub fn admit_mcp_read_item(&mut self, authorization: Option<&str>, expected: &AuthorizedIdentity) -> Result<()> {
         let now = now_ms()?;
-        if self.authorize_mcp_at(authorization, now)? != *expected {
-            return Err(OAuthError::bad("invalid_token", 401));
-        }
+        self.matching_grant(authorization, expected, now)?;
         self.count_request(true, now)
     }
 
-    fn authorize_mcp_at(&self,authorization:Option<&str>,now:i64)->Result<AuthorizedIdentity>{
+    fn authorize_mcp_at(&self, authorization: Option<&str>, now: i64) -> Result<(AuthorizedIdentity, &str)> {
         self.ensure_healthy()?;
         let bearer=authorization.and_then(|s|s.strip_prefix("Bearer "))
             .filter(|s|token_shape(s)).ok_or(OAuthError::bad("invalid_token",401))?;
@@ -247,7 +245,12 @@ impl OAuthServer {
         {return Err(OAuthError::bad("invalid_token",401));}
         let grant_id=access.get("grant").and_then(Value::as_str)
             .ok_or(OAuthError::bad("invalid_token",401))?;
-        self.authorize_grant_at(grant_id, now)
+        Ok((self.authorize_grant_at(grant_id, now)?, grant_id))
+    }
+
+    fn matching_grant(&self, authorization: Option<&str>, expected: &AuthorizedIdentity, now: i64) -> Result<&str> {
+        let (identity, grant) = self.authorize_mcp_at(authorization, now)?;
+        (identity == *expected).then_some(grant).ok_or(OAuthError::bad("invalid_token", 401))
     }
 
     fn authorize_grant_at(&self, grant_id: &str, now: i64) -> Result<AuthorizedIdentity> {
@@ -289,15 +292,7 @@ impl OAuthServer {
 
     /// Bind a continuation to one verified grant, including its resource and capability.
     pub fn mcp_subject(&self, authorization: Option<&str>, expected: &AuthorizedIdentity) -> Result<String> {
-        if self.authorize_mcp(authorization)? != *expected {
-            return Err(OAuthError::bad("invalid_token",401));
-        }
-        let bearer=authorization.and_then(|s|s.strip_prefix("Bearer "))
-            .ok_or(OAuthError::bad("invalid_token",401))?;
-        let access=collection(&self.data,"access")?.get(&digest(bearer))
-            .ok_or(OAuthError::bad("invalid_token",401))?;
-        let grant=access.get("grant").and_then(Value::as_str)
-            .ok_or(OAuthError::bad("invalid_token",401))?;
+        let grant = self.matching_grant(authorization, expected, now_ms()?)?;
         use sha2::{Digest,Sha256};
         let material=serde_json::to_vec(&json!(["agent-bridge.documentary-task.subject.v1",
             grant,expected.client_id,expected.resource,expected.capability]))?;
@@ -306,13 +301,10 @@ impl OAuthServer {
 
     /// Only the dedicated Missions audience may authorize a callback.
     pub fn webhook_subject(&self, authorization: Option<&str>, expected: &AuthorizedIdentity) -> Result<WebhookSubject> {
-        if expected.audience != Audience::Missions || !expected.capability.is_legacy()
-            || self.authorize_mcp(authorization)? != *expected {
+        if expected.audience != Audience::Missions || !expected.capability.is_legacy() {
             return Err(OAuthError::bad("invalid_token",401));
         }
-        let bearer=authorization.and_then(|s|s.strip_prefix("Bearer ")).ok_or(OAuthError::bad("invalid_token",401))?;
-        let access=collection(&self.data,"access")?.get(&digest(bearer)).ok_or(OAuthError::bad("invalid_token",401))?;
-        let grant=access.get("grant").and_then(Value::as_str).ok_or(OAuthError::bad("invalid_token",401))?;
+        let grant = self.matching_grant(authorization, expected, now_ms()?)?;
         Ok(WebhookSubject { grant: grant.to_owned(), identity: expected.clone() })
     }
 

@@ -142,6 +142,10 @@ fn listed_digest(attached: &Attached) -> String {
     assert_eq!(modern["result"]["ttlMs"],crate::runtime::CATALOG_TTL_MS);
     assert_eq!(modern["result"]["cacheScope"],"private");
     let mut ordered=tools.clone();
+    // Only the stateless legacy listing annotates the view without UI negotiation.
+    let mission_list = ordered.iter_mut().find(|t| t["name"] == MISSIONS_VIEW.tool).unwrap();
+    assert_eq!(mission_list.as_object_mut().unwrap().remove("_meta"),
+        Some(json!({"ui": {"resourceUri": "ui://agent-bridge/missions.html"}})));
     ordered.sort_by(|a,b|a["name"].as_str().cmp(&b["name"].as_str()));
     assert_eq!(modern["result"]["tools"].as_array().unwrap(),&ordered);
     let catalogue:Vec<_>=attached.runtime.router.published_tools().into_iter().cloned().collect();
@@ -824,10 +828,13 @@ version: 0.2.0
         "interactive_only":false,"max_elements":200}));
     let invoke=tree["elements"].as_array().unwrap().iter().find(|element|element["automationId"]=="InvokeButton")
         .unwrap_or_else(||panic!("InvokeButton missing: {tree}"))["selector"].clone();
+    // A reader can still hold the previous snapshot when the fixture publishes its next one.
+    let before=std::fs::File::open(&state).unwrap();
     let invoked=run.ok("desktop_ui_action",json!({"window_id":window,"computer_observation_id":tree["computer_observation_id"],
         "action":"invoke","selector":invoke,"observe_after":"none","settle_ms":50}));
     assert_eq!(invoked["succeeded"],true,"{invoked}");
     wait_state(&|value|value["invoked"]==1);
+    assert_eq!(serde_json::from_reader::<_,Value>(before).unwrap()["invoked"],0);
     child.terminate().unwrap();
     let until=std::time::Instant::now()+std::time::Duration::from_secs(5);
     while child.finish().unwrap().is_none() {
