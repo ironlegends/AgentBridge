@@ -245,9 +245,11 @@ Each entry gives `skill://<name>/SKILL.md`, the frontmatter and every file with 
 
 ## MCP Apps missions view (#132)
 
-Where a view publishes `agent_bridge_mission_list`, both the `initialize` era and MCP 2026-07-28 discovery advertise `io.modelcontextprotocol/ui` ([SEP-1865](https://modelcontextprotocol.io/seps/1865-mcp-apps-interactive-user-interfaces-for-mcp), specification `2026-01-26`) and `resources`. The tool's listing carries `_meta.ui.resourceUri: "ui://agent-bridge/missions.html"`; `resources/list` names that view and `resources/read` returns it as `text/html;profile=mcp-app` with an empty CSP allowlist. The tool and its text result are unchanged, so a client without Apps support sees no difference, and the listing carries the view's address in every case because a stateless router cannot remember a client's capabilities. Only the listing changes: the tool definitions, and the catalogue seals computed on them, stay the same.
+A catalogue that publishes `agent_bridge_mission_list` also advertises `resources` and `io.modelcontextprotocol/ui` at discovery or legacy initialization. The view targets [MCP Apps 2026-01-26](https://github.com/modelcontextprotocol/ext-apps/blob/main/specification/2026-01-26/apps.mdx). The tool's text result and the sealed tool definitions stay unchanged.
 
-The view is one self-contained HTML document with no external resource. It renders the attached missions that the host passes in `ui/notifications/tool-result` as a table (an invitations listing shows no row), sets every cell with `textContent`, accepts messages only from its parent frame and calls no tool. Any operator action stays a normal tool call with its usual authorization.
+- On MCP `2026-07-28`, supply `extensions["io.modelcontextprotocol/ui"].mimeTypes` with `text/html;profile=mcp-app` in the client capabilities on each request. The tool listing then includes `_meta.ui.resourceUri`. Plain and UI listings have distinct catalogue revisions. The stateless legacy listing always includes the annotation.
+- `resources/list` includes `ui://agent-bridge/missions.html` on the first page. `resources/read` returns the self-contained document with empty external connection and resource allowlists. Use the host's sandbox. The view never calls tools.
+- The view accepts `ui/notifications/tool-result` from the initialized parent frame at the same origin. It displays up to 100 attached missions as text. Invitations are excluded. New tool input, errors, cancellation and teardown clear previous results.
 
 ## Real extension qualification (eleventh slice, #127)
 

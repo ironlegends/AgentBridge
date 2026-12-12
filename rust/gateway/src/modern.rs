@@ -10,13 +10,9 @@
 //! metadata is never an authenticated identity or an authorization input;
 //! transports keep their own authentication in front of this router.
 //!
-//! Only `server/discover`, `tools/list` and `tools/call` are served, plus
-//! `events/list` and `events/poll` when the host configures event types, and
-//! the Skills extension with its read-only resources when the host names a
-//! published skill source, and one read-only MCP Apps view when its tool is
-//! published. Tasks, Multi Round-Trip Requests, subscriptions
-//! and prompts are not advertised, and their continuation fields are refused
-//! before dispatch.
+//! Every modern router supports discovery and tools. Optional event and
+//! resource methods depend on the capabilities of the published view.
+//! Unsupported continuations are refused before dispatch.
 
 use super::{parse_request_id, JsonRpcError, JsonRpcId, JsonRpcResponse, McpGateway, ToolContent,
     ToolDefinition, ToolDispatchError, ToolHandler};
@@ -122,6 +118,32 @@ fn strip_parameter_headers(schema: &mut Value) {
 }
 
 impl<H: ToolHandler> McpGateway<H> {
+    fn resources(&self) -> bool {
+        self.skills().is_some() || self.app().is_some()
+    }
+
+    /// Ressources `skill://` et vue `ui://` ; la vue ouvre la première page.
+    fn dispatch_resource(&self, method: &str, params: &Map<String, Value>) -> Result<Value, JsonRpcError> {
+        let app = self.app();
+        let uri = params.get("uri").and_then(Value::as_str);
+        if let Some(app) = app.filter(|app| method == "resources/read" && uri == Some(app.uri.as_str())) {
+            return Ok(app.contents());
+        }
+        let first = !params.contains_key("cursor");
+        let mut result = match self.skills() {
+            Some(_) => self.dispatch_skill(method, params)?,
+            None if method == "resources/list" && first => json!({"resources": []}),
+            None if method == "resources/list" => return Err(JsonRpcError::invalid_params("unknown cursor")),
+            None => return Err(JsonRpcError::invalid_params("unknown resource uri")),
+        };
+        if let (Some(app), "resources/list", true) = (app, method, first) {
+            if let Some(resources) = result.get_mut("resources").and_then(Value::as_array_mut) {
+                resources.insert(0, app.listing());
+            }
+        }
+        Ok(result)
+    }
+
     /// Serve one request under the stateless 2026-07-28 rules. Notifications
     /// never dispatch and never produce a response.
     pub fn handle_modern(&self, message: Value) -> Option<JsonRpcResponse> {
@@ -184,6 +206,11 @@ impl<H: ToolHandler> McpGateway<H> {
                 JsonRpcError::invalid_params("unexpected modern request parameter"),
             ));
         }
+        // Modern clients declare UI support independently on every request.
+        let catalog_result = matches!(method, "server/discover" | "tools/list");
+        let ui = if catalog_result {
+            self.app().filter(|app| app.supported_by(&params["_meta"][CAPABILITIES_KEY]))
+        } else { None };
         let mut response = match method {
             "server/discover" => {
                 let mut result = json!({
@@ -214,7 +241,9 @@ impl<H: ToolHandler> McpGateway<H> {
                         id, JsonRpcError::invalid_params("unknown catalog cursor"),
                     ));
                 }
-                JsonRpcResponse::success(id, json!({"tools": self.modern_catalog.tools}))
+                let mut result = json!({"tools": self.modern_catalog.tools});
+                if let Some(app) = ui { app.annotate(&mut result["tools"]); }
+                JsonRpcResponse::success(id, result)
             }
             "tools/call" => self.handle_tools_call(id, Some(Value::Object(params.clone()))),
             "events/list" if !self.config.events.is_empty() => {
@@ -252,7 +281,6 @@ impl<H: ToolHandler> McpGateway<H> {
                 result.insert("ttlMs".into(), json!(0));
                 result.insert("cacheScope".into(), json!("private"));
             }
-            let catalog_result = matches!(method, "server/discover" | "tools/list");
             if catalog_result {
                 // Each router serves one authorization view, so its catalog
                 // may differ per access token: never shareable across callers.
@@ -264,7 +292,9 @@ impl<H: ToolHandler> McpGateway<H> {
             if let Some(meta) = meta.as_object_mut() {
                 meta.insert(SERVER_INFO_KEY.into(), json!(self.config.server_info));
                 if catalog_result {
-                    meta.insert(CATALOG_REVISION_KEY.into(), json!(self.modern_catalog.revision));
+                    let catalog = &self.modern_catalog;
+                    let revision = ui.and(catalog.ui_revision.as_ref()).unwrap_or(&catalog.revision);
+                    meta.insert(CATALOG_REVISION_KEY.into(), json!(revision));
                 }
             }
         }
@@ -276,39 +306,13 @@ impl<H: ToolHandler> McpGateway<H> {
         self.config.skills.as_deref().filter(|name| self.published_names.contains(*name))
     }
 
-    fn resources(&self) -> bool {
-        self.skills().is_some() || self.app().is_some()
-    }
-
-    /// Ressources `skill://` et vue `ui://` ; la vue ouvre la première page.
-    fn dispatch_resource(&self, method: &str, params: &Map<String, Value>) -> Result<Value, JsonRpcError> {
-        let app = self.app();
-        let uri = params.get("uri").and_then(Value::as_str);
-        if let Some(app) = app.filter(|app| method == "resources/read" && uri == Some(app.uri.as_str())) {
-            return Ok(app.contents());
-        }
-        let first = params.get("cursor").is_none_or(Value::is_null);
-        let mut result = match self.skills() {
-            Some(_) => self.dispatch_skill(method, params)?,
-            None if method == "resources/list" && first => json!({"resources": []}),
-            None if method == "resources/list" => return Err(JsonRpcError::invalid_params("unknown cursor")),
-            None => return Err(JsonRpcError::invalid_params("unknown resource uri")),
-        };
-        if let (Some(app), "resources/list", true) = (app, method, first) {
-            if let Some(resources) = result.get_mut("resources").and_then(Value::as_array_mut) {
-                resources.insert(0, app.listing());
-            }
-        }
-        Ok(result)
-    }
-
     /// Lit la source de compétences ; une ressource inconnue est `-32602`.
     fn dispatch_skill(&self, method: &str, params: &Map<String, Value>) -> Result<Value, JsonRpcError> {
         let source = self.skills().ok_or_else(|| JsonRpcError::internal_error("no skill source"))?;
         let mut arguments = Map::from_iter([("action".to_owned(), json!("mcp")), ("method".to_owned(), json!(method))]);
         if method.ends_with("/list") {
             match params.get("cursor") {
-                None | Some(Value::Null) => {}
+                None => {}
                 Some(Value::String(cursor)) => { arguments.insert("cursor".into(), json!(cursor)); }
                 Some(_) => return Err(JsonRpcError::invalid_params("cursor must be a string")),
             }
@@ -407,6 +411,7 @@ impl<H: ToolHandler> McpGateway<H> {
 pub(crate) struct Catalog {
     tools: Value,
     revision: String,
+    ui_revision: Option<String>,
 }
 
 impl Catalog {
@@ -414,9 +419,6 @@ impl Catalog {
         let mut tools: Vec<Value> = published.iter()
             .map(|tool| serde_json::to_value(tool).unwrap_or(Value::Null))
             .collect();
-        if let Some(app) = app {
-            tools.iter_mut().for_each(|tool| app.annotate(tool));
-        }
         tools.sort_by(|a, b| a["name"].as_str().cmp(&b["name"].as_str()));
         for tool in tools.iter_mut() {
             for key in ["inputSchema", "outputSchema"] {
@@ -429,13 +431,20 @@ impl Catalog {
         // Preserve the historical revision exactly when no partition was
         // explicitly selected. The narrow view also binds its local seal,
         // even when two selections happen to expose identical definitions.
-        let encoded = match partition {
-            Some(partition) => json!({"partition":partition,"tools":&tools}).to_string(),
-            None => tools.to_string(),
+        let digest = |tools: &Value| {
+            let encoded = match partition {
+                Some(partition) => json!({"partition":partition,"tools":tools}).to_string(),
+                None => tools.to_string(),
+            };
+            Sha256::digest(encoded.as_bytes()).iter().map(|byte| format!("{byte:02x}")).collect::<String>()
         };
-        let digest = Sha256::digest(encoded.as_bytes());
-        let revision = digest.iter().map(|byte| format!("{byte:02x}")).collect();
-        Self { tools, revision }
+        let revision = digest(&tools);
+        let ui_revision = app.map(|app| {
+            let mut annotated = tools.clone();
+            app.annotate(&mut annotated);
+            digest(&annotated)
+        });
+        Self { tools, revision, ui_revision }
     }
 }
 

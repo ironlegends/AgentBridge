@@ -25,11 +25,17 @@ pub struct AppView {
 impl AppView {
     /// Ajoute `_meta.ui.resourceUri` à la liste de l'outil de la vue, sans
     /// écraser un `_meta` existant non objet.
-    pub(crate) fn annotate(&self, tool: &mut Value) {
-        if tool.get("name").and_then(Value::as_str) != Some(self.tool.as_str()) { return; }
-        if let Some(meta) = tool.as_object_mut().map(|tool| tool.entry("_meta").or_insert_with(|| json!({}))) {
-            if let Some(meta) = meta.as_object_mut() { meta.insert("ui".into(), json!({"resourceUri": self.uri})); }
+    pub(crate) fn annotate(&self, tools: &mut Value) {
+        let Some(tool) = tools.as_array_mut().and_then(|items| items.iter_mut()
+            .find(|item| item["name"] == self.tool)) else { return };
+        if tool.get("_meta").is_none() || tool["_meta"].is_object() {
+            tool["_meta"]["ui"] = json!({"resourceUri": self.uri});
         }
+    }
+
+    pub(crate) fn supported_by(&self, capabilities: &Value) -> bool {
+        capabilities["extensions"][UI_EXTENSION]["mimeTypes"].as_array()
+            .is_some_and(|types| types.iter().any(|mime| mime == UI_MIME_TYPE))
     }
 
     pub(crate) fn listing(&self) -> Value {

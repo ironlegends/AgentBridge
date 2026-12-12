@@ -770,7 +770,7 @@ impl<H: ToolHandler> McpGateway<H> {
 
     /// La vue MCP Apps, seulement si son outil est publié dans cette vue.
     pub(crate) fn app(&self) -> Option<&apps::AppView> {
-        self.config.app.as_ref().filter(|app| self.published_names.contains(&app.tool))
+        self.config.app.as_ref().filter(|app| self.has_published_tool(&app.tool))
     }
 
     /// `resources/list` et `resources/read` de l'ère `initialize` : la vue seule.
@@ -786,7 +786,7 @@ impl<H: ToolHandler> McpGateway<H> {
             return JsonRpcResponse::error(id, JsonRpcError::invalid_params(format!("unexpected {method} parameter")));
         }
         if method == "resources/list" {
-            if params.get("cursor").is_some_and(|cursor| !cursor.is_null()) {
+            if params.contains_key("cursor") {
                 return JsonRpcResponse::error(id, JsonRpcError::invalid_params("resources/list params.cursor was not issued"));
             }
             return JsonRpcResponse::success(id, json!({"resources": [app.listing()]}));
@@ -831,11 +831,9 @@ impl<H: ToolHandler> McpGateway<H> {
             }
         }
 
-        let mut tools = serde_json::to_value(self.published_tools()).unwrap_or_else(|_| json!([]));
-        if let (Some(app), Some(tools)) = (self.app(), tools.as_array_mut()) {
-            tools.iter_mut().for_each(|tool| app.annotate(tool));
-        }
-        JsonRpcResponse::success(id, json!({ "tools": tools }))
+        let mut result = json!({ "tools": self.published_tools() });
+        if let Some(app) = self.app() { app.annotate(&mut result["tools"]); }
+        JsonRpcResponse::success(id, result)
     }
 
     fn handle_tools_call(&self, id: JsonRpcId, params: Option<Value>) -> JsonRpcResponse {

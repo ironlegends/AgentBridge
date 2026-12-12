@@ -1781,7 +1781,7 @@ mod session_transport_tests {
     }
 
     #[test]
-    fn missions_view_renders_the_list_tool_result() {
+    fn missions_view_exposes_the_list_tool_result_and_resource() {
         let (_fixture, router) = mission_fixture();
         let call = |method: &str, params: Value| serde_json::to_value(router.handle_value(
             json!({"jsonrpc":"2.0","id":1,"method":method,"params":params})).unwrap()).unwrap()["result"].clone();
@@ -1790,13 +1790,13 @@ mod session_transport_tests {
         let listed = call("tools/list", json!({}))["tools"].as_array().unwrap().iter()
             .find(|t| t["name"] == "agent_bridge_mission_list").unwrap()["_meta"].clone();
         assert_eq!(listed["ui"]["resourceUri"], "ui://agent-bridge/missions.html");
-        let html = call("resources/read", json!({"uri":"ui://agent-bridge/missions.html"}))["contents"][0]["text"].clone();
-        assert!(html.as_str().unwrap().contains("ui/notifications/tool-result"));
+        let resource = call("resources/read", json!({"uri":listed["ui"]["resourceUri"]}));
+        assert_eq!(resource["contents"][0]["mimeType"], agent_bridge_gateway::apps::UI_MIME_TYPE);
         let owner = tool("agent_bridge_context_create", json!({}));
         tool("agent_bridge_mission_create", json!({"actor_context_handle":owner["context_handle"],"goal":"Show","idempotency_key":"show"}));
-        // La vue lit le premier tableau du résultat texte : il doit porter `mission_id`.
+        // La vue accepte le tableau du résultat texte et le champ structuré `missions`.
         let result = tool("agent_bridge_mission_list", json!({"actor_context_handle":owner["context_handle"]}));
-        let rows = result.as_array().or_else(|| result.as_object()?.values().find_map(Value::as_array)).unwrap();
+        let rows = result.as_array().or_else(|| result["missions"].as_array()).unwrap();
         assert_eq!((rows.len(), rows[0]["goal"].as_str(), rows[0]["mission_id"].is_string()), (1, Some("Show"), true), "{result}");
     }
 
