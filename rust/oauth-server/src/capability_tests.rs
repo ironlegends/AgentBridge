@@ -1738,6 +1738,7 @@ fn pinned_cimd_clients_require_enrollment_and_survive_restart() {
     for (id, callback, provider, name) in [
         (CIMD_CLIENT_ID,CIMD_CALLBACK,ConnectorClient::ChatGpt,"ChatGPT"),
         ("https://claude.ai/oauth/mcp-oauth-client-metadata","https://claude.ai/api/mcp/auth_callback",ConnectorClient::Generic,"Claude"),
+        ("https://antigravity.google/oauth/client-metadata.json","https://antigravity.google/oauth-callback",ConnectorClient::Generic,"Google Antigravity"),
         ("https://gemini.google.com/fixture.json","https://oauth-redirect.googleusercontent.com/r/fixture",ConnectorClient::Gemini,"Test Google"),
         ("https://tools.example.test/client.json","https://tools.example.test/return",ConnectorClient::Generic,"Example"),
         ("https://tools.example.test/client.json","http://127.0.0.1:4477/return",ConnectorClient::Generic,"Loopback"),
@@ -1810,6 +1811,11 @@ fn exercise_cimd(id:&str,callback_uri:&str,provider:ConnectorClient,name:&str) {
     let document=if id==CIMD_CLIENT_ID { chatgpt_cimd_fixture() } else {
         json!({"client_id":id,"redirect_uris":[callback_uri],"client_name":name,"token_endpoint_auth_method":"none"})
     };
+    let mut jwt_only=document.clone();
+    jwt_only.as_object_mut().unwrap().remove("token_endpoint_auth_methods_supported");
+    jwt_only["token_endpoint_auth_method"]=json!("private_key_jwt");
+    assert!(matches!(server.validate_client_metadata(&serde_json::to_vec(&jwt_only).unwrap(),1),
+        Err(OAuthError::Bad {code:"unsupported_client_auth",..})));
     let bytes = serde_json::to_vec(&document).unwrap();
     let mut admitted = admit(&mut server);
     assert_eq!(server.client_metadata_to_fetch(&mut admitted), Some(id));
@@ -1858,9 +1864,12 @@ fn exercise_cimd(id:&str,callback_uri:&str,provider:ConnectorClient,name:&str) {
     assert_eq!(form_post(&mut server,"/oauth/token",None,&[("grant_type","authorization_code"),
         ("client_id","https://wrong.example.test/client"),("code",&code),("redirect_uri",callback_uri),
         ("code_verifier",&verifier)]).status,401);
-    assert_eq!(form_post(&mut server,"/oauth/token",None,&[("grant_type","authorization_code"),
-        ("client_id",id),("code",&code),("redirect_uri",callback_uri),("code_verifier",&verifier),
-        ("client_assertion_type","urn:ietf:params:oauth:client-assertion-type:jwt-bearer")]).status,401);
+    for field in [("client_assertion","unsupported"),("client_secret","unsupported"),
+        ("client_assertion_type","urn:ietf:params:oauth:client-assertion-type:jwt-bearer")] {
+        assert_eq!(form_post(&mut server,"/oauth/token",None,&[("grant_type","authorization_code"),
+            ("client_id",id),("code",&code),("redirect_uri",callback_uri),("code_verifier",&verifier),
+            field]).status,401,"{name} {}",field.0);
+    }
     let exchange=|server:&mut OAuthServer,resource|form_post(server,"/oauth/token",None,&[("grant_type","authorization_code"),
         ("client_id",id),("code",&code),("redirect_uri",callback_uri),("code_verifier",&verifier),("resource",resource)]);
     let wrong=exchange(&mut server,OTHER_RESOURCE);

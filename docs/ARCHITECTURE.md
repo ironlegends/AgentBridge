@@ -63,7 +63,15 @@ A public client is attributed in audit records and enters the authenticated quot
 
 Only the isolated read-only Workstation issuer advertises Client ID Metadata Documents (CIMD) and `none`. It disables DCR and binds one operator-selected pair to the local authority. The original ChatGPT marker remains valid. No request can select another fetch destination. The gateway reads metadata after admission and outside the OAuth lock. The document must declare its exact HTTPS URL with a path, a printable name, exactly the pinned callback and support for public PKCE. Client secrets and assertion authentication are refused.
 
-ChatGPT and Claude require their exact public pairs. Claude uses the generic connector. A Google fixture requires a document on `gemini.google.com` and a production Google redirect. Other clients require a same-origin HTTPS callback or an exact HTTP loopback URL, including its port. Every new authorization needs enrollment and owner approval bound to the name, client and callback. A refused document or callback never redirects. Success and protocol error redirects return the advertised `iss`. Existing grants can refresh without a new fetch.
+| Client | Connector and callback | Public authentication |
+| --- | --- | --- |
+| [ChatGPT](https://developers.openai.com/plugins/build/auth) | ChatGPT, stable pair with issuer identification | The supported list includes `none` even though the legacy preference is `private_key_jwt`. |
+| [Claude](https://claude.ai/oauth/mcp-oauth-client-metadata) | Generic, exact Claude pair | The document specifies `none`. |
+| [Antigravity local](https://antigravity.google/oauth/client-metadata.json) | Generic, same-origin HTTPS | The document specifies `none`. |
+| Gemini Web | Gemini, document on `gemini.google.com` and a production Google redirect | Synthetic `none` fixture only. [Google assigns app-specific callbacks](https://developers.google.com/connected-apps/gpc/perform-the-steps). |
+| Other clients | Generic, same-origin HTTPS or exact HTTP loopback including port | Require explicit support for `none`. |
+
+The supported list takes precedence over the singular method. JWT-only clients cannot enroll. Every new authorization needs enrollment and owner approval bound to the name, client and callback. A refused document or callback never redirects. Success and protocol error redirects return the advertised `iss`. Existing grants can refresh without a new fetch.
 
 The bounded HTTPS read accepts only HTTP 200 and never follows redirects. A timed-out DNS worker retains its single slot until the OS resolver returns. The issuer may reuse one validated in-memory document for at most 60 seconds, based on explicit positive `max-age` minus `Age` and elapsed request time. Missing or ambiguous cache information, `no-cache`, `no-store`, `private` and `Vary` permit no reuse. This lifetime never extends a pending approval or a grant. Hosted qualification remains separate.
 
