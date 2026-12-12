@@ -58,7 +58,7 @@ Run `app/src-tauri/target/debug/agent-bridge-desktop-app` from the repository or
 
 **Update.** Extract into a new directory and quit the running application. Back up the settings, database and private `audit-history` with all writers stopped. Keep the selected automation directories in place. Run the new CLI with `manifest check <private-settings-directory> --project <absolute-project-directory>` for an existing unified selection. Add `--release <extracted-directory>` only to check that selection against those exact bundled resources. The 2.8.0 browser worker has a new digest. Changing the selection requires new consent. Follow the [offline migration steps](#3-directory-layout-three-disjoint-roots) if the schema changes, then update the login task and shortcut.
 
-**Rollback.** Quit the new version. Preserve its private history separately and restore the previous history before starting an older writer. Older versions can permanently discard [traced records](MCP-MODERNIZATION.md#trace-context-sep-414). After a schema change follow the [offline restore instructions](#3-directory-layout-three-disjoint-roots). Restore the previous task, shortcut and authorized selection. See [unified desktop](UNIFIED-DESKTOP.md).
+**Rollback.** Quit the new version. Preserve its private history separately and restore the previous history before starting an older writer. Version 2.7 can permanently discard [traced records and entries for new MCP methods](MCP-MODERNIZATION.md#trace-context-sep-414). After a schema change follow the [offline restore instructions](#3-directory-layout-three-disjoint-roots). Restore the previous task, shortcut and authorized selection. See [unified desktop](UNIFIED-DESKTOP.md).
 
 ### Managed Windows x64 installation from a signed archive
 

@@ -17,7 +17,7 @@ An OAuth client can create a subtask, reconnect with the same grant and follow t
 1. Verify the detached P-256 signature on `SHA256SUMS` with a trusted copy of the [release public key](../licenses/agent-bridge-release-public.pem). Compare the archive's SHA-256 with the signed list before installing.
 2. Quit all writers. Preserve private copies of the database, settings and `audit-history`. SQLite schema 8, the default Windows 46-tool catalogue and the 22-tool foreground stdio catalogue carry forward.
 3. Install side by side. Keep the existing automation directories and selection to retain that authorization. The packaged browser worker has a new manifest hash. Switching the selection requires fresh consent. See the [upgrade guide](QUICKSTART.md#install-the-windows-release-portable-zip).
-4. **Before downgrading**, stop every writer and archive the new history separately. Restore the pre-upgrade history for the old version. Older readers count traced records as corrupt or lost. An older writer can permanently remove them during retention.
+4. **Before downgrading**, stop every writer and archive the new history separately. Restore the pre-upgrade history for the old version. Version 2.7 treats traced records and records for new MCP methods as corrupt or lost. Its retention pass can permanently remove them.
 
 ## Packages and limits
 
