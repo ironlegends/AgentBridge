@@ -3,11 +3,19 @@
 ; release and its detached signature. Sign the finished setup separately
 ; using the existing release process; do not include its own hash inside it.
 ; Never launches or replaces an active Agent Bridge process.
+!ifndef NSIS_WIN32_MAKENSIS
+  !error "Setup verification requires a Windows build host."
+!endif
+!define AB_SCRIPTS "${__FILEDIR__}"
+; The build and the embedded verifier check the same signed archive hash.
+!execute '"${AB_PWSH}" -NoProfile -NonInteractive -WindowStyle Hidden -File "${AB_SCRIPTS}\install-release.ps1" -Action VerifySetup -Archive "${AB_ARCHIVE}" -Checksums "${AB_SUMS}" -Signature "${AB_SIGNATURE}" -SetupSha256 "${AB_ARCHIVE_SHA256}"' = 0
+
 Unicode true
 RequestExecutionLevel user
 Name "Agent Bridge (Windows x64)"
 OutFile "${AB_SETUP}"
 SilentInstall normal
+SetCompressor zlib
 ShowInstDetails show
 
 !include "LogicLib.nsh"
@@ -15,11 +23,14 @@ ShowInstDetails show
 Page instfiles
 
 Function .onInit
-  IfSilent unsupported
+  IfSilent silent +1
   ${IfNot} ${RunningX64}
     Goto unsupported
   ${EndIf}
   Return
+silent:
+  SetErrorLevel 2
+  Abort
 unsupported:
   MessageBox MB_OK|MB_ICONSTOP "An interactive Windows x64 installation is required."
   Abort
@@ -46,12 +57,12 @@ runtime_ok:
   StrCpy $0 "Setup"
   ; The verifier presents its own real, default-No local consent dialog.
   ; The setup cannot approve for the operator or bypass execution policy.
-  nsExec::ExecToLog '"$PROGRAMFILES64\PowerShell\7\pwsh.exe" -NoProfile -NonInteractive -File "$PLUGINSDIR\install-release.ps1" -Action $0 -GuiConsent -Archive "$PLUGINSDIR\${AB_ARCHIVE_NAME}" -Checksums "$PLUGINSDIR\SHA256SUMS" -Signature "$PLUGINSDIR\SHA256SUMS.sig"'
+  nsExec::ExecToLog '"$PROGRAMFILES64\PowerShell\7\pwsh.exe" -NoProfile -NonInteractive -File "$PLUGINSDIR\install-release.ps1" -Action $0 -GuiConsent -SetupSha256 "${AB_ARCHIVE_SHA256}" -Archive "$PLUGINSDIR\${AB_ARCHIVE_NAME}" -Checksums "$PLUGINSDIR\SHA256SUMS" -Signature "$PLUGINSDIR\SHA256SUMS.sig"'
   Pop $1
   StrCmp $1 "0" success
     MessageBox MB_OK|MB_ICONSTOP "Installation was refused or failed. Inspect the setup details. Existing activation was not intentionally replaced."
     SetErrorLevel 1
     Abort
 success:
-  DetailPrint "Authenticated release selected. Managed launch is not yet qualified; see the operations guide."
+  DetailPrint "Authenticated release selected. See the managed Windows installation guide to launch it."
 SectionEnd

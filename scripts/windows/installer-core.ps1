@@ -269,12 +269,30 @@ function Write-New([string]$Path, [byte[]]$Bytes, $Fs=$null) {
         $pin.Stream.Flush($true)
     } finally { if ($own) { $own.Dispose() } }
 }
+function Copy-VerifiedMember($Release,[string]$Name,[IO.Stream]$Writer,[byte[]]$Buffer) {
+    $record=$Release.Records[$Name]
+    $reader=$Release.Entries[$Name].Open()
+    try {
+        $hash=[Security.Cryptography.IncrementalHash]::CreateHash([Security.Cryptography.HashAlgorithmName]::SHA256)
+        try {
+            [long]$count=0
+            while (($n=$reader.Read($Buffer,0,$Buffer.Length)) -gt 0) {
+                $count+=$n
+                if ($count -gt $record.bytes) { throw 'ZIP member exceeds signed length' }
+                $hash.AppendData($Buffer,0,$n);$Writer.Write($Buffer,0,$n)
+            }
+            if ($count -ne $record.bytes -or [Convert]::ToHexString($hash.GetHashAndReset()).ToLowerInvariant() -cne $record.sha256) {
+                throw 'Extracted file differs from signed release manifest'
+            }
+        } finally { $hash.Dispose() }
+    } finally { $reader.Dispose() }
+}
 function Copy-VerifiedPayload($Fs,$Release,[string]$Destination) {
     [void]$Fs.CreateDirectory($Destination,$true)
     $owned=[Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
     [void]$owned.Add('')
+    $buffer=[byte[]]::new(65536)
     foreach ($name in $Release.Records.Keys) {
-        $record=$Release.Records[$name]
         $target=Join-Path $Destination $name
         # Each directory and file is created/opened relative to a retained
         # physical parent; a pre-existing destination is never overwritten.
@@ -285,24 +303,9 @@ function Copy-VerifiedPayload($Fs,$Release,[string]$Destination) {
                 [void]$Fs.CreateDirectory((Join-Path $Destination $relative),$true)
             }
         }
-        $reader=$Release.Entries[$name].Open()
-        try {
-            $writer=$Fs.File($target,'new').Stream
-            $hash=[Security.Cryptography.IncrementalHash]::CreateHash([Security.Cryptography.HashAlgorithmName]::SHA256)
-            try {
-                $buffer=[byte[]]::new(65536)
-                [long]$count=0
-                while (($n=$reader.Read($buffer,0,$buffer.Length)) -gt 0) {
-                    $count+=$n
-                    if ($count -gt $record.bytes) { throw 'ZIP member exceeds signed length' }
-                    $hash.AppendData($buffer,0,$n);$writer.Write($buffer,0,$n)
-                }
-                if ($count -ne $record.bytes -or [Convert]::ToHexString($hash.GetHashAndReset()).ToLowerInvariant() -cne $record.sha256) {
-                    throw 'Extracted file differs from signed release manifest'
-                }
-                $writer.Flush($true)
-            } finally { $hash.Dispose() }
-        } finally { $reader.Dispose() }
+        $writer=$Fs.File($target,'new').Stream
+        Copy-VerifiedMember $Release $name $writer $buffer
+        $writer.Flush($true)
     }
     Write-New (Join-Path $Destination 'release-manifest.json') $Release.ManifestBytes $Fs
 }
@@ -339,6 +342,35 @@ function Assert-Payload($Fs,$Release,[string]$Directory,[bool]$Delete=$false) {
     }
     if ($files.Count -or $directories.Count) { throw 'Installed payload is incomplete' }
 }
+function Test-SetupPayload($Fs,$Release,[string]$Directory) {
+    # Use the packager's staging tree. Hold each physical file read-only while
+    # Windows verifies its signature, including PE files with unusual names.
+    Assert-Payload $Fs $Release $Directory
+    $count=0
+    $buffer=[byte[]]::new(65536)
+    $invalid=[Collections.Generic.List[string]]::new()
+    foreach ($name in $Release.Records.Keys) {
+        Copy-VerifiedMember $Release $name ([IO.Stream]::Null) $buffer
+        $pin=$Fs.File((Join-Path $Directory $name),'read')
+        $stream=$pin.Stream
+        try { $image=$stream.ReadByte() -eq 77 -and $stream.ReadByte() -eq 90 }
+        finally { $stream.Position=0 }
+        if (!$image -and $name -notmatch '\.(exe|dll|sys|ocx|scr|cpl|drv|efi|node|pyd)$') { continue }
+        $count++
+        $signature=Microsoft.PowerShell.Security\Get-AuthenticodeSignature -LiteralPath $pin.Path -ErrorAction Stop
+        if ($signature.Status -ne 'Valid' -or $signature.SignatureType -ne 'Authenticode' -or
+            !$signature.SignerCertificate -or !$signature.TimeStamperCertificate) {
+            $invalid.Add($name)
+        }
+    }
+    $Fs.CheckAll()
+    if ($invalid.Count) {
+        throw "Timestamped Authenticode required on $($invalid.Count) of $count images. First failure at $($invalid[0])"
+    }
+    return [pscustomobject]@{status='verified-setup-input';version=$Release.Version;sha256=$Release.Sha;
+        files=$Release.Records.Count;images=$count;manifest_sha256=(Hash-Bytes $Release.ManifestBytes)}
+}
+
 function Open-RetainedRelease($Fs,[string]$Root,[string]$Id,[byte[]]$Spki,[bool]$Delete=$false) {
     if ($Id -cnotmatch $script:IdPattern) { throw 'Invalid retained release identity' }
     $dir=Join-Path (Join-Path $Root 'releases') $Id
@@ -657,9 +689,9 @@ function Remove-ExactRollbackInspection($Inspection, $CopyWitness, $DirectoryWit
 
 function Invoke-ReleaseInstall([string]$Action,[string]$Root,[byte[]]$Spki,[scriptblock]$Consent,
                                [string]$Archive='', [string]$Sums='', [string]$Signature='',
-                               [string]$ManagedConfig='') {
-    # ManagedConfig selects the local native configuration for Launch and Rollback.
-    if ($Action -cnotin @('Install','Update','Setup','Rollback','Uninstall','Inspect','Launch')) { throw 'Unsupported installer action' }
+                               [string]$ManagedConfig='', [string]$SetupSha256='') {
+    # Launch and changes between retained releases use the same local configuration.
+    if ($Action -cnotin @('Install','Update','Setup','VerifySetup','Rollback','RollForward','Uninstall','Inspect','Launch')) { throw 'Unsupported installer action' }
     $Root=[IO.Path]::GetFullPath($Root)
     $fs=[AgentBridge.Installation.FileSystem]::new()
     $candidate=$null;$active=$null;$high=$null;$previous=$null
@@ -667,7 +699,11 @@ function Invoke-ReleaseInstall([string]$Action,[string]$Root,[byte[]]$Spki,[scri
     $newDirectory=$null
     $rollbackInspection=$null
     try {
-        if ($Action -cin @('Install','Update','Setup')) { $candidate=Open-VerifiedRelease $fs $Archive $Sums $Signature $Spki }
+        if ($Action -cin @('Install','Update','Setup','VerifySetup')) { $candidate=Open-VerifiedRelease $fs $Archive $Sums $Signature $Spki }
+        if ($SetupSha256 -and $candidate.Sha -cne $SetupSha256) { throw 'Setup archive changed since verification' }
+        if ($Action -ceq 'VerifySetup') {
+            return Test-SetupPayload $fs $candidate ([IO.Path]::ChangeExtension($Archive,$null))
+        }
         $exists=$null -ne $fs.TryDirectory($Root,$false)
         if (!$exists) {
             if ($Action -ceq 'Setup') { $Action='Install' }
@@ -734,21 +770,25 @@ function Invoke-ReleaseInstall([string]$Action,[string]$Root,[byte[]]$Spki,[scri
         if ($Action -ceq 'Install' -and $installed) { throw 'Use Update for an existing installation' }
         if ($Action -cne 'Install' -and !$installed) { throw 'Installation state is absent; explicit recovery required for retained packages' }
         if ($Action -ceq 'Update' -and [version]$candidate.Version -le [version]$high.Version) { throw 'Stable release downgrade or replay refused' }
-        if ($Action -ceq 'Rollback') {
+        if ($Action -cin 'Rollback','RollForward') {
+            $forward=$Action -ceq 'RollForward'
+            if ($forward -and ($state.previous -cne $state.high_water -or [version]$active.Version -ge [version]$high.Version)) {
+                throw 'No retained roll-forward target'
+            }
             if (!$state.previous -or $state.previous -ceq $state.active) { throw 'No retained rollback target' }
             $previous=Retained $state.previous
-            if ([version]$previous.Version -ge [version]$active.Version) { throw 'Invalid rollback direction' }
+            if (!$forward -and [version]$previous.Version -ge [version]$active.Version) { throw 'Invalid rollback direction' }
             if ($null -eq $active.CoreSchema -or $null -eq $previous.CoreSchema) {
-                throw 'Rollback refused: authenticated Core schema metadata required for both releases'
+                throw "$Action refused: authenticated Core schema metadata required for both releases"
             }
             if ($active.CoreSchema -ne $previous.CoreSchema) {
-                throw "Rollback refused: Core schema changes from $($active.CoreSchema) to $($previous.CoreSchema). Qualify a compatible backup with the retained portable release."
+                throw "$Action refused: Core schema changes from $($active.CoreSchema) to $($previous.CoreSchema). Qualify a compatible backup with the retained portable release."
             }
             if (!(Test-SignedStartupProtocol $active.Manifest) -or !(Test-SignedStartupProtocol $previous.Manifest)) {
-                throw 'Rollback refused: managed startup Core database compatibility is not bound'
+                throw "$Action refused: managed startup Core database compatibility is not bound"
             }
             if ($null -eq $previous.CoreInspector) {
-                throw 'Rollback refused: signed Core inspector unavailable'
+                throw "$Action refused: signed Core inspector unavailable"
             }
             # Close the cached ZIP reader before the inspector opens that same archive stream.
             Close-Release $previous
@@ -759,19 +799,19 @@ function Invoke-ReleaseInstall([string]$Action,[string]$Root,[byte[]]$Spki,[scri
                 $inspector.MemberSha -cne $previous.CoreInspector.Sha256 -or
                 $inspector.CoreSchema -ne $previous.CoreSchema -or
                 $null -eq $priorCli.Stream -or -not $priorCli.Stream.CanRead -or $priorCli.Stream.CanWrite) {
-                throw 'Rollback refused: signed Core inspector capability is not supported'
+                throw "$Action refused: signed Core inspector capability is not supported"
             }
             if (!(Test-ExactAbsolutePath $ManagedConfig)) {
-                throw 'Rollback refused: managed startup Core database compatibility is not bound'
+                throw "$Action refused: managed startup Core database compatibility is not bound"
             }
             $configExclusive=$fs.File($ManagedConfig,'exclusive_read')
             if ($null -eq $configExclusive.Stream -or -not $configExclusive.Stream.CanRead -or
                 $configExclusive.Stream.CanWrite -or
                 $configExclusive.Path -cne ([IO.Path]::GetFullPath($ManagedConfig))) {
-                throw 'Rollback refused: exclusive read-only managed configuration required'
+                throw "$Action refused: exclusive read-only managed configuration required"
             }
             try { $sourcePath=Read-ManagedDatabasePath $configExclusive }
-            catch { throw 'Rollback refused: managed startup Core database compatibility is not bound' }
+            catch { throw "$Action refused: managed startup Core database compatibility is not bound" }
             $tempPath=Join-Path ([IO.Path]::GetTempPath()) ('ab-rollback-'+[guid]::NewGuid().ToString('N'))
             $pinnedTempDir=$fs.CreateDirectory($tempPath,$false)
             $rollbackInspection=[pscustomobject]@{
@@ -785,15 +825,16 @@ function Invoke-ReleaseInstall([string]$Action,[string]$Root,[byte[]]$Spki,[scri
             $receipt=$fs.RunRestrictedChild($priorCli,$pinnedTempDir,$configExclusive,@(
                 '__managed-rollback-inspect-v1',$sourcePath,$snapshot.CopyPin.Path,
                 $previous.CoreSchema.ToString([Globalization.CultureInfo]::InvariantCulture)),10000)
-            if ($receipt.TimedOut) { throw 'Rollback refused: private Core inspection timed out' }
+            if ($receipt.TimedOut) { throw "$Action refused: private Core inspection timed out" }
             if ($receipt.ExitCode -ne 0) {
-                throw ('Rollback refused: private Core inspection returned '+$receipt.ExitCode.ToString([Globalization.CultureInfo]::InvariantCulture))
+                throw ("$Action refused: private Core inspection returned "+$receipt.ExitCode.ToString([Globalization.CultureInfo]::InvariantCulture))
             }
             Confirm-VerifiedCoreSnapshot $fs $snapshot
-            if (!(& $Consent 'Rollback' $Root $previous.Version $previous.Sha)) { throw 'Operator refused operation' }
+            if (!(& $Consent $Action $Root $previous.Version $previous.Sha)) { throw 'Operator refused operation' }
             Confirm-VerifiedCoreSnapshot $fs $snapshot
             Write-InstallState $fs $Root $before ([ordered]@{schema=1;channel='stable';active=$state.previous;previous=$state.active;high_water=$state.high_water})
-            return [pscustomobject]@{status='rolled-back';version=$previous.Version;channel='stable';high_water=$high.Version}
+            $status=if($forward){'rolled-forward'}else{'rolled-back'}
+            return [pscustomobject]@{status=$status;version=$previous.Version;channel='stable';high_water=$high.Version}
         }
         if ($Action -ceq 'Uninstall') {
             # Obtain every delete capability and authenticate every file before
