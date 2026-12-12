@@ -22,6 +22,8 @@ User-visible changes are grouped by version and dated using the UTC publication 
 
 ### Fixed
 
+- **Unix OAuth restarts** — After a clean stop, the OAuth writer releases its lock even if a child process is still starting. A running owner or an unexpected `running.lock` marker still blocks a second instance.
+
 - Web dispatch now refuses a request containing `remoteAttempt` before assignment or delivery. This protects callers that require a supervised send while host qualification is pending. [Worker dispatch](docs/WEB-DISPATCH.md#supervised-remote-attempts)
 
 - **Approvals request header wrapping:** Pending OAuth request headers now wrap long client IDs below the client name and inside the card on narrow desktop windows without horizontal overflow. [#87](https://github.com/ironlegends/AgentBridge/pull/87)
