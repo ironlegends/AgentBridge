@@ -1075,22 +1075,28 @@ mod modern_tests {
 
     #[test]
     fn ambiguous_tool_failure_is_not_replayed_or_downgraded() {
-        let (listener, address) = fixture();
-        let server = thread::spawn(move || {
-            let mut discover = accept(&listener);
-            let incoming = receive(&mut discover);
-            reply(&mut discover, "200 OK", &discovered(&incoming.body["id"]), "application/json");
-            drop(discover);
-            let mut call = accept(&listener);
-            let incoming = receive(&mut call);
-            assert_eq!(incoming.body["method"], "tools/call");
-            // Simulate a tool that may have executed but whose reply was lost.
-            drop(call);
-            expect_silence(&listener, "Unexpected replay or legacy fallback");
-        });
-        let mut session = open(&address).unwrap();
-        assert!(session.call_tool("echo", Map::new()).is_err());
-        server.join().unwrap();
+        for truncated_sse in [false, true] {
+            let (listener, address) = fixture();
+            let server = thread::spawn(move || {
+                let mut discover = accept(&listener);
+                let incoming = receive(&mut discover);
+                reply(&mut discover, "200 OK", &discovered(&incoming.body["id"]), "application/json");
+                drop(discover);
+                let mut call = accept(&listener);
+                let incoming = receive(&mut call);
+                assert_eq!(incoming.body["method"], "tools/call");
+                // Simulate a tool that may have executed but whose reply was lost.
+                if truncated_sse {
+                    // An interrupted SSE reply must not cause a resume GET either.
+                    write!(call, "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: 128\r\n\r\nid: 1\ndata: \n\n").unwrap();
+                }
+                drop(call);
+                expect_silence(&listener, "Unexpected replay or legacy fallback");
+            });
+            let mut session = open(&address).unwrap();
+            assert!(session.call_tool("echo", Map::new()).is_err());
+            server.join().unwrap();
+        }
     }
 
     /// An input request or a task is refused after the single call; the
