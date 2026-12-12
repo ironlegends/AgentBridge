@@ -23,7 +23,7 @@ const TOTAL: usize = 64;
 const TICK: Duration = Duration::from_secs(5);
 const ATTEMPTS: u32 = 3;
 
-type Post<'a> = dyn Fn(&webhook::Message<'_>, &dyn Fn() -> bool) -> webhook::Reply + 'a;
+type Post<'a> = dyn FnMut(&webhook::Message<'_>, &dyn Fn() -> bool) -> webhook::Reply + 'a;
 
 #[derive(Clone)]
 pub(crate) struct Principal {
@@ -54,15 +54,15 @@ struct Source {
 #[derive(Clone)]
 struct Subscription {
     principal: Principal,
-    source: Source,
-    url: String,
-    key: Vec<u8>,
+    source: Arc<Source>,
+    url: Arc<str>,
+    // Each renewal publishes a distinct key allocation, even for the same bytes.
+    key: Arc<[u8]>,
     replay: EventReplay,
     // Keep the message ID and attempts already spent across a key rotation.
     retry: Option<(String, u32)>,
     expires: Instant,
     generation: u64,
-    renewal: u64,
     verified: bool,
 }
 
@@ -85,7 +85,7 @@ fn nonce() -> Result<String, ToolDispatchError> {
     Ok(hex::encode(bytes))
 }
 
-fn verify(sub: &Subscription, id: &str, post: &Post<'_>, allowed: &dyn Fn() -> bool) -> Result<(), ToolDispatchError> {
+fn verify(sub: &Subscription, id: &str, post: &mut Post<'_>, allowed: &dyn Fn() -> bool) -> Result<(), ToolDispatchError> {
     let challenge = nonce()?;
     let body = json!({"type":"verification", "challenge":challenge}).to_string();
     let message = webhook::Message { url:&sub.url, key:&sub.key, id:&format!("msg_verification_{}",nonce()?),
@@ -118,17 +118,17 @@ impl Registry {
     }
 
     pub(crate) fn handle(self: &Arc<Self>, args: Map<String, Value>) -> Result<ToolCallResult, ToolDispatchError> {
-        self.process(&args, &|message, allowed| message.post(allowed), |id, generation| self.start(id, generation))
+        self.process(&args, &mut |message, allowed| message.post(allowed), |id, generation| self.start(id, generation))
             .map(|result| ToolCallResult::text(result.to_string()))
     }
 
-    fn process(&self, args: &Map<String, Value>, post: &Post<'_>,
+    fn process(&self, args: &Map<String, Value>, post: &mut Post<'_>,
         start: impl FnOnce(&str, u64) -> Result<(), ToolDispatchError>) -> Result<Value, ToolDispatchError> {
         let principal = PRINCIPAL.with_borrow(Clone::clone).ok_or_else(forbidden)?;
         if !(principal.active)() { return Err(forbidden()); }
         let text = |key: &str| args.get(key).and_then(Value::as_str).unwrap_or_default();
-        let url = text("url").to_owned();
-        if !webhook::callback_url(&url) { return Err(invalid("callback url must be a public https URL")); }
+        let url = text("url");
+        if !webhook::callback_url(url) { return Err(invalid("callback url must be a public https URL")); }
         let source: Source = serde_json::from_value(args.get("arguments").cloned().unwrap_or_default())
             .map_err(|_| invalid("invalid event arguments"))?;
         let id = hex::encode(Sha256::digest(json!([principal.subject, url, EVENT, source]).to_string()));
@@ -140,7 +140,8 @@ impl Registry {
             }
             return Ok(json!({}));
         }
-        let key = webhook::secret_key(text("secret")).ok_or_else(|| invalid("secret must be whsec_ with a 24 to 64 byte key"))?;
+        let key = webhook::secret_key(text("secret")).map(Arc::from)
+            .ok_or_else(|| invalid("secret must be whsec_ with a 24 to 64 byte key"))?;
         let ttl = Duration::from_millis(args.get("ttl_ms").and_then(Value::as_u64).unwrap_or(TTL_MS).clamp(MIN_TTL_MS, TTL_MS));
         let requested = args.get("cursor").and_then(Value::as_str);
         let age = args.get("max_age_ms").and_then(Value::as_i64);
@@ -156,7 +157,6 @@ impl Registry {
         if let Some(current) = entries.get_mut(&id).filter(|s| s.verified) {
             current.key = key;
             current.expires = Instant::now() + ttl;
-            current.renewal += 1;
             return Ok(response(&current.replay.cursor, false));
         }
         if entries.len() >= TOTAL || entries.values().filter(|s| s.principal.subject == principal.subject).count() >= PER_SUBJECT {
@@ -164,15 +164,15 @@ impl Registry {
         }
         // Reserve before sending. Concurrent challenges cannot multiply a
         // single grant's traffic to one URL. Unsubscribe cancels the reservation.
-        let known = entries.values().find(|s| s.principal.subject == principal.subject && s.url == url);
+        let known = entries.values().find(|s| s.principal.subject == principal.subject && s.url.as_ref() == url);
         if known.is_some_and(|s| !s.verified) { return Err(invalid("callback verification in progress")); }
         let verified = known.is_some();
         let generation = self.generation.fetch_add(1, Ordering::Relaxed);
-        let sub = Subscription { principal, source, url, key, replay, retry:None,
-            expires:Instant::now()+ttl, generation, renewal:0, verified:false };
+        let sub = Subscription { principal, source:Arc::new(source), url:url.into(), key, replay,
+            retry:None, expires:Instant::now()+ttl, generation, verified:false };
         entries.insert(id.clone(), sub.clone());
         drop(entries);
-        let allowed = || self.allowed(&id, &sub, &sub.key);
+        let allowed = || self.allowed(&id, &sub);
         let verification = if verified { Ok(()) } else { verify(&sub, &id, post, &allowed) };
         let admitted = verification.and_then(|_| allowed().then_some(()).ok_or_else(forbidden));
         let mut entries = self.entries();
@@ -186,13 +186,13 @@ impl Registry {
         Ok(response(&sub.replay.cursor, sub.replay.truncated))
     }
 
-    fn allowed(&self, id: &str, sub: &Subscription, key: &[u8]) -> bool {
+    fn allowed(&self, id: &str, sub: &Subscription) -> bool {
         // Core can be busy. Check the grant after the read, outside the Core lock.
         self.read(|db| agent_bridge_missions::mission::require_event_member(
             db.connection(), &sub.source.actor_context_handle, &sub.source.mission_id)).is_ok()
             && (sub.principal.active)()
             && self.entries().get(id).is_some_and(|s| s.generation == sub.generation
-                && s.expires > Instant::now() && s.key == key)
+                && s.expires > Instant::now() && Arc::ptr_eq(&s.key, &sub.key))
     }
 
     // Read without attributing background work to the actor or updating last_seen.
@@ -200,8 +200,7 @@ impl Registry {
         -> Result<T, ToolDispatchError> {
         let unavailable = || ToolDispatchError::internal("Core unavailable");
         let db = self.database.lock().map_err(|_| unavailable())?;
-        let conn = db.connection();
-        agent_bridge_missions::verify_schema(conn).map_err(|_| unavailable())?;
+        agent_bridge_missions::verify_schema(db.connection()).map_err(|_| unavailable())?;
         read(&db)
             .map_err(|error| match error.code {
                 "SECURITY_DENIED" => forbidden(),
@@ -220,100 +219,78 @@ impl Registry {
             loop {
                 std::thread::sleep(TICK);
                 let Some(registry) = weak.upgrade() else { break };
-                if !registry.tick(&id, generation, &|message, allowed| message.post(allowed), std::thread::sleep) { break; }
+                if !registry.tick(&id, generation, &mut |message, allowed| message.post(allowed), std::thread::sleep) { break; }
             }
         }).map_err(|_| unavailable())?;
         Ok(())
     }
 
-    fn tick(&self, id: &str, generation: u64, post: &Post<'_>, sleep: fn(Duration)) -> bool {
-        let mut entries = self.entries();
-        let Some(current) = entries.get(id).filter(|s| s.generation == generation) else { return false };
-        if current.expires <= Instant::now() {
-            entries.remove(id);
-            return false;
-        }
-        let snapshot = current.clone();
-        drop(entries);
-        self.run_page(id, snapshot, post, sleep)
+    fn tick(&self, id: &str, generation: u64, post: &mut Post<'_>, sleep: fn(Duration)) -> bool {
+        let snapshot = self.entries().get(id).filter(|s| s.generation == generation).cloned();
+        snapshot.is_some_and(|sub| self.run_page(id, sub, post, sleep))
     }
 
-    fn run_page(&self, id: &str, snapshot: Subscription, post: &Post<'_>, sleep: fn(Duration)) -> bool {
-        let (generation, renewal) = (snapshot.generation, snapshot.renewal);
-        if self.deliver(id, snapshot, post, sleep) { return true; }
+    fn run_page(&self, id: &str, mut sub: Subscription, post: &mut Post<'_>, sleep: fn(Duration)) -> bool {
+        if sub.expires > Instant::now() && self.deliver(id, &mut sub, post, sleep).is_some() { return true; }
         let mut entries = self.entries();
-        if let Some(current) = entries.get(id).filter(|s| s.generation == generation) {
+        if let Some(current) = entries.get(id).filter(|s| s.generation == sub.generation) {
             // A live refresh keeps the worker. Only a failure from the same
             // lease may retire it.
-            if current.renewal != renewal { return true; }
+            if !Arc::ptr_eq(&current.key, &sub.key) { return true; }
             entries.remove(id);
         }
         false
     }
 
-    fn deliver(&self, id: &str, mut sub: Subscription, post: &Post<'_>, sleep: fn(Duration)) -> bool {
-        let generation = sub.generation;
-        if !(sub.principal.active)() { return false; }
-        let Ok(page) = self.read(|db| agent_bridge_missions::mission::poll_events(db.connection(),
-            &sub.source.actor_context_handle, &sub.source.mission_id, Some(&sub.replay.cursor), None, 20))
-            else { return false };
+    fn deliver(&self, id: &str, sub: &mut Subscription, post: &mut Post<'_>, sleep: fn(Duration)) -> Option<()> {
+        (sub.principal.active)().then_some(())?;
+        let page = self.read(|db| agent_bridge_missions::mission::poll_events(db.connection(),
+            &sub.source.actor_context_handle, &sub.source.mission_id, Some(&sub.replay.cursor), None, 20)).ok()?;
         for event in page["events"].as_array().into_iter().flatten() {
-            let Some(event_id) = event["eventId"].as_str() else { return false };
-            let Some(rank) = event_id.rsplit_once(':').and_then(|(_, rank)| rank.parse::<i64>().ok()) else { return false };
-            let Some(timestamp) = event["timestamp"].as_str() else { return false };
+            let event_id = event["eventId"].as_str()?;
+            let rank = event_id.rsplit_once(':')?.1.parse::<i64>().ok()?;
+            let timestamp = event["timestamp"].as_str()?;
             let skip = sub.replay.skips(rank, timestamp);
-            let rank = rank.to_string();
-            if skip {
-                let mut entries = self.entries();
-                let Some(current) = entries.get_mut(id).filter(|s| s.generation == generation) else { return false };
-                current.replay.cursor = rank;
-                continue;
+            let cursor = rank.to_string();
+            if !skip {
+                let body = json!({"eventId":event_id,"name":EVENT,"timestamp":timestamp,
+                    "data":event["data"],"cursor":cursor}).to_string();
+                self.send_event(id, sub, &body, post, sleep)?;
             }
-            let body = json!({"eventId":event_id,"name":EVENT,"timestamp":event["timestamp"],
-                "data":event["data"],"cursor":rank}).to_string();
-            let (message_id, spent) = match sub.retry.take() {
-                Some(retry) => retry,
-                None => {
-                    let Ok(random) = nonce() else { return false };
-                    (format!("msg_{random}"), 0)
-                }
-            };
-            let mut delivered = false;
-            let mut retry_from = 0;
-            for attempt in spent..ATTEMPTS {
-                if attempt > spent { sleep(Duration::from_secs(1 << attempt)); }
-                // A refresh rotates the key in place. Re-read it before each
-                // attempt, and check grant and actor again after DNS.
-                let Some(key) = self.entries().get(id)
-                    .filter(|s| s.generation == generation && s.expires > Instant::now())
-                    .map(|s| s.key.clone()) else { return false };
-                if !(sub.principal.active)() { retry_from = attempt; break; }
-                let message = webhook::Message { url:&sub.url, key:&key, id:&message_id,
-                    subscription:id, body:body.as_bytes(), verification:false };
-                match post(&message, &|| self.allowed(id, &sub, &key)) {
-                    Ok((200..=299 | 410 | 413, _)) => { delivered = true; break; }
-                    // No POST occurred. A key can rotate twice before we get here.
-                    Err("cancelled") => { retry_from = attempt; break; }
-                    _ => {}
-                }
-            }
-            if !delivered {
-                // A concurrent renewal may keep the worker alive. A timeout
-                // can hide a successful delivery, so preserve its deduplication ID.
-                if let Some(current) = self.entries().get_mut(id).filter(|s| s.generation == generation) {
-                    current.retry = Some((message_id, retry_from));
-                }
-                return false;
-            }
-            match self.entries().get_mut(id) {
-                Some(current) if current.generation == generation => {
-                    current.replay.cursor = rank;
-                    current.retry = None;
-                }
-                _ => return false,
+            let mut entries = self.entries();
+            let current = entries.get_mut(id).filter(|s| s.generation == sub.generation)?;
+            current.replay.cursor = cursor;
+            if !skip { current.retry = None; }
+        }
+        Some(())
+    }
+
+    fn send_event(&self, id: &str, sub: &mut Subscription, body: &str, post: &mut Post<'_>, sleep: fn(Duration)) -> Option<()> {
+        let (message_id, spent) = match sub.retry.take() {
+            Some(retry) => retry,
+            None => (format!("msg_{}", nonce().ok()?), 0),
+        };
+        let mut retry_from = 0;
+        for attempt in spent..ATTEMPTS {
+            if attempt > spent { sleep(Duration::from_secs(1 << attempt)); }
+            // A refresh rotates the key in place. Re-read it before each
+            // attempt, and check grant and actor again after DNS.
+            sub.key = Arc::clone(&self.entries().get(id)
+                .filter(|s| s.generation == sub.generation && s.expires > Instant::now())?.key);
+            if !(sub.principal.active)() { retry_from = attempt; break; }
+            let message = webhook::Message { url:&sub.url, key:&sub.key, id:&message_id,
+                subscription:id, body:body.as_bytes(), verification:false };
+            match post(&message, &|| self.allowed(id, sub)) {
+                Ok((200..=299 | 410 | 413, _)) => return Some(()),
+                // No POST occurred. A key can rotate twice before we get here.
+                Err("cancelled") => { retry_from = attempt; break; }
+                _ => {}
             }
         }
-        true
+        // A concurrent renewal may keep the worker alive. A timeout
+        // can hide a successful delivery, so preserve its deduplication ID.
+        self.entries().get_mut(id).filter(|s| s.generation == sub.generation)?.retry = Some((message_id, retry_from));
+        None
     }
 }
 
@@ -328,10 +305,9 @@ pub(crate) fn test_secret(rotated: bool) -> String {
 mod tests {
     use super::*;
     use agent_bridge_missions::dispatch_tool;
-    use std::cell::Cell;
     use std::sync::atomic::AtomicBool;
 
-    fn journal(test: impl FnOnce(&Arc<Registry>, Map<String, Value>, Arc<AtomicBool>)) {
+    fn journal(test: impl FnOnce(&Registry, Map<String, Value>, &AtomicBool)) {
         let path = crate::test_state_base().join(format!("webhook-{}.sqlite", nonce().unwrap()));
         struct Cleanup(std::path::PathBuf);
         impl Drop for Cleanup { fn drop(&mut self) { let _ = std::fs::remove_file(&self.0); } }
@@ -352,7 +328,7 @@ mod tests {
         let _guard = enter(Some(Principal { subject:"grant".into(),
             active: Arc::new(move || grant.load(Ordering::Acquire)) }));
         let registry = Registry::new(Arc::new(Mutex::new(db)));
-        test(&registry, args.as_object().unwrap().clone(), live);
+        test(&registry, args.as_object().unwrap().clone(), &live);
     }
 
     fn echo(message: &webhook::Message<'_>, allowed: &dyn Fn() -> bool) -> webhook::Reply {
@@ -373,7 +349,7 @@ mod tests {
             registry.database.lock().unwrap().connection().execute(
                 "UPDATE events SET created_at='2001-01-01T00:00:00.0000000+00:00' WHERE event_type='mission.checkpoint'", []).unwrap();
             args.insert("max_age_ms".into(), json!(60_000));
-            let replay = registry.process(&args, &echo, |_, _| Ok(())).unwrap();
+            let replay = registry.process(&args, &mut echo, |_, _| Ok(())).unwrap();
             let id = replay["id"].as_str().unwrap();
             let generation = registry.entries()[id].generation;
             assert_eq!(replay["cursor"], "0");
@@ -381,14 +357,14 @@ mod tests {
             registry.database.lock().unwrap().connection().execute(
                 "INSERT INTO events(mission_id,event_type,payload_redacted,created_at)
                  SELECT mission_id,event_type,payload_redacted,created_at FROM events WHERE event_type='mission.checkpoint'", []).unwrap();
-            let seen = RefCell::new(Vec::new());
-            assert!(registry.tick(id, generation, &|message, allowed| {
+            let mut seen = Vec::new();
+            assert!(registry.tick(id, generation, &mut |message, allowed| {
                 assert!(allowed());
                 let body: Value = serde_json::from_slice(message.body).unwrap();
-                seen.borrow_mut().push(body["cursor"].clone());
+                seen.push(body["cursor"].clone());
                 Ok((204, vec![]))
             }, |_| {}));
-            assert_eq!(*seen.borrow(), vec![json!("1"), json!("3")]);
+            assert_eq!(seen, vec![json!("1"), json!("3")]);
             assert_eq!(registry.entries()[id].replay.cursor, "3");
         });
     }
@@ -397,27 +373,33 @@ mod tests {
     fn stale_worker_snapshot_cannot_delete_a_live_renewal() {
         journal(|registry, mut args, _| {
             args.insert("cursor".into(), json!("2"));
-            let result = registry.process(&args, &echo, |_, _| Ok(())).unwrap();
+            let result = registry.process(&args, &mut echo, |_, _| Ok(())).unwrap();
             let id = result["id"].as_str().unwrap();
             let mut before = registry.entries()[id].clone();
             args.insert("ttl_ms".into(), json!(60_000));
-            registry.process(&args, &no_post, |_, _| unreachable!()).unwrap();
+            registry.process(&args, &mut no_post, |_, _| unreachable!()).unwrap();
             // Resume a worker after its old deadline without a wall-clock sleep.
             before.expires = Instant::now();
-            assert!(registry.run_page(id, before, &no_post, |_| {}));
+            assert!(registry.run_page(id, before, &mut no_post, |_| {}));
             assert!(registry.entries().contains_key(id));
+        });
+    }
+
+    fn subscribed(test: impl FnOnce(&Registry, Map<String, Value>, &AtomicBool, &str, u64)) {
+        journal(|registry, args, live| {
+            let result = registry.process(&args, &mut echo, |_, _| Ok(())).unwrap();
+            assert_eq!(result["cursor"], "0");
+            let id = result["id"].as_str().unwrap();
+            let generation = registry.entries()[id].generation;
+            test(registry, args, live, id, generation);
         });
     }
 
     #[test]
     fn delivery_retries_keep_the_message_id_and_live_refresh_preserves_progress() {
-        journal(|registry, mut args, _| {
-            let result = registry.process(&args, &echo, |_, _| Ok(())).unwrap();
-            assert_eq!(result["cursor"], "0");
-            let id = result["id"].as_str().unwrap();
-            let generation = registry.entries()[id].generation;
-            let seen = RefCell::new(Vec::new());
-            assert!(registry.tick(id, generation, &|message, allowed| {
+        subscribed(|registry, mut args, _, id, generation| {
+            let mut seen = Vec::new();
+            assert!(registry.tick(id, generation, &mut |message, allowed| {
                 assert!(allowed() && !message.verification);
                 assert_eq!(message.subscription, id);
                 let body: Value = serde_json::from_slice(message.body).unwrap();
@@ -425,11 +407,9 @@ mod tests {
                 assert_eq!(body["data"].as_object().unwrap().len(), 2);
                 assert_eq!(body["data"]["mission_id"], args["arguments"]["mission_id"]);
                 assert!(!body.to_string().contains("Private"));
-                let mut seen = seen.borrow_mut();
                 seen.push((message.id.to_owned(), body));
                 Ok((if seen.len() == 1 { 503 } else { 204 }, vec![]))
             }, |_| {}));
-            let seen = seen.borrow();
             assert_eq!(seen.len(), 3);
             assert_eq!(seen[0], seen[1]);
             assert_ne!(seen[0].0, seen[2].0);
@@ -437,18 +417,18 @@ mod tests {
             assert_eq!(seen[2].1["data"]["event_type"], "mission.checkpoint");
             assert_eq!(seen[2].1["cursor"], "2");
             args.insert("secret".into(), json!(test_secret(true)));
-            let refreshed = registry.process(&args, &no_post, |_, _| panic!("duplicate worker")).unwrap();
+            let refreshed = registry.process(&args, &mut no_post, |_, _| panic!("duplicate worker")).unwrap();
             assert_eq!(refreshed["id"], id);
             assert_eq!(refreshed["cursor"], "2");
-            assert_eq!(registry.entries()[id].key, [1; 24]);
+            assert_eq!(*registry.entries()[id].key, [1; 24]);
             args.insert("op".into(), json!("unsubscribe"));
-            let unsubscribe = || registry.process(&args, &no_post, |_, _| unreachable!());
+            let unsubscribe = || registry.process(&args, &mut no_post, |_, _| unreachable!());
             {
                 let _other = enter(Some(Principal { subject:"other".into(), active: Arc::new(||true) }));
                 assert!(matches!(unsubscribe(), Err(ToolDispatchError::Protocol(e)) if e.code == -32023));
             }
             assert_eq!(unsubscribe().unwrap(), json!({}));
-            assert!(!registry.tick(id, generation, &no_post, |_| {}));
+            assert!(!registry.tick(id, generation, &mut no_post, |_| {}));
         });
     }
 
@@ -459,29 +439,29 @@ mod tests {
                 let _guard = enter(Some(Principal { subject:format!("grant-{grant}"), active:Arc::new(||true) }));
                 for i in 0..16 {
                     args.insert("url".into(), json!(format!("https://hook.fixture/{i}")));
-                    registry.process(&args, &echo, |_, _| Ok(())).unwrap();
+                    registry.process(&args, &mut echo, |_, _| Ok(())).unwrap();
                 }
-                registry.process(&args, &no_post, |_, _| unreachable!()).unwrap();
+                registry.process(&args, &mut no_post, |_, _| unreachable!()).unwrap();
                 args.insert("url".into(), json!("https://hook.fixture/extra"));
-                assert!(registry.process(&args, &no_post, |_, _| unreachable!()).is_err());
+                assert!(registry.process(&args, &mut no_post, |_, _| unreachable!()).is_err());
             }
-            assert!(registry.process(&args, &no_post, |_, _| unreachable!()).is_err());
+            assert!(registry.process(&args, &mut no_post, |_, _| unreachable!()).is_err());
         });
     }
 
     #[test]
     fn unsubscribe_cancels_verification_and_only_fresh_replay_applies_age() {
         journal(|registry, mut args, _| {
-            let denied = registry.process(&args, &|message, allowed| {
+            let denied = registry.process(&args, &mut |message, allowed| {
                 let reply = echo(message, allowed);
                 let mut remove = args.clone();
                 remove.insert("op".into(), json!("unsubscribe"));
-                registry.process(&remove, &no_post, |_, _| unreachable!()).unwrap();
+                registry.process(&remove, &mut no_post, |_, _| unreachable!()).unwrap();
                 reply
             }, |_, _| Ok(()));
             assert!(denied.is_err() && registry.entries().is_empty());
             args.insert("max_age_ms".into(), json!(0));
-            let replay = registry.process(&args, &echo, |_, _| Ok(())).unwrap();
+            let replay = registry.process(&args, &mut echo, |_, _| Ok(())).unwrap();
             assert_eq!(replay["cursor"], "2");
             assert_eq!(replay["truncated"], true);
         });
@@ -490,31 +470,29 @@ mod tests {
     #[test]
     fn rotation_during_dns_cancels_the_stale_signature_without_dropping_the_subscription() {
         for rotate_back in [false, true] {
-            journal(|registry, mut args, _| {
-                let result = registry.process(&args, &echo, |_, _| Ok(())).unwrap();
-                let id = result["id"].as_str().unwrap();
-                let generation = registry.entries()[id].generation;
+            subscribed(|registry, mut args, _, id, generation| {
                 let original = args.clone();
                 args.insert("secret".into(), json!(test_secret(true)));
-                let previous = RefCell::new(String::new());
-                assert!(registry.tick(id, generation, &|message, allowed| {
-                    if previous.borrow().is_empty() {
-                        previous.replace(message.id.to_owned());
+                let mut previous = String::new();
+                assert!(registry.tick(id, generation, &mut |message, allowed| {
+                    if previous.is_empty() {
+                        previous = message.id.to_owned();
                         return Err("timeout");
                     }
-                    registry.process(&args, &no_post, |_, _| unreachable!()).unwrap();
+                    registry.process(&args, &mut no_post, |_, _| unreachable!()).unwrap();
                     assert!(!allowed());
                     if rotate_back {
-                        registry.process(&original, &no_post, |_, _| unreachable!()).unwrap();
+                        registry.process(&original, &mut no_post, |_, _| unreachable!()).unwrap();
+                        assert!(!allowed(), "a second rotation must not revive the first admission");
                     }
                     Err("cancelled")
                 }, |_| {}));
                 assert_eq!(registry.entries()[id].replay.cursor, "0");
-                assert!(registry.tick(id, generation, &|message, allowed| {
+                assert!(registry.tick(id, generation, &mut |message, allowed| {
                     assert!(allowed());
                     assert_eq!(message.key, [u8::from(!rotate_back); 24]);
                     let body: Value = serde_json::from_slice(message.body).unwrap();
-                    if body["cursor"] == "1" { assert_eq!(message.id, previous.borrow().as_str()); }
+                    if body["cursor"] == "1" { assert_eq!(message.id, previous.as_str()); }
                     Ok((204, vec![]))
                 }, |_| {}));
                 assert_eq!(registry.entries()[id].replay.cursor, "2");
@@ -524,11 +502,8 @@ mod tests {
 
     #[test]
     fn detachment_during_resolution_blocks_the_pending_post() {
-        journal(|registry, args, _| {
-            let result = registry.process(&args, &echo, |_, _| Ok(())).unwrap();
-            let id = result["id"].as_str().unwrap();
-            let generation = registry.entries()[id].generation;
-            assert!(!registry.tick(id, generation, &|_, allowed| {
+        subscribed(|registry, _, _, id, generation| {
+            assert!(!registry.tick(id, generation, &mut |_, allowed| {
                 registry.database.lock().unwrap().connection()
                     .execute("UPDATE mission_memberships SET state='invited'", []).unwrap();
                 assert!(!allowed());
@@ -540,19 +515,21 @@ mod tests {
 
     #[test]
     fn retries_stop_on_revocation_or_after_three_failed_attempts() {
-        for revoke in [true, false] {
-            journal(|registry, args, live| {
-                let result = registry.process(&args, &echo, |_, _| Ok(())).unwrap();
-                let id = result["id"].as_str().unwrap();
-                let generation = registry.entries()[id].generation;
-                let count = Cell::new(0);
-                assert!(!registry.tick(id, generation, &|_, allowed| {
+        // A renewal on a successful delivery cannot double the next event's budget.
+        for (scenario, expected) in [("revoke", 1), ("timeout", 3), ("renew", 4)] {
+            subscribed(|registry, args, live, id, generation| {
+                let mut attempts = 0;
+                assert!(!registry.tick(id, generation, &mut |_, allowed| {
                     assert!(allowed());
-                    count.set(count.get()+1);
-                    if revoke { live.store(false, Ordering::Release); }
+                    attempts += 1;
+                    if scenario == "revoke" { live.store(false, Ordering::Release); }
+                    if scenario == "renew" && attempts == 1 {
+                        registry.process(&args, &mut no_post, |_, _| unreachable!()).unwrap();
+                        return Ok((204, vec![]));
+                    }
                     Err("timeout")
                 }, |_| {}));
-                assert_eq!(count.get(), if revoke { 1 } else { 3 });
+                assert_eq!(attempts, expected);
                 assert!(!registry.entries().contains_key(id));
             });
         }
@@ -560,25 +537,22 @@ mod tests {
 
     #[test]
     fn failed_page_cleanup_cannot_retire_a_newer_lease() {
-        journal(|registry, mut args, _| {
-            let result = registry.process(&args, &echo, |_, _| Ok(())).unwrap();
-            let id = result["id"].as_str().unwrap();
-            let generation = registry.entries()[id].generation;
+        subscribed(|registry, mut args, _, id, generation| {
             args.insert("ttl_ms".into(), json!(60_000));
-            let count = Cell::new(0);
-            let pending = RefCell::new(String::new());
-            assert!(registry.tick(id, generation, &|message, _| {
-                count.set(count.get() + 1);
-                if count.get() == 3 {
-                    pending.replace(message.id.to_owned());
-                    registry.process(&args, &no_post, |_, _| unreachable!()).unwrap();
+            let mut count = 0;
+            let mut pending = None;
+            assert!(registry.tick(id, generation, &mut |message, _| {
+                count += 1;
+                if count == 3 {
+                    pending = Some(message.id.to_owned());
+                    registry.process(&args, &mut no_post, |_, _| unreachable!()).unwrap();
                 }
                 Err("timeout")
             }, |_| {}));
             assert_eq!(registry.entries()[id].replay.cursor, "0");
-            assert!(registry.tick(id, generation, &|message, _| {
-                if !pending.borrow().is_empty() {
-                    assert_eq!(message.id, pending.take(), "retry after refresh must keep the delivery ID");
+            assert!(registry.tick(id, generation, &mut |message, _| {
+                if let Some(expected) = pending.take() {
+                    assert_eq!(message.id, expected, "retry after refresh must keep the delivery ID");
                 }
                 Ok((204, vec![]))
             }, |_| {}));
@@ -589,16 +563,13 @@ mod tests {
     #[test]
     fn permanent_rejections_only_skip_one_event() {
         for status in [410, 413] {
-            journal(|registry, args, _| {
-                let result = registry.process(&args, &echo, |_, _| Ok(())).unwrap();
-                let id = result["id"].as_str().unwrap();
-                let generation = registry.entries()[id].generation;
-                let count = Cell::new(0);
-                assert!(registry.tick(id, generation, &|_, _| {
-                    count.set(count.get() + 1);
+            subscribed(|registry, _, _, id, generation| {
+                let mut count = 0;
+                assert!(registry.tick(id, generation, &mut |_, _| {
+                    count += 1;
                     Ok((status, vec![]))
                 }, |_| panic!("permanent error retried")));
-                assert_eq!(count.get(), 2);
+                assert_eq!(count, 2);
                 assert_eq!(registry.entries()[id].replay.cursor, "2");
             });
         }
@@ -607,9 +578,9 @@ mod tests {
     #[test]
     fn revocation_during_verification_and_expiry_during_a_page_stop_delivery() {
         journal(|registry, args, live| {
-            let bad = registry.process(&args, &|_, _| Ok((200, b"{}".to_vec())), |_, _| unreachable!());
+            let bad = registry.process(&args, &mut |_, _| Ok((200, b"{}".to_vec())), |_, _| unreachable!());
             assert!(matches!(bad, Err(ToolDispatchError::Protocol(e)) if e.code == -32027));
-            let result = registry.process(&args, &|message, allowed| {
+            let result = registry.process(&args, &mut |message, allowed| {
                 let reply = echo(message, allowed);
                 live.store(false, Ordering::Release);
                 reply
@@ -617,16 +588,16 @@ mod tests {
             assert!(matches!(result, Err(ToolDispatchError::Protocol(e)) if e.code == -32024));
             assert!(registry.entries().is_empty());
             live.store(true, Ordering::Release);
-            let result = registry.process(&args, &echo, |_, _| Ok(())).unwrap();
+            let result = registry.process(&args, &mut echo, |_, _| Ok(())).unwrap();
             let id = result["id"].as_str().unwrap();
             let generation = registry.entries()[id].generation;
-            let count = Cell::new(0);
-            assert!(!registry.tick(id, generation, &|_, _| {
-                count.set(count.get() + 1);
+            let mut count = 0;
+            assert!(!registry.tick(id, generation, &mut |_, _| {
+                count += 1;
                 registry.entries().get_mut(id).unwrap().expires = Instant::now();
                 Ok((204, vec![]))
             }, |_| {}));
-            assert_eq!(count.get(), 1);
+            assert_eq!(count, 1);
         });
     }
 }

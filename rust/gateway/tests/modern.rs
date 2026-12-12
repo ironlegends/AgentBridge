@@ -322,31 +322,26 @@ fn webhook_subscriptions_are_validated_then_forwarded_in_both_eras() {
     assert!(gw.needs_webhook_principal(br#"{"method":"events/unsubscribe"}"#));
     assert!(!gw.needs_webhook_principal(br#"{"method":"tools/call","params":{"method":"events/subscribe"}}"#));
     assert!(!gw.needs_webhook_principal(br#"{"method":"events/poll","method":"events/subscribe"}"#));
-    let discovered = gw.handle_modern(req("server/discover", json!({}))).unwrap().result.unwrap();
-    assert_eq!(discovered["capabilities"]["events"], json!({}));
-    let listed = gw.handle_modern(req("events/list", json!({}))).unwrap().result.unwrap();
-    assert_eq!(listed["events"][0]["delivery"], json!(["poll", "webhook"]));
+    let modern = |method: &str, params| gw.handle_modern(req(method, params)).unwrap();
+    assert_eq!(modern("server/discover", json!({})).result.unwrap()["capabilities"]["events"], json!({}));
+    assert_eq!(modern("events/list", json!({})).result.unwrap()["events"][0]["delivery"], json!(["poll", "webhook"]));
     let secret = format!("whsec_{}", "A".repeat(32));
     let delivery = json!({"mode":"webhook","url":"https://hook.fixture/","secret":secret});
-    let subscribed = gw.handle_modern(req("events/subscribe", json!({"name":"thing.happened",
-        "arguments":{"who":"me"},"delivery":delivery,"ttlMs":5}))).unwrap().result.unwrap();
-    assert_eq!(subscribed["op"], "subscribe");
-    assert_eq!(subscribed["arguments"], json!({"who":"me"}));
-    assert_eq!((&subscribed["secret"], &subscribed["cursor"], &subscribed["ttl_ms"]), (&json!(secret), &Value::Null, &json!(5)));
-    let removed = gw.handle_modern(req("events/unsubscribe", json!({"name":"thing.happened",
-        "delivery":delivery}))).unwrap().result.unwrap();
-    assert_eq!((&removed["op"], removed.get("secret")), (&json!("unsubscribe"), None));
-    let removed = gw.handle_modern(req("events/unsubscribe", json!({"name":"thing.happened",
-        "delivery":{"url":"https://hook.fixture/"}}))).unwrap().result.unwrap();
-    assert_eq!(removed["op"], "unsubscribe");
-    let replay = gw.handle_modern(req("events/subscribe", json!({"name":"thing.happened",
-        "delivery":delivery,"cursor":"0","maxAgeMs":500}))).unwrap().result.unwrap();
-    assert_eq!(replay["max_age_ms"], 500);
     let with = |change: Value| {
         let mut params = json!({"name":"thing.happened","delivery":delivery});
         params.as_object_mut().unwrap().extend(change.as_object().unwrap().clone());
         params
     };
+    let subscribed = modern("events/subscribe", with(json!({"arguments":{"who":"me"},"ttlMs":5}))).result.unwrap();
+    assert_eq!(subscribed["op"], "subscribe");
+    assert_eq!(subscribed["arguments"], json!({"who":"me"}));
+    assert_eq!((&subscribed["secret"], &subscribed["cursor"], &subscribed["ttl_ms"]), (&json!(secret), &Value::Null, &json!(5)));
+    for callback in [delivery.clone(), json!({"url":"https://hook.fixture/"})] {
+        let removed = modern("events/unsubscribe", with(json!({"delivery":callback}))).result.unwrap();
+        assert_eq!((&removed["op"], removed.get("secret")), (&json!("unsubscribe"), None));
+    }
+    let replay = modern("events/subscribe", with(json!({"cursor":"0","maxAgeMs":500}))).result.unwrap();
+    assert_eq!(replay["max_age_ms"], 500);
     for (params, code) in [
         (json!({"name":"thing.happened"}), -32602),
         (with(json!({"delivery":{"mode":"poll"}})), -32026),
@@ -360,24 +355,20 @@ fn webhook_subscriptions_are_validated_then_forwarded_in_both_eras() {
         (with(json!({"extra":true})), -32602),
         (with(json!({"delivery":{"mode":"webhook","url":"https://down.fixture/","secret":secret}})), -32027),
     ] {
-        let error = gw.handle_modern(req("events/subscribe", params.clone())).unwrap().error.unwrap();
+        let error = modern("events/subscribe", params.clone()).error.unwrap();
         assert_eq!(error.code, code, "{params}");
     }
     // Legacy sessions can only discover event types they can subscribe to.
-    let init = gw.handle_value(json!({"jsonrpc":"2.0","id":1,"method":"initialize",
-        "params":{"protocolVersion":"2025-06-18"}})).unwrap().result.unwrap();
+    let legacy = |id: u64, method: &str, params: Value|
+        gw.handle_value(json!({"jsonrpc":"2.0","id":id,"method":method,"params":params})).unwrap();
+    let init = legacy(1, "initialize", json!({"protocolVersion":"2025-06-18"})).result.unwrap();
     assert_eq!(init["capabilities"]["events"], json!({}));
-    let legacy = gw.handle_value(json!({"jsonrpc":"2.0","id":2,"method":"events/subscribe",
-        "params":{"name":"thing.happened","delivery":delivery}})).unwrap().result.unwrap();
-    assert_eq!(legacy["op"], "subscribe");
+    assert_eq!(legacy(2, "events/subscribe", with(json!({}))).result.unwrap()["op"], "subscribe");
     let legacy_list = gw.handle_value(json!({"jsonrpc":"2.0","id":4,"method":"events/list"})).unwrap().result.unwrap();
     assert_eq!(legacy_list["events"][0]["delivery"], json!(["webhook"]));
     assert_eq!(legacy_list["events"].as_array().unwrap().len(), 1);
-    let extra = gw.handle_value(json!({"jsonrpc":"2.0","id":5,"method":"events/subscribe",
-        "params":{"name":"thing.happened","delivery":delivery,"extra":true}}));
-    assert_eq!(extra.unwrap().error.unwrap().code, -32602);
-    let plain = gw.handle_value(json!({"jsonrpc":"2.0","id":3,"method":"events/poll","params":{"name":"thing.happened"}}));
-    assert_eq!(plain.unwrap().error.unwrap().code, -32601);
+    assert_eq!(legacy(5, "events/subscribe", with(json!({"extra":true}))).error.unwrap().code, -32602);
+    assert_eq!(legacy(3, "events/poll", json!({"name":"thing.happened"})).error.unwrap().code, -32601);
 }
 
 #[test]

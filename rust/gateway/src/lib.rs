@@ -658,10 +658,6 @@ impl<H: ToolHandler> McpGateway<H> {
             "events/list" | "events/subscribe" | "events/unsubscribe" if self.config.webhooks() => {
                 let params = match params { None | Some(Value::Null) => Map::new(), Some(Value::Object(map)) => map,
                     Some(_) => return Some(JsonRpcResponse::error(id, JsonRpcError::invalid_params("params must be an object"))) };
-                let allowed = self.event_keys(&method);
-                if params.keys().any(|key| !allowed.contains(&key.as_str())) {
-                    return Some(JsonRpcResponse::error(id, JsonRpcError::invalid_params("unexpected request parameter")));
-                }
                 match self.dispatch_event(&method, &params, true) {
                     Ok(result) => JsonRpcResponse::success(id, result),
                     Err(error) => JsonRpcResponse::error(id, error),

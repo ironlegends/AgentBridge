@@ -5,8 +5,8 @@ use base64::engine::general_purpose::STANDARD;
 use base64::Engine;
 use hmac::{Hmac, KeyInit, Mac};
 use std::net::{IpAddr, SocketAddr, ToSocketAddrs};
-use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use tokio::sync::Semaphore;
 
 const MAX_BODY: usize = 256 * 1024;
 const MAX_REPLY: usize = 64 * 1024;
@@ -55,25 +55,12 @@ fn public_ip(ip: IpAddr) -> bool {
 }
 
 const MAX_LOOKUPS: usize = 32;
-static LOOKUPS: AtomicUsize = AtomicUsize::new(0);
-
-struct LookupPermit;
-
-impl LookupPermit {
-    fn acquire() -> Result<Self, Failure> {
-        LOOKUPS.try_update(Ordering::Relaxed, Ordering::Relaxed,
-            |n| (n < MAX_LOOKUPS).then_some(n + 1)).map(|_| Self).map_err(|_| "timeout")
-    }
-}
-
-impl Drop for LookupPermit {
-    fn drop(&mut self) { LOOKUPS.fetch_sub(1, Ordering::Relaxed); }
-}
+static LOOKUPS: Semaphore = Semaphore::const_new(MAX_LOOKUPS);
 
 /// A timed-out OS resolution cannot be cancelled. Keep the permit on the
 /// resolver thread itself until the OS actually returns.
 fn resolve(host: &str) -> Result<Vec<SocketAddr>, Failure> {
-    let permit = LookupPermit::acquire()?;
+    let permit = LOOKUPS.try_acquire().map_err(|_| "timeout")?;
     let (sender, receiver) = std::sync::mpsc::channel();
     let name = host.to_owned();
     std::thread::Builder::new().name("mcp-webhook-dns".into())
@@ -81,11 +68,8 @@ fn resolve(host: &str) -> Result<Vec<SocketAddr>, Failure> {
             let _permit = permit;
             let _ = sender.send((name.as_str(), 443).to_socket_addrs().map(Iterator::collect));
         }).map_err(|_| "connection_refused")?;
-    match receiver.recv_timeout(Duration::from_secs(5)) {
-        Ok(Ok(addrs)) => Ok(addrs),
-        Ok(Err(_)) => Err("connection_refused"),
-        Err(_) => Err("timeout"),
-    }
+    receiver.recv_timeout(Duration::from_secs(5)).map_err(|_| "timeout")?
+        .map_err(|_| "connection_refused")
 }
 
 pub struct Message<'a> {
@@ -162,11 +146,11 @@ mod tests {
 
     #[test]
     fn resolver_capacity_returns_when_a_worker_exits() {
-        let mut slots: Vec<_> = (0..MAX_LOOKUPS).map(|_| LookupPermit::acquire().unwrap()).collect();
-        assert!(LookupPermit::acquire().is_err());
+        let mut slots: Vec<_> = (0..MAX_LOOKUPS).map(|_| LOOKUPS.try_acquire().unwrap()).collect();
+        assert_eq!(resolve("127.0.0.1"), Err("timeout"));
         let last = slots.pop().unwrap();
         std::thread::spawn(move || drop(last)).join().unwrap();
-        assert!(LookupPermit::acquire().is_ok());
+        assert!(LOOKUPS.try_acquire().is_ok());
     }
 
     #[test]
