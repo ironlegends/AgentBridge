@@ -90,8 +90,8 @@ fn validate(headers: &HeaderMap, message: &Value) -> Result<(), Value> {
         return Err(mismatch("method header is missing or disagrees with body"));
     }
     let expected_name = match method {
-        Some("tools/call" | "prompts/get") => Some(message.pointer("/params/name")),
-        // Mcp-Name is defined only for these core methods in 2026-07-28.
+        Some("tools/call" | "prompts/get" | "events/poll" | "events/stream"
+            | "events/subscribe" | "events/unsubscribe") => Some(message.pointer("/params/name")),
         Some("resources/read") => Some(message.pointer("/params/uri")),
         Some("tasks/get" | "tasks/update" | "tasks/cancel") => Some(message.pointer("/params/taskId")),
         _ => None,
@@ -247,6 +247,21 @@ mod tests {
             let err = validate(&wrong, &b).unwrap_err();
             assert_eq!(err["error"]["code"], -32020);
             assert_eq!(err["id"], 3);
+        }
+        for method in ["events/poll", "events/stream", "events/subscribe", "events/unsubscribe", "events/list"] {
+            let (mut headers, mut body) = fixture("echo");
+            headers.insert(METHOD_HEADER, HeaderValue::from_static(method));
+            body["method"] = json!(method);
+            let named = method != "events/list";
+            if named {
+                assert!(validate(&headers, &body).is_ok(), "{method}");
+                headers.insert(NAME_HEADER, HeaderValue::from_static("other"));
+            } else {
+                body["params"].as_object_mut().unwrap().remove("name");
+            }
+            assert_eq!(validate(&headers, &body).unwrap_err()["error"]["code"], -32020);
+            headers.remove(NAME_HEADER);
+            assert_eq!(validate(&headers, &body).is_err(), named, "{method}");
         }
     }
 

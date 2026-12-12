@@ -334,6 +334,12 @@ Mode changes in the attached Tauri panel stay within the startup ceiling and pre
 | OAuth browser step fails | Verify the advertised authorization endpoint is reachable and approve only the exact pending callback. |
 | Native file result is `{}` | Use a current Agent Bridge build and test `desktop_read_file` itself; a process-based fallback does not prove the native path. |
 
+### Optional isolated ChatGPT CIMD pilot
+
+Keep the existing DCR listener and tunnel unchanged. For local qualification, select `--profile read-only` on a separate `gemini workstation` listener and add `--cimd-separate-from <https-existing-dcr-origin>`. The pilot rejects `--unified-v1`. Give it a different HTTPS origin, loopback port and new owner-private OAuth state. Use a disposable project and separate database, settings and lifecycle directories. The reference DCR origin is operator-declared, not a check for DNS or tunnel aliases. Do not repoint an existing connector or reuse its state.
+
+The pilot issuer supports the stable ChatGPT CIMD document and callback with PKCE (`none`), not DCR or `private_key_jwt`. Use the existing interactive enrollment and exact callback approval for the pilot's own origin and state. Turning the flag on or off cannot repurpose the same bound OAuth state. A separate Secure MCP Tunnel can carry MCP traffic, but the pilot's advertised HTTPS OAuth endpoints must be reachable independently. The hosted flow has not been qualified.
+
 ### 5.5 Gemini Web and optional Missions-only connections
 
 Gemini Web uses the same authenticated Workstation relay at `<https-workstation-origin>/mcp`. Keep its existing connection and grants when migrating ChatGPT to Secure MCP Tunnel. For a new Gemini connection, open enrollment, add that URL in Gemini's custom connection interface, and approve the exact Gemini callback with the same `oauth requests` / `oauth approve` workflow.
@@ -593,8 +599,9 @@ full, a new record replaces its oldest entry. Expired entries are removed on the
 next read or insertion. `evicted_verified` and `evicted_unverified` count both
 capacity and age evictions since startup. `evicted` is their sum. A restart
 starts a new boot ID, sequence and counters. The audit stores allowlisted method
-and tool names, completion time, elapsed milliseconds and error codes. It omits
-credentials, request arguments, results, and mission handles.
+and tool names, completion time, elapsed milliseconds and error codes. A request
+with a valid W3C `traceparent` in `params._meta` also records its `trace_id`.
+It omits credentials, request arguments, results, `baggage`, and mission handles.
 
 If the quota prevents the assigned agent from continuing, the attached
 mission owner can release the subtask through an already authorized client.

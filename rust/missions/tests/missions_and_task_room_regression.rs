@@ -1175,3 +1175,50 @@ fn handoff_lease_projection_requires_exact_mission_operation_and_reopen_preserve
     assert_eq!(reconciled["subtask"],receipt["subtask"]);
     assert_eq!(handoff::mission_handoff(conn,h,mid).unwrap(),before);
 }
+
+#[test]
+fn mission_events_poll_from_a_cursor_for_attached_members_only() {
+    let mut fixture = TempDb::new("mission-events");
+    let conn = fixture.db.connection_mut();
+    let owner = agent_bridge_missions::create_context(conn).unwrap();
+    let stranger = agent_bridge_missions::create_context(conn).unwrap();
+    let mission = dispatch_tool(conn, "agent_bridge_mission_create", &json!({
+        "actor_context_handle":owner.context_handle, "goal":"Watch", "idempotency_key":"watch"
+    })).unwrap();
+    let id = mission["mission_id"].clone();
+    let poll = |conn: &mut rusqlite::Connection, handle: &str, extra: Value| {
+        let mut args = json!({"actor_context_handle":handle, "mission_id":id, "max_events":1});
+        args.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+        dispatch_tool(conn, "agent_bridge_mission_events", &args)
+    };
+    let start = poll(conn, &owner.context_handle, json!({})).unwrap();
+    assert_eq!((start["events"].as_array().unwrap().len(), start["hasMore"].as_bool()), (0, Some(false)));
+    let mut revision = mission["revision"].as_i64().unwrap();
+    for summary in ["one", "two"] {
+        revision = dispatch_tool(conn, "agent_bridge_mission_checkpoint", &json!({
+            "actor_context_handle":owner.context_handle, "mission_id":id, "summary":summary, "if_revision":revision
+        })).unwrap()["revision"].as_i64().unwrap_or(revision + 1);
+    }
+    let first = poll(conn, &owner.context_handle, json!({"cursor":start["cursor"]})).unwrap();
+    assert_eq!((first["events"].as_array().unwrap().len(), first["hasMore"].as_bool()), (1, Some(true)));
+    assert_eq!(first["events"][0]["data"], json!({"mission_id":id,"event_type":"mission.checkpoint"}));
+    // The ordinal is mission-local, not the global journal sequence.
+    assert_eq!(first["events"][0]["eventId"], format!("{}:{}", id.as_str().unwrap(), first["cursor"].as_str().unwrap()));
+    let second = poll(conn, &owner.context_handle, json!({"cursor":first["cursor"], "max_events":10})).unwrap();
+    assert_eq!((second["events"].as_array().unwrap().len(), second["hasMore"].as_bool()), (1, Some(false)));
+    // A checkpoint and the next poll may share a clock tick.
+    conn.execute("UPDATE events SET created_at='2000-01-01T00:00:00.0000000+00:00' WHERE mission_id=?1",
+        [id.as_str().unwrap()]).unwrap();
+    let aged = poll(conn, &owner.context_handle, json!({"cursor":start["cursor"], "max_age_ms":0})).unwrap();
+    assert_eq!((aged["truncated"].as_bool(), aged["cursor"].clone()), (Some(true), second["cursor"].clone()));
+    let huge = poll(conn, &owner.context_handle, json!({"cursor":start["cursor"], "max_age_ms":i64::MAX, "max_events":10})).unwrap();
+    assert_eq!((huge["events"].as_array().unwrap().len(), huge["truncated"].as_bool()), (2, Some(false)));
+    for (handle, extra, code) in [
+        (stranger.context_handle.as_str(), json!({}), "SECURITY_DENIED"),
+        (owner.context_handle.as_str(), json!({"cursor":"999"}), "INVALID_PAYLOAD"),
+        (owner.context_handle.as_str(), json!({"cursor":"x"}), "INVALID_PAYLOAD"),
+        (owner.context_handle.as_str(), json!({"max_events":0}), "INVALID_PAYLOAD"),
+    ] {
+        assert_eq!(poll(conn, handle, extra.clone()).unwrap_err().code, code, "{extra}");
+    }
+}

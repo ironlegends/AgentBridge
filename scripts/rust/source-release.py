@@ -195,6 +195,7 @@ EXACT = {*REVIEWED_RELEASE_INPUTS, "Cargo.toml", "Cargo.lock", "LICENSE", "NOTIC
          "rust/cli/windows/agent-bridge.manifest",
          "rust/cli/src/browser_docs/interaction_fixture.html",
          "rust/cli/src/browser_docs/transfer_witness.txt", "rust/cli/src/ui_assets.html",
+         "rust/cli/src/missions_view.html",
          "scripts/rust/comment_ratchet.py", "scripts/rust/test_comment_ratchet.py",
          "scripts/rust/test_release_notices.py", "scripts/rust/test_source_release.py",
          "scripts/rust/prepare-native-chrome-fixture.py",

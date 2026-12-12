@@ -1,6 +1,7 @@
 //! Owner-private bounded durable history for audited MCP, OAuth, and lifecycle events.
 
 use crate::capability_manifest::audit_tool_name;
+use crate::request_audit::ALLOWED_MCP_METHODS;
 use agent_bridge_missions::ActivityAttribution;
 use agent_bridge_lifecycle::{private_store, LifecycleError};
 use serde::{Deserialize, Serialize};
@@ -33,16 +34,6 @@ const MAX_META_BYTES: u64 = 16 * 1024;
 const WRITE_BATCH_LIMIT: usize = 64;
 const LOCK_FILE_NAME: &str = "audit.lock";
 const META_FILE_NAME: &str = "audit-meta.json";
-
-const ALLOWED_MCP_METHODS: &[&str] = &[
-    "initialize",
-    "notifications/initialized",
-    "ping",
-    "server/discover",
-    "tools/list",
-    "tools/call",
-    "other",
-];
 
 const ALLOWED_MCP_OUTCOMES: &[&str] = &[
     "success",
@@ -101,6 +92,8 @@ pub(crate) struct PersistedAuditRecord {
     pub(crate) context_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) mission_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) trace_id: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -428,7 +421,18 @@ impl PersistedAuditRecord {
             wire_usage: None,
             context_id: None,
             mission_id: None,
+            trace_id: None,
         }
+    }
+
+    /// Only MCP requests can carry a W3C trace ID.
+    fn accepts_trace_id(&self, id: &str) -> bool {
+        self.event_kind == AuditEventKind::McpRequest && agent_bridge_gateway::trace::valid_trace_id(id)
+    }
+
+    pub(crate) fn with_trace_id(mut self, trace_id: Option<&str>) -> Self {
+        self.trace_id = trace_id.filter(|id| self.accepts_trace_id(id)).map(str::to_owned);
+        self
     }
 
     /// The only producer-side attribution API accepts a typed server receipt.
@@ -466,6 +470,9 @@ impl PersistedAuditRecord {
                 || usage.request_bytes > 48 * 1024 * 1024 || usage.response_bytes > 48 * 1024 * 1024
                 || (usage.replayed.is_some() && (self.method != "tools/call" || self.outcome != "success"))
             { return false; }
+        }
+        if self.trace_id.as_deref().is_some_and(|id| !self.accepts_trace_id(id)) {
+            return false;
         }
         if self.schema_version != SCHEMA_VERSION || !is_opaque_hex_id(&self.boot_id, 32) {
             return false;
