@@ -189,11 +189,11 @@ impl<H: ToolHandler> McpGateway<H> {
                     "supportedVersions": MODERN_VERSIONS,
                     "capabilities": {"tools": {}},
                 });
+                // Some webhook clients also look for the legacy capability.
+                if self.config.webhooks() { result["capabilities"]["events"] = json!({}); }
                 if !self.config.events.is_empty() {
                     result["capabilities"]["extensions"] = json!({EVENTS_EXTENSION: {}});
                 }
-                // Some webhook clients also look for the legacy capability.
-                if self.config.webhooks() { result["capabilities"]["events"] = json!({}); }
                 if let Some(instructions) = &self.config.instructions {
                     result["instructions"] = json!(instructions);
                 }
