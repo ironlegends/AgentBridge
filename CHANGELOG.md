@@ -6,6 +6,8 @@ User-visible changes are grouped by version and dated using the UTC publication 
 
 ### Added
 
+- **Isolated ChatGPT CIMD pilot (opt-in):** A separate read-only Workstation issuer can advertise Client ID Metadata Documents and public PKCE (`none`) instead of Dynamic Client Registration (DCR). It admits only ChatGPT's stable document and exact callback, with local enrollment and owner approval. The existing issuer, grants and catalogue stay unchanged. Document reuse is capped at 60 seconds and requires explicit fresh cache headers. Hosted qualification, other CIMD clients and `private_key_jwt` are outside this pilot. [#105](https://github.com/ironlegends/AgentBridge/issues/105)
+
 - **MCP Events extension (poll):** Attached members can [poll their mission journal](docs/MCP-MODERNIZATION.md#mission-journal-polling) via mission-only HTTP and eligible foreground stdio views. MCP `2026-07-28` clients discover `mission.event` with `events/list` and read entry types with `events/poll`. Cursors are mission-local; details stay behind the mission tools. Polling is the default. Workstation does not expose Events. [#106](https://github.com/ironlegends/AgentBridge/issues/106)
 - **MCP Events by webhook (opt-in):** On Windows, Linux and macOS, run `gemini serve ... --mission-webhooks`. OAuth Missions clients can [subscribe to signed journal events](docs/MCP-MODERNIZATION.md#signed-mission-webhooks). The listener verifies a public HTTPS callback with a signed challenge and rechecks the grant and actor before delivery. Subscriptions stay in memory for up to one hour per refresh. [#106](https://github.com/ironlegends/AgentBridge/issues/106)
 

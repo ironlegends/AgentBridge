@@ -534,7 +534,7 @@ impl TunnelChild {
             if count == 0 { break; }
             hasher.update(&buffer[..count]);
         }
-        if format!("{:x}", hasher.finalize()) != config.sha256.to_ascii_lowercase() {
+        if !hex::encode(hasher.finalize()).eq_ignore_ascii_case(&config.sha256) {
             return Err("The tunnel executable SHA-256 does not match the selected configuration.".into());
         }
         let profile = pinned_file(&config.profile_dir.join(format!("{}.yaml", config.profile)), &mut pins)?;
