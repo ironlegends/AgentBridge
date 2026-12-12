@@ -1152,6 +1152,113 @@ mod tests {
     }
 
     #[test]
+    fn supervised_delivery_binds_the_session_and_never_replays_an_uncertain_send() {
+        use remote::{HostReceipt, HostSession, RemoteState};
+        for outcome in ["ack", "lost", "wrong-send", "thread-only", "moved", "stopped", "expired", "new-checkpoint"] {
+            let mut f = RemoteFixture::new();
+            let (c, scope, owner, sub) = (f.coord(), f.scope.clone(), f.owner.context_handle.clone(), f.sub1.clone());
+            let binding = scope.bindings[if outcome == "ack" { 0 } else { 3 }].clone();
+            let id = f.prep(&scope, &sub, &binding.binding_id, "prep").attempt_id;
+            let rev = c.claim_remote(f.conn(), &owner, &scope, &id, 1, "claim").unwrap().attempt.revision;
+            let mrev = fetch_mission(f.conn(), &scope.mission_id).unwrap().revision;
+            mission::checkpoint_mission(f.conn(), &owner, &scope.mission_id, "Resume here", mrev).unwrap();
+            let cp = mission::recent_checkpoints(f.conn(), &owner, &scope.mission_id, 1).unwrap().remove(0);
+            let approved = HostSession { binding, workspace_ref: "private-project".into(), model: "test-high".into(),
+                session_ref: "private-session".into(), worker_context_id: f.worker.context_id.clone() };
+            let calls = std::cell::Cell::new(0);
+            let mut changed = approved.clone();
+            changed.workspace_ref.push('2');
+            let never = |_: &HostSession, _: &remote::RemoteAttempt| panic!("unexpected submission");
+            assert!(c.deliver_remote(f.conn(), &owner, &scope, &id, rev, "send", &approved, || Some(changed.clone()), never).is_err());
+            let mut wrong_worker = approved.clone();
+            wrong_worker.worker_context_id = f.other_worker.context_id.clone();
+            assert!(c.deliver_remote(f.conn(), &owner, &scope, &id, rev, "send", &wrong_worker, || Some(wrong_worker.clone()), never).is_err());
+            let checks = std::cell::Cell::new(0);
+            let clock = f.clock.clone();
+            let checkpoint_db = std::cell::RefCell::new(f.open_second_conn());
+            let current = || {
+                checks.set(checks.get() + 1);
+                match (checks.get(), outcome) {
+                    (1, _) => Some(approved.clone()),
+                    (_, "moved") => Some(changed.clone()),
+                    (_, "stopped") => None,
+                    (_, "expired") => { clock.advance(31); Some(approved.clone()) },
+                    (_, "new-checkpoint") => {
+                        let mut db = checkpoint_db.borrow_mut();
+                        let rev = fetch_mission(&db, &scope.mission_id).unwrap().revision;
+                        mission::checkpoint_mission(&mut db, &owner, &scope.mission_id, "New", rev).unwrap();
+                        Some(approved.clone())
+                    }
+                    _ => Some(approved.clone()),
+                }
+            };
+            let sub2 = f.sub2.clone();
+            let id2 = f.prep(&scope, &sub2, "conv-case-diff", "prep2").attempt_id;
+            let mut other = f.open_second_conn();
+            let worker = f.worker.context_handle.clone();
+            let result = c.deliver_remote(f.conn(), &owner, &scope, &id, rev, "send", &approved, current, |expected, attempt| {
+                assert!(expected == &approved);
+                calls.set(calls.get() + 1);
+                let send = attempt.delivery.as_ref().unwrap();
+                assert_eq!(send.checkpoint_id, cp.checkpoint_id);
+                assert_eq!(attempt.revision, rev + 1);
+                if outcome == "ack" {
+                    // A visible send ID can also be chosen as another caller's request key.
+                    c.claim_remote(&mut other, &owner, &scope, &id2, 1, &send.send_id).unwrap();
+                    subtask::update_subtask(&mut other, &worker, subtask::UpdateSubtaskRequest {
+                        mission_id: scope.mission_id.clone(), subtask_id: sub.clone(), if_revision: attempt.subtask_revision.unwrap(),
+                        status: "in_progress".into(), idempotency_key: "started".into(), summary: None,
+                    }).unwrap();
+                    assert!(c.deposit_remote(&mut other, &worker, &scope, &id, attempt.revision,
+                        "early", "ref://early", &"e".repeat(64)).is_err(), "receipt still pending");
+                }
+                (outcome != "lost").then(|| HostReceipt {
+                    send_id: if outcome == "wrong-send" { "other".into() } else { send.send_id.clone() },
+                    provider_message_id: if outcome == "thread-only" { approved.binding.conversation_id.clone() } else { "private-message".into() },
+                })
+            }).unwrap();
+            assert_eq!(calls.get(), usize::from(!matches!(outcome, "moved" | "stopped" | "expired" | "new-checkpoint")));
+            let a = result.attempt;
+            assert_eq!(a.state, if outcome == "ack" { RemoteState::Running } else { RemoteState::Unknown });
+            assert_eq!(a.delivery.as_ref().unwrap().receipt_sha256.is_some(), outcome == "ack");
+            drop(other);
+            drop(checkpoint_db);
+            f.reopen();
+            let observed = c.get_remote_by_id(f.conn(), &owner, &scope, &id).unwrap();
+            assert!(observed.hold_active);
+            assert_eq!(observed.attempt.delivery, a.delivery);
+            let wire = serde_json::to_string(&observed).unwrap();
+            assert!(!wire.contains("private-") && !wire.contains(&approved.binding.conversation_id));
+            let replay = c.deliver_remote(f.conn(), &owner, &scope, &id, rev, "send", &approved, ||Some(approved.clone()), never);
+            if outcome == "ack" { assert_eq!(replay.unwrap().attempt.delivery, a.delivery); }
+            else { assert_eq!(replay.unwrap_err().code, "ATTEMPT_RECONCILIATION_REQUIRED"); }
+            if outcome == "ack" {
+                let second = HostSession { binding: scope.bindings[2].clone(), worker_context_id: f.other_worker.context_id.clone(), ..approved };
+                let r2 = c.get_remote_by_id(f.conn(), &owner, &scope, &id2).unwrap().attempt.revision;
+                assert_eq!(c.deliver_remote(f.conn(), &owner, &scope, &id2, r2, "send2", &second, ||Some(second.clone()), never).unwrap_err().code, "RESOURCE_BUSY");
+                let result = c.deposit_remote(f.conn(), &worker, &scope, &id, a.revision, "done", "ref://work", &"a".repeat(64)).unwrap();
+                assert_eq!(result.attempt.state, RemoteState::AwaitingReview);
+            }
+        }
+    }
+
+    #[test]
+    fn remote_commit_rechecks_worker_membership_even_when_claimed_by_owner() {
+        let mut f = RemoteFixture::new();
+        let (c, scope, sub, owner) = (f.coord(), f.scope.clone(), f.sub1.clone(), f.owner.context_handle.clone());
+        let id = f.prep(&scope, &sub, "conv-primary", "prep").attempt_id;
+        let claim = c.claim_remote(f.conn(), &owner, &scope, &id, 1, "claim").unwrap();
+        let worker = sha256_hex(f.worker.context_handle.as_bytes());
+        assert_eq!(f.conn().execute("UPDATE mission_memberships SET state='invited' WHERE mission_id=?1 AND context_hash=?2",
+            params![scope.mission_id, worker]).unwrap(), 1);
+        let rev = claim.attempt.revision;
+        let result = c.commit_remote(f.conn(), &owner, &scope, &id, rev, "commit", remote::CommitStage::Single);
+        assert_eq!(result.err().map(|e|e.code), Some("SECURITY_DENIED"));
+        f.clock.advance(31);
+        assert_eq!(c.claim_remote(f.conn(), &owner, &scope, &id, rev, "again").unwrap_err().code, "SECURITY_DENIED");
+    }
+
+    #[test]
     fn remote_attempts_identities_takeover_assignment_change_and_no_secret_leak() {
         let mut f = RemoteFixture::new();
         let c = f.coord();

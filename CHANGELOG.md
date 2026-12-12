@@ -6,6 +6,7 @@ User-visible changes are grouped by version and dated using the UTC publication 
 
 ### Added
 
+- A local Rust host can bind one supervised delivery to an approved session and a mission checkpoint. Web adapters still require provider support. [#56](https://github.com/ironlegends/AgentBridge/issues/56)
 - The isolated read-only CIMD issuer can pin an exact client document and callback, including Claude. Existing DCR and ChatGPT settings remain valid. [#105](https://github.com/ironlegends/AgentBridge/issues/105)
 
 ### Fixed
