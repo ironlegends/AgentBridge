@@ -1770,6 +1770,40 @@ test("late extension Test response from old generation or replaced config is dis
   assert.doesNotMatch(ui.el("toast").textContent, /srv_late connected/);
 });
 
+test("local reviews bind preparation and stop to the displayed native generation, revision and run", async () => {
+  const ui = await ready(nativePanel("full-control", 8));
+  const body = ui.el("automationBody");
+  const button = () => body.querySelector("[data-local-review]");
+  const snap = (row, generation = 8, launch_available = true) => ({
+    available: true, emergency_stop: false, local_agents: { generation, launch_available,
+      maintenance: { definitions: [{ name: "review", mission_id: "m", subtask_id: "t", ...row }] } },
+  });
+  await ui.el("missionsNavBtn").fire("click");
+  await ui.settle(ui.pending("get_automation_snapshot"), snap({ prepare_revision: 5 }));
+  const first = button();
+  const run_id = "b".repeat(32);
+  async function apply(payload, next) {
+    assert.equal(button().disabled, false);
+    const click = button().fire("click");
+    const request = ui.pending("local_agent_action");
+    assert.deepEqual(JSON.parse(JSON.stringify(request.args)), {
+      generation: 8, payload: { definition: "review", ...payload },
+    });
+    assert.equal(button().disabled, true);
+    await ui.settle(request, next);
+    await click;
+  }
+  await apply({ action: "prepare", if_revision: 5 }, snap({ context_id: "ctx<1>", membership: "invited" }));
+  assert.match(body.innerHTML, /ctx&lt;1&gt;/);
+  await first.fire("click");
+  await apply({ action: "attach" }, snap({ membership: "attached", can_start: true }));
+  await apply({ action: "start" }, snap({ run: { run_id, state: "idle", activity_age_ms: 60000 } }, 8, false));
+  assert.match(body.innerHTML, /idle/);
+  await apply({ action: "stop", run_id }, snap({ prepare_revision: 6 }, 9));
+  assert.equal(button(), null, "replacement generation cannot reuse a stale control");
+  assert.equal(ui.calls.filter(c => c.command === "local_agent_action").length, 4);
+});
+
 test("Schedules panel renders escaped schedules, bounded loop events, and actions", async () => {
   const ui = await ready(panel("workspace-write"));
   const initialSnap = {

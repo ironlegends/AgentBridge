@@ -4,7 +4,7 @@ const COMMANDS: &[&str] = &[
     "get_missions_snapshot", "get_mission_handoff", "get_oauth_pending", "enable_oauth_enrollment",
     "approve_oauth_request", "decide_extension_request", "test_extension_connection", "reload_extensions", "get_skills_overview",
     "run_skill_action", "get_diagnostics", "get_sessions", "get_session_history",
-    "get_automation_snapshot", "run_automation_action",
+    "get_automation_snapshot", "run_automation_action", "local_agent_action",
     "get_git_overview", "get_git_diff", "create_git_checkpoint",
     "preview_git_restore", "apply_git_restore", "stage_git_files",
     "commit_git_changes", "push_git_branch", "open_git_pr",

@@ -79,6 +79,7 @@
     "allow-get-session-history",
     "allow-get-automation-snapshot",
     "allow-run-automation-action",
+    "allow-local-agent-action",
     "allow-get-git-overview",
     "allow-get-git-diff",
     "allow-create-git-checkpoint",

@@ -73,12 +73,14 @@ Every scheduled or manual Codex review run must satisfy all gates before and dur
 6. **Operator surfaces**:
    - `GET /api/automation` and `POST /api/automation/action` (`enable`, `disable`, `run_now`, `emergency_stop`, `resume_schedules`) require authenticated local operator headers.
    - Native `OperatorRead::Sessions` includes the attached operator `local_agents` snapshot alongside automation loop observations. The legacy authenticated `GET /api/sessions` handler shares the snapshot logic; a detached session view has no attached agent manager.
-   - `OperatorWrite::LocalAgents` is restricted to native IPC (`NativeOperator::post`) and is never mounted on the loopback HTTP or OAuth MCP routers.
+   - In **Missions** on a native Windows workstation, select **Prepare context** after the checkpoint. Give the displayed public context ID to the mission owner. After invitation, choose **Accept invitation**. After assignment, choose **Start review**. Check activity age, receipt or cleanup state. **Stop review** targets the displayed run. Emergency stop also blocks schedules.
+   - The native IPC command `local_agent_action` binds each action to the displayed workstation generation. `OperatorWrite::LocalAgents` is unavailable over loopback HTTP and OAuth MCP.
 
 ---
 
 ## 3. Remaining Qualification Gaps
 
 - **Live Codex CLI qualification**: The deterministic `agent_bridge_process_fixture` (`app-server`) uses a synthetic process identity, not evidence of an official CLI or remote inference. End-to-end execution of the operator-selected signed CLI against a real dedicated login home remains a separate operator-approved qualification step; an incompatible handshake refuses the review.
-- **Desktop UI controls**: `app/src-tauri/src/backend.rs` explicitly rejects `OperatorWrite::LocalAgents` over HTTP fallback; dedicated Tauri UI IPC actions (`local_agent_action`) are not exposed in this public branch.
+- **CLI compatibility**. Bridge checks up to eight feature pages. A required feature must appear once and be off. Repeated cursors stop the review. The signed Windows CLI 0.177.1 reported `unified_exec` enabled despite the requested setting. [Its managed feature resolution](https://github.com/openai/codex/blob/rust-v0.177.1/codex-rs/core/src/config/managed_features.rs#L194-L205) explains this behavior. Bridge refuses that configuration before sending any source.
+- **Restart scope**. The scheduler can catch up one missed run while the worker remains attached. Restarting the workstation drops private context handles. Prepare a new context and repeat the grant and assignment steps. Reconcile any unresolved run first.
 - **Unix platform support**: `LocalAgentManager` process supervision and isolated directory pinning require Windows (`OwnedChild` job objects) and remain unavailable on non-Windows targets (`AGENT_PLATFORM_UNQUALIFIED`); the optional adapter does not prevent ordinary gateway startup.

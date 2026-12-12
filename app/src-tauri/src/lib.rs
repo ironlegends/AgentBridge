@@ -234,6 +234,14 @@ async fn run_automation_action(
 }
 
 #[tauri::command]
+async fn local_agent_action(
+    runtime: State<'_, Arc<AppRuntime>>, generation: u64, payload: Value,
+) -> Result<Value, String> {
+    let runtime = Arc::clone(runtime.inner());
+    run_backend(move || backend::local_agent_action(&runtime, generation, payload)).await
+}
+
+#[tauri::command]
 async fn get_diagnostics(runtime: State<'_, Arc<AppRuntime>>) -> Result<Value, String> {
     let runtime = Arc::clone(runtime.inner());
     run_backend(move || backend::get_diagnostics(&runtime)).await
@@ -637,6 +645,7 @@ pub fn run() {
             get_session_history,
             get_automation_snapshot,
             run_automation_action,
+            local_agent_action,
             quit_app,
         ])
         .build(tauri::generate_context!())
