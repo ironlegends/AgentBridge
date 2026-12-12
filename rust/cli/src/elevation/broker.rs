@@ -33,7 +33,7 @@ fn wide(value: &std::ffi::OsStr) -> Vec<u16> {
 fn path_units(value: &[u16]) -> PathBuf {
     PathBuf::from(std::ffi::OsString::from_wide(value))
 }
-fn digest(bytes: &[u8]) -> String { Sha256::digest(bytes).iter().map(|b| format!("{b:02x}")).collect() }
+fn digest(bytes: &[u8]) -> String { hex::encode(Sha256::digest(bytes)) }
 fn os_handle(handle: HANDLE) -> io::Result<OwnedHandle> {
     if handle.is_null() || handle == INVALID_HANDLE_VALUE { return Err(io::Error::last_os_error()); }
     // SAFETY: newly returned Win32 handle, transferred exactly once.
@@ -88,7 +88,7 @@ impl ImagePin {
             hash.update(&buffer[..n]);
         }
         if count != metadata.len() {return Err("ELEVATION_IMAGE_CHANGED".into());}
-        Ok(Self {path, file, identity, sha256:hash.finalize().iter().map(|b| format!("{b:02x}")).collect(), _parent:parent})
+        Ok(Self {path, file, identity, sha256:hex::encode(hash.finalize()), _parent:parent})
     }
     fn verify(&self) -> Result<(), RuntimeError> {
         if agent_bridge_core::physical_file_identity(&self.file)? != self.identity
@@ -166,9 +166,9 @@ impl PreparedBroker {
     /// No prompt, process creation, network, credential read, or elevation.
     fn prepare(mut payload:Payload) -> Result<Self,RuntimeError> {
         if elevated(unsafe {GetCurrentProcess()})? {return Err("ELEVATION_ALREADY_ELEVATED_REFUSED".into());}
-        let mut entropy=[0u8;16];
-        getrandom::fill(&mut entropy).map_err(|_|"ELEVATION_NONCE_UNAVAILABLE")?;
-        let nonce=entropy.iter().map(|b|format!("{b:02x}")).collect::<String>();
+        let mut entropy = [0u8; 16];
+        getrandom::fill(&mut entropy).map_err(|_| "ELEVATION_NONCE_UNAVAILABLE")?;
+        let nonce = hex::encode(entropy);
         payload.request.nonce=nonce.clone();
         payload.validate(&nonce)?;
         let helper=ImagePin::open(&std::env::current_exe()?)?;
@@ -443,12 +443,8 @@ mod tests {
             std::thread::sleep(std::time::Duration::from_millis(10));
         }
     }
-    #[test]
-    fn relay_channel_loss_cancels_real_normal_token_job_including_descendants() {
+    fn normal_child() -> crate::owned_children::OwnedChild {
         use crate::owned_children::{ChildSpec,OwnedChild};
-        use std::time::{Duration,Instant};
-        let server=PreparedBroker::prepare(request()).unwrap();
-        let control=connect(&server);
         let exe=crate::test_process_fixture::program();
         let mut child=OwnedChild::spawn(&ChildSpec{
             cwd:exe.parent().unwrap().to_path_buf(),executable:exe,
@@ -457,6 +453,37 @@ mod tests {
         }).unwrap();
         until_output(&mut child,"fixture-ready");
         assert!(child.owns_process(child.root_pid()).unwrap());
+        child
+    }
+
+    fn assert_drained(relay: &RelayOwner) {
+        let state = relay.state.lock().unwrap();
+        assert!(state.closed && state.control.is_none() && state.child.is_none() && state.exit.is_some());
+    }
+
+    #[test]
+    fn relay_revocation_preserves_a_neighbor_and_direct_cancel_is_idempotent() {
+        let server = PreparedBroker::prepare(request()).unwrap();
+        let other = PreparedBroker::prepare(request()).unwrap();
+        let mut relay = RelayOwner::new(normal_child(), connect(&server));
+        let mut neighbor = RelayOwner::new(normal_child(), connect(&other));
+        relay.poll_control().unwrap();
+        relay.lifecycle.revoker()().unwrap();
+        assert_drained(&relay);
+        assert_eq!(relay.poll_control().unwrap_err().to_string(), "ELEVATION_RELAY_CLOSED");
+        neighbor.poll_control().unwrap();
+        assert!(neighbor.state.lock().unwrap().child.as_mut().unwrap().try_exit().unwrap().is_none());
+        neighbor.cancel().unwrap();
+        neighbor.cancel().unwrap();
+        assert_drained(&neighbor);
+    }
+
+    #[test]
+    fn relay_channel_loss_cancels_real_normal_token_job_including_descendants() {
+        use std::time::{Duration,Instant};
+        let server=PreparedBroker::prepare(request()).unwrap();
+        let control=connect(&server);
+        let mut child = normal_child();
         let heartbeat=std::env::temp_dir().join(format!("ab-relay-heartbeat-{}-{}",std::process::id(),child.root_pid()));
         assert!(!heartbeat.exists());
         let mut message=serde_json::to_vec(&serde_json::json!({"action":"spawn","path":heartbeat})).unwrap();
@@ -482,10 +509,7 @@ mod tests {
         relay.poll_control().unwrap();
         drop(server);
         assert!(relay.poll_control().is_err());
-        {
-            let state=relay.state.lock().unwrap();
-            assert!(state.closed&&state.control.is_none()&&state.child.is_none()&&state.exit.is_some());
-        }
+        assert_drained(&relay);
         relay.cancel().unwrap();
         let len=std::fs::metadata(&heartbeat).unwrap().len();
         std::thread::sleep(Duration::from_millis(80));
@@ -506,18 +530,9 @@ mod tests {
         assert_eq!(control.verify().unwrap_err().to_string(),"ELEVATION_UNEXPECTED_CONTROL_DATA");
         // The same malformed channel must also cancel a real ordinary-token
         // Job. No elevated token, local confirmation or helper role is used.
-        let exe=crate::test_process_fixture::program();
-        let mut child=crate::owned_children::OwnedChild::spawn(&crate::owned_children::ChildSpec{
-            cwd:exe.parent().unwrap().to_path_buf(),executable:exe,
-            arguments:crate::test_process_fixture::args("owned_children::tests::protocol_fixture",&[])
-                .into_iter().map(Into::into).collect(),env_overrides:Default::default(),
-        }).unwrap();
-        until_output(&mut child,"fixture-ready");
-        assert!(child.owns_process(child.root_pid()).unwrap());
-        let mut relay=RelayOwner::new(child,control);
+        let mut relay=RelayOwner::new(normal_child(),control);
         assert_eq!(relay.poll_control().unwrap_err().to_string(),"ELEVATION_UNEXPECTED_CONTROL_DATA");
-        let state=relay.state.lock().unwrap();
-        assert!(state.closed&&state.control.is_none()&&state.child.is_none()&&state.exit.is_some());
+        assert_drained(&relay);
     }
 
     #[test]

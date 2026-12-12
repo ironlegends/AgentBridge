@@ -222,7 +222,7 @@ The selection is bound into new OAuth grants. When you first enable `--unified-v
 
 For a deliberately unlocked workstation, select the startup profile `fully-unlocked` and set `"file_scope": {"kind": "os-user"}`. OS-user scope applies only while Fully Unlocked is active; lower modes revert to the workspace policy. File tools continue to enforce protected authority roots, fresh write observations and filesystem identity checks. Direct programs operate under normal OS-user permissions rather than a restricted Low-IL token.
 
-The fixed Windows `git-revision` diagnostic in active Fully Unlocked uses the pinned executable and fixed argument vector with an owned, hidden current-user process, bounded output and verified Job cleanup. Lower profiles retain the restricted diagnostic provider; a secure Low-IL refusal is not a successful functional run. No automatic fallback widens a restricted profile. Neither path bypasses UAC or runs as SYSTEM. Ordinary administrative operations, where separately supported by the unified provider, require the normal Windows consent mechanism.
+The fixed Windows `git-revision` diagnostic in active Fully Unlocked uses the pinned executable and fixed argument vector with an owned, hidden current-user process, bounded output and verified Job cleanup. Lower profiles retain the restricted diagnostic provider; a secure Low-IL refusal is not a successful functional run. No automatic fallback widens a restricted profile. Neither path bypasses UAC or runs as SYSTEM. The unified terminal still refuses administrator requests.
 
 Changing a workspace-scoped capability to OS-user scope changes the unified authority seal. Qualify the new manifest and enroll the client with a new private OAuth state when required; do not transplant old grants or change the running legacy service in place. Keep the previous selection and state for rollback.
 
@@ -247,6 +247,16 @@ agent-bridge oauth approve /path/to/private/oauth-workstation-unlocked <https-wo
 The console's OAuth page provides the same local enrollment and approval workflow. Review the pending client and its exact callback. A live mode change inside an existing startup ceiling does not require these steps again.
 
 ## Direct process requests
+
+### Windows consent and terminal ownership
+
+A unified terminal uses the current account. Both hidden and visible requests with `"elevation": "admin"` return `PROCESS_ADMIN_UNAVAILABLE` before a command or UAC prompt can start. With a desktop lease they return `PROCESS_ADMIN_AGENT_DESKTOP_UNSUPPORTED`. Private helper roles also refuse admission. No MCP click, terminal input or profile change can grant consent.
+
+Interactive qualification is still pending. Use a disposable Windows desktop and a separately reviewed build that supports native consent. Keep Windows UAC enabled throughout.
+
+1. Review the pinned executable, arguments, directory, environment and display mode locally. Only the operator may answer the [Windows consent prompt](https://learn.microsoft.com/en-us/windows/security/application-security/application-control/user-account-control/how-it-works). Verify that declining or cancelling produces no command and preserves the native reason, including [error 1223](https://learn.microsoft.com/en-us/windows/win32/debug/system-error-codes--1000-1299-) when reported.
+2. For an approved test, distinguish pending consent from a verified start. Correlate the command identity and exit code with the same request and a complete relay stream. Check both output streams in hidden mode. A visible console must never report complete capture when its streams belong to the console.
+3. Cancel, revoke access and disconnect the relay in separate trials. Check that the owned job and descendants exit, an unrelated process survives and an interrupted stream stays incomplete. Never retry a command with an uncertain outcome. A PID alone gives no right to stop a process.
 
 ### Run a shell command
 

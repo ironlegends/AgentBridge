@@ -969,6 +969,12 @@ mod unified_windows {
             "command":"echo launched > lease-refusal-marker","shell":"cmd.exe","elevation":"admin",
             "agent_desktop_lease_id":"b32609af-7166-43dc-ab4d-13f37a3abd0e"
         }), "PROCESS_ADMIN_AGENT_DESKTOP_UNSUPPORTED");
+        for mode in ["hidden", "visible"] {
+            h.refused("desktop_start_process", json!({
+                "command":"echo launched > lease-refusal-marker","shell":"cmd.exe",
+                "window_mode":mode,"elevation":"admin"
+            }), "PROCESS_ADMIN_UNAVAILABLE");
+        }
         assert!(!h.root.0.join("lease-refusal-marker").exists());
         let start = h.fixture("terminal::unrestricted::tests::child_fixture", json!({}));
         let id = start["session_id"].as_str().unwrap();
