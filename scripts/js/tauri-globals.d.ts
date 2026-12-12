@@ -574,7 +574,29 @@ declare namespace AgentBridgeUI {
     paused?: boolean;
   }
 
+  type ReviewAction = { definition: string } & (
+    { action: "prepare"; if_revision: number } | { action: "attach" | "start" } | { action: "stop"; run_id: string }
+  );
+  interface LocalReview {
+    name: string;
+    mission_id: string;
+    subtask_id: string;
+    prepare_revision?: number | null;
+    preparation_uncertain?: boolean;
+    context_id?: string | null;
+    membership?: string | null;
+    task_status?: string | null;
+    can_start?: boolean;
+    run?: { run_id: string; state: string; activity_age_ms: number };
+    receipt?: { status: string } | null;
+  }
   interface AutomationSnapshot {
+    local_agents?: {
+      generation: number;
+      launch_available: boolean;
+      cleanup_pending?: boolean;
+      maintenance?: { definitions?: LocalReview[] };
+    };
     available: boolean;
     configured?: boolean;
     emergency_stop?: boolean;
@@ -863,6 +885,10 @@ declare namespace AgentBridgeUI {
     };
     run_automation_action: {
       args: { action: AutomationAction; scheduleId: string | null };
+      result: AutomationSnapshot;
+    };
+    local_agent_action: {
+      args: { generation: number; payload: ReviewAction };
       result: AutomationSnapshot;
     };
     get_diagnostics: {

@@ -1193,11 +1193,40 @@ pub fn get_sessions(runtime: &AppRuntime) -> Result<Value, String> {
     Ok(snapshot)
 }
 
+fn automation_view(runtime: &AppRuntime, mut snap: Value) -> Value {
+    snap["available"] = json!(true);
+    if cfg!(windows) && runtime.native_config.is_configured() {
+        let view = runtime.native_runtime.snapshot();
+        // Optional supervision must never hide the scheduler's emergency stop.
+        if let (Some(descriptor), Ok(mut agents)) = (&view.descriptor,
+            view.write(OperatorWrite::LocalAgents, json!({"action":"status"}))) {
+            agents["generation"] = json!(descriptor.generation);
+            snap["local_agents"] = agents;
+        }
+    }
+    snap
+}
+
+pub fn local_agent_action(runtime: &AppRuntime, generation: u64, payload: Value) -> Result<Value, String> {
+    if !cfg!(windows) || !runtime.native_config.is_configured()
+        || !matches!(payload["action"].as_str(), Some("prepare" | "attach" | "start" | "stop"))
+    {
+        return Err("Local review actions require native Windows supervision.".into());
+    }
+    runtime.native_config.require()?;
+    let view = runtime.native_runtime.snapshot();
+    if view.descriptor.as_ref().map(|d| d.generation) != Some(generation) {
+        return Err("The workstation changed. Refresh the review before continuing.".into());
+    }
+    // Send to that exact generation. The manager enforces the closed argument
+    // list, pinned assignment, invitation, profile and run identity.
+    view.write(OperatorWrite::LocalAgents, payload)?;
+    get_automation_snapshot(runtime)
+}
+
 pub fn get_automation_snapshot(runtime: &AppRuntime) -> Result<Value, String> {
     if runtime.is_live() {
-        let mut snap = operator_read(runtime, OperatorRead::Automation)?;
-        snap["available"] = json!(true);
-        return Ok(snap);
+        return Ok(automation_view(runtime, operator_read(runtime, OperatorRead::Automation)?));
     }
     Ok(json!({
         "available": false,
@@ -1225,7 +1254,7 @@ pub fn run_automation_action(
     if !runtime.is_live() {
         return Err("Connect Bridge before changing or running schedules.".to_owned());
     }
-    let mut snap = operator_write(
+    let snap = operator_write(
         runtime,
         OperatorWrite::AutomationAction,
         json!({
@@ -1233,8 +1262,7 @@ pub fn run_automation_action(
             "schedule_id": schedule_id,
         }),
     )?;
-    snap["available"] = json!(true);
-    Ok(snap)
+    Ok(automation_view(runtime, snap))
 }
 
 pub fn get_diagnostics(runtime: &AppRuntime) -> Result<Value, String> {
@@ -1611,6 +1639,7 @@ mod tests {
         let root = temp_dir("backend");
         let runtime = AppRuntime::new(root.join("app-config"));
 
+        assert!(local_agent_action(&runtime, 1, json!({"action":"start","definition":"demo"})).is_err());
         let ws = root.join("workspace");
         fs::create_dir_all(&ws).unwrap();
 

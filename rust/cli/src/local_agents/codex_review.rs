@@ -256,7 +256,7 @@ fn rpc(id: u64, method: &str, params: Value) -> Value {
 enum Phase {
     Initialize,
     Config,
-    Features,
+    Features(u64),
     Models,
     Thread,
     Turn,
@@ -274,6 +274,8 @@ pub(super) struct Protocol {
     thread: Option<String>,
     turn: Option<String>,
     events: usize,
+    unchecked_features: BTreeSet<&'static str>,
+    feature_cursors: BTreeSet<String>,
     report: Option<Report>,
     configured_identity: bool,
     binary: BinaryIdentity,
@@ -301,6 +303,8 @@ impl Protocol {
             thread: None,
             turn: None,
             events: 0,
+            unchecked_features: DISABLED_FEATURES.iter().copied().collect(),
+            feature_cursors: BTreeSet::new(),
             report: None,
             configured_identity: false,
             binary,
@@ -412,18 +416,31 @@ impl Protocol {
                 {
                     return Err(refused());
                 }
-                self.phase = Phase::Features;
+                self.phase = Phase::Features(3);
                 Ok(vec![rpc(3, "experimentalFeature/list", json!({ "limit": 200 }))])
             }
-            (Phase::Features, 3) => {
-                let features = r["data"].as_array().ok_or_else(refused)?;
-                if !r["nextCursor"].is_null()
-                    || DISABLED_FEATURES.iter().any(|name| {
-                        !features
-                            .iter()
-                            .any(|f| f["name"] == *name && f["enabled"] == false)
-                    })
-                {
+            (Phase::Features(expected), id) if expected == id => {
+                for feature in r["data"].as_array().ok_or_else(refused)? {
+                    let name = feature["name"].as_str().ok_or_else(refused)?;
+                    if DISABLED_FEATURES.contains(&name)
+                        && (feature["enabled"] != false || !self.unchecked_features.remove(name))
+                    {
+                        return Err(refused());
+                    }
+                }
+                if !r["nextCursor"].is_null() {
+                    let cursor = r["nextCursor"].as_str().ok_or_else(refused)?;
+                    if cursor.is_empty() || cursor.len() > 256 || self.feature_cursors.len() >= 7
+                        || !self.feature_cursors.insert(cursor.into())
+                    {
+                        return Err(refused());
+                    }
+                    // Reserve IDs 4–6 for model, thread and turn.
+                    let next = 6 + self.feature_cursors.len() as u64;
+                    self.phase = Phase::Features(next);
+                    return Ok(vec![rpc(next, "experimentalFeature/list", json!({"limit": 200, "cursor": cursor}))]);
+                }
+                if !self.unchecked_features.is_empty() {
                     return Err(refused());
                 }
                 self.phase = Phase::Models;
@@ -549,6 +566,7 @@ impl Protocol {
                 }
                 self.thread = Some(id);
             }
+            "remoteControl/status/changed" if p["status"] == "disabled" => {}
             "thread/status/changed"
             | "account/rateLimits/updated"
             | "thread/tokenUsage/updated"
@@ -933,6 +951,36 @@ mod tests {
         )));
         assert!(!result.to_string().contains("fn demo"));
         assert!(p.accept(thread()).is_err());
+    }
+
+    #[test]
+    fn codex_review_checks_all_feature_pages_before_requesting_a_model() {
+        let remote = |status| json!({"method": "remoteControl/status/changed", "params": { "status": status }});
+        let mut p = protocol();
+        p.accept(initialize()).unwrap();
+        assert!(p.accept(remote("disabled")).unwrap().is_empty());
+        p.accept(configured()).unwrap();
+        let mut first = features();
+        first["result"]["nextCursor"] = json!("page-2");
+        let last = first["result"]["data"].as_array_mut().unwrap().pop().unwrap();
+        let next = p.accept(first.clone()).unwrap();
+        assert_eq!(next[0]["method"], "experimentalFeature/list");
+        assert_eq!(next[0]["params"]["cursor"], "page-2");
+        let reply = |rows: Value| json!({"id": next[0]["id"], "result": {"data": rows, "nextCursor": null}});
+        assert_eq!(p.accept(reply(json!([last]))).unwrap()[0]["method"], "model/list");
+
+        for bad in [
+            remote("connected"), first.clone(), reply(json!([])),
+            reply(json!([{"name":"unified_exec","enabled":true}])),
+            reply(json!([last, {"name":"apps","enabled":false}])),
+            json!({"id": next[0]["id"], "result":{"data":[last],"nextCursor":"page-2"}}),
+        ] {
+            let mut p = protocol();
+            for m in [initialize(), configured(), first.clone()] {
+                p.accept(m).unwrap();
+            }
+            assert!(p.accept(bad).is_err());
+        }
     }
 
     #[test]

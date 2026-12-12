@@ -1940,6 +1940,48 @@ mod tests {
             assert_eq!(h.subtask_status(0).status, "blocked");
         }
 
+        #[tokio::test]
+        async fn scheduler_restart_catches_up_once_with_the_current_invitation() {
+            let h = MaintHarness::new("review-catchup");
+            h.prepare_attach_and_assign("review", 0);
+            h.profile.set(DesktopProfile::FullControl).unwrap();
+            h.write_schedule("catchup", "review", "full-control",
+                Some((&h.mission_id, &h.tasks[0].subtask_id)), 120);
+            let path = h.settings.join("schedules.json");
+            let mut config: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+            config["schedules"][0]["missed_policy"] = json!("run_once_on_start");
+            crate::write_private(path, serde_json::to_vec(&config).unwrap());
+            let clock = Arc::new(ManualClock::new(1_700_000_000));
+            let restart = || RuntimeAutomation::with_clock_and_executor_at(
+                &h.settings, h.db.clone(), h.profile.clone(), clock.clone(),
+                Arc::new(MaintenanceReviewExecutor::new(h.profile.clone())),
+                true, Duration::from_millis(20), true,
+            ).unwrap();
+            let (_, mut owner, _) = restart();
+            owner.shutdown().unwrap();
+            clock.advance(3 * 1800);
+            let (runtime, mut owner, ticker) = restart();
+            assert!(ticker.is_some());
+            let deadline = Instant::now() + Duration::from_secs(30);
+            loop {
+                let snap = runtime.snapshot_json();
+                if snap["schedules"][0]["last_result"].is_object() { break; }
+                assert!(Instant::now() < deadline, "missed review did not finish");
+                tokio::time::sleep(Duration::from_millis(25)).await;
+            }
+            owner.shutdown().unwrap();
+            let (restored, mut owner, _) = restart();
+            let snap = restored.snapshot_json();
+            let schedule = &snap["schedules"][0];
+            assert_eq!(schedule["pending_catchup"], false);
+            assert_eq!(schedule["profile"], "full-control");
+            assert_eq!(schedule["last_result"]["mission_id"], h.mission_id);
+            assert_eq!(schedule["last_result"]["iterations"], 1);
+            assert_eq!(schedule["last_result"]["status"], "completed");
+            assert_eq!(h.subtask_status(0).status, "completed");
+            owner.shutdown().unwrap();
+        }
+
         #[test]
         fn runtime_automation_start_executes_qualified_codex_source_review_without_relaunch() {
             // Startup enables the same maintenance supervisor used by the

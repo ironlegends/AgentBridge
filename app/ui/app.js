@@ -882,6 +882,42 @@
       || typeof automationSnapshot.emergency_stop !== "boolean";
   }
 
+  function nativeReviews() {
+    const agents = automationSnapshot?.local_agents;
+    return isNative() && agents && Number.isSafeInteger(agents.generation)
+      && agents.generation === state?.gateway.generation ? agents : null;
+  }
+
+  /** @param {AgentBridgeUI.LocalReview} row @returns {AgentBridgeUI.ReviewAction | null} */
+  function reviewAction(row) {
+    const definition = row.name;
+    if (row.run) return { action: "stop", definition, run_id: row.run.run_id };
+    if (row.preparation_uncertain || row.receipt) return null;
+    if (row.membership === "attached" && row.can_start === true) return { action: "start", definition };
+    if (row.membership === "invited") return { action: "attach", definition };
+    const revision = row.prepare_revision;
+    return !row.context_id && revision && Number.isSafeInteger(revision) && revision > 0
+      ? { action: "prepare", definition, if_revision: revision } : null;
+  }
+
+  function renderLocalReviews() {
+    const agents = nativeReviews();
+    return listOf(agents?.maintenance?.definitions).map((row) => {
+      const command = reviewAction(row);
+      const status = row.run ? row.run.state + " · last activity " + Math.floor(row.run.activity_age_ms / 1000) + "s ago"
+        : row.preparation_uncertain ? "Reconcile preparation" : row.receipt?.status || row.task_status
+          || row.membership || (row.context_id ? "Awaiting owner invitation" : "Not prepared");
+      const label = { prepare: "Prepare context", attach: "Accept invitation", start: "Start review", stop: "Stop review" };
+      return '<div class="set-card"><div class="set-title">Local review · ' + escapeHtml(row.name) +
+        '</div><div class="item-meta">' + escapeHtml(row.mission_id + " / " + row.subtask_id + " · " + status) +
+        (row.context_id ? " · Context <code>" + escapeHtml(row.context_id) + "</code>" : "") +
+        (agents?.cleanup_pending ? " · Cleanup pending" : "") + "</div>" +
+        (command ? '<button class="mini-btn sm" type="button" data-local-review="' + escapeHtml(row.name) +
+          '" data-review-key="' + escapeHtml(row.run?.run_id || row.prepare_revision || "") + '">' +
+          label[command.action] + "</button>" : "") + "</div>";
+    }).join("");
+  }
+
   function renderAutomationControls() {
     const body = $("automationBody");
     if (!body) return;
@@ -890,6 +926,13 @@
     const snap = automationSnapshot || /** @type {Partial<AgentBridgeUI.AutomationSnapshot>} */ ({});
     const stopped = snap.emergency_stop === true;
     const schedules = listOf(snap.schedules);
+    const agents = nativeReviews();
+    buttonsIn(body, "[data-local-review]").forEach((btn) => {
+      const row = agents?.maintenance?.definitions?.find(r => r.name === btn.getAttribute("data-local-review"));
+      const profile = state?.liveProfile?.activeProfile;
+      btn.disabled = blocked || !row || (!row.run && (stopped || agents?.launch_available !== true
+        || (profile !== "full-control" && profile !== "fully-unlocked")));
+    });
     buttonsIn(body, "[data-automation-emergency]").forEach((btn) => {
       const stop = btn.getAttribute("data-automation-emergency") === "emergency_stop";
       // Only the reduction bypasses the ordinary schedule mutation lock.
@@ -930,6 +973,7 @@
         '" data-automation-emergency="' + (emergency ? "resume_schedules" : "emergency_stop") +
         '" type="button">' + (emergency ? "Resume schedules" : "Emergency stop") + "</button></div></div>";
 
+      html += renderLocalReviews();
       if (!data.configured || schedules.length === 0) {
         html += '<div class="empty-state compact"><div class="set-title">No schedules configured</div>' +
           '<div class="set-sub">Add approved schedules in the private settings folder.</div></div>';
@@ -958,12 +1002,18 @@
     }
     if (body.innerHTML !== html) {
       body.innerHTML = html;
-      for (const attribute of ["data-automation-emergency", "data-schedule-toggle", "data-schedule-run"]) {
+      for (const attribute of ["data-automation-emergency", "data-schedule-toggle", "data-schedule-run", "data-local-review"]) {
         const selector = "[" + attribute + "]";
         buttonsIn(body, selector).forEach((btn) => {
           btn.addEventListener("click", () => {
             if (activePage !== "pageMissions" || btn.disabled
                 || !Array.from(buttonsIn(body, selector)).includes(btn)) return;
+            if (attribute === "data-local-review") {
+              const row = nativeReviews()?.maintenance?.definitions?.find(r => r.name === btn.getAttribute(attribute));
+              const command = row && reviewAction(row);
+              if (command) return invokeAutomationAction(command, null);
+              return;
+            }
             const action = /** @type {AgentBridgeUI.AutomationAction | null} */ (btn.getAttribute(attribute));
             if (action) return invokeAutomationAction(action, btn.getAttribute("data-schedule-id"));
           });
@@ -974,7 +1024,7 @@
   }
 
   /**
-   * @param {AgentBridgeUI.AutomationAction} action
+   * @param {AgentBridgeUI.AutomationAction | AgentBridgeUI.ReviewAction} action
    * @param {string | null} scheduleId
    */
   async function invokeAutomationAction(action, scheduleId) {
@@ -999,12 +1049,15 @@
     automationInFlight = 0;
     renderAutomationControls();
     try {
-      const updated = await invoke("run_automation_action", { action, scheduleId });
+      const updated = typeof action === "object"
+        ? await invoke("local_agent_action", { generation: /** @type {number} */ (state?.gateway.generation), payload: action })
+        : await invoke("run_automation_action", { action, scheduleId });
       if (!current() || request.superseded) return;
       renderAutomationSnapshot(updated);
       if (visible()) {
         showToast(stop && (updated?.available !== true || updated.emergency_stop !== true)
-          ? "Emergency stop was not confirmed." : "Schedule action applied.");
+          ? "Emergency stop was not confirmed." : typeof action === "object"
+            ? "Local review action applied." : "Schedule action applied.");
       }
     } catch (err) {
       if (current() && !request.superseded && visible()) showToast(String(err));
