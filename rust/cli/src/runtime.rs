@@ -426,20 +426,17 @@ fn attach_desktop_surface(
             agent_bridge_desktop::skills::input_schema()));
         handlers.register(SKILL_SOURCE, move |args| {
             // Only the modern router may issue the internal read-only action.
-            if args.get("action").and_then(Value::as_str) == Some("mcp") {
-                let text = |key| args.get(key).and_then(Value::as_str);
+            let text = |key| args.get(key).and_then(Value::as_str);
+            if text("action") == Some("mcp") {
+                use agent_bridge_desktop::skills::SkillErrorCode::{InvalidInput, NotFound};
                 return match manager.mcp(text("method").unwrap_or_default(), text("uri"), text("cursor")) {
                     Ok(value) => Ok(ToolCallResult::structured("", value)),
-                    Err(error) if matches!(error.code, agent_bridge_desktop::skills::SkillErrorCode::NotFound
-                        | agent_bridge_desktop::skills::SkillErrorCode::InvalidInput) =>
+                    Err(error) if matches!(error.code, NotFound | InvalidInput) =>
                         Err(ToolDispatchError::invalid_params(error.message)),
                     Err(_) => Err(ToolDispatchError::internal("Skill store unavailable")),
                 };
             }
-            if !writable && !matches!(
-                args.get("action").and_then(Value::as_str),
-                Some("list" | "get" | "read" | "validate")
-            ) {
+            if !writable && !matches!(text("action"), Some("list" | "get" | "read" | "validate")) {
                 return Ok(ToolCallResult::tool_error(
                     "WRITE_ACCESS_REQUIRED: this skill action changes the private store",
                 ));

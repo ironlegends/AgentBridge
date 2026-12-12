@@ -24,10 +24,8 @@ fn encode(path: &str) -> String {
         if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.' | b'_' | b'~' | b'/') {
             out.push(b as char);
         } else {
-            const HEX: &[u8] = b"0123456789ABCDEF";
-            out.push('%');
-            out.push(HEX[(b >> 4) as usize] as char);
-            out.push(HEX[(b & 15) as usize] as char);
+            use std::fmt::Write;
+            write!(out, "%{b:02X}").expect("write to string");
         }
     }
     out
@@ -93,17 +91,12 @@ fn exact_frontmatter(text: &str) -> Option<Map<String, Value>> {
         let (key, raw) = if nested { &line[2..] } else { line }.split_once(':')?;
         let plain = key.len() <= 1024 && key.starts_with(|c: char| c.is_ascii_alphabetic())
             && key.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
-            && scalar(key) == Some(json!(key));
+            && scalar(key)?.as_str() == Some(key);
         if !plain || !(raw.is_empty() || raw.starts_with(' ')) { return None; }
-        if nested {
-            let map = fields.get_mut("metadata")?.as_object_mut()?;
-            let value = scalar(raw)?;
-            if !value.is_string() || map.insert(key.to_owned(), value).is_some() { return None; }
-        } else {
-            in_metadata = key == "metadata";
-            let value = if in_metadata && raw.trim().is_empty() { json!({}) } else { scalar(raw)? };
-            if fields.insert(key.to_owned(), value).is_some() { return None; }
-        }
+        in_metadata = nested || key == "metadata";
+        let value = if !nested && in_metadata && raw.trim().is_empty() { json!({}) } else { scalar(raw)? };
+        let map = if nested { fields.get_mut("metadata")?.as_object_mut()? } else { &mut fields };
+        if (nested && !value.is_string()) || map.insert(key.to_owned(), value).is_some() { return None; }
     }
     None
 }
@@ -138,36 +131,33 @@ impl SkillManager {
                 let mut items = Vec::new();
                 let mut bytes = 0;
                 let mut last = None;
-                for (name, record) in &registry.skills {
-                    if cursor.is_some_and(|after| name.as_str() <= after) { continue; }
+                use std::ops::Bound::{Excluded, Unbounded};
+                let start = cursor.map_or(Unbounded, Excluded);
+                for (name, record) in registry.skills.range::<str, _>((start, Unbounded)) {
                     // A single damaged or unrepresentable revision stays unpublished.
                     let Ok(skill) = self.published_skill(name, record) else { continue };
-                    let mut size = skill.entry_bytes;
-                    let group = if resources {
-                        let mut entries = Vec::with_capacity(skill.files.len());
-                        size = 0;
+                    let group_start = items.len();
+                    if resources {
                         for (index, file) in skill.files.iter().enumerate() {
-                            let mut item = json!({"uri": skill.entry["resources"][index]["uri"], "size": file.bytes});
-                            if index == 0 {
-                                item["name"] = json!(name);
-                                item["mimeType"] = json!("text/markdown");
-                                item["description"] = skill.entry["frontmatter"]["description"].clone();
+                            let uri = &skill.entry["resources"][index]["uri"];
+                            let item = if index == 0 {
+                                json!({"uri": uri, "size": file.bytes, "name": name, "mimeType": "text/markdown",
+                                    "description": skill.entry["frontmatter"]["description"]})
                             } else {
-                                item["name"] = json!(file.path.rsplit('/').next().unwrap_or(&file.path));
-                            }
-                            size += item.to_string().len() + 1;
-                            entries.push(item);
+                                json!({"uri": uri, "size": file.bytes, "name": file.path.rsplit('/').next()})
+                            };
+                            bytes += item.to_string().len() + 1;
+                            items.push(item);
                         }
-                        entries
                     } else {
-                        vec![skill.entry]
-                    };
-                    if !items.is_empty() && bytes + size > PAGE_BYTES {
+                        bytes += skill.entry_bytes;
+                        items.push(skill.entry);
+                    }
+                    if group_start > 0 && bytes > PAGE_BYTES {
+                        items.truncate(group_start);
                         result["nextCursor"] = json!(last);
                         break;
                     }
-                    bytes += size;
-                    items.extend(group);
                     last = Some(name);
                 }
                 result[if resources { "resources" } else { "skills" }] = Value::Array(items);
@@ -180,7 +170,7 @@ impl SkillManager {
                 let record = registry.skills.get(name).ok_or_else(unknown)?;
                 let skill = self.published_skill(name, record)?;
                 if method == "skills/get" {
-                    return Ok(json!({"skill": skill.entry}));
+                    return Ok(Value::Object(Map::from_iter([("skill".into(), skill.entry)])));
                 }
                 // Match only an emitted URI. No client-supplied path reaches the filesystem.
                 let index = skill.entry["resources"].as_array().and_then(|files|
@@ -189,18 +179,14 @@ impl SkillManager {
                 let bytes = if index == 0 { skill.skill_md } else {
                     self.verified(name, record.active_version.as_deref().ok_or_else(unknown)?, file)?
                 };
-                let mut content = json!({"uri": uri});
-                match std::str::from_utf8(&bytes) {
+                Ok(match std::str::from_utf8(&bytes) {
                     Ok(text) if !text.chars().any(|c| c.is_control() && !matches!(c, '\t' | '\n' | '\r')) => {
-                        content["mimeType"] = json!(if file.path.ends_with(".md") { "text/markdown" } else { "text/plain" });
-                        content["text"] = json!(text);
+                        let mime = if file.path.ends_with(".md") { "text/markdown" } else { "text/plain" };
+                        json!({"contents": [{"uri": uri, "mimeType": mime, "text": text}]})
                     }
-                    _ => {
-                        content["mimeType"] = json!("application/octet-stream");
-                        content["blob"] = json!(base64::engine::general_purpose::STANDARD.encode(bytes));
-                    }
-                }
-                Ok(json!({"contents": [content]}))
+                    _ => json!({"contents": [{"uri": uri, "mimeType": "application/octet-stream",
+                        "blob": base64::engine::general_purpose::STANDARD.encode(bytes)}]}),
+                })
             }
             _ => Err(SkillError::new(SkillErrorCode::InvalidInput, "unsupported MCP skill method")),
         }
@@ -222,23 +208,20 @@ impl SkillManager {
 
         // Bind every path, size and file digest to the approved package before
         // publishing any of them. Only the requested bytes need to be read.
-        let mut inputs = Vec::with_capacity(files.len());
         let mut total = 0;
         for file in &files {
             if file.bytes > MAX_FILE_BYTES.min(limits.max_single_file_bytes)
                 || file.path == SKILL_ENTRYPOINT && file.bytes > limits.max_skill_md_bytes
                 || !is_hex_64(&file.sha256) { return Err(unknown()); }
             total += file.bytes;
-            inputs.push((file.path.as_str(), file.bytes, file.sha256.clone()));
         }
+        let entries = files.iter().map(|f| (f.path.as_str(), f.bytes, f.sha256.as_str()));
         if total > MAX_TOTAL_BYTES.min(limits.max_total_bytes) || total != revision.total_bytes
-            || compute_canonical_package_digest(&inputs) != digest {
-            return Err(unknown());
-        }
+            || compute_canonical_package_digest(entries) != digest { return Err(unknown()); }
 
-        files.sort_by_key(|file| file.path != SKILL_ENTRYPOINT);
-        let root = files.first().filter(|f| f.path == SKILL_ENTRYPOINT).ok_or_else(unknown)?;
-        let skill_md = self.verified(name, version, root)?;
+        let index = files.iter().position(|f| f.path == SKILL_ENTRYPOINT).ok_or_else(unknown)?;
+        files[..=index].rotate_right(1);
+        let skill_md = self.verified(name, version, &files[0])?;
         let frontmatter = std::str::from_utf8(&skill_md).ok().and_then(exact_frontmatter)
             .filter(|fields| fields["name"] == name).ok_or_else(unknown)?;
         let resources: Vec<_> = files.iter().map(|file| json!({
@@ -272,22 +255,24 @@ mod tests {
     fn frontmatter_is_published_only_when_rendered_exactly() {
         let fm = |body: &str| exact_frontmatter(&format!("---\nname: a\ndescription: d\n{body}---\n# A\n"));
         for (body, expected) in [
-            ("", Some(json!({"name":"a","description":"d"}))),
-            ("license: Apache-2.0\r\n", Some(json!({"name":"a","description":"d","license":"Apache-2.0"}))),
+            ("", json!({"name":"a","description":"d"})),
+            ("license: Apache-2.0\r\n", json!({"name":"a","description":"d","license":"Apache-2.0"})),
             ("metadata:\n  author: example\n  version: \"1.0\"\nlicense: MIT\n",
-                Some(json!({"name":"a","description":"d","metadata":{"author":"example","version":"1.0"},"license":"MIT"}))),
-            ("metadata:\n  version: a\n  version: b\n", None), ("metadata:\n", None),
-            ("metadata:\n  author: a\n  nested:\n    key: b\n", None),
-            ("x: 'it''s'\ns: \"q\"\nz: 3\nw: 1.5\nv: true\nu:\n", Some(json!({"name":"a","description":"d",
-                "x":"it's","s":"q","z":3,"w":1.5,"v":true,"u":null}))),
-            ("metadata:\n  version: 2\n", None), ("tags: [a]\n", None), ("when: 2026-01-01\n", None),
-            ("ok: yes\n", None), ("mode: 0o7\n", None), ("note: a: b\n", None), ("note: a #c\n", None),
-            ("q: \"a\\n\"\n", None), ("name: b\n", None), ("Key:x\n", None), ("num: 1_000\n", None),
-            ("num: 08\n", None), ("num: 1e5\n", None), ("num: -.5\n", None), ("num: =\n", None), ("num: <<\n", None),
-            ("t:\tx\n", None), ("t: a\u{2028}b\n", None), ("t: a\u{a0}\n", None), ("t: a\rb\n", None),
-            ("# \u{feff}\n", None), ("true: x\n", None), ("y: x\n", None), ("_k: x\n", None), ("t: 3 easy steps\n", Some(json!({"name":"a","description":"d","t":"3 easy steps"}))),
+                json!({"name":"a","description":"d","metadata":{"author":"example","version":"1.0"},"license":"MIT"})),
+            ("x: 'it''s'\ns: \"q\"\nz: 3\nw: 1.5\nv: true\nu:\n", json!({"name":"a","description":"d",
+                "x":"it's","s":"q","z":3,"w":1.5,"v":true,"u":null})),
+            ("t: 3 easy steps\n", json!({"name":"a","description":"d","t":"3 easy steps"})),
         ] {
-            assert_eq!(fm(body).map(Value::Object), expected, "{body:?}");
+            assert_eq!(fm(body).map(Value::Object), Some(expected), "{body:?}");
+        }
+        for field in [
+            "metadata:\n  version: a\n  version: b", "metadata:", "metadata:\n  author: a\n  nested:\n    key: b",
+            "metadata:\n  version: 2", "metadata: hello", "compatibility: 123", "license: false", "allowed-tools: true",
+            "tags: [a]", "when: 2026-01-01", "ok: yes", "mode: 0o7", "note: a: b", "note: a #c", "q: \"a\\n\"",
+            "name: b", "Key:x", "num: 1_000", "num: 08", "num: 1e5", "num: -.5", "num: =", "num: <<",
+            "t:\tx", "t: a\u{2028}b", "t: a\u{a0}", "t: a\rb", "# \u{feff}", "true: x", "y: x", "_k: x",
+        ] {
+            assert!(fm(&format!("{field}\n")).is_none(), "{field:?}");
         }
         for prefix in ["", "metadata:\n  "] {
             let key = "x".repeat(1024);
@@ -300,9 +285,6 @@ mod tests {
         }
         assert_eq!(exact_frontmatter("---\nname: a\n---\n"), None);
         assert_eq!(exact_frontmatter("name: a\ndescription: d\n"), None);
-        for field in ["metadata: hello", "compatibility: 123", "license: false", "allowed-tools: true"] {
-            assert!(fm(&format!("{field}\n")).is_none(), "{field}");
-        }
         for description in ["'   '".to_owned(), "é".repeat(1025)] {
             assert!(exact_frontmatter(&format!("---\nname: a\ndescription: {description}\n---\n")).is_none());
         }

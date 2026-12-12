@@ -763,8 +763,8 @@ fn operator_skill_import_reuses_seven_actions_and_immutable_provenance() {
     assert_eq!(second["active_version"],version);
     let active = || mgr.mcp("skills/get", Some("skill://demo/SKILL.md"), None);
     assert_eq!(active().unwrap()["skill"]["frontmatter"]["version"], 1);
-    let script = mgr.mcp("resources/read", Some("skill://demo/scripts/example.py"), None).unwrap();
-    assert_eq!(script["contents"][0]["text"], "raise RuntimeError('documentary only')\n");
+    let script = || mgr.mcp("resources/read", Some("skill://demo/scripts/example.py"), None);
+    assert_eq!(script().unwrap()["contents"][0]["text"], "raise RuntimeError('documentary only')\n");
     mgr.dispatch(&json!({"action":"activate","name":"demo","version":v2})).unwrap();
     assert_eq!(active().unwrap()["skill"]["frontmatter"]["version"], 2);
     let text=mgr.dispatch(&json!({"action":"read","name":"demo"})).unwrap();
@@ -778,8 +778,7 @@ fn operator_skill_import_reuses_seven_actions_and_immutable_provenance() {
     let reopened=files.documentary_skills(&store).unwrap();
     assert_eq!(active().unwrap_err().code, SkillErrorCode::NotFound);
     assert_eq!(reopened.mcp("skills/list", None, None).unwrap()["skills"], json!([]));
-    assert_eq!(mgr.mcp("resources/read", Some("skill://demo/scripts/example.py"), None).unwrap_err().code,
-        SkillErrorCode::NotFound);
+    assert_eq!(script().unwrap_err().code, SkillErrorCode::NotFound);
     assert_eq!(reopened.dispatch(&json!({"action":"list"})).unwrap()["count"],0);
     for action in ["get","read","validate","activate","rollback"] {
         assert!(reopened.dispatch(&json!({"action":action,"name":"demo","version":version})).is_err(),
@@ -955,20 +954,20 @@ fn skills_are_published_over_mcp_only_when_exact_and_verified() {
     let entry = &listed["skills"][0];
     assert_eq!(entry["uri"], "skill://pub-skill/SKILL.md");
     assert_eq!(entry["frontmatter"], json!({"name":"pub-skill","description":"Shown","license":"MIT"}));
-    let uris: Vec<_> = entry["resources"].as_array().unwrap().iter().map(|r| r["uri"].as_str().unwrap()).collect();
-    assert_eq!(uris, ["skill://pub-skill/SKILL.md", "skill://pub-skill/ctl.txt", "skill://pub-skill/logo.bin",
-        "skill://pub-skill/refs/a%20b.md"]);
     let original = fs::read(ws.join("pub/SKILL.md")).unwrap();
     let digest = |bytes: &[u8]| Sha256::digest(bytes).iter().map(|b| format!("{b:02x}")).collect::<String>();
     assert_eq!(entry["resources"][0]["digest"], format!("sha256:{}", digest(&original)));
     assert_eq!(entry["resources"][0]["size"], original.len());
     assert_eq!(mgr.mcp("skills/get", Some("skill://pub-skill/SKILL.md"), None).unwrap()["skill"], *entry);
     let resources = mgr.mcp("resources/list", None, None).unwrap();
-    let files = resources["resources"].as_array().unwrap();
-    assert_eq!(files.iter().map(|r| r["uri"].as_str().unwrap()).collect::<Vec<_>>(), uris);
+    let files = &resources["resources"];
+    for list in [&entry["resources"], files] {
+        let uris = list.as_array().unwrap().iter().map(|r| r["uri"].as_str().unwrap());
+        assert!(uris.eq(["skill://pub-skill/SKILL.md", "skill://pub-skill/ctl.txt",
+            "skill://pub-skill/logo.bin", "skill://pub-skill/refs/a%20b.md"]), "{list}");
+    }
     assert_eq!(files[0]["name"], "pub-skill");
-    assert_eq!(files[3]["name"], "a b.md");
-    assert_eq!(files[3]["size"], 3);
+    assert_eq!((&files[3]["name"], &files[3]["size"]), (&json!("a b.md"), &json!(3)));
     assert_eq!(mgr.mcp("resources/list", None, Some("pub-skill")).unwrap(), json!({"resources": []}));
     // A cursor names the last skill already served.
     assert_eq!(mgr.mcp("skills/list", None, Some("pub-skill")).unwrap(), json!({"skills": []}));
@@ -1021,6 +1020,8 @@ fn mcp_skills_page_whole_entries_and_refuse_oversized_files() {
     let tmp = TempDir::new("skills-pages");
     let (ws, store) = (tmp.path().join("ws"), tmp.path().join("store"));
     fs::create_dir_all(&store).unwrap();
+    fs::create_dir_all(&ws).unwrap();
+    let mgr = DesktopFiles::open(DesktopConfig::new(&ws)).unwrap().documentary_skills(&store).unwrap();
     for name in ["first", "second", "third"] {
         let dir = ws.join(name);
         fs::create_dir_all(&dir).unwrap();
@@ -1029,9 +1030,6 @@ fn mcp_skills_page_whole_entries_and_refuse_oversized_files() {
         if name == "third" {
             fs::write(dir.join("large"), vec![0u8; 384 * 1024 + 1]).unwrap();
         }
-    }
-    let mgr = DesktopFiles::open(DesktopConfig::new(&ws)).unwrap().documentary_skills(&store).unwrap();
-    for name in ["first", "second", "third"] {
         mgr.dispatch(&json!({"action":"install","source_path":name,"activate":true})).unwrap();
     }
     let first = mgr.mcp("skills/list", None, None).unwrap();
