@@ -237,6 +237,20 @@ Windows local stdio also accepts a one-use actor proof. Sign `agent_bridge_missi
 
 Under [SEP-3415](https://modelcontextprotocol.io/seps/3415-events-extension), HTTP requires `Mcp-Name` matching `params.name` for `events/poll`, `events/stream`, `events/subscribe` and `events/unsubscribe`, but not on `events/list`. A missing or mismatched required header returns HTTP 400 (`-32020`). Push and webhook delivery return `Unsupported` (`-32026`) for the listed event; there are no webhook subscriptions to remove (`-32023`).
 
+## Skills over MCP (#129)
+
+On MCP `2026-07-28`, a view that publishes `desktop_skill_manage` advertises `resources` and `io.modelcontextprotocol/skills` under [SEP-2640](https://modelcontextprotocol.io/seps/2640-skills-extension). The [Skills beta specification](https://github.com/modelcontextprotocol/ext-skills/blob/c040fe23ec084fbb540390f994a50c8c75e72f7b/specification/beta/skills.mdx) and [MCP caching rules](https://modelcontextprotocol.io/specification/2026-07-28/server/utilities/caching) apply. All four methods return `ttlMs: 0` and `cacheScope: "private"` on success. The operator can change or revoke the active revision between requests.
+
+- `skills/list` returns the complete frontmatter and manifest of each eligible active revision. `skills/get` takes its `uri`, for example `skill://code-review/SKILL.md`, and returns the same entry under `skill`.
+- `resources/list` includes every published file, grouped by skill. Both lists target 256 KiB per page and keep each skill intact. Discovery declares `directoryRead: false`. The optional directory method is unavailable. Pass `nextCursor` back as `cursor` until it is absent.
+- `resources/read` takes an exact URI from the manifest. Over HTTP, send that URI as `Mcp-Name` for this method only. UTF-8 files return as `text` unless they contain control characters other than tab and line breaks. Other bytes return as a Base64 `blob`. Unknown or noncanonical URIs return `-32602`.
+
+The server checks the sorted file paths, byte sizes and SHA-256 digests against the enrolled revision before serving it. It opens files under the private store without following links, verifies `SKILL.md` and checks each requested file against its manifest. The client must verify the bytes against its own retained entry and refresh approval if the manifest changes. Reading a bundled script never executes it.
+
+Publication requires an [Agent Skills](https://agentskills.io/specification) name and description. The supported YAML subset uses plain keys and unambiguous single-line scalars. A `metadata` map may contain string pairs indented by two spaces. Quote ambiguous strings such as dates or `yes`. Other nested structures, duplicate keys, tabs, multiline scalars and ambiguous values keep a skill unpublished. Limits are 512 files, 16 MiB total, 384 KiB per file and 768 KiB per encoded entry. Stricter store limits still apply, including the default 256-file import limit.
+
+The extension uses the same operator store, grants and live profile checks as the tool. A read-only unified view can read skills. Downgrading a classic Web workstation to read-only blocks private skill reads. Legacy clients and unsupported packages retain the existing tool actions where authorized. The internal adapter is unavailable through `tools/call`.
+
 ## Real extension qualification (eleventh slice, #127)
 
 Two third-party stdio servers used daily on the workstation were run through the bridge's own launcher, pinned executable and outbound session, then their live catalogs were checked against the approval gates. No grant was written and no tool was called.

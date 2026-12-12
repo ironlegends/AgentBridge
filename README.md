@@ -36,7 +36,7 @@ No separate model API key is required for these web connections. Agent Bridge do
 | Missions and multi-agent | Share missions, subtasks, checkpoints, and Task Rooms in SQLite, with cancellation, optional Mission Focus (10 initial tools for one selected mission), and signed actor identities that survive restarts and support key recovery |
 | Scheduled missions & approved reviews | Schedule recurring missions and run operator-approved, read-only source reviews. Each selected Codex review requires an [operator-pinned, OpenAI-signed Windows executable and compatible read-only handshake](docs/SCHEDULES-AND-REVIEWS.md); the optional CLI is not required for gateway startup. Local emergency stop is durable, and unresolved review intents are retained instead of automatically replayed. Recurring runs keep the last three resume markers. |
 | Git changes and checkpoints | Review redacted diffs, save private-ref checkpoints, restore confirmed files, and run profile-gated stage, commit, fast-forward push, and `gh` PR actions ([Desktop Application](docs/UNIFIED-DESKTOP.md#git-changes-and-checkpoints)) |
-| Skills and extensions | Add documentary skills and locally approved external HTTP or `stdio` MCP servers |
+| Skills and extensions | Add documentary skills and locally approved external HTTP or `stdio` MCP servers. Compatible clients can [discover and read active skills](docs/MCP-MODERNIZATION.md#skills-over-mcp-129) with file sizes and SHA-256 digests. |
 
 ## How a message reaches your workstation
 

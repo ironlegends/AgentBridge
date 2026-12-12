@@ -14,6 +14,8 @@ User-visible changes are grouped by version and dated using the UTC publication 
 
 - **Web dispatch failure classes and per-provider concurrency cap:** Adds `failureClass` (`sign_in`, `consent`, `challenge`, `quota`, `inactivity`, `operator_state`, `provider_error`, or `null`) to web dispatch replies and enforces a `maxConcurrentPerProvider` limit shared by dispatches with the same `globalThis` (default `1`, max `4`), returning `refused_provider_busy` before assignment when slots are full. Documents failure classes, targeted and emergency stops, and context-exhaustion handoff. [#89](https://github.com/ironlegends/AgentBridge/pull/89)
 
+- **MCP Skills extension** — Authorized MCP `2026-07-28` clients can [list and read active documentary skills](docs/MCP-MODERNIZATION.md#skills-over-mcp-129) using `skills/list`, `skills/get` and `skill://` resources. Each manifest binds file sizes and SHA-256 digests to the selected revision. The server verifies files on read and never executes them. The existing skill tool remains available for legacy clients and unsupported frontmatter. [#108](https://github.com/ironlegends/AgentBridge/issues/108)
+
 ### Changed
 
 - **Gemini quota notices and late pickup:** Gemini web dispatch reports `failureClass: "quota"` for a visible English or French quota notice before typing (`not_sent`), after an unconfirmed Enter (`uncertain`), or in the timed-out `two_stage` marker turn. Only a `quotaNotice` attribute is stored, never the text. In `two_stage`, a worker that picks up during the Stage 1 observation now gets Stage 2 once instead of a stale timeout, and `recoverWorkStage: true` accepts a timeout checkpoint written just after the pickup. [#100](https://github.com/ironlegends/AgentBridge/pull/100)

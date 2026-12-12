@@ -1,6 +1,6 @@
 # Modern MCP extension integration gates
 
-The gateway serves MCP `2026-07-28` alongside legacy MCP. Modern discovery advertises `tools` and, on eligible mission routes only, [Events polling](MCP-MODERNIZATION.md#mission-journal-polling). Modern discovery and catalog listings advertise a private freshness hint of `300,000` ms. Skills, Tasks, transfer, and Apps (#129 to #132) remain design-only. Do not modify the other agents' parity branches. Keep the current protocol adapter separate from the engine until the selected SDK has been qualified.
+The gateway serves MCP `2026-07-28` alongside legacy MCP. Modern catalogues have a private freshness hint of `300,000` ms. Each view advertises its own capabilities. See [MCP modernization](MCP-MODERNIZATION.md) for the supported routes and limits.
 
 | Issue | Integration boundary | Required negative tests |
 | --- | --- | --- |

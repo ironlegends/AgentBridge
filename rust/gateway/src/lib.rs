@@ -189,6 +189,8 @@ pub struct GatewayConfig {
     pub strict_version_negotiation: bool,
     /// Modern poll sources. An empty list leaves the Events extension unadvertised.
     pub events: Vec<modern::EventDefinition>,
+    /// Published tool backing the Skills extension through a private read-only action.
+    pub skills: Option<String>,
 }
 
 impl GatewayConfig {
@@ -204,6 +206,7 @@ impl GatewayConfig {
             catalog_partition: None,
             strict_version_negotiation: false,
             events: Vec::new(),
+            skills: None,
         }
     }
 
@@ -233,6 +236,11 @@ impl GatewayConfig {
 
     pub fn with_catalog_partition(mut self, partition: impl Into<String>) -> Self {
         self.catalog_partition = Some(partition.into());
+        self
+    }
+
+    pub fn with_skills(mut self, tool: impl Into<String>) -> Self {
+        self.skills = Some(tool.into());
         self
     }
 
@@ -819,6 +827,14 @@ impl<H: ToolHandler> McpGateway<H> {
                 id,
                 JsonRpcError::invalid_params(format!("unknown or unavailable tool: {name}")),
             );
+        }
+
+        // The extension shares the tool's authorization checks, but its
+        // internal action is outside the public tool schema in both eras.
+        if self.config.skills.as_deref() == Some(name.as_str())
+            && arguments.get("action").and_then(Value::as_str) == Some("mcp")
+        {
+            return JsonRpcResponse::error(id, JsonRpcError::invalid_params("unknown skill action"));
         }
 
         match self.handler.call(&name, arguments) {

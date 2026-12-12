@@ -369,3 +369,60 @@ fn events_poll_reuses_the_handler_and_maps_errors() {
         assert_eq!(fresh["events"][0]["data"]["seen"], json!({}));
     }
 }
+
+#[test]
+fn skills_are_served_only_through_a_published_source() {
+    use agent_bridge_gateway::{modern::SKILLS_EXTENSION, ToolDispatchError};
+    let mut handlers = ToolMapHandler::new();
+    handlers.register("skills", |args| match args.get("uri").and_then(Value::as_str) {
+        None if args["action"] == "read" => Ok(ToolCallResult::text("ordinary result")),
+        Some("skill://a/SKILL.md") | None => Ok(ToolCallResult::structured("", json!({
+            "method": args["method"], "cursor": args.get("cursor"), "ratio": 1.0000000000000007
+        }))),
+        _ => Err(ToolDispatchError::invalid_params("unknown skill resource")),
+    });
+    let tool = ToolDefinition::new("skills", None, json!({"type":"object"}));
+    let config = || GatewayConfig::new("fixture", "1").with_skills("skills");
+    let gw = McpGateway::new(config(), vec![tool], handlers);
+    let call = |method, params| gw.handle_modern(req(method, params)).unwrap();
+    let discovered = call("server/discover", json!({})).result.unwrap();
+    assert_eq!(discovered["capabilities"]["extensions"][SKILLS_EXTENSION], json!({"directoryRead":false}));
+    assert_eq!(discovered["capabilities"]["resources"], json!({}));
+    let listed = call("skills/list", json!({})).result.unwrap();
+    assert_eq!((&listed["method"], &listed["ttlMs"], &listed["cacheScope"]), (&json!("skills/list"), &json!(0), &json!("private")));
+    assert_eq!(listed["ratio"].as_f64(), Some(1.0000000000000007));
+    let paged = call("resources/list", json!({"cursor":"a"})).result.unwrap();
+    assert_eq!(paged["cursor"], "a");
+    for (method, params, code) in [
+        ("skills/get", json!({"uri":"skill://a/SKILL.md"}), None),
+        ("resources/read", json!({"uri":"skill://a/SKILL.md"}), None),
+        ("resources/list", json!({}), None),
+        ("resources/read", json!({"uri":"skill://b/SKILL.md"}), Some(-32602)),
+        ("skills/get", json!({}), Some(-32602)),
+        ("skills/list", json!({"cursor":7}), Some(-32602)),
+        ("skills/list", json!({"cursor":null}), Some(-32602)),
+        ("skills/get", json!({"uri":"skill://a/SKILL.md","name":"a"}), Some(-32602)),
+    ] {
+        let response = call(method, params.clone());
+        assert_eq!(response.error.map(|e| e.code), code, "{method} {params}");
+        if let Some(result) = response.result {
+            assert_eq!((&result["ttlMs"], &result["cacheScope"]), (&json!(0), &json!("private")), "{method}");
+        }
+    }
+    let legacy = gw.handle_value(json!({"jsonrpc":"2.0","id":1,"method":"skills/list","params":{}}));
+    assert_eq!(legacy.unwrap().error.unwrap().code, -32601);
+    let hidden = McpGateway::new(config(), vec![], ToolMapHandler::new());
+    let discovered = hidden.handle_modern(req("server/discover", json!({}))).unwrap().result.unwrap();
+    assert!(discovered["capabilities"].get("resources").is_none());
+    assert_eq!(hidden.handle_modern(req("skills/list", json!({}))).unwrap().error.unwrap().code, -32601);
+
+    // The internal action is unavailable to tools/call in either era.
+    for (action, code) in [("mcp", Some(-32602)), ("read", None)] {
+        let args = json!({"name":"skills","arguments":{"action":action,"method":"skills/list"}});
+        let modern = call("tools/call", args.clone());
+        let legacy = gw.handle_value(json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":args})).unwrap();
+        for response in [modern, legacy] {
+            assert_eq!(response.error.map(|e| e.code), code, "{action}");
+        }
+    }
+}
