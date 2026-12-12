@@ -10,12 +10,9 @@
 //! metadata is never an authenticated identity or an authorization input;
 //! transports keep their own authentication in front of this router.
 //!
-//! Only `server/discover`, `tools/list` and `tools/call` are served, plus
-//! `events/list` and `events/poll` when the host configures event types, and
-//! the Skills extension with its read-only resources when the host names a
-//! published skill source. Tasks, Multi Round-Trip Requests, subscriptions
-//! and prompts are not advertised, and their continuation fields are refused
-//! before dispatch.
+//! Every modern router supports discovery and tools. Optional event and
+//! resource methods depend on the capabilities of the published view.
+//! Unsupported continuations are refused before dispatch.
 
 use super::{parse_request_id, JsonRpcError, JsonRpcId, JsonRpcResponse, McpGateway, ToolContent,
     ToolDefinition, ToolDispatchError, ToolHandler};

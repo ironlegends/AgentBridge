@@ -326,7 +326,7 @@ fn build_portable_workstation_46_baseline(fix: &TempFixture) -> Vec<ToolDefiniti
 }
 
 #[test]
-fn stdio_skill_discovery_respects_catalogue_and_live_revocation() {
+fn local_skill_discovery_respects_catalogue_and_live_revocation() {
     use agent_bridge_desktop::skills::SkillManager;
     use agent_bridge_gateway::modern::{CAPABILITIES_KEY, SKILLS_EXTENSION, VERSION, VERSION_KEY};
 
@@ -341,7 +341,7 @@ fn stdio_skill_discovery_respects_catalogue_and_live_revocation() {
             &fix.db, Some(Workspace { root: fix.project.clone(), write_files: false, profile: DesktopProfile::ReadOnly }),
             Some(&fix.settings), None, None, None,
             #[cfg(any(windows, unix))] None,
-            selected, true, &mut Vec::new(),
+            selected, Default::default(), &mut Vec::new(),
         ).unwrap();
         let call = |method: &str, mut params: Value| {
             params["_meta"] = json!({(VERSION_KEY):VERSION, (CAPABILITIES_KEY):{}});

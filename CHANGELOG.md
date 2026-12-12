@@ -6,13 +6,13 @@ User-visible changes are grouped by version and dated using the UTC publication 
 
 ### Added
 
-- **MCP Skills extension** — Authorized MCP `2026-07-28` clients can [list and read active documentary skills](docs/MCP-MODERNIZATION.md#skills-over-mcp-129) using `skills/list`, `skills/get` and `skill://` resources. Each manifest binds file sizes and SHA-256 digests to the selected revision. The server verifies files on read and never executes them. The existing skill tool remains available for legacy clients and unsupported frontmatter. [#108](https://github.com/ironlegends/AgentBridge/issues/108)
-
 - **MCP Events extension (poll):** Attached members can [poll their mission journal](docs/MCP-MODERNIZATION.md#mission-journal-polling) via mission-only HTTP and eligible foreground stdio views. MCP `2026-07-28` clients discover `mission.event` with `events/list` and read entry types with `events/poll`. Cursors are mission-local; details stay behind the mission tools. No new tool, unified workstation Web capability, stream or webhook. [#106](https://github.com/ironlegends/AgentBridge/issues/106)
 
 - **Remote worker attempt mandate (opt-in):** The `remote_attempts` manifest selection adds `agent_bridge_mission_attempt` (48 tools, own seal, fresh OAuth consent) for 1 to 8 operator-approved worker conversations. Only a fresh commit authorizes a send, a committed attempt holds its conversation across restarts, and keeps its subtask and mission open, until the owner reconciles or reviews it, and handoff receipts record takeovers. Works on Windows, macOS and Linux; the default 46 tools are unchanged. [#92](https://github.com/ironlegends/AgentBridge/pull/92)
 
 - **Web dispatch failure classes and per-provider concurrency cap:** Adds `failureClass` (`sign_in`, `consent`, `challenge`, `quota`, `inactivity`, `operator_state`, `provider_error`, or `null`) to web dispatch replies and enforces a `maxConcurrentPerProvider` limit shared by dispatches with the same `globalThis` (default `1`, max `4`), returning `refused_provider_busy` before assignment when slots are full. Documents failure classes, targeted and emergency stops, and context-exhaustion handoff. [#89](https://github.com/ironlegends/AgentBridge/pull/89)
+
+- **MCP Skills extension** — Authorized MCP `2026-07-28` clients can [list and read active documentary skills](docs/MCP-MODERNIZATION.md#skills-over-mcp-129) using `skills/list`, `skills/get` and `skill://` resources. Each manifest binds file sizes and SHA-256 digests to the selected revision. The server verifies files on read and never executes them. The existing skill tool remains available for legacy clients and unsupported frontmatter. [#108](https://github.com/ironlegends/AgentBridge/issues/108)
 
 ### Changed
 
