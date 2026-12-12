@@ -828,10 +828,13 @@ version: 0.2.0
         "interactive_only":false,"max_elements":200}));
     let invoke=tree["elements"].as_array().unwrap().iter().find(|element|element["automationId"]=="InvokeButton")
         .unwrap_or_else(||panic!("InvokeButton missing: {tree}"))["selector"].clone();
+    // A reader can still hold the previous snapshot when the fixture publishes its next one.
+    let before=std::fs::File::open(&state).unwrap();
     let invoked=run.ok("desktop_ui_action",json!({"window_id":window,"computer_observation_id":tree["computer_observation_id"],
         "action":"invoke","selector":invoke,"observe_after":"none","settle_ms":50}));
     assert_eq!(invoked["succeeded"],true,"{invoked}");
     wait_state(&|value|value["invoked"]==1);
+    assert_eq!(serde_json::from_reader::<_,Value>(before).unwrap()["invoked"],0);
     child.terminate().unwrap();
     let until=std::time::Instant::now()+std::time::Duration::from_secs(5);
     while child.finish().unwrap().is_none() {
