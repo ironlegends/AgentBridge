@@ -146,6 +146,8 @@ On Windows, the portable app uses the [isolated Playwright/Chromium worker](../w
 
 Choose the isolated Chromium worker explicitly for Windows project transfers, visual checks and browser APIs missing from Obscura. Inspect the tool error before changing providers. A refusal stays in force. Never repeat an action whose outcome is uncertain. Agent Bridge does not copy tabs or credentials across providers. Other Chromium builds, Firefox, WebKit and experimental Servo are outside the qualified worker.
 
+Windows launchers should preserve `SystemDrive` and `SystemRoot`. When `SystemDrive` is absent, the Rust provider takes the drive from an absolute Windows root for the child process. Without a valid drive it returns `BROWSER_SYSTEM_DRIVE_UNAVAILABLE` before opening a profile. This keeps Windows transfer caches outside the verified Chromium bundle. If verification reports `BROWSER_UNLISTED_RESOURCE`, close the app and restore the exact signed package to a clean directory. Keep private profiles separate.
+
 ### Native Chrome CLI
 
 Rust-only automation over private inherited CDP pipes (`--remote-debugging-pipe`), using Windows handles or Unix descriptors 3/4, with zero Node.js, zero Playwright, and zero exposed TCP debugging ports. The tool schemas are shared; Unix project file upload/download currently return `UNIX_PROJECT_BROWSER_TRANSFERS_UNAVAILABLE`. See [UNIX-PARITY.md](UNIX-PARITY.md) for qualified installations and native coverage.
