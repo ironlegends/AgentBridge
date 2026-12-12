@@ -326,7 +326,7 @@ fn webhook_subscriptions_are_validated_then_forwarded_in_both_eras() {
     assert_eq!(discovered["capabilities"]["events"], json!({}));
     let listed = gw.handle_modern(req("events/list", json!({}))).unwrap().result.unwrap();
     assert_eq!(listed["events"][0]["delivery"], json!(["poll", "webhook"]));
-    let secret = "whsec_c2VjcmV0";
+    let secret = format!("whsec_{}", "A".repeat(32));
     let delivery = json!({"mode":"webhook","url":"https://hook.fixture/","secret":secret});
     let subscribed = gw.handle_modern(req("events/subscribe", json!({"name":"thing.happened",
         "arguments":{"who":"me"},"delivery":delivery,"ttlMs":5}))).unwrap().result.unwrap();

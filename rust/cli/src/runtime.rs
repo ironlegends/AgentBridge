@@ -1786,7 +1786,7 @@ mod session_transport_tests {
         {
             let params = |url: &str| json!({"name":"mission.event",
                 "arguments":{"actor_context_handle":owner["context_handle"],"mission_id":mission["mission_id"]},
-                "delivery":{"mode":"webhook","url":url,"secret":"whsec_AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"}});
+                "delivery":{"mode":"webhook","url":url,"secret":crate::webhooks::test_secret(false)}});
             assert_eq!(call("events/subscribe",params("https://hook.fixture/x"))["error"]["code"], -32026);
             drop(router);
             let enabled = missions_with_webhooks(&_fixture.0.join("core.sqlite")).unwrap();

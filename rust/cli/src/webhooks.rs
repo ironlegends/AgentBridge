@@ -318,6 +318,13 @@ impl Registry {
 }
 
 #[cfg(test)]
+pub(crate) fn test_secret(rotated: bool) -> String {
+    // Eight Base64 blocks represent 24 zero bytes, or 24 ones after rotation.
+    let block = if rotated { "AQEB" } else { "AAAA" };
+    format!("whsec_{}", block.repeat(8))
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use agent_bridge_missions::dispatch_tool;
@@ -339,7 +346,7 @@ mod tests {
             "summary":"Private checkpoint","if_revision":mission["revision"]})).unwrap();
         let args = json!({"op":"subscribe","arguments":{"mission_id":mission["mission_id"],
             "actor_context_handle":owner["context_handle"]},"url":"https://hook.fixture/events",
-            "secret":"whsec_AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA","cursor":"0"});
+            "secret":test_secret(false),"cursor":"0"});
         let live = Arc::new(AtomicBool::new(true));
         let grant = Arc::clone(&live);
         let _guard = enter(Some(Principal { subject:"grant".into(),
@@ -429,11 +436,11 @@ mod tests {
             assert_ne!(seen[0].0, seen[0].1["eventId"]);
             assert_eq!(seen[2].1["data"]["event_type"], "mission.checkpoint");
             assert_eq!(seen[2].1["cursor"], "2");
-            args.insert("secret".into(), json!("whsec_BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB"));
+            args.insert("secret".into(), json!(test_secret(true)));
             let refreshed = registry.process(&args, &no_post, |_, _| panic!("duplicate worker")).unwrap();
             assert_eq!(refreshed["id"], id);
             assert_eq!(refreshed["cursor"], "2");
-            assert_ne!(registry.entries()[id].key, vec![0; 24]);
+            assert_eq!(registry.entries()[id].key, [1; 24]);
             args.insert("op".into(), json!("unsubscribe"));
             let unsubscribe = || registry.process(&args, &no_post, |_, _| unreachable!());
             {
@@ -488,7 +495,7 @@ mod tests {
                 let id = result["id"].as_str().unwrap();
                 let generation = registry.entries()[id].generation;
                 let original = args.clone();
-                args.insert("secret".into(), json!("whsec_BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB"));
+                args.insert("secret".into(), json!(test_secret(true)));
                 let previous = RefCell::new(String::new());
                 assert!(registry.tick(id, generation, &|message, allowed| {
                     if previous.borrow().is_empty() {
@@ -505,7 +512,7 @@ mod tests {
                 assert_eq!(registry.entries()[id].replay.cursor, "0");
                 assert!(registry.tick(id, generation, &|message, allowed| {
                     assert!(allowed());
-                    assert_eq!(message.key == [0; 24], rotate_back);
+                    assert_eq!(message.key, [u8::from(!rotate_back); 24]);
                     let body: Value = serde_json::from_slice(message.body).unwrap();
                     if body["cursor"] == "1" { assert_eq!(message.id, previous.borrow().as_str()); }
                     Ok((204, vec![]))
