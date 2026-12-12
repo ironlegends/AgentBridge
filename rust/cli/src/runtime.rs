@@ -729,6 +729,16 @@ pub(crate) const CATALOG_TTL_MS: u64 = 300_000;
 
 pub(crate) const SKILL_SOURCE: &str = agent_bridge_desktop::skills::TOOL_NAME;
 
+/// Vue MCP Apps en lecture seule du résultat de `agent_bridge_mission_list`.
+/// Le routeur ne l'annonce que là où cet outil est publié.
+pub(crate) const MISSIONS_VIEW: agent_bridge_gateway::apps::AppView = agent_bridge_gateway::apps::AppView {
+    uri: "ui://agent-bridge/missions.html",
+    name: "Agent Bridge missions",
+    description: "Table of the missions returned by agent_bridge_mission_list.",
+    html: include_str!("missions_view.html"),
+    tool: "agent_bridge_mission_list",
+};
+
 const WORKSTATION_READ_TOOLS: &[&str] = &[
     "desktop_get_file_info", "desktop_list_directory", "desktop_read_file", "desktop_search",
 ];
@@ -984,7 +994,8 @@ fn open_qualified(
         }
         Ok(ToolCallResult::text(result.to_string()))
     });
-    let mut config=GatewayConfig::new("agent-bridge", version).with_catalog_ttl_ms(CATALOG_TTL_MS).with_skills(SKILL_SOURCE);
+    let mut config=GatewayConfig::new("agent-bridge", version).with_catalog_ttl_ms(CATALOG_TTL_MS)
+        .with_skills(SKILL_SOURCE).with_app(MISSIONS_VIEW);
     if events {
         config = config.with_events(vec![agent_bridge_gateway::modern::EventDefinition {
             name: "mission.event".into(),
@@ -1768,6 +1779,26 @@ mod session_transport_tests {
         assert_eq!(poll(&stranger, Value::Null)["error"]["code"], -32024);
         assert_eq!(poll(&owner, json!("x"))["error"]["code"], -32602);
         assert_eq!(call("tools/call", json!({"name":MISSION_EVENTS,"arguments":{}}))["error"]["code"], -32602);
+    }
+
+    #[test]
+    fn missions_view_exposes_the_list_tool_result_and_resource() {
+        let (_fixture, router) = mission_fixture();
+        let call = |method: &str, params: Value| router.handle_value(
+            json!({"jsonrpc":"2.0","id":1,"method":method,"params":params})).unwrap().result.unwrap();
+        let tool = |name: &str, arguments: Value| -> Value { serde_json::from_str(
+            call("tools/call", json!({"name":name,"arguments":arguments}))["content"][0]["text"].as_str().unwrap()).unwrap() };
+        let listed = call("tools/list", json!({}))["tools"].as_array().unwrap().iter()
+            .find(|t| t["name"] == "agent_bridge_mission_list").unwrap()["_meta"].clone();
+        assert_eq!(listed["ui"]["resourceUri"], "ui://agent-bridge/missions.html");
+        let resource = call("resources/read", json!({"uri":listed["ui"]["resourceUri"]}));
+        assert_eq!(resource["contents"][0]["mimeType"], agent_bridge_gateway::apps::UI_MIME_TYPE);
+        let owner = tool("agent_bridge_context_create", json!({}));
+        tool("agent_bridge_mission_create", json!({"actor_context_handle":owner["context_handle"],"goal":"Show","idempotency_key":"show"}));
+        // La vue accepte le tableau du résultat texte et le champ structuré `missions`.
+        let result = tool("agent_bridge_mission_list", json!({"actor_context_handle":owner["context_handle"]}));
+        let rows = result.as_array().or_else(|| result["missions"].as_array()).unwrap();
+        assert_eq!((rows.len(), rows[0]["goal"].as_str(), rows[0]["mission_id"].is_string()), (1, Some("Show"), true), "{result}");
     }
 
     const INIT: &str = r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26"}}"#;

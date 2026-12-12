@@ -223,6 +223,83 @@ fn modern_catalog_order_is_stable_and_cache_hints_are_not_legacy_fields() {
     assert!(legacy.get("cacheScope").is_none());
 }
 
+#[test]
+fn app_view_is_attached_to_its_published_tool_in_both_eras() {
+    use agent_bridge_gateway::apps::{AppView, UI_EXTENSION, UI_MIME_TYPE};
+    let build = |tool| {
+        let view = AppView { uri: "ui://fixture/view.html", name: "View",
+            description: "d", html: "<!doctype html><title>v</title>", tool };
+        let mut handlers = ToolMapHandler::new();
+        handlers.register("missions", |_| Ok(ToolCallResult::text("[]")));
+        handlers.register("echo", |_| Ok(ToolCallResult::text("e")));
+        handlers.register("skills", |args| match args.get("uri") {
+            Some(_) => Err(agent_bridge_gateway::ToolDispatchError::invalid_params("unknown skill resource")),
+            None => {
+                let value = json!({"resources":[{"uri":"skill://a/SKILL.md"}], "cursor": args.get("cursor")});
+                Ok(ToolCallResult::structured(value.to_string(), value))
+            }
+        });
+        let catalog = ["missions", "echo", "skills"].map(|n| ToolDefinition::new(n, None, json!({"type":"object"}))).to_vec();
+        McpGateway::new(GatewayConfig::new("fixture", "1").with_app(view).with_skills("skills"), catalog, handlers)
+    };
+    let legacy = |gw: &McpGateway<ToolMapHandler>, method: &str, params: Value| {
+        gw.handle_value(json!({"jsonrpc":"2.0","id":1,"method":method,"params":params})).unwrap()
+    };
+    let gw = build("missions");
+    let modern = |method, params| gw.handle_modern(req(method, params)).unwrap();
+    // Les définitions publiées, sur lesquelles portent les sceaux, restent sans `_meta`.
+    assert!(!serde_json::to_string(&gw.published_tools()).unwrap().contains("_meta"));
+    let init = legacy(&gw, "initialize", json!({"protocolVersion":"2025-06-18"})).result.unwrap();
+    assert_eq!((&init["capabilities"]["extensions"][UI_EXTENSION], &init["capabilities"]["resources"]), (&json!({}), &json!({})));
+    assert_eq!(modern("server/discover", json!({})).result.unwrap()["capabilities"]["extensions"][UI_EXTENSION], json!({}));
+    let with_ui = |method: &str, mime: &str| {
+        let mut request = req(method, json!({}));
+        request["params"]["_meta"][CAP_KEY]["extensions"][UI_EXTENSION] = json!({"mimeTypes":[mime]});
+        gw.handle_modern(request).unwrap().result.unwrap()
+    };
+    let plain = modern("tools/list", json!({})).result.unwrap();
+    assert!(plain["tools"].as_array().unwrap().iter().all(|t| t.get("_meta").is_none()));
+    assert_eq!(with_ui("tools/list", "text/plain"), plain);
+    let ui = with_ui("tools/list", UI_MIME_TYPE);
+    let revision = "io.github.ironlegends/catalogRevision";
+    assert_ne!(plain["_meta"][revision], ui["_meta"][revision]);
+    assert_eq!(with_ui("server/discover", UI_MIME_TYPE)["_meta"][revision], ui["_meta"][revision]);
+    for tools in [&legacy(&gw, "tools/list", json!({})).result.unwrap()["tools"], &ui["tools"]] {
+        let meta = |name: &str| tools.as_array().unwrap().iter().find(|t| t["name"] == name).unwrap().get("_meta").cloned();
+        assert_eq!((meta("missions"), meta("echo")), (Some(json!({"ui":{"resourceUri":"ui://fixture/view.html"}})), None));
+    }
+    // En 2026-07-28, la vue ouvre la première page de ressources ; les suivantes viennent des compétences.
+    let first = modern("resources/list", json!({})).result.unwrap();
+    for listed in [&legacy(&gw, "resources/list", json!({})).result.unwrap(), &first] {
+        let view = &listed["resources"][0];
+        assert_eq!((&view["uri"], &view["mimeType"]), (&json!("ui://fixture/view.html"), &json!(UI_MIME_TYPE)));
+    }
+    assert_eq!(first["resources"][1]["uri"], "skill://a/SKILL.md");
+    assert_eq!((&first["ttlMs"], &first["cacheScope"]), (&json!(0), &json!("private")));
+    let next = modern("resources/list", json!({"cursor":"a"})).result.unwrap();
+    assert_eq!((next["resources"].as_array().unwrap().len(), &next["cursor"]), (1, &json!("a")));
+    let uri = json!({"uri":"ui://fixture/view.html"});
+    for read in [legacy(&gw, "resources/read", uri.clone()), modern("resources/read", uri)] {
+        assert_eq!(read.result.unwrap()["contents"][0]["_meta"]["ui"]["csp"], json!({"connectDomains":[],"resourceDomains":[]}));
+    }
+    for (method, params) in [("resources/read", json!({"uri":"ui://fixture/other.html"})), ("resources/read", json!({})),
+        ("resources/list", json!({"cursor":7})), ("resources/list", json!({"cursor":null})),
+        ("resources/read", json!({"uri":"ui://fixture/view.html","x":1}))] {
+        assert_eq!(legacy(&gw, method, params.clone()).error.unwrap().code, -32602, "{method} {params}");
+        assert_eq!(modern(method, params.clone()).error.unwrap().code, -32602, "{method} {params}");
+    }
+    assert_eq!(legacy(&gw, "resources/list", json!({"cursor":"x"})).error.unwrap().code, -32602);
+    // Sans son outil dans la vue, rien n'est annoncé ni servi.
+    let hidden = build("absent");
+    assert!(legacy(&hidden, "initialize", json!({"protocolVersion":"2025-06-18"})).result.unwrap()["capabilities"]
+        .get("extensions").is_none());
+    assert_eq!(legacy(&hidden, "resources/list", json!({})).error.unwrap().code, -32601);
+    let hidden_list = hidden.handle_modern(req("resources/list", json!({}))).unwrap().result.unwrap();
+    assert_eq!(hidden_list["resources"], json!([{"uri":"skill://a/SKILL.md"}]));
+    let hidden_read = hidden.handle_modern(req("resources/read", json!({"uri":"ui://fixture/view.html"}))).unwrap();
+    assert_eq!(hidden_read.error.unwrap().code, -32602);
+}
+
 fn revision_gateway(description: &str, ttl_ms: u64) -> McpGateway<ToolMapHandler> {
     let mut handlers = ToolMapHandler::new();
     handlers.register("echo", |_| Ok(ToolCallResult::text("synthetic")));

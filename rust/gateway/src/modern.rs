@@ -118,6 +118,38 @@ fn strip_parameter_headers(schema: &mut Value) {
 }
 
 impl<H: ToolHandler> McpGateway<H> {
+    /// La vue ouvre la première page. Seul le protocole moderne autorise les ressources des compétences.
+    pub(super) fn handle_resource(&self, id: JsonRpcId, method: &str, params: &Map<String, Value>, modern: bool) -> JsonRpcResponse {
+        let app = self.app();
+        if !modern && app.is_none() { return JsonRpcResponse::error(id, JsonRpcError::method_not_found(method)); }
+        let uri = params.get("uri").and_then(Value::as_str);
+        if let Some(view) = app.filter(|v| method == "resources/read" && uri == Some(v.uri)) {
+            return JsonRpcResponse::success(id, view.contents());
+        }
+        let first = method == "resources/list" && !params.contains_key("cursor");
+        let mut result = if modern && self.skills().is_some() {
+            match self.dispatch_skill(method, params) {
+                Ok(result) => result,
+                Err(error) => return JsonRpcResponse::error(id, error),
+            }
+        } else if first {
+            json!({"resources": []})
+        } else {
+            let message = match method {
+                "resources/list" if modern => "unknown cursor",
+                "resources/list" => "resources/list params.cursor was not issued",
+                _ => "unknown resource uri",
+            };
+            return JsonRpcResponse::error(id, JsonRpcError::invalid_params(message));
+        };
+        if let Some(view) = app.filter(|_| first) {
+            if let Some(resources) = result.get_mut("resources").and_then(Value::as_array_mut) {
+                resources.insert(0, view.listing());
+            }
+        }
+        JsonRpcResponse::success(id, result)
+    }
+
     /// Serve one request under the stateless 2026-07-28 rules. Notifications
     /// never dispatch and never produce a response.
     pub fn handle_modern(&self, message: Value) -> Option<JsonRpcResponse> {
@@ -161,6 +193,7 @@ impl<H: ToolHandler> McpGateway<H> {
                 JsonRpcError::invalid_params("continuations and tasks are not supported by this server"),
             ));
         }
+        let resources = || self.skills().is_some() || self.app().is_some();
         let allowed: &[&str] = match method {
             "server/discover" => &["_meta"],
             "tools/list" => &["_meta", "cursor"],
@@ -168,8 +201,10 @@ impl<H: ToolHandler> McpGateway<H> {
             "events/list" if !self.config.events.is_empty() => &["_meta", "cursor"],
             "events/poll" if !self.config.events.is_empty() =>
                 &["_meta", "name", "arguments", "cursor", "maxAgeMs", "maxEvents"],
-            "skills/list" | "resources/list" if self.skills().is_some() => &["_meta", "cursor"],
-            "skills/get" | "resources/read" if self.skills().is_some() => &["_meta", "uri"],
+            "skills/list" if self.skills().is_some() => &["_meta", "cursor"],
+            "skills/get" if self.skills().is_some() => &["_meta", "uri"],
+            "resources/list" if resources() => &["_meta", "cursor"],
+            "resources/read" if resources() => &["_meta", "uri"],
             _ => &[],
         };
         if !allowed.is_empty() && params.keys().any(|key| !allowed.contains(&key.as_str())) {
@@ -178,6 +213,11 @@ impl<H: ToolHandler> McpGateway<H> {
                 JsonRpcError::invalid_params("unexpected modern request parameter"),
             ));
         }
+        // Modern clients declare UI support independently on every request.
+        let catalog_result = matches!(method, "server/discover" | "tools/list");
+        let ui = if catalog_result {
+            self.app().filter(|app| app.supported_by(&params["_meta"][CAPABILITIES_KEY]))
+        } else { None };
         let mut response = match method {
             "server/discover" => {
                 let mut result = json!({
@@ -189,6 +229,10 @@ impl<H: ToolHandler> McpGateway<H> {
                 }
                 if self.skills().is_some() {
                     result["capabilities"]["extensions"][SKILLS_EXTENSION] = json!({"directoryRead": false});
+                    result["capabilities"]["resources"] = json!({});
+                }
+                if self.app().is_some() {
+                    result["capabilities"]["extensions"][crate::apps::UI_EXTENSION] = json!({});
                     result["capabilities"]["resources"] = json!({});
                 }
                 if let Some(instructions) = &self.config.instructions {
@@ -204,7 +248,9 @@ impl<H: ToolHandler> McpGateway<H> {
                         id, JsonRpcError::invalid_params("unknown catalog cursor"),
                     ));
                 }
-                JsonRpcResponse::success(id, json!({"tools": self.modern_catalog.tools}))
+                let mut result = json!({"tools": self.modern_catalog.tools});
+                if let Some(app) = ui { app.annotate(&mut result["tools"]); }
+                JsonRpcResponse::success(id, result)
             }
             "tools/call" => self.handle_tools_call(id, Some(Value::Object(params.clone()))),
             "events/list" if !self.config.events.is_empty() => {
@@ -222,11 +268,11 @@ impl<H: ToolHandler> McpGateway<H> {
                 Ok(result) => JsonRpcResponse::success(id, result),
                 Err(error) => JsonRpcResponse::error(id, error),
             },
-            "skills/list" | "skills/get" | "resources/list" | "resources/read" if self.skills().is_some() =>
-                match self.dispatch_skill(method, params) {
-                    Ok(result) => JsonRpcResponse::success(id, result),
-                    Err(error) => JsonRpcResponse::error(id, error),
-                },
+            "skills/list" | "skills/get" if self.skills().is_some() => match self.dispatch_skill(method, params) {
+                Ok(result) => JsonRpcResponse::success(id, result),
+                Err(error) => JsonRpcResponse::error(id, error),
+            },
+            "resources/list" | "resources/read" if resources() => self.handle_resource(id, method, params, true),
             _ => JsonRpcResponse::error(
                 id,
                 JsonRpcError::method_not_found(format!("method not found: {method}")),
@@ -239,7 +285,6 @@ impl<H: ToolHandler> McpGateway<H> {
                 result.insert("ttlMs".into(), json!(0));
                 result.insert("cacheScope".into(), json!("private"));
             }
-            let catalog_result = matches!(method, "server/discover" | "tools/list");
             if catalog_result {
                 // Each router serves one authorization view, so its catalog
                 // may differ per access token: never shareable across callers.
@@ -251,7 +296,9 @@ impl<H: ToolHandler> McpGateway<H> {
             if let Some(meta) = meta.as_object_mut() {
                 meta.insert(SERVER_INFO_KEY.into(), json!(self.config.server_info));
                 if catalog_result {
-                    meta.insert(CATALOG_REVISION_KEY.into(), json!(self.modern_catalog.revision));
+                    let catalog = &self.modern_catalog;
+                    let revision = ui.and(catalog.ui_revision.as_ref()).unwrap_or(&catalog.revision);
+                    meta.insert(CATALOG_REVISION_KEY.into(), json!(revision));
                 }
             }
         }
@@ -366,10 +413,11 @@ impl<H: ToolHandler> McpGateway<H> {
 pub(crate) struct Catalog {
     tools: Value,
     revision: String,
+    ui_revision: Option<String>,
 }
 
 impl Catalog {
-    pub(crate) fn new(published: &[ToolDefinition], partition: Option<&str>) -> Self {
+    pub(crate) fn new(published: &[ToolDefinition], partition: Option<&str>, app: Option<&crate::apps::AppView>) -> Self {
         let mut tools: Vec<Value> = published.iter()
             .map(|tool| serde_json::to_value(tool).unwrap_or(Value::Null))
             .collect();
@@ -385,13 +433,20 @@ impl Catalog {
         // Preserve the historical revision exactly when no partition was
         // explicitly selected. The narrow view also binds its local seal,
         // even when two selections happen to expose identical definitions.
-        let encoded = match partition {
-            Some(partition) => json!({"partition":partition,"tools":&tools}).to_string(),
-            None => tools.to_string(),
+        let digest = |tools: &Value| {
+            let encoded = match partition {
+                Some(partition) => json!({"partition":partition,"tools":tools}).to_string(),
+                None => tools.to_string(),
+            };
+            Sha256::digest(encoded.as_bytes()).iter().map(|byte| format!("{byte:02x}")).collect::<String>()
         };
-        let digest = Sha256::digest(encoded.as_bytes());
-        let revision = digest.iter().map(|byte| format!("{byte:02x}")).collect();
-        Self { tools, revision }
+        let revision = digest(&tools);
+        let ui_revision = app.map(|app| {
+            let mut annotated = tools.clone();
+            app.annotate(&mut annotated);
+            digest(&annotated)
+        });
+        Self { tools, revision, ui_revision }
     }
 }
 

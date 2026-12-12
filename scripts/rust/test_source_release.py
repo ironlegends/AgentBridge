@@ -39,6 +39,7 @@ DESKTOP_INPUTS = {
     "app/tests/live-profile.test.cjs": b"require('node:test')('fixture', () => {});\n",
 }
 EXCLUDED = (
+    "rust/cli/src/unrelated.html",
     "app/src-tauri/target/compiled.rs",
     "app/src-tauri/vendor/dependency/src/lib.rs",
     "app/src-tauri/src/target/generated.rs",
@@ -80,6 +81,7 @@ EXCLUDED = (
 )
 
 UNIFIED_INPUTS = {
+    "rust/cli/src/missions_view.html": b"<html>Mission list</html>\n",
     "contracts/browser-tools-v1.json": b'{"tools":[]}\n',
     "contracts/windows-tools-v1.json": b'{"tools":[]}\n',
     "workers/browser-playwright/worker.mjs": b"import './protocol.mjs';\n",

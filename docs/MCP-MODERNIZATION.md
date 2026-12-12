@@ -251,6 +251,14 @@ Publication requires an [Agent Skills](https://agentskills.io/specification) nam
 
 The extension uses the same operator store, grants and live profile checks as the tool. A read-only unified view can read skills. Downgrading a classic Web workstation to read-only blocks private skill reads. Legacy clients and unsupported packages retain the existing tool actions where authorized. The internal adapter is unavailable through `tools/call`.
 
+## MCP Apps missions view (#132)
+
+A catalogue that publishes `agent_bridge_mission_list` also advertises `resources` and `io.modelcontextprotocol/ui` at discovery or legacy initialization. The view targets [MCP Apps 2026-01-26](https://github.com/modelcontextprotocol/ext-apps/blob/main/specification/2026-01-26/apps.mdx). The tool's text result and the sealed tool definitions stay unchanged.
+
+- On MCP `2026-07-28`, supply `extensions["io.modelcontextprotocol/ui"].mimeTypes` with `text/html;profile=mcp-app` in the client capabilities on each request. The tool listing then includes `_meta.ui.resourceUri`. Plain and UI listings have distinct catalogue revisions. The stateless legacy listing always includes the annotation.
+- `resources/list` includes `ui://agent-bridge/missions.html` on the first page. `resources/read` returns the self-contained document with empty external connection and resource allowlists. Use the host's sandbox. The view never calls tools.
+- The view accepts `ui/notifications/tool-result` from the initialized parent frame at the same origin. It displays up to 100 attached missions as text. Invitations are excluded. New tool input, errors, cancellation and teardown clear previous results.
+
 ## Real extension qualification (eleventh slice, #127)
 
 Two third-party stdio servers used daily on the workstation were run through the bridge's own launcher, pinned executable and outbound session, then their live catalogs were checked against the approval gates. No grant was written and no tool was called.
