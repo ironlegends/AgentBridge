@@ -550,6 +550,11 @@ Use a new OAuth state directory when widening the startup authority; retain the 
 
 In the desktop app, open **Sessions**. The client list is filled by an embedded or attached Workstation, or by a `stdio` or `serve` process attached as described in [Show a harness in the desktop Sessions page](#show-a-harness-in-the-desktop-sessions-page); the standalone panel alone shows only stored mission contexts. Bridge lists AI clients that are live (a request in progress or one in the last 120 seconds), clients seen earlier in this boot, and stored mission contexts that still hold an active or blocked mission. Select a session to see its missions, subtasks, commands and recent tool calls. Commands list process sessions with a fixed process label such as `git-version` or `project-program`, or `Process`; a one-shot `agent_bridge_project_command` appears only under recent tool calls, which show the tool name. The Rust snapshot also carries display-only command IDs. Tool arguments, output and tokens are not shown, but mission goals and subtask titles are displayed as written, truncated to 200 characters and not redacted. Only successful replies count as activity: unverified, refused or failed requests do not create or refresh sessions.
 
+Two OAuth grants for one app can share a client label and catalogue. Use the
+boot and session IDs in audit records to distinguish their activity. Token
+refresh preserves the current session. Revocation blocks further calls.
+Earlier sessions stay in memory until eviction or restart.
+
 ### Diagnose Gemini Web approvals and tool quota
 
 In the desktop app, open **Settings > Diagnostics and skills** to see the MCP request

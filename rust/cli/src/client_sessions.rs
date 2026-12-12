@@ -20,7 +20,8 @@ const MAX_SNAPSHOT_BYTES: usize = 1_900_000;
 
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]
 pub(crate) enum Client {
-    OAuth { provider: &'static str, client_hash: String },
+    // Only the label is displayed. The verified subject stays in memory.
+    OAuth { provider: &'static str, label: String, subject: Arc<str> },
     Local(&'static str),
     Managed(String),
 }
@@ -28,7 +29,7 @@ pub(crate) enum Client {
 impl Client {
     fn display(&self) -> (&'static str, &'static str, &str) {
         match self {
-            Self::OAuth { provider, client_hash } => (provider, "http", &client_hash[..8]),
+            Self::OAuth { provider, label, .. } => (provider, "http", label),
             Self::Local(transport) => ("local", transport, "local"),
             Self::Managed(id) => ("local", "stdio", id.as_str()),
         }
@@ -661,7 +662,7 @@ mod tests {
     use super::*;
 
     fn client(index: usize) -> Client {
-        Client::OAuth { provider: "chatgpt", client_hash: format!("{index:064x}") }
+        Client::OAuth { provider: "chatgpt", label: format!("{index:08x}"), subject: index.to_string().into() }
     }
 
     fn accept(registry: &ClientSessions, client: Client, time: Instant) {
