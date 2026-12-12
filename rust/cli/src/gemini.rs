@@ -79,14 +79,14 @@ impl Gateway {
             scope.invalidate_results();
         }
     }
-    fn observe_identity(&self, audit: &RequestDetails, identity: &AuthorizedIdentity) -> crate::client_sessions::Client {
+    fn observe_identity(&self, audit: &RequestDetails, identity: &AuthorizedIdentity, subject: &str) -> crate::client_sessions::Client {
         let digest = match &identity.capability {
             CapabilityIdentity::Legacy => Some(self.legacy_catalogue_sha256.as_ref()),
             CapabilityIdentity::UnifiedV1 { catalogue_sha256, .. } => self.unified.as_ref()
                 .filter(|route| route.identity == identity.capability)
                 .map(|_| catalogue_sha256.as_str()),
         };
-        audit.observe_identity(identity, digest)
+        audit.observe_identity(identity, digest, subject)
     }
 }
 
@@ -280,8 +280,9 @@ async fn handle_request(app: Gateway, request: Request, is_mcp: bool, audit: &Re
                     let code = oauth_refusal_code(&output.body);
                     // The limiter can reject a valid client before returning McpAuthorized.
                     if output.status == 429 && code == "request_limit" {
-                        if let Ok(identity) = oauth.authorize_mcp(auth) {
-                            let client = app.observe_identity(audit, &identity);
+                        if let Ok((identity, subject)) = oauth.authorize_mcp(auth).and_then(|identity|
+                            oauth.mcp_subject(auth, &identity).map(|subject| (identity, subject))) {
+                            let client = app.observe_identity(audit, &identity, &subject);
                             if let Some(session_id) = app.request_audit.sessions.session_id(&client) {
                                 audit.observe_session_id(session_id);
                             }
@@ -306,7 +307,13 @@ async fn handle_request(app: Gateway, request: Request, is_mcp: bool, audit: &Re
                     audit, StatusCode::INTERNAL_SERVER_ERROR, "invalid_oauth_response", "invalid OAuth response"))
             }
             HttpAction::McpAuthorized(first) => {
-                let client = app.observe_identity(audit, &first);
+                let Some(subject) = oauth.mcp_subject(auth, &first).ok().filter(|_|
+                    first.audience == app.audience && first.scope == "mcp"
+                        && app.expected_resource.as_ref().is_none_or(|resource| resource == &first.resource)
+                ) else {
+                    return refuse(audit, StatusCode::UNAUTHORIZED, "authorization_expired_or_revoked", "authorization expired or revoked");
+                };
+                let client = app.observe_identity(audit, &first, &subject);
                 if parts.method != axum::http::Method::POST {
                     return refuse(audit, StatusCode::METHOD_NOT_ALLOWED, "post_required", "use POST for MCP requests");
                 }
@@ -316,12 +323,6 @@ async fn handle_request(app: Gateway, request: Request, is_mcp: bool, audit: &Re
                 }
                 let Ok(frame) = std::str::from_utf8(&bytes) else {
                     return refuse(audit, StatusCode::BAD_REQUEST, "invalid_mcp_payload", "invalid MCP payload");
-                };
-                let Some(subject) = oauth.mcp_subject(auth, &first).ok().filter(|_|
-                    first.audience == app.audience && first.scope == "mcp"
-                        && app.expected_resource.as_ref().is_none_or(|resource| resource == &first.resource)
-                ) else {
-                    return refuse(audit, StatusCode::UNAUTHORIZED, "authorization_expired_or_revoked", "authorization expired or revoked");
                 };
                 // Select the complete immutable view while authorization is
                 // still verified. A shared name never borrows another view's
@@ -467,7 +468,7 @@ async fn handle_request(app: Gateway, request: Request, is_mcp: bool, audit: &Re
                 for receipt in read_receipts {
                     let observation = RequestObservation::batch_read(
                         Arc::clone(&app.request_audit), receipt.name, receipt.started);
-                    let step_client = app.observe_identity(observation.details(), &first);
+                    let step_client = app.observe_identity(observation.details(), &first, &subject);
                     let accepted = batch_accepted && receipt.accepted;
                     let session = app.request_audit.sessions.observe_batch_read(
                         step_client, router, receipt.name, receipt.started, accepted);

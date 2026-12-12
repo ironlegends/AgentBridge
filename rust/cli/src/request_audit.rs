@@ -651,19 +651,20 @@ impl RequestDetails {
         });
     }
 
-    pub(crate) fn observe_identity(&self, identity: &AuthorizedIdentity, catalogue_sha256: Option<&str>) -> Client {
+    pub(crate) fn observe_identity(&self, identity: &AuthorizedIdentity, catalogue_sha256: Option<&str>, subject: &str) -> Client {
         let provider = match identity.provider {
             ConnectorClient::Gemini => "gemini",
             ConnectorClient::ChatGpt => "chatgpt",
             ConnectorClient::Generic => "client",
         };
-        let client_hash: String = Sha256::digest(identity.client_id.as_bytes()).iter().map(|b| format!("{b:02x}")).collect();
+        let client_hash = hex::encode(Sha256::digest(identity.client_id.as_bytes()));
+        let label = client_hash[..8].to_owned();
         self.update(|record| {
             record.provider = Some(provider);
-            record.client_id_sha256 = Some(client_hash.clone());
+            record.client_id_sha256 = Some(client_hash);
             record.catalogue_sha256 = catalogue_sha256.map(str::to_owned);
         });
-        Client::OAuth { provider, client_hash }
+        Client::OAuth { provider, label, subject: subject.into() }
     }
 
     /// Called only by the process-owned stdio transport, never from a frame.
@@ -786,7 +787,7 @@ mod tests {
             scope: "mcp".to_owned(),
             resource: "https://workstation.example/mcp".to_owned(),
             capability: CapabilityIdentity::Legacy,
-        }, None);
+        }, None, "verified-test-grant");
         observation.details().routed(ResponseMetadata::default());
         observation.complete(StatusCode::OK);
     }
@@ -1099,7 +1100,7 @@ mod activity_correlation_tests {
             audience: Audience::Workstation, scope: "mcp".into(),
             resource: "https://fixture.invalid/mcp".into(),
             capability: CapabilityIdentity::Legacy,
-        }, Some(&"a".repeat(64)));
+        }, Some(&"a".repeat(64)), client_id);
         let (response, session, activity) = audit.sessions.dispatch_observed(
             client, router, &frame, response_limit, || router.handle_str(&frame));
         if let Some(session) = session {

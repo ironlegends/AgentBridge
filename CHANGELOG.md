@@ -13,6 +13,7 @@ User-visible changes are grouped by version and dated using the UTC publication 
 
 ### Fixed
 
+- Independent OAuth grants of the same app now have separate sessions and audit activity. [#54](https://github.com/ironlegends/AgentBridge/issues/54)
 - Outgoing MCP calls keep their trace ID across confirmation rounds and task requests. Each request gets a fresh span. [#111](https://github.com/ironlegends/AgentBridge/issues/111)
 
 ## [2.8.0] - 2026-12-12

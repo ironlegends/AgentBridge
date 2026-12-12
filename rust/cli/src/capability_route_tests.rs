@@ -16,6 +16,7 @@ struct Fixture {
     legacy_access: String,
     unified_access: String,
     unified_client_id: String,
+    unified_secret: String,
 }
 fn identity() -> CapabilityIdentity {
     CapabilityIdentity::UnifiedV1 {
@@ -66,6 +67,11 @@ fn issue_provider_credentials(server:&mut OAuthServer,root:&Path,label:&str,call
     let client:Value=serde_json::from_slice(&reply.body).unwrap();
     let id=client["client_id"].as_str().unwrap();
     let secret=client["client_secret"].as_str().unwrap();
+    let tokens = approve_grant(server, &owner, id, secret, callback, label);
+    (tokens["access_token"].as_str().unwrap().to_owned(), id.to_owned(), secret.to_owned())
+}
+fn approve_grant(server: &mut OAuthServer, owner: &LocalOwner, id: &str, secret: &str,
+    callback: &str, label: &str) -> Value {
     let verifier="V".repeat(43);
     let challenge=b64url(&Sha256::digest(verifier.as_bytes()));
     let target=format!("/oauth/authorize?response_type=code&client_id={id}&redirect_uri={callback}&code_challenge_method=S256&code_challenge={challenge}&state={label}");
@@ -81,8 +87,7 @@ fn issue_provider_credentials(server:&mut OAuthServer,root:&Path,label:&str,call
     let reply=oauth_reply(server,"POST","/oauth/token",form.as_bytes(),
         Some("application/x-www-form-urlencoded"));
     assert_eq!(reply.status,200);
-    let tokens:Value=serde_json::from_slice(&reply.body).unwrap();
-    (tokens["access_token"].as_str().unwrap().to_owned(), id.to_owned(), secret.to_owned())
+    serde_json::from_slice(&reply.body).unwrap()
 }
 fn fixture_router(unified:bool) -> MissionRouter {
     let argument=if unified {"unified_arg"}else{"legacy_arg"};
@@ -135,7 +140,8 @@ impl Fixture {
             policy_version:1,
         };
         let mut oauth=OAuthServer::open_with_capability(config,capability.clone()).unwrap();
-        let (unified_access, unified_client_id)=issue_access(&mut oauth,&root.0,"unified");
+        let (unified_access, unified_client_id, unified_secret) =
+            issue_provider_credentials(&mut oauth, &root.0, "unified", CALLBACK);
         let legacy_router = fixture_router(false);
         let app=Gateway { oauth:Arc::new(Mutex::new(oauth)),
             legacy_catalogue_sha256: router_catalogue_digest(&legacy_router).unwrap(),
@@ -147,7 +153,7 @@ impl Fixture {
             audience:Audience::Workstation,expected_resource:Some(format!("{ORIGIN}/mcp")),
             public_host:"router-capability.example.invalid".into(),loopback_host:"127.0.0.1:18856".into(),
             requests:Arc::new(Semaphore::new(32)),effects:OperationAdmission::default(),extension_guard:None };
-        Self{app,_root:root,legacy_access,unified_access,unified_client_id}
+        Self{app,_root:root,legacy_access,unified_access,unified_client_id,unified_secret}
     }
 }
 async fn mcp(app:Gateway,access:&str,frame:Value)->(u16,Value) {
@@ -709,6 +715,51 @@ async fn specialized_catalogue_http_refuses_legacy_grant_and_excluded_direct_cal
         assert_eq!(modern_list["result"]["cacheScope"],"private");
         assert_eq!(modern_list["result"]["tools"].as_array().unwrap().len(),2);
     }
+}
+
+#[tokio::test]
+async fn discovery_sessions_follow_grants_across_refresh_and_revocation() {
+    let Fixture { app, _root, unified_access: first, unified_client_id: id, unified_secret: secret, .. } = Fixture::new();
+    let owner = LocalOwner::open(OAuthConfig { state_dir: _root.0.clone(), public_origin: ORIGIN.into(),
+        audience: Audience::Workstation }).unwrap();
+    let second = approve_grant(&mut app.oauth.lock().unwrap(), &owner, &id, &secret, CALLBACK, "independent");
+    let access = second["access_token"].as_str().unwrap();
+    let refresh = second["refresh_token"].as_str().unwrap();
+    let post = |path: &str, fields: &str| {
+        let form = format!("client_id={id}&client_secret={secret}&{fields}");
+        let reply = oauth_reply(&mut app.oauth.lock().unwrap(), "POST", path, form.as_bytes(),
+            Some("application/x-www-form-urlencoded"));
+        assert_eq!(reply.status, 200);
+        serde_json::from_slice::<Value>(&reply.body).unwrap()
+    };
+    let renewed = post("/oauth/token", &format!("grant_type=refresh_token&refresh_token={refresh}"));
+    let renewed = renewed["access_token"].as_str().unwrap();
+    assert!(access != renewed);
+    let mut revision = None;
+    for token in [first.as_str(), access, renewed] {
+        let (status, listing) = mcp_modern(app.clone(), Some(token), modern("tools/list", json!({}), "2026-07-28"),
+            &[("mcp-protocol-version","2026-07-28"), ("mcp-method","tools/list")]).await;
+        assert_eq!(status, 200);
+        assert_eq!(listing["result"]["cacheScope"], "private");
+        let stamp = listing["result"]["_meta"]["io.github.ironlegends/catalogRevision"].as_str().unwrap();
+        assert_eq!(revision.get_or_insert_with(|| stamp.to_owned()), stamp);
+    }
+    post("/oauth/revoke", &format!("token={refresh}"));
+    for token in [access, renewed] {
+        assert_eq!(mcp(app.clone(), token, call("unified_only", json!({}))).await.0, 401);
+    }
+    let (_, reply) = mcp(app.clone(), &first, call("unified_only", json!({}))).await;
+    assert_eq!(reply["result"]["content"][0]["text"], "unified-only");
+    let audit = serde_json::to_value(app.request_audit.snapshot()).unwrap();
+    let rows = &audit["records"];
+    assert_eq!(rows.as_array().unwrap().len(), 6);
+    assert!(rows[0]["session_id"].is_string() && rows[1]["session_id"].is_string());
+    assert!(rows[0]["client_id_sha256"].is_string());
+    assert_eq!(rows[0]["client_id_sha256"], rows[1]["client_id_sha256"]);
+    assert_ne!(rows[0]["session_id"], rows[1]["session_id"]);
+    assert_eq!(rows[1]["session_id"], rows[2]["session_id"]);
+    assert_eq!(rows[0]["session_id"], rows[5]["session_id"]);
+    assert!(rows[3]["session_id"].is_null() && rows[4]["session_id"].is_null());
 }
 
 #[tokio::test]

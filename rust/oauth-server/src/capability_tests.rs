@@ -275,6 +275,10 @@ fn capability_http_new_authorization_binds_exact_local_identity_through_refresh(
     assert_eq!(admitted.capability, identity);
     let owner = fixture.server.mcp_subject(Some(&format!("Bearer {access}")), &admitted).unwrap();
     let grant_id = fixture.server.data["access"][digest(access)]["grant"].as_str().unwrap().to_owned();
+    let expires = fixture.server.data["access"][digest(access)]["expires"].as_i64().unwrap();
+    let presented = format!("Bearer {access}");
+    assert!(fixture.server.authorize_mcp_at(Some(&presented), expires - 1).is_ok());
+    assert!(fixture.server.authorize_mcp_at(Some(&presented), expires).is_err());
     assert_eq!(fixture.server.data["grants"][&grant_id]["capability"], marker);
     fixture.refresh = tokens["refresh_token"].as_str().unwrap().to_owned();
     let refreshed = fixture.refresh_reply();
