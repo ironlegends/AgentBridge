@@ -527,6 +527,70 @@ pub fn create_context(conn: &mut Connection) -> Result<ContextCreated> {
     crate::store::create_context(conn)
 }
 
+/// Check the same membership as a poll without scanning or advancing the journal.
+pub fn require_event_member(conn: &Connection, actor_handle: &str, mission_id: &str) -> Result<()> {
+    require_id("mis", mission_id)?;
+    membership(conn, mission_id, &require_context(conn, actor_handle)?, false)
+}
+
+fn event_range(conn: &Connection, actor_handle: &str, mission_id: &str, cursor: Option<&str>)
+    -> Result<(i64, i64)> {
+    require_event_member(conn, actor_handle, mission_id)?;
+    let count: i64 = conn.query_row(
+        "SELECT COUNT(*) FROM events WHERE mission_id=?1", params![mission_id], |row| row.get(0))?;
+    let Some(cursor) = cursor else { return Ok((count, count)) };
+    let after: i64 = cursor.parse().ok().filter(|rank| (0..=count).contains(rank))
+        .ok_or_else(|| invalid("Unknown event cursor."))?;
+    Ok((after, count))
+}
+
+fn event_floor(max_age_ms: Option<i64>) -> Result<String> {
+    if max_age_ms.is_some_and(|ms| ms < 0) { return Err(invalid("Event poll limits are out of range.")); }
+    // Match store::now() for text comparison. An unrepresentable age excludes nothing.
+    Ok(max_age_ms.and_then(chrono::Duration::try_milliseconds)
+        .and_then(|age| chrono::Utc::now().checked_sub_signed(age))
+        .map(|at| format!("{}.{:07}+00:00", at.format("%Y-%m-%dT%H:%M:%S"), at.timestamp_subsec_nanos() / 100))
+        .unwrap_or_default())
+}
+
+/// The time cutoff and mission-local head are fixed when replay starts.
+/// Later appends are live events even if the system clock moves backwards.
+#[derive(Clone)]
+pub struct EventReplay {
+    pub cursor: String,
+    pub truncated: bool,
+    through: i64,
+    floor: String,
+}
+
+impl EventReplay {
+    pub fn start(conn: &Connection, actor: &str, mission: &str, cursor: Option<&str>, age: Option<i64>) -> Result<Self> {
+        let (mut after, through) = event_range(conn, actor, mission, cursor)?;
+        let floor = event_floor(age)?;
+        let mut truncated = false;
+        if after < through && !floor.is_empty() {
+            // Only an excluded prefix advances the initial watermark. Once
+            // we have seen both kinds, the remaining rows cannot change it.
+            let mut statement = conn.prepare(
+                "SELECT created_at < ?1 FROM events WHERE mission_id=?2 ORDER BY event_seq LIMIT ?3 OFFSET ?4")?;
+            let mut rows = statement.query(params![floor, mission, through - after, after])?;
+            let mut eligible = false;
+            while let Some(row) = rows.next()? {
+                if row.get::<_, bool>(0)? {
+                    truncated = true;
+                    if !eligible { after += 1; }
+                } else { eligible = true; }
+                if eligible && truncated { break; }
+            }
+        }
+        Ok(Self { cursor:after.to_string(), truncated, through, floor })
+    }
+
+    pub fn skips(&self, ordinal: i64, timestamp: &str) -> bool {
+        ordinal <= self.through && timestamp < self.floor.as_str()
+    }
+}
+
 /// Poll an attached member's journal from a mission-local ordinal. A global
 /// sequence would reveal activity in other missions. A fresh poll starts now;
 /// event details stay behind the mission tools.
@@ -534,23 +598,12 @@ pub fn poll_events(
     conn: &Connection, actor_handle: &str, mission_id: &str,
     cursor: Option<&str>, max_age_ms: Option<i64>, max_events: i64,
 ) -> Result<serde_json::Value> {
-    require_id("mis", mission_id)?;
-    if !(1..=100).contains(&max_events) || max_age_ms.is_some_and(|ms| ms < 0) {
-        return Err(invalid("Event poll limits are out of range."));
-    }
-    membership(conn, mission_id, &require_context(conn, actor_handle)?, false)?;
-    let count: i64 = conn.query_row(
-        "SELECT COUNT(*) FROM events WHERE mission_id=?1", params![mission_id], |row| row.get(0))?;
-    let Some(cursor) = cursor else {
+    if !(1..=100).contains(&max_events) { return Err(invalid("Event poll limits are out of range.")); }
+    let floor = event_floor(max_age_ms)?;
+    let (after, count) = event_range(conn, actor_handle, mission_id, cursor)?;
+    if after == count {
         return Ok(serde_json::json!({"events":[],"cursor":count.to_string(),"truncated":false,"hasMore":false}));
-    };
-    let after: i64 = cursor.parse().ok().filter(|rank| (0..=count).contains(rank))
-        .ok_or_else(|| invalid("Unknown event cursor."))?;
-    // Match store::now() for text comparison. An unrepresentable age excludes nothing.
-    let floor = max_age_ms.and_then(chrono::Duration::try_milliseconds)
-        .and_then(|age| chrono::Utc::now().checked_sub_signed(age))
-        .map(|at| format!("{}.{:07}+00:00", at.format("%Y-%m-%dT%H:%M:%S"), at.timestamp_subsec_nanos() / 100))
-        .unwrap_or_default();
+    }
     let mut statement = conn.prepare(
         "SELECT event_type,created_at FROM events WHERE mission_id=?1 ORDER BY event_seq LIMIT -1 OFFSET ?2")?;
     let mut rows = statement.query(params![mission_id, after])?;

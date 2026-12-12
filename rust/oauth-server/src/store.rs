@@ -23,16 +23,39 @@ pub(crate) struct Store {
     // Close the Windows gate before releasing the writer lock.
     #[cfg(windows)]
     _legacy_gate:LegacyGate,
-    _lock:File,
+    _lock:WriterLock,
     #[cfg(not(windows))]
     _legacy_gate:LegacyGate,
 }
+
+#[cfg(windows)]
+type WriterLock = File;
+
+#[cfg(unix)]
+struct WriterLock {
+    file: File,
+    owner: u32,
+}
+
+#[cfg(unix)]
+impl Drop for WriterLock {
+    fn drop(&mut self) {
+        // Between fork and exec a child still holds the open file description.
+        // Only the acquiring process may unlock that description.
+        if self.owner == std::process::id() {
+            let _ = FileExt::unlock(&self.file);
+        }
+    }
+}
+
 struct LegacyGate {
     _handle:File,
     #[cfg(not(windows))]
     file:PathBuf,
     #[cfg(not(windows))]
     nonce:String,
+    #[cfg(not(windows))]
+    owner:u32,
 }
 impl LegacyGate {
     fn create(path:PathBuf)->Result<Self>{
@@ -49,12 +72,15 @@ impl LegacyGate {
             file:path,
             #[cfg(not(windows))]
             nonce,
+            #[cfg(not(windows))]
+            owner:std::process::id(),
         })
     }
 }
 #[cfg(not(windows))]
 impl Drop for LegacyGate {
     fn drop(&mut self){
+        if self.owner != std::process::id() { return; }
         // Preserve an unexpected replacement rather than delete a foreign
         // historic owner's lock. A crash intentionally retains this marker.
         if read_private(&self.file,MAX_SMALL).ok().flatten()
@@ -113,6 +139,8 @@ impl Store {
                 || (cfg!(windows) && e.raw_os_error()==Some(33))
             {Err(OAuthError::Busy)}else{Err(e.into())};
         }
+        #[cfg(unix)]
+        let file = WriterLock { file, owner: std::process::id() };
         // Reserve the original Node running.lock name using create_new.
         // A second historic sidecar must refuse to start on the same state.
         let legacy_gate=LegacyGate::create(root.join("running.lock"))?;
@@ -411,6 +439,31 @@ impl LocalFiles {
             false
         )
     }
+}
+
+#[cfg(all(test, unix))]
+#[test]
+fn restart_releases_the_writer_even_when_a_child_inherits_its_descriptor() {
+    let root = crate::capability_tests::TemporaryState::new();
+    let policy = Policy::new("https://workstation.example.invalid", Audience::Workstation).unwrap();
+    let open = || Store::open(&root.0, &policy, crate::model::now_ms().unwrap()).map(|(s, _)| s);
+    let owner = open().unwrap();
+    // A duplicate keeps the same open file description alive, as fork does before exec.
+    let inherited = owner._lock.file.try_clone().unwrap();
+    let contender = open_readwrite(&root.0.join("oauth-rust.lock")).unwrap();
+    let exclusive = || assert_eq!(
+        contender.try_lock_exclusive().unwrap_err().kind(), std::io::ErrorKind::WouldBlock);
+    exclusive();
+    assert!(open().is_err());
+    drop(owner);
+    let replacement = open().expect("restart must not wait for an unrelated child to exec");
+    drop(inherited);
+    exclusive();
+    let marker = root.0.join("running.lock");
+    fs::write(&marker, b"foreign").unwrap();
+    drop(replacement);
+    assert_eq!(fs::read(&marker).unwrap(), b"foreign");
+    assert!(open().is_err());
 }
 
 #[cfg(all(test, windows))]

@@ -82,6 +82,10 @@ This applies only when creating a new marker. A pre-existing marker still blocks
 
 Readers inspecting the live marker must share delete access. Kernel failure or power loss is outside this process-exit guarantee. Unix marker lifetime is unchanged.
 
+### Unix OAuth ownership during restart
+
+On Linux and macOS, a clean stop explicitly releases the writer lock on `oauth-rust.lock`. A child between `fork` and `exec` can still hold a copy of the file descriptor without delaying a restart. Only the acquiring process releases the lock and removes its matching `running.lock` marker. A crash or unexpected marker still blocks startup. Verify the previous owner's exit and exclusive access before recovery.
+
 ### Review connection and extension requests
 
 The native Approvals screen supports local enrollment and approval of incoming ChatGPT or Gemini OAuth requests. Review the client and paste its exact callback before approving. Callback drafts remain in memory across automatic refreshes and are cleared after approval or when their request disappears.

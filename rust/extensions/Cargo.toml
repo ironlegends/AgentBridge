@@ -10,6 +10,8 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = "0.11"
 hex = "0.4"
+base64 = "0.23.1"
+hmac = "0.13"
 # TLS stays ring with the bundled webpki roots, as with reqwest 0.12; the
 # operating system certificate store is not trusted.
 reqwest = { version = "0.13.2", default-features = false, features = ["blocking", "json", "rustls-no-provider"] }
@@ -17,7 +19,7 @@ rustls = { version = "0.23", default-features = false, features = ["ring", "std"
 webpki-roots = "1"
 # Official MCP SDK, pinned. The 2026-07-28 client over Streamable HTTP, and
 # over stdio through `transport-async-rw` only: the CLI owns the child process.
-rmcp = { version = "=3.12.1", default-features = false, features = ["client", "transport-streamable-http-client-reqwest", "reqwest-tls-no-provider", "transport-async-rw"] }
+rmcp = { version = "=3.13.0", default-features = false, features = ["client", "transport-streamable-http-client-reqwest", "reqwest-tls-no-provider", "transport-async-rw"] }
 tokio = { version = "1", features = ["rt", "time"] }
 
 [lints]

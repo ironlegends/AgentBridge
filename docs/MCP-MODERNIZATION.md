@@ -99,7 +99,7 @@ The test-only outbound preview is removed. The production extension transport (`
 - A completed discovery result that lists 2026-07-28 and a `tools` capability selects the modern era. Later requests carry per-request metadata, `Mcp-Method` and, for `tools/call`, `Mcp-Name`; only `resultType: complete` results are used. There is no session and no DELETE.
 - A 4xx without a modern error body, or a JSON-RPC error that is not -32020, -32021 or -32022, selects the unchanged `initialize` handshake. This matches the spec's HTTP backward-compatibility rule. The public Microsoft Learn server answers the probe with HTTP 200, an SSE event and -32601, so it stays on 2025-06-18.
 - Modern errors, 401, 403, 407, 429, redirects, 5xx, timeouts and mismatched ids stop the session; none of them trigger a fallback. The probe is read-only, and an uncertain `tools/call` is still never replayed in either era.
-- Caller metadata and MRTR continuations are refused. A tool whose descriptor declares `x-mcp-header` is refused before the call, because this client does not send `Mcp-Param-*` headers. Descriptor pins and operator approvals are unchanged.
+- This early client refused caller metadata and continuations. See [outbound Tasks](#outbound-tasks) for current MRTR handling. A tool whose descriptor declares `x-mcp-header` is refused before the call, because this client does not send `Mcp-Param-*` headers. Descriptor pins and operator approvals are unchanged.
 
 Validation: extensions crate 19/19 (five new loopback and unit tests for the modern probe, both fallback shapes, refusals and no replay). Pinned-bundle `integration_every_46_tool_has_an_observed_real_effect_*` 2/2, including one real Microsoft Learn search that went through the probe and the legacy fallback.
 
@@ -139,14 +139,13 @@ Measurements on the real 46-tool unified catalog (Windows x64, from the pinned-b
 
 Validation: workspace 303 passed, 0 failed, 35 ignored, including a new gateway test that covers the configured TTL, the private scope, the revision and the absence of hints on tool results. Pinned-bundle `integration_real_catalogue_46_*` 2/2 now also assert the production TTL and scope.
 
-## Modern-only outbound client and Microsoft Learn removal (seventh slice, #127)
+## Outbound MCP client and Microsoft Learn removal (seventh slice, #127)
 
-The owner extended "2026-07-28 only" to the outbound extension client and removed Microsoft Learn, whose public MCP server still requires `initialize`. This supersedes the legacy fallback described in the fifth and sixth slices.
+This slice originally selected only `2026-07-28` and removed Microsoft Learn. The next slice restored the legacy handshake. The current client uses [rmcp 3.13.0](https://github.com/modelcontextprotocol/rust-sdk/releases/tag/rmcp-v3.13.0) (Apache-2.0) for Streamable HTTP with reqwest and for the CLI's contained stdio pipes with `transport-async-rw`. Agent Bridge still validates endpoints, credentials, headers, catalogue bounds, descriptor pins and approvals.
 
-- The outbound client is the official Rust SDK, rmcp `=3.12.1` (Apache-2.0), with only the `client` and reqwest Streamable HTTP client features. Agent Bridge keeps its own guards around it: endpoint and credential validation, sensitive header resolution, catalog bounds, descriptor pinning and approvals.
-- `transport::Session::open` serves the SDK client in `ClientLifecycleMode::Discover` with 2026-07-28 as the only preferred version, so it sends one `server/discover` and has no `initialize` fallback. The session then requires that the server negotiated 2026-07-28 and declares a `tools` capability. Any other status, a JSON-RPC error (including the -32601 of a legacy server), a missing required discovery field or an unserved version is refused. The client never sends `initialize`, `notifications/initialized`, `Mcp-Session-Id` or a closing DELETE.
+- `ClientLifecycleMode::Auto` probes `server/discover` once. Only a legacy peer gets one `initialize` handshake. Both paths require a known version and the `tools` capability. An interrupted SSE reply cannot trigger a resume GET under `NeverRetry`.
 - The SDK adds 2026-07-28 metadata, `MCP-Protocol-Version`, `Mcp-Method` and, where routed, `Mcp-Name` to every request. The transport runs with one concurrent request, `NeverRetry` for SSE, `reinit_on_expired_session(false)`, 1 MiB JSON and SSE event limits, and a 12-second deadline around each discovery, listing and call. The reqwest client keeps no redirects, no retries, no proxy and a 4-second connect timeout.
-- A tool call uses `call_tool_once`, never the SDK `call_tool` loop. Only a completed result is accepted. An `input_required` result or a task is refused without answering, polling or resending. `x-mcp-header` descriptors stay refused. An uncertain `tools/call` is still never replayed.
+- A tool call uses `call_tool_once`. Ambiguous outcomes are never replayed. `x-mcp-header` descriptors stay refused. For task replies see [outbound Tasks](#outbound-tasks).
 - TLS for the SDK client, the archive fetcher and outbound OAuth is an explicit rustls configuration with the ring provider and the bundled webpki roots, as with reqwest 0.12. The operating system certificate store is not trusted, and aws-lc is not built. reqwest 0.13 still compiles its platform verifier, but no client uses it.
 - Descriptor hashes are computed on the SDK's serialized `Tool`. The live `search_model_context_protocol` descriptor keeps the same hash through that round trip.
 - The single verified adapter is now the public, tokenless MCP documentation server: endpoint `https://modelcontextprotocol.io/mcp`, operation `search_model_context_protocol`, server name `mcp_docs`. It answers `server/discover` with 2026-07-28. The grant still allows exactly one `query` of type `search_terms`; the optional `version` filter, `query_docs_filesystem_model_context_protocol` and `submit_feedback` are not authorized. Credentials for that host are refused under every spelling, as before.
@@ -229,13 +228,53 @@ The reverted modern-only commit is `b01a592`; its refusal tests are replaced by 
 
 ## Mission journal polling
 
-On the mission-only HTTP router and foreground stdio views that allow `agent_bridge_mission_get`, MCP 2026-07-28 clients can discover `io.modelcontextprotocol/events` and list `mission.event` with `events/list`. The separate unified workstation Web router and legacy clients do not gain this extension. No tool is added.
+On the mission-only HTTP router and foreground stdio views that allow `agent_bridge_mission_get`, MCP 2026-07-28 clients can discover `io.modelcontextprotocol/events` and list `mission.event` with `events/list`. The unified Workstation Web router has no event surface. No tool is added.
 
-Call `events/poll` with `name: "mission.event"` and the attached member's `mission_id` and private `actor_context_handle` in `arguments`. Omit `cursor` or send null to start at the current position without history. Save each returned cursor, scoped to the same mission. Replay accepts `maxAgeMs` up to ten years, marks skipped entries with `truncated` and caps `maxEvents` at 100. Drain pages while `hasMore` is true, then wait `nextPollMs`. Entries identify the event type; use the mission tools for details.
+Call `events/poll` with `name: "mission.event"` and the attached member's `mission_id` and private `actor_context_handle` in `arguments`. Omit `cursor` or send null to start at the current position without history. Save each returned cursor, scoped to the same mission. Replay accepts `maxAgeMs` up to ten years, marks skipped entries with `truncated` and caps `maxEvents` at 100. Drain pages while `hasMore` is true, then wait `nextPollMs`. Entries identify the event type. Use the mission tools for details.
 
 Windows local stdio also accepts a one-use actor proof. Sign `agent_bridge_mission_events` and the normalized arguments: `mission_id`, the replay `cursor` and `max_age_ms` when applicable, and `max_events` after capping if supplied. Mission-only HTTP uses the private handle, not this proof.
 
-Under [SEP-3415](https://modelcontextprotocol.io/seps/3415-events-extension), HTTP requires `Mcp-Name` matching `params.name` for `events/poll`, `events/stream`, `events/subscribe` and `events/unsubscribe`, but not on `events/list`. A missing or mismatched required header returns HTTP 400 (`-32020`). Push and webhook delivery return `Unsupported` (`-32026`) for the listed event; there are no webhook subscriptions to remove (`-32023`).
+Under [SEP-3415](https://modelcontextprotocol.io/seps/3415-events-extension), modern HTTP requires `Mcp-Name` matching `params.name` for `events/poll`, `events/stream`, `events/subscribe` and `events/unsubscribe`. Omit that header on `events/list`. A missing or mismatched required header returns HTTP 400 (`-32020`). Streaming push via `events/stream` returns `Unsupported` (`-32026`). Webhooks require the opt-in listener below.
+
+### Signed mission webhooks
+
+On Windows, Linux and macOS, only the OAuth Missions listener can send HTTPS webhooks. Use the private context handle of an attached member. A one-use Windows actor proof cannot authorize a subscription.
+
+```sh
+agent-bridge gemini serve <database> <private-state> <https-origin> <loopback-port> --mission-webhooks
+```
+
+Omit the flag to keep webhooks off. Stdio, unauthenticated loopback HTTP and Workstation do not offer webhooks. When enabled, `events/list` offers `poll` and `webhook` on 2026-07-28. Legacy `initialize` clients discover `capabilities.events` and see only `webhook` in the list.
+
+1. Call `events/subscribe` with the poll name and arguments, plus `delivery: {mode: "webhook", url, secret}`. Prefix the base64 encoding of 24 to 64 random bytes with `whsec_`. Provide an optional replay `cursor`, `maxAgeMs` and suggested `ttlMs`. An omitted or null TTL grants one hour. Finite suggestions are clamped to one minute through one hour.
+2. Use a public HTTPS DNS name on port 443. Each attempt resolves the name, rejects mixed or non-public answers, pins the addresses and disables redirects, proxies and automatic retries. The first subscription for a grant and URL requires a signed verification POST. Verify the signature, then echo the challenge as `{"challenge":"<nonce>"}` in a 2xx JSON response of at most 64 KiB. Verification failure returns `CallbackEndpointError` (`-32027`) with a categorical `data.reason`.
+3. Store the returned `id`, `cursor` and `refreshBefore`. Check `truncated` for age-limited replay. The listener fixes the time cutoff and the last journal position at subscription time. It evaluates each replayed entry against that cutoff in journal order, even if timestamps go backwards. Later entries are live and bypass the age filter. Refresh with the same grant, URL, name and arguments before expiry. A live refresh replaces the signing key and retains the original replay bounds and delivery watermark. After expiry or a restart, supply the last saved cursor for replay.
+4. Verify the Standard Webhooks signature over the exact bytes of `webhook-id.webhook-timestamp.body`. Check freshness and deduplicate retries by `webhook-id`. Each delivery carries `X-MCP-Subscription-Id` and an independent message ID. The body contains the journal `eventId`, name, timestamp, cursor and only the mission ID and event type in `data`. Treat the payload as untrusted. Persist it before acknowledging with 2xx.
+5. To unsubscribe, repeat the name, arguments and `delivery: {url}` under the same grant. A repeated secret is ignored. A missing subscription returns `NotFound` (`-32023`).
+
+The listener holds at most 16 subscriptions per grant and 64 total in memory. Delivery checks the grant and actor membership without recording actor activity. Attempts have a ten-second network budget, including DNS. HTTP 410 and 413 discard only that event. Three failures retire the current lease. A renewal during the last attempt keeps the new lease and the same `webhook-id`. Rotating back to a previous key never revalidates a pending signature. Revocation, expiration, detachment and shutdown prevent further attempts. A request already sent cannot be recalled.
+
+## Skills over MCP (#129)
+
+On MCP `2026-07-28`, a view that publishes `desktop_skill_manage` advertises `resources` and `io.modelcontextprotocol/skills` under [SEP-2640](https://modelcontextprotocol.io/seps/2640-skills-extension). The [Skills beta specification](https://github.com/modelcontextprotocol/ext-skills/blob/c040fe23ec084fbb540390f994a50c8c75e72f7b/specification/beta/skills.mdx) and [MCP caching rules](https://modelcontextprotocol.io/specification/2026-07-28/server/utilities/caching) apply. All four methods return `ttlMs: 0` and `cacheScope: "private"` on success. The operator can change or revoke the active revision between requests.
+
+- `skills/list` returns the complete frontmatter and manifest of each eligible active revision. `skills/get` takes its `uri`, for example `skill://code-review/SKILL.md`, and returns the same entry under `skill`.
+- `resources/list` includes every published file, grouped by skill. Both lists target 256 KiB per page and keep each skill intact. Discovery declares `directoryRead: false`. The optional directory method is unavailable. Pass `nextCursor` back as `cursor` until it is absent.
+- `resources/read` takes an exact URI from the manifest. Over HTTP, send that URI as `Mcp-Name` for this method only. UTF-8 files return as `text` unless they contain control characters other than tab and line breaks. Other bytes return as a Base64 `blob`. Unknown or noncanonical URIs return `-32602`.
+
+The server checks the sorted file paths, byte sizes and SHA-256 digests against the enrolled revision before serving it. It opens files under the private store without following links, verifies `SKILL.md` and checks each requested file against its manifest. The client must verify the bytes against its own retained entry and refresh approval if the manifest changes. Reading a bundled script never executes it.
+
+Publication requires an [Agent Skills](https://agentskills.io/specification) name and description. The supported YAML subset uses plain keys and unambiguous single-line scalars. A `metadata` map may contain string pairs indented by two spaces. Quote ambiguous strings such as dates or `yes`. Other nested structures, duplicate keys, tabs, multiline scalars and ambiguous values keep a skill unpublished. Limits are 512 files, 16 MiB total, 384 KiB per file and 768 KiB per encoded entry. Stricter store limits still apply, including the default 256-file import limit.
+
+The extension uses the same operator store, grants and live profile checks as the tool. A read-only unified view can read skills. Downgrading a classic Web workstation to read-only blocks private skill reads. Legacy clients and unsupported packages retain the existing tool actions where authorized. The internal adapter is unavailable through `tools/call`.
+
+## MCP Apps missions view (#132)
+
+A catalogue that publishes `agent_bridge_mission_list` also advertises `resources` and `io.modelcontextprotocol/ui` at discovery or legacy initialization. The view targets [MCP Apps 2026-01-26](https://github.com/modelcontextprotocol/ext-apps/blob/main/specification/2026-01-26/apps.mdx). The tool's text result and the sealed tool definitions stay unchanged.
+
+- On MCP `2026-07-28`, supply `extensions["io.modelcontextprotocol/ui"].mimeTypes` with `text/html;profile=mcp-app` in the client capabilities on each request. The tool listing then includes `_meta.ui.resourceUri`. Plain and UI listings have distinct catalogue revisions. The stateless legacy listing always includes the annotation.
+- `resources/list` includes `ui://agent-bridge/missions.html` on the first page. `resources/read` returns the self-contained document with empty external connection and resource allowlists. Use the host's sandbox. The view never calls tools.
+- The view accepts `ui/notifications/tool-result` from the initialized parent frame at the same origin. It displays up to 100 attached missions as text. Invitations are excluded. New tool input, errors, cancellation and teardown clear previous results.
 
 ## Real extension qualification (eleventh slice, #127)
 
@@ -247,6 +286,30 @@ Two third-party stdio servers used daily on the workstation were run through the
 - **Import:** `extensions import` refused the Claude Code entry for Obscura with `executable_unavailable`, because the path used forward slashes. This slice stores such paths with backslashes; both servers now queue as `add_stdio` proposals.
 
 Slices 12 to 15 below delivered the follow-ups: live-profile tool gates, per-server `PATH` opt-in, grouped import approvals, and idle session reuse.
+
+## Mission tasks and confirmations
+
+On MCP `2026-07-28`, OAuth Missions and Workstation views that publish `agent_bridge_mission_subtask_create` advertise [Tasks](https://modelcontextprotocol.io/extensions/tasks/overview) in `server/discover`. Use the same grant, resource and catalogue after reconnecting. A refreshed token for that grant works. A new grant, anonymous loopback and stdio cannot resume it. Client metadata never establishes identity.
+
+1. Call `agent_bridge_mission_subtask_create` with the usual owner credentials, mission, goal and stable idempotency key. Include `"extensions":{"io.modelcontextprotocol/tasks":{}}` in `params._meta["io.modelcontextprotocol/clientCapabilities"]` on each request. The server commits the operation and execution in SQLite before returning `resultType: "task"`. Without Tasks or form support, the original tool still returns immediately.
+2. Send `tasks/get` with `taskId`. For HTTP, set `Mcp-Method` to the method and `Mcp-Name` to the exact task ID. Poll at the suggested interval. A working task reports the subtask ID in `statusMessage`. The assigned worker uses the ordinary mission tools to report progress. Creating a task never starts a browser or sends a message.
+3. If the client also declares `"elicitation":{"form":{}}`, creation waits for confirmation. While `input_required`, read `inputRequests.confirm` from `tasks/get`. Call `tasks/update` with the ID and `"inputResponses":{"confirm":{"action":"accept","content":{"confirm":true}}}` to create the step. Declining or cancelling ends it without creating a subtask. Repeated or unknown input IDs have no effect.
+4. Poll after update or cancellation. `completed` carries the final tool `result`, `failed` carries an `error` if the mission closed before confirmation, and `cancelled` has no result. `tasks/cancel` is cooperative. It can stop a pending prompt. Once started, the step may still finish if cancellation is absent from either catalogue, the original actor required a signed proof, or an attempt requires reconciliation. Use the regular signed update for a signed actor.
+
+Pending prompts expire after 15 minutes. Started and terminal handles expire 24 hours after creation. Expiry does not erase mission history or stop a worker. After an uncertain reply, retry with the same idempotency key and arguments. A signed task retry needs a fresh proof for the same actor. Inspect the subtask list before submitting new work.
+
+Tasks survive a client reconnect and a clean server restart. After an abrupt stop, an OAuth owner marker or SQLite sidecar can block startup. Preserve the private state and database together. Never remove a lock or journal to force a restart.
+
+A form-capable client without Tasks receives a direct [multi-round-trip request](https://modelcontextprotocol.io/specification/2026-07-28/basic/patterns/mrtr). Repeat `tools/call` with a new JSON-RPC ID, the original arguments (including any signed proof), the exact opaque `requestState` and the response above. The prompt is consumed once in the same transaction as the effect. The grant, live profile, mission ownership, signing key and lease are rechecked. A proof used for a prompt cannot authorize an ordinary replay.
+
+## Outbound Tasks
+
+The extension client follows task handles only on a negotiated MCP `2026-07-28` session with `io.modelcontextprotocol/tasks`. IDs must be nonempty, at most 1,024 bytes and free of control characters and surrounding whitespace. An unnegotiated or invalid handle causes no poll or cancellation.
+
+- Only an explicit `input_required` reply permits another direct call. At most ten requests share 12 seconds, with unchanged arguments, fresh IDs and the opaque state echoed exactly. Repeated continuations, unsupported input, state over 64 KiB and ambiguous transport failures stop the call.
+- The client declines form requests without content, including through `tasks/update`. It never approves, opens URLs or supplies local data. It accepts at most 16 inputs per direct round or task and answers each task key once.
+- A task keeps the session busy for up to 60 seconds after creation, including waits, polls and updates. Polls use the suggested interval clamped to 250 ms through 5 seconds (default 1 second), with at most 12 seconds per request. A completed handle fetches the result immediately.
+- Changed IDs, malformed replies and terminal regressions fail the call. Completed results follow the usual descriptor, result and cache rules. While authorized, a failure on an open task triggers at most one cancellation attempt lasting up to 2 more seconds. Revocation stops all follow-up requests.
 
 ## Extension gates follow the active profile (twelfth slice, #127)
 
@@ -302,3 +365,15 @@ Each `desktop_mcp_tool_call` used to open a session: a new contained child and h
 - `extensions refresh-check`, `describe` and the public documentation refresh still open their own session. No new process, service or setting is added.
 
 Validation: Windows workspace 342 passed, 0 failed, 0 ignored. The stdio regression covers reuse with one handshake, idle shutdown, a changed entry, a refused call to a disabled server, a registry without launcher, the replaced broken session with a single `tools/call` and no other child evicted, a call without reply, pool drop, and the slot yield to a fifth server through a caller without a pool. Linux (WSL Ubuntu 24.04): extensions crate passed, 0 ignored. Real Obscura through the contained launcher (`browser_navigate` on `https://example.com/`): about 2 seconds per call without the pool; with it, 2.0 seconds, then 150 ms and 80 ms; the child was closed after the idle bound.
+
+## Trace context (SEP-414)
+
+Both MCP eras accept [W3C Trace Context](https://www.w3.org/TR/trace-context/) in request `params._meta` as described by [SEP-414](https://modelcontextprotocol.io/seps/414-request-meta.md). This optional metadata can correlate requests across systems. Never put credentials or personal information in it.
+
+- `traceparent` requires lowercase hexadecimal, nonzero trace and parent IDs, and a version other than `ff`. Version `00` requires exactly 55 bytes. Later versions may append a dash and additional fields, which the bridge discards. Invalid trace values do not block dispatch.
+- The operator's request audit and persisted history retain only the outer request's 32-character `trace_id`. The client controls this ID. It proves neither identity nor mission membership and grants no permissions.
+- For an actual `desktop_mcp_tool_call`, the outbound `tools/call` carries a version `00` child `traceparent` with the same trace ID, a fresh random span ID and only the sampled and random flags. This exposes the trace ID even to the public documentation services. If randomness is unavailable, the call proceeds without trace metadata. Discovery, listing and cache hits send no trace metadata.
+- Only approved stdio extensions receive `tracestate`. It requires a valid parent, at most 512 bytes, at most 32 members including empty entries, and unique keys following the W3C simple or multi-tenant grammar. The bridge removes empty entries and surrounding whitespace. Invalid state is dropped independently. HTTP documentation searches never forward this free-form field.
+- The bridge ignores `baggage` within the existing request frame limit. It retains and forwards zero bytes of that field.
+
+**Downgrade precaution.** The new reader accepts existing history. Older readers reject traced records as unknown. The `audit recent` command counts them in `corrupt_records`, while diagnostics include them in `lost`. An older writer can permanently discard those records during retention. Stop all writers and back up the private `audit-history` directory with owner-only permissions before downgrading. Keep the backup separate from the older writer.

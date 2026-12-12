@@ -64,6 +64,7 @@ mod extensions;
 mod gemini;
 pub(crate) mod audit_history;
 mod client_sessions;
+mod webhooks;
 mod request_audit;
 mod audit_cli;
 mod manifest_cli;
@@ -328,6 +329,7 @@ pub fn run_cli(args: &[OsString]) -> Result<(), RuntimeError> {
         }
         [arg] if arg == "--help" || arg == "-h" => {
             println!("{USAGE}\n{}\n{}", audit_cli::USAGE, manifest_cli::USAGE);
+            println!("Optional for gemini serve only: --mission-webhooks enables signed HTTPS delivery on the OAuth Missions listener.");
             Ok(())
         }
         [cmd, action, dir, provider, mission, task, extra @ ..] if cmd == "web" && action == "open" => {
@@ -365,8 +367,14 @@ pub fn run_cli(args: &[OsString]) -> Result<(), RuntimeError> {
             println!("{}", serde_json::to_string(&imported)?);
             Ok(())
         }
-        [cmd, action, db, state, origin, port] if cmd == "gemini" && action == "serve" => {
-            gemini::serve(Path::new(db), Path::new(state), origin.to_str().ok_or(USAGE)?, port.to_str().ok_or(USAGE)?.parse()?)
+        [cmd, action, db, state, origin, port, extra @ ..] if cmd == "gemini" && action == "serve" => {
+            let webhooks = match extra {
+                [] => false,
+                [flag] if flag == "--mission-webhooks" => true,
+                _ => return Err(USAGE.into()),
+            };
+            gemini::serve(Path::new(db), Path::new(state), origin.to_str().ok_or(USAGE)?,
+                port.to_str().ok_or(USAGE)?.parse()?, webhooks)
         }
         [cmd, action, db, state, origin, port, project_flag, project, state_flag, missions_state, origin_flag, missions_origin, settings_flag, settings_dir, lifecycle_flag, lifecycle_dir]
             if cmd == "gemini" && action == "project-read"

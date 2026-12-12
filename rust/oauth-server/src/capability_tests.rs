@@ -7,9 +7,9 @@ static NEXT: AtomicU64 = AtomicU64::new(0);
 const ORIGIN: &str = "https://capability-test.example.invalid";
 const RESOURCE: &str = "https://capability-test.example.invalid/mcp";
 
-struct TemporaryState(PathBuf);
+pub(super) struct TemporaryState(pub(super) PathBuf);
 impl TemporaryState {
-    fn new() -> Self {
+    pub(super) fn new() -> Self {
         // Unix state ancestors must not be group or world writable, which
         // excludes /tmp; the test binary's own directory satisfies the check.
         #[cfg(unix)]
@@ -43,11 +43,15 @@ impl Fixture {
     fn legacy() -> Self { Self::with_capability(CapabilityIdentity::Legacy) }
 
     fn with_capability(capability: CapabilityIdentity) -> Self {
+        Self::for_audience(capability, Audience::Workstation)
+    }
+
+    fn for_audience(capability: CapabilityIdentity, audience: Audience) -> Self {
         let root = TemporaryState::new();
         let mut server = OAuthServer::open_with_capability(OAuthConfig {
             state_dir: root.0.clone(),
             public_origin: ORIGIN.into(),
-            audience: Audience::Workstation,
+            audience,
         }, capability).unwrap();
         let client = format!("gemini_{}", "C".repeat(43));
         let secret = "S".repeat(43);
@@ -68,7 +72,7 @@ impl Fixture {
                 "clientId": client,
                 "resource": RESOURCE,
                 "scope": "mcp",
-                "audience": "workstation",
+                "audience": if audience == Audience::Missions { "missions" } else { "workstation" },
                 "refreshHash": digest(&refresh),
                 "expires": now + GRANT_TTL_MS
             }));
@@ -265,15 +269,19 @@ fn capability_http_new_authorization_binds_exact_local_identity_through_refresh(
     assert_eq!(reply.status, 200);
     let tokens: Value = serde_json::from_slice(&reply.body).unwrap();
     let access = tokens["access_token"].as_str().unwrap();
-    match fixture.access_action(access) {
-        HttpAction::McpAuthorized(identity_after) => assert_eq!(identity_after.capability, identity),
-        _ => panic!("approved unified token must authenticate to its exact contract"),
-    }
+    let HttpAction::McpAuthorized(admitted) = fixture.access_action(access) else {
+        panic!("approved unified token must authenticate to its exact contract");
+    };
+    assert_eq!(admitted.capability, identity);
+    let owner = fixture.server.mcp_subject(Some(&format!("Bearer {access}")), &admitted).unwrap();
     let grant_id = fixture.server.data["access"][digest(access)]["grant"].as_str().unwrap().to_owned();
     assert_eq!(fixture.server.data["grants"][&grant_id]["capability"], marker);
     fixture.refresh = tokens["refresh_token"].as_str().unwrap().to_owned();
     let refreshed = fixture.refresh_reply();
     assert_eq!(refreshed.status, 200);
+    let tokens: Value = serde_json::from_slice(&refreshed.body).unwrap();
+    let bearer = format!("Bearer {}", tokens["access_token"].as_str().unwrap());
+    assert_eq!(fixture.server.mcp_subject(Some(&bearer), &admitted).unwrap(), owner);
     assert_eq!(fixture.server.data["grants"][&grant_id]["capability"], marker,
         "refresh must preserve the contract identity byte-for-value");
     assert!(fixture.server.data["grants"][&fixture.grant].get("capability").is_none(),
@@ -559,6 +567,34 @@ fn mcp_call(server: &mut OAuthServer, access: &str) -> HttpAction {
         content_type: Some("application/json"),
         body: br#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#,
     })
+}
+
+#[test]
+fn webhook_subject_stays_active_only_while_its_grant_does() {
+    let workstation = Fixture::legacy();
+    let authorization = format!("Bearer {}", workstation.access);
+    let identity = workstation.server.authorize_mcp(Some(&authorization)).unwrap();
+    assert!(workstation.server.webhook_subject(Some(&authorization), &identity).is_err());
+    let mut fixture = Fixture::for_audience(CapabilityIdentity::Legacy, Audience::Missions);
+    let authorization = format!("Bearer {}", fixture.access);
+    let identity = fixture.server.authorize_mcp(Some(&authorization)).unwrap();
+    let subject = fixture.server.webhook_subject(Some(&authorization), &identity).unwrap();
+    assert!(fixture.server.webhook_subject_active(&subject));
+    assert!(fixture.server.webhook_subject(Some("Bearer nope"), &identity).is_err());
+    let refreshed = fixture.refresh_reply();
+    assert_eq!(refreshed.status, 200);
+    assert!(fixture.server.webhook_subject_active(&subject));
+    let id = fixture.grant.clone();
+    let expires = fixture.server.data["grants"][&id]["expires"].clone();
+    fixture.server.data["grants"][&id]["expires"] = json!(0);
+    assert!(!fixture.server.webhook_subject_active(&subject));
+    fixture.server.data["grants"][&id]["expires"] = expires;
+    assert!(fixture.server.webhook_subject_active(&subject));
+    fixture.server.persist(|data| {
+        collection_mut(data, "grants")?.get_mut(&id).unwrap().as_object_mut().unwrap().insert("revoked".into(), json!(true));
+        Ok(())
+    }).unwrap();
+    assert!(!fixture.server.webhook_subject_active(&subject));
 }
 
 #[test]

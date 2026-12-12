@@ -180,20 +180,20 @@ pub(crate) fn run(
     name: &str,
     args: Map<String, Value>,
 ) -> Result<Value> {
-    run_with(db, name, args, dispatch)
+    run_with(db, name, args, |db, tool, args, _| dispatch(db, tool, args))
 }
 
 pub(crate) fn run_with(
     db: &mut agent_bridge_core::CoreDatabase,
     name: &str,
     mut args: Map<String, Value>,
-    dispatch: impl FnOnce(&mut agent_bridge_core::CoreDatabase, &str, Value) -> Result<Value>,
+    dispatch: impl FnOnce(&mut agent_bridge_core::CoreDatabase, &str, Value, Option<(String, [u8; 32])>) -> Result<Value>,
 ) -> Result<Value> {
     let conn = db.connection_mut();
     let encoded = args.get("actor_context_handle").and_then(Value::as_str);
     let signed = encoded.is_some_and(|value| value.starts_with("abp1:"));
     if !(signed || name == REGISTER && !args.is_empty()) {
-        return dispatch(db, name, Value::Object(args));
+        return dispatch(db, name, Value::Object(args), None);
     }
     if !uses_actor(name) {
         return Err(denied());
@@ -251,8 +251,9 @@ pub(crate) fn run_with(
             .map_err(|_| denied())?;
     let handle = String::from_utf8(native).map_err(|_| denied())?;
     store::consume(conn, proof.id, audience, proof.sequence, None)?;
+    let signer = (proof.id.to_owned(), current.verification_key);
     args.insert("actor_context_handle".into(), Value::String(handle));
-    dispatch(db, name, Value::Object(args))
+    dispatch(db, name, Value::Object(args), Some(signer))
 }
 
 pub(crate) fn dispatch(
@@ -386,9 +387,20 @@ pub(crate) mod tests {
 
         // Sign the poll handler's normalized replay arguments, not the wire envelope.
         drop(db);
-        let router = crate::runtime::recovery_fixture_router(&path).unwrap();
         let proof = sign(&replacement, id, 5, "agent_bridge_mission_events",
             json!({"mission_id":mid,"cursor":"0","max_events":100}));
+        // A subscription cannot consume the poll proof or turn it into a reusable handle.
+        {
+            let _grant = crate::webhooks::enter(Some(crate::webhooks::Principal {
+                subject: "fixture".into(), active: std::sync::Arc::new(|| true) }));
+            let events = crate::runtime::missions_with_webhooks(&path).unwrap();
+            let denied = events.handle_value(json!({"jsonrpc":"2.0","id":1,"method":"events/subscribe","params":{
+                "name":"mission.event","arguments":{"mission_id":mid,"actor_context_handle":proof["actor_context_handle"]},
+                "delivery":{"mode":"webhook","url":"https://hook.fixture/events","secret":crate::webhooks::test_secret(false)}
+            }})).unwrap();
+            assert_eq!(denied.error.unwrap().code, agent_bridge_gateway::modern::EVENT_FORBIDDEN);
+        }
+        let router = crate::runtime::recovery_fixture_router(&path).unwrap();
         let response = router.handle_modern(json!({"jsonrpc":"2.0","id":1,"method":"events/poll","params":{
             "_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{}},
             "name":"mission.event","arguments":{"mission_id":mid,"actor_context_handle":proof["actor_context_handle"]},

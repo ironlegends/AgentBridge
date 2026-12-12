@@ -10,12 +10,13 @@ mod result_cache;
 pub use result_cache::CacheRequest;
 pub mod status;
 pub mod stdio;
+pub mod webhook;
 mod transport;
 pub use oauth::{ClientAuthMethod, OAuthServerConfig, OAuthTokenStore, TokenStatusSummary};
 pub use pool::{PoolSummary, SessionPool};
 pub use reload::{AdmittedCall, AdmittedProbe, InFlightTracker, LiveExtensionRegistry, PreparedReload, ReloadAuditRecord, ReloadMode};
 pub use status::{StatusTracker, UpstreamState};
-pub use transport::{fetch_https_bytes, fetch_public_https_bytes, CancellationToken};
+pub use transport::{fetch_https_bytes, fetch_public_https_bytes, with_outbound_trace, CancellationToken};
 
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
