@@ -181,9 +181,18 @@ test('pages and dialogs are explicit recovery operations and invalidate old obse
   await assert.rejects(session.session({ action: 'handle_dialog', accept: true }), /page_id/i);
   await session.session({ action: 'handle_dialog', page_id: first.page_id, accept: true });
   assert.match((await session.snapshot({ screenshot: false })).title, /Browser parity/);
-  const popup = await act(session, { type: 'click', selector: '#popup' });
-  assert.equal(popup.pages.length, 2);
-  assert.match(popup.title, /Next page/);
+  // The click can capture the opener before Chromium registers the popup.
+  const [popup, click] = await Promise.all([
+    session.context.waitForEvent('page', { timeout: 5000 }),
+    act(session, { type: 'click', selector: '#popup' }),
+  ]);
+  assert.equal(click.completed_actions, 1);
+  await popup.waitForURL(base + '/next', { timeout: 5000 });
+  const { pages } = await session.summary();
+  assert.equal(pages.length, 2);
+  const next = pages.find(p => p.page_id !== first.page_id);
+  assert.equal(next.url, popup.url());
+  assert.match((await session.snapshot({ page_id: next.page_id, screenshot: false })).title, /Next page/);
 });
 
 test('console and network collection is opt-in, bounded and redacts credentials and query strings', async t => {
