@@ -7,9 +7,9 @@ static NEXT: AtomicU64 = AtomicU64::new(0);
 const ORIGIN: &str = "https://capability-test.example.invalid";
 const RESOURCE: &str = "https://capability-test.example.invalid/mcp";
 
-struct TemporaryState(PathBuf);
+pub(super) struct TemporaryState(pub(super) PathBuf);
 impl TemporaryState {
-    fn new() -> Self {
+    pub(super) fn new() -> Self {
         // Unix state ancestors must not be group or world writable, which
         // excludes /tmp; the test binary's own directory satisfies the check.
         #[cfg(unix)]

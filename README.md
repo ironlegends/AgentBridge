@@ -33,10 +33,10 @@ No separate model API key is required for these web connections. Agent Bridge do
 | Files | Browse, search, create, edit, and share checksum-verified workspace files |
 | Browser | Navigate and automate websites in isolated sessions |
 | Desktop | Interact with supported windows and applications (experimental) |
-| Missions and multi-agent | Share missions, subtasks, checkpoints, and Task Rooms in SQLite, with cancellation, optional Mission Focus (10 initial tools for one selected mission), and signed actor identities that survive restarts and support key recovery |
+| Missions and multi-agent | Share missions, subtasks, checkpoints, and Task Rooms in SQLite, with cancellation, optional Mission Focus (10 initial tools for one selected mission), and signed actor identities that survive restarts and support key recovery. Compatible hosts can show [attached missions in a read-only table](docs/MCP-MODERNIZATION.md#mcp-apps-missions-view-132). |
 | Scheduled missions & approved reviews | Schedule recurring missions and run operator-approved, read-only source reviews. Each selected Codex review requires an [operator-pinned, OpenAI-signed Windows executable and compatible read-only handshake](docs/SCHEDULES-AND-REVIEWS.md); the optional CLI is not required for gateway startup. Local emergency stop is durable, and unresolved review intents are retained instead of automatically replayed. Recurring runs keep the last three resume markers. |
 | Git changes and checkpoints | Review redacted diffs, save private-ref checkpoints, restore confirmed files, and run profile-gated stage, commit, fast-forward push, and `gh` PR actions ([Desktop Application](docs/UNIFIED-DESKTOP.md#git-changes-and-checkpoints)) |
-| Skills and extensions | Add documentary skills and locally approved external HTTP or `stdio` MCP servers |
+| Skills and extensions | Add documentary skills and locally approved external HTTP or `stdio` MCP servers. Compatible clients can [discover and read active skills](docs/MCP-MODERNIZATION.md#skills-over-mcp-129) with file sizes and SHA-256 digests. |
 
 ## How a message reaches your workstation
 
@@ -84,6 +84,8 @@ See the [Quick Start Guide](docs/QUICKSTART.md) for the portable release setup, 
 
 Permissions are controlled locally and cannot be escalated through MCP. Fully Unlocked processes can access resources permitted by your OS account; choose this mode only for trusted work. Lowering the live desktop profile leaves listed tool names unchanged but restricts their execution according to current permissions ([catalog cache hints](docs/MCP-MODERNIZATION.md#catalog-cache-hints-and-progressive-discovery-128)).
 
+If a call to an [MCP extension](docs/TOOLS.md#7-mcp-extensions-over-streamable-http-and-stdio-4-tools) loses its response stream, Agent Bridge leaves the outcome unconfirmed. Check the result with the extension before retrying.
+
 ## Platform support
 
 | Platform | Release package ([latest GitHub release](https://github.com/ironlegends/AgentBridge/releases/latest)) | Qualification and signing tradeoffs |
@@ -114,7 +116,7 @@ Git checkpoints and confirmed workspace restore are available in the desktop **C
 
 - [Quick Start](docs/QUICKSTART.md)
 - [Web Worker Dispatch (Codex Coordination)](docs/WEB-DISPATCH.md) and [requirements for supervised delivery](docs/WEB-DISPATCH.md#supervised-remote-attempts)
-- [Desktop Application](docs/UNIFIED-DESKTOP.md)
+- [Desktop Application](docs/UNIFIED-DESKTOP.md) and [Windows tunnel executable verification](docs/UNIFIED-DESKTOP.md#optional-managed-tunnel)
 - [MCP Tools](docs/TOOLS.md)
 - [Permissions and Security](docs/WORKSTATION-MODES.md)
 - [Schedules and Approved Reviews](docs/SCHEDULES-AND-REVIEWS.md)

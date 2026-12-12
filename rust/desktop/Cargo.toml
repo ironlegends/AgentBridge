@@ -10,6 +10,7 @@ name = "agent_bridge_desktop"
 path = "src/lib.rs"
 
 [dependencies]
+base64 = "0.23.1"
 cap-std = "=4.0.3"
 cap-fs-ext = "=4.0.3"
 regex = "1.12"
