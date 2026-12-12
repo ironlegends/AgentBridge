@@ -92,9 +92,8 @@ impl Runner {
         let operation = arguments.get(1).cloned().unwrap_or_else(|| "unknown".to_owned());
         if operation=="screenshot" {
             self.require_exact_passive_capture()?;
-            if !arguments.iter().any(|arg|arg=="--exact-passive")
-                || arguments.iter().any(|arg|arg=="--focus"||arg.starts_with("--focus=")
-                    ||arg=="--capture-screen"||arg.starts_with("--capture-screen=")) {
+            let paths = self.captures.lock().map_err(|_| "UI_CAPTURE_STATE_UNAVAILABLE")?;
+            if !passive_capture(&arguments, &paths) {
                 return Err("UI_CAPTURE_PASSIVE_MODE_REQUIRED".into());
             }
         }
@@ -193,9 +192,35 @@ impl Runner {
     }
 }
 
+fn passive_capture(arguments: &[String], paths: &BTreeSet<PathBuf>) -> bool {
+    let [ui, command, window, hwnd, mode, owner, output, path] = arguments else { return false };
+    ui == "ui" && command == "screenshot" && window == "-w" && mode == "--exact-passive"
+        && hwnd.parse::<i64>().is_ok_and(|id| id > 0)
+        && owner.split_once(':').is_some_and(|(pid, tid)| {
+            [pid, tid].iter().all(|id| id.parse::<std::num::NonZeroU32>().is_ok())
+        })
+        && output == "--output" && paths.iter().any(|p| p.to_str() == Some(path))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn passive_capture_binds_one_owned_output_and_one_window() {
+        let paths = BTreeSet::from([PathBuf::from("owned.png")]);
+        let args = ["ui", "screenshot", "-w", "42", "--exact-passive", "12:34", "--output", "owned.png"].map(String::from);
+        assert!(passive_capture(&args, &paths));
+        for (index, value) in [(3, "0"), (5, "12"), (5, "0:34"), (5, "12:0"), (7, "other.png")] {
+            let mut changed = args.clone();
+            changed[index] = value.into();
+            assert!(!passive_capture(&changed, &paths), "{index}={value}");
+        }
+        for extra in ["--focus", "--capture-screen", "--window=99", "#selector"] {
+            let mut changed = args.to_vec();
+            changed.push(extra.into());
+            assert!(!passive_capture(&changed, &paths), "{extra}");
+        }
+    }
     fn code(value:Value)->String {backend_code(value.to_string().as_bytes(),"UI_BACKEND_EXIT_1".to_owned())}
     #[test]fn passive_capture_failures_remain_specific_without_exposing_messages(){
         assert_eq!(code(json!({"error":{"code":"internal_error","message":"Passive window capture is unavailable while the window is minimized; it was not restored."}})),"UI_CAPTURE_WINDOW_MINIMIZED");

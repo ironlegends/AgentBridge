@@ -155,11 +155,20 @@ fn selectors(snapshot:&Value)->std::collections::BTreeMap<String,String> {
 
 #[test]
 fn all_eight_action_families_have_real_effects_and_one_use_observations() {
-    let rig=Rig::new(vec![]); let mut fixture=Fixture::new(); let id=select_fixture(&rig,&fixture,None);
-    let screenshot=rig.snapshot(&id,None,true); let data=text_value(&screenshot);
-    assert_eq!(screenshot["result"]["content"][1]["mimeType"],"image/png");
-    assert!(screenshot["result"]["content"][1]["data"].as_str().unwrap().starts_with("iVBORw0K"));
-    assert!(data["screenshot"]["width"].as_u64().unwrap()>100);
+    let rig=Rig::new(vec![]); let mut fixture=Fixture::new(); let mut id=select_fixture(&rig,&fixture,None);
+    let screenshot=rig.snapshot(&id,None,true);
+    let data = if bundle::Resources::verify(&rig.config.bundle_root, &rig.config.manifest_sha256).unwrap().exact_passive_capture_qualified() {
+        let data = text_value(&screenshot);
+        assert_eq!(screenshot["result"]["content"][1]["mimeType"],"image/png");
+        assert!(screenshot["result"]["content"][1]["data"].as_str().unwrap().starts_with("iVBORw0K"));
+        assert!(data["screenshot"]["width"].as_u64().unwrap()>100);
+        data
+    } else {
+        assert_eq!(screenshot["result"]["isError"], true);
+        assert!(screenshot["result"]["content"][0]["text"].as_str().unwrap().contains("UI_EXACT_PASSIVE_UNQUALIFIED"));
+        id=select_fixture(&rig,&fixture,None);
+        text_value(&rig.snapshot(&id,None,false))
+    };
     let selectors=selectors(&data);
     for expected in ["InvokeButton","ValueBox","KeysBox","HoverButton","ScrollHost","DragSource","DragTarget"] {assert!(selectors.contains_key(expected),"missing {expected}: {data}");}
     let initial=fixture.read()["invoked"].as_u64().unwrap();

@@ -21,12 +21,14 @@ internal static class ExactPassiveContract
             finally { UiAutomationService.ResetNativeSeams(); }
         }
 
-        Check("private exact-passive flag is recognized", () => {
+        Check("exact-passive requires a process and thread binding", () => {
             var command=new UiScreenshotCommand();
-            if (!command.Options.Any(option=>option.Name.TrimStart('-')=="exact-passive"))
-                throw new Exception("exact passive option not registered; parser may consume it as selector");
-            var parsed=command.Parse(["-w","1","--exact-passive","--json"]);
-            if (parsed.Errors.Count!=0) throw new Exception("exact passive option unavailable");
+            foreach (var owner in new[] { "--json", "--focus", "1", "1:2:3", "1:0", "0:2" })
+                if (command.Parse(["-w","1","--exact-passive",owner]).Errors.Count==0)
+                    throw new Exception("invalid owner accepted: "+owner);
+            var parsed=command.Parse(["-w","1","--exact-passive","12:34","--json"]);
+            var option=command.Options.OfType<Option<string>>().Single(o=>o.Name.TrimStart('-')=="exact-passive");
+            if (parsed.Errors.Count!=0 || parsed.GetValue(option)!="12:34") throw new Exception("owner binding lost");
         });
 
         Check("wrong PID for a real hidden HWND refuses before UIA root or capture", () => {
