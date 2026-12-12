@@ -120,7 +120,7 @@ impl Drop for StartupObservation {
     }
 }
 
-const METHODS: &[&str] = &[
+pub(crate) const ALLOWED_MCP_METHODS: &[&str] = &[
     "initialize",
     "notifications/initialized",
     "ping",
@@ -130,8 +130,13 @@ const METHODS: &[&str] = &[
     "events/stream",
     "events/subscribe",
     "events/unsubscribe",
+    "skills/list",
+    "skills/get",
+    "resources/list",
+    "resources/read",
     "tools/list",
     "tools/call",
+    "other",
 ];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -593,7 +598,7 @@ impl RequestDetails {
             return;
         }
         if let Ok(JsonObject(frame)) = serde_json::from_slice::<JsonObject<Frame<'_>>>(bytes) {
-            let method = allowlisted(frame.method.as_deref(), METHODS);
+            let method = allowlisted(frame.method.as_deref(), ALLOWED_MCP_METHODS);
             let tool_name = (method == "tools/call").then(|| {
                 let params = serde_json::from_slice::<JsonObject<CallFrame<'_>>>(bytes)
                     .ok()
@@ -765,7 +770,8 @@ mod tests {
     fn request_audit_classifies_methods_independently_of_the_tool_name() {
         let audit = Arc::new(RequestAudit::new().unwrap());
         let methods = ["ping", "tools/list", "tools/call", "events/list", "events/poll",
-            "events/stream", "events/subscribe", "events/unsubscribe"];
+            "events/stream", "events/subscribe", "events/unsubscribe",
+            "skills/list", "skills/get", "resources/list", "resources/read"];
         for method in methods {
             let observation = RequestObservation::new(Some(audit.clone()));
             let frame = serde_json::json!({"jsonrpc":"2.0", "id":1,

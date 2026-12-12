@@ -326,6 +326,47 @@ fn build_portable_workstation_46_baseline(fix: &TempFixture) -> Vec<ToolDefiniti
 }
 
 #[test]
+fn stdio_skill_discovery_respects_catalogue_and_live_revocation() {
+    use agent_bridge_desktop::skills::SkillManager;
+    use agent_bridge_gateway::modern::{CAPABILITIES_KEY, SKILLS_EXTENSION, VERSION, VERSION_KEY};
+
+    let fix = TempFixture::new("skills");
+    let store = agent_bridge_lifecycle::operator_skill_directory(&fix.settings).unwrap();
+    std::fs::create_dir(fix.project.join("demo")).unwrap();
+    let text = "---\nname: demo\ndescription: Example\n---\nRead only.\n";
+    std::fs::write(fix.project.join("demo/SKILL.md"), text).unwrap();
+    SkillManager::import_operator_directory(&store, &fix.project, "demo", true, || true, |_| true).unwrap();
+    for selected in [CatalogueSelection::Core, CatalogueSelection::Code] {
+        let (router, _db) = open_qualified(
+            &fix.db, Some(Workspace { root: fix.project.clone(), write_files: false, profile: DesktopProfile::ReadOnly }),
+            Some(&fix.settings), None, None, None,
+            #[cfg(any(windows, unix))] None,
+            selected, true, &mut Vec::new(),
+        ).unwrap();
+        let call = |method: &str, mut params: Value| {
+            params["_meta"] = json!({(VERSION_KEY):VERSION, (CAPABILITIES_KEY):{}});
+            let request = json!({"jsonrpc":"2.0","id":1,"method":method,"params":params});
+            serde_json::from_str::<Value>(&router.handle_str(&request.to_string()).unwrap()).unwrap()
+        };
+        let discovery = call("server/discover", json!({}));
+        let capabilities = &discovery["result"]["capabilities"]["extensions"];
+        let read = || call("resources/read", json!({"uri":"skill://demo/SKILL.md"}));
+        if selected == CatalogueSelection::Core {
+            assert!(capabilities.get(SKILLS_EXTENSION).is_none());
+            assert_eq!(call("skills/list", json!({}))["error"]["code"], -32601);
+            assert!(read().get("error").is_some());
+        } else {
+            assert_eq!(capabilities[SKILLS_EXTENSION]["directoryRead"], false);
+            assert_eq!(call("skills/list", json!({}))["result"]["skills"][0]["frontmatter"]["description"], "Example");
+            assert_eq!(read()["result"]["contents"][0]["text"], text);
+            SkillManager::revoke_operator_import(&store, "demo", || true).unwrap();
+            assert_eq!(read()["error"]["code"], -32602);
+            assert_eq!(call("skills/list", json!({}))["result"]["skills"], json!([]));
+        }
+    }
+}
+
+#[test]
 fn stdio_read_only_assembled_catalogue_has_exact_22_tools_output_schemas_and_annotations() {
     let fix = TempFixture::new("stdio-ro");
     let mut supervisors = Vec::new();
