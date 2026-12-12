@@ -158,6 +158,8 @@ The outbound client uses rmcp `=3.12.1` and tries MCP `2026-07-28` first, with a
 
 The registry checks individual grants, the active `ToolScope`, and approved argument types, including bounded `number` and `public_https_url`. A call handler with a `read-only` or unavailable profile limits registry scope to named data operations. The unified workstation requires `full-control` or `fully-unlocked` for `desktop_mcp_tool_call` (`LIVE_PROFILE_REFUSED` below that floor). The legacy Web workstation admits it from `workspace-write` upward when published (`PROFILE_DENIED` in `read-only`).
 
+A negotiated MCP `2026-07-28` extension may return a [task](MCP-MODERNIZATION.md#outbound-tasks). The bridge waits up to 60 seconds after creation and applies the same result filter and cache policy. Input requests fail the call. Revocation stops polling. Do not replay an unconfirmed call.
+
 Calls reuse idle sessions for the same server configuration for up to 120 seconds. Downgrades close idle sessions, as do configuration loss or OAuth authority changes detected by the call handler. Registry changes evict stale sessions on the next call.
 
 | Tool | Actions / Capabilities | Notes |

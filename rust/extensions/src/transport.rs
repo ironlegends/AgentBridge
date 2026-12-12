@@ -2,10 +2,10 @@ use crate::{error, Result};
 use reqwest::header::{HeaderMap, HeaderName, HeaderValue};
 use reqwest::Url;
 use rmcp::model::{
-    CallToolRequestParams, CallToolResponse, CallToolResult, CancelTaskParams, ClientCapabilities,
-    ClientConfig, GetTaskParams, Implementation, PaginatedRequestParams, ProtocolVersion, Task,
-    TaskPayload, TASKS_EXTENSION_ID,
+    CallToolRequestParams, CallToolResponse, ClientCapabilities, ClientConfig, Implementation,
+    PaginatedRequestParams, ProtocolVersion,
 };
+use rmcp::model::{CallToolResult, CancelTaskParams, GetTaskParams, Task, TaskPayload, TaskStatus, TASKS_EXTENSION_ID};
 use crate::stdio::{self, StdioChild, StdioLaunch, StdioLauncher, StdioSpec, StderrTail};
 use rmcp::service::{ClientLifecycleMode, ClientServiceExt, RoleClient, RunningService};
 use rmcp::transport::async_rw::AsyncRwTransport;
@@ -448,56 +448,71 @@ impl Session {
         if !valid_tool_name(name) { return Err(error("Extension request name cannot be routed")); }
         let params = CallToolRequestParams::new(name.to_owned()).with_arguments(arguments);
         match self.run_cancellable(self.service()?.call_tool_once(params), cancel)? {
-            CallToolResponse::Complete(result) => serde_json::to_value(result)
-                .map_err(|_| error("Invalid extension tool result")),
-            CallToolResponse::Task(created) => {
-                let mut open = true;
-                let outcome = self.await_task(&created.task, &mut open, cancel);
-                // Une tâche laissée ouverte (entrée demandée, délai dépassé,
-                // session non moderne) est annulée une fois, brièvement.
-                if let (true, Ok(service)) = (open, self.service()) {
-                    let _ = self.run_within(service.cancel_task(CancelTaskParams::new(created.task.task_id.clone())), cancel, CANCEL_DEADLINE);
-                }
-                outcome
-            }
+            CallToolResponse::Complete(result) => Self::encode_result(result),
+            CallToolResponse::Task(created) => self.await_task(created.task, cancel, TASK_DEADLINE),
             _ => Err(error("Extension reply is not a completed result")),
         }
     }
 
-    /// Interroge `tasks/get` au rythme proposé (borné) jusqu'à un état final.
-    fn await_task(&self, created: &Task, open: &mut bool, cancel: Option<&CancellationToken>) -> Result<Value> {
+    fn encode_result(result: CallToolResult) -> Result<Value> {
+        serde_json::to_value(result).map_err(|_| error("Invalid extension tool result"))
+    }
+
+    fn await_task(&self, mut task: Task, cancel: Option<&CancellationToken>, budget: Duration) -> Result<Value> {
         // L'extension n'est définie qu'en 2026-07-28 et seulement si le serveur l'annonce.
-        let negotiated = self.service()?.peer_info().is_some_and(|info|
+        let service = self.service()?;
+        let negotiated = service.peer_info().is_some_and(|info|
             info.protocol_version == ProtocolVersion::V_2026_07_28 && info.capabilities.supports_tasks());
         if !negotiated { return Err(error("Extension returned a task it did not negotiate")); }
-        let deadline = Instant::now() + TASK_DEADLINE;
-        let mut interval = created.poll_interval_ms;
+        // The opaque ID must round-trip unchanged in Mcp-Name as well as JSON.
+        let id = &task.task_id;
+        if id.is_empty() || id.len() > 1024 || id.trim() != id || id.chars().any(char::is_control) {
+            return Err(error("Extension returned an invalid task identifier"));
+        }
+        let outcome = self.poll_task(&mut task, cancel, Instant::now() + budget);
+        // Une tâche négociée encore ouverte après un échec reçoit au plus une
+        // demande d'annulation. Une révocation interdit tout nouveau suivi.
+        if !task.status.is_terminal() && !cancel.is_some_and(CancellationToken::is_cancelled) {
+            let _ = self.run_within(service.cancel_task(CancelTaskParams::new(task.task_id)), cancel, CANCEL_DEADLINE);
+        }
+        outcome
+    }
+
+    /// Interroge `tasks/get` au rythme proposé (borné) jusqu'à un état final.
+    fn poll_task(&self, task: &mut Task, cancel: Option<&CancellationToken>, deadline: Instant) -> Result<Value> {
         loop {
-            let left = deadline.saturating_duration_since(Instant::now());
-            if left.is_zero() { return Err(error("Extension task did not finish in time")); }
-            let wait = Duration::from_millis(interval.unwrap_or(1000).clamp(250, 5000)).min(left);
-            self.run_cancellable(async { tokio::time::sleep(wait).await; Ok::<_, rmcp::ServiceError>(()) }, cancel)?;
+            match task.status {
+                TaskStatus::Working => {
+                    let left = deadline.saturating_duration_since(Instant::now());
+                    let wait = Duration::from_millis(task.poll_interval_ms.unwrap_or(1000).clamp(250, 5000));
+                    if !left.is_zero() {
+                        self.run_cancellable(async { tokio::time::sleep(wait.min(left)).await; Ok(()) }, cancel)?;
+                    }
+                }
+                // A completed seed has no result until the first tasks/get.
+                TaskStatus::Completed => {}
+                TaskStatus::InputRequired => return Err(error("Extension task requires input that cannot be relayed")),
+                _ => return Err(error("Extension task failed or was cancelled")),
+            }
             let left = deadline.saturating_duration_since(Instant::now()).min(REQUEST_DEADLINE);
             if left.is_zero() { return Err(error("Extension task did not finish in time")); }
-            let polled = self.run_within(
-                self.service()?.get_task(GetTaskParams::new(created.task_id.clone())), cancel, left)?.task;
-            if polled.task.task_id != created.task_id {
-                return Err(error("Extension returned another task"));
+            let reply = self.run_within(
+                self.service()?.get_task(GetTaskParams::new(task.task_id.clone())), cancel, left)?;
+            if !reply.result_type.is_complete() {
+                return Err(error("Extension returned an incomplete task poll"));
             }
-            *open = !polled.task.status.is_terminal();
-            match polled.payload {
-                TaskPayload::Working => interval = polled.task.poll_interval_ms,
-                TaskPayload::Completed { mut result } => {
-                    // Comme pour une réponse directe, un résultat sans contenu reste valide.
-                    if !result.contains_key("content") && result.keys().all(|k| k == "_meta" || k == "resultType") {
-                        result.insert("content".into(), Value::Array(Vec::new()));
-                    }
-                    let result: CallToolResult = serde_json::from_value(Value::Object(result))
-                        .map_err(|_| error("Invalid extension tool result"))?;
-                    return serde_json::to_value(result).map_err(|_| error("Invalid extension tool result"));
+            let polled = reply.task;
+            if polled.task.task_id != task.task_id || task.status.is_terminal() && task.status != polled.task.status {
+                return Err(error("Extension returned an inconsistent task"));
+            }
+            *task = polled.task;
+            if let TaskPayload::Completed { mut result } = polled.payload {
+                // Comme pour une réponse directe, un résultat sans contenu reste valide.
+                if !result.contains_key("content") && result.keys().all(|k| k == "_meta" || k == "resultType") {
+                    result.insert("content".into(), Value::Array(Vec::new()));
                 }
-                TaskPayload::InputRequired { .. } => return Err(error("Extension task requires input that cannot be relayed")),
-                _ => return Err(error("Extension task failed or was cancelled")),
+                return Self::encode_result(serde_json::from_value(Value::Object(result))
+                    .map_err(|_| error("Invalid extension tool result"))?);
             }
         }
     }
@@ -1155,6 +1170,48 @@ mod modern_tests {
         server.join().unwrap();
     }
 
+    fn discover_tasks(listener: &TcpListener, negotiated: bool) {
+        let mut discover = accept(listener);
+        let incoming = receive(&mut discover);
+        let extensions = if negotiated { json!({"io.modelcontextprotocol/tasks":{}}) } else { json!({}) };
+        reply(&mut discover, "200 OK", &success(&incoming.body["id"], json!({"resultType":"complete",
+            "supportedVersions":[VERSION],"capabilities":{"tools":{},"extensions":extensions},"ttlMs":0,
+            "cacheScope":"private","_meta":{"io.modelcontextprotocol/serverInfo":{"name":"fixture","version":"0"}}})),
+            "application/json");
+        drop(discover);
+    }
+
+    #[test]
+    fn task_timeout_cancels_once_and_live_revocation_stops_task_requests() {
+        for revoked in [false, true] {
+            let (listener, address) = fixture();
+            let token = CancellationToken::new();
+            let revoke = token.clone();
+            let server = thread::spawn(move || {
+                discover_tasks(&listener, true);
+                let mut stream = accept(&listener);
+                let req = receive(&mut stream);
+                assert_eq!(req.body["params"]["taskId"], "fixture-task");
+                if revoked {
+                    assert_eq!(req.body["method"], "tasks/get");
+                    revoke.cancel();
+                } else {
+                    assert_eq!(req.body["method"], "tasks/cancel");
+                    reply(&mut stream, "200 OK", &success(&req.body["id"], json!({"resultType":"complete"})), "application/json");
+                }
+                expect_silence(&listener, "Unexpected request after timeout or revocation");
+            });
+            let session = open(&address).unwrap();
+            let task = Task::new("fixture-task", TaskStatus::Working, "2026-11-25T00:00:00Z", "2026-11-25T00:00:00Z")
+                .with_poll_interval_ms(250);
+            let budget = if revoked { TASK_DEADLINE } else { Duration::from_millis(40) };
+            let err = session.await_task(task, Some(&token), budget).unwrap_err();
+            assert!(err.to_string().contains(if revoked { "revocation" } else { "in time" }), "{err}");
+            drop(session);
+            server.join().unwrap();
+        }
+    }
+
     /// Une demande d'entrée est refusée sans second appel. Une tâche est
     /// attendue par `tasks/get` seulement si le serveur a annoncé l'extension ;
     /// une tâche laissée ouverte est annulée une fois, jamais une tâche
@@ -1185,21 +1242,30 @@ mod modern_tests {
             ("failed", true, created.clone(),
                 vec![("tasks/get", task("failed", json!({"error":{"code":-32603,"message":"boom"}})))], false),
             ("other task", true, created.clone(),
-                vec![("tasks/get", task("completed", json!({"taskId":"other-task"}))), cancel.clone()], false),
+                vec![("tasks/get", task("completed", json!({"taskId":"other-task","result":{"content":[]}}))), cancel.clone()], false),
+            ("nonfinal poll", true, created.clone(),
+                vec![("tasks/get", task("completed", json!({"resultType":"input_required","requestState":"fixture-state",
+                    "inputRequests":input["inputRequests"],"result":{"content":[]}}))), cancel.clone()], false),
             ("poll error", true, created.clone(), vec![("tasks/get", Value::Null), cancel.clone()], false),
-            ("not negotiated", false, created.clone(), vec![cancel.clone()], false),
+            ("tool error", true, created.clone(),
+                vec![("tasks/get", task("completed", json!({"result":{"isError":true,"content":[]}})))], true),
+            ("cancelled", true, created.clone(), vec![("tasks/get", task("cancelled", json!({})))], false),
+            ("not negotiated", false, created.clone(), vec![], false),
+            ("empty id", true, task("working", json!({"resultType":"task","taskId":""})), vec![], false),
+            ("oversized id", true, task("working", json!({"resultType":"task","taskId":"x".repeat(1025)})), vec![], false),
+            ("input seed", true, task("input_required", json!({"resultType":"task"})), vec![cancel], false),
+            ("failed seed", true, task("failed", json!({"resultType":"task"})), vec![], false),
+            ("completed seed", true, task("completed", json!({"resultType":"task"})),
+                vec![("tasks/get", task("completed", done))], true),
+            ("terminal regression", true, task("completed", json!({"resultType":"task"})),
+                vec![("tasks/get", task("working", json!({})))], false),
+            ("terminal seed", true, task("completed", json!({"resultType":"task"})),
+                vec![("tasks/get", Value::Null)], false),
         ];
         for (label, negotiated, first, script, ok) in cases {
             let (listener, address) = fixture();
             let server = thread::spawn(move || {
-                let mut discover = accept(&listener);
-                let incoming = receive(&mut discover);
-                let extensions = if negotiated { json!({"io.modelcontextprotocol/tasks":{}}) } else { json!({}) };
-                reply(&mut discover, "200 OK", &success(&incoming.body["id"], json!({"resultType":"complete",
-                    "supportedVersions":[VERSION],"capabilities":{"tools":{},"extensions":extensions},"ttlMs":0,
-                    "cacheScope":"private","_meta":{"io.modelcontextprotocol/serverInfo":{"name":"fixture","version":"0"}}})),
-                    "application/json");
-                drop(discover);
+                discover_tasks(&listener, negotiated);
                 let mut call = accept(&listener);
                 let incoming = receive(&mut call);
                 assert_eq!(incoming.body["method"], "tools/call");
@@ -1212,9 +1278,11 @@ mod modern_tests {
                     let incoming = receive(&mut next);
                     assert_eq!(incoming.body["method"], method, "{label}");
                     assert_eq!(incoming.body["params"]["taskId"], "fixture-task");
+                    assert!(incoming.headers.contains("mcp-name: fixture-task"), "{label}");
+                    assert!(incoming.headers.contains(&format!("mcp-method: {method}")), "{label}");
                     if result.is_null() { reply(&mut next, "500 Internal Server Error", "", "text/plain"); continue; }
                     let mut result = result;
-                    result["resultType"] = json!("complete");
+                    result.as_object_mut().unwrap().entry("resultType").or_insert(json!("complete"));
                     reply(&mut next, "200 OK", &success(&incoming.body["id"], result), "application/json");
                 }
                 expect_silence(&listener, "Unexpected continuation, poll or replay");
@@ -1222,7 +1290,8 @@ mod modern_tests {
             let mut session = open(&address).unwrap();
             let outcome = session.call_tool("echo", Map::new());
             assert_eq!(outcome.is_ok(), ok, "{label}");
-            if label == "completed" { assert_eq!(outcome.unwrap()["content"][0]["text"], "done"); }
+            if label == "completed" { assert_eq!(outcome.as_ref().unwrap()["content"][0]["text"], "done"); }
+            if label == "tool error" { assert_eq!(outcome.unwrap()["isError"], true); }
             server.join().unwrap();
         }
     }

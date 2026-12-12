@@ -96,7 +96,7 @@ fn enabled(raw: &[u8]) -> Registry {
 fn query(text: &str) -> Map<String, Value> { json!({"query": text}).as_object().unwrap().clone() }
 
 #[derive(Clone, Copy, PartialEq)]
-enum Mode { Modern, Legacy, LoseCall, Stall }
+enum Mode { Modern, Tasks, Legacy, LoseCall, Stall }
 
 #[derive(Default)]
 struct Shared {
@@ -190,10 +190,14 @@ impl Child {
         self.state().methods.push(method.clone());
         let id = message["id"].clone();
         let legacy = self.mode == Mode::Legacy;
+        let task = || json!({"taskId":"cache-task","status":"completed","createdAt":"2026-11-27T00:00:00Z",
+            "lastUpdatedAt":"2026-11-27T00:00:00Z","ttlMs":null});
         match method.as_str() {
             "server/discover" if legacy => self.fail(&id),
             "server/discover" => self.send(&id, json!({"resultType": "complete", "supportedVersions": ["2026-07-28"],
-                "capabilities": {"tools": {}}, "ttlMs": 0, "cacheScope": "private",
+                "capabilities": {"tools": {}, "extensions": if self.mode == Mode::Tasks {
+                    json!({"io.modelcontextprotocol/tasks":{}})
+                } else { json!({}) }}, "ttlMs": 0, "cacheScope": "private",
                 "_meta": {"io.modelcontextprotocol/serverInfo": {"name": "fixture", "version": "0"}}})),
             "initialize" => self.send(&id, json!({"protocolVersion": "2025-11-25", "capabilities": {"tools": {}},
                 "serverInfo": {"name": "legacy-fixture", "version": "0"}})),
@@ -209,7 +213,19 @@ impl Child {
                 let tool=self.observed_descriptor();
                 self.send(&id,json!({"resultType":"complete","ttlMs":0,"cacheScope":"private","tools":[tool]}));
             },
+            "tasks/get" if self.mode == Mode::Tasks => {
+                assert_eq!(message["params"]["taskId"], "cache-task");
+                let mut reply = task();
+                reply["resultType"] = json!("complete");
+                reply["result"] = self.call_result();
+                self.send(&id, reply);
+            }
             "tools/call" => match self.mode {
+                Mode::Tasks => {
+                    let mut seed = task();
+                    seed["resultType"] = json!("task");
+                    self.send(&id, seed);
+                }
                 // The tool may have run, but its reply is lost with the child.
                 Mode::LoseCall => { self.exited = true; self.outbox.clear(); }
                 Mode::Stall => { self.pending = Some(id); self.state().stalled += 1; }
@@ -1207,11 +1223,17 @@ fn cached_call(
 #[test]
 fn result_cache_normal_admission_checks_pins_filters_and_exact_grant_partitions(){
     let _serial=serial();
+    for mode in [Mode::Modern, Mode::Tasks] {
+        check_cache_admission(mode);
+    }
+}
+
+fn check_cache_admission(mode: Mode) {
     let dir=scratch("result-cache-admission");
     let native=native_file(&dir,"example-mcp",true);
     let entry=cache_server(&native);
     let raw=bytes_of(json!({"example":entry}));
-    let fake=Fake::new(Mode::Modern);
+    let fake=Fake::new(mode);
     fake.state().cache_fixture=true;
     let pool=SessionPool::new();
     let initial=enabled(&raw).with_stdio_launcher(fake.clone());
@@ -1272,6 +1294,8 @@ fn result_cache_normal_admission_checks_pins_filters_and_exact_grant_partitions(
     live.reload(Ok(initial),agent_bridge_extensions::ReloadMode::OperatorApproved).unwrap();
     cached_call(&live,1,2,&params).unwrap();
     assert_eq!(tool_calls(&fake),11);
+    let polls = fake.state().methods.iter().filter(|m| *m == "tasks/get").count();
+    assert_eq!(polls, if mode == Mode::Tasks { 11 } else { 0 });
     pool.close_all();
     std::fs::remove_dir_all(dir).unwrap();
 }
