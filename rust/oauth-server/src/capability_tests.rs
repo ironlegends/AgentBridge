@@ -1713,6 +1713,12 @@ fn cimd_chatgpt_public_client_needs_enrollment_then_survives_restart() {
     assert!(header_value(&closed,"location").is_none());
 
     owner.enable_enrollment(|| true).unwrap();
+    let bad_target = authorize_target(ID, "https://chatgpt.com/connector/oauth/fixture", &challenge, "mcp", RESOURCE);
+    let mut bad_cb = server.admit_http_request(HttpRequest {
+        method: "GET", target: &bad_target, origin: None, authorization: None, content_type: None, body: b"",
+    }).unwrap_or_else(|reply| panic!("admission returned {}", reply.status));
+    assert_eq!(server.client_metadata_to_fetch(&mut bad_cb), None, "invalid callback skips fetch");
+    assert_eq!(finish(&mut server, bad_cb).status, 503);
     assert_eq!(register_client(&mut server,json!({"redirect_uris":[CALLBACK]})).status,404);
     assert_eq!(server.admit_http_request(request(Some("https://other.example.test"))).err().unwrap().status, 403);
     server.uncertain = true;

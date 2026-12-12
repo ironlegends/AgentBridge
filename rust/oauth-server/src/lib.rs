@@ -293,8 +293,10 @@ impl OAuthServer {
 
     fn reserve_client_metadata(&mut self,query:&str,now:i64)->Option<&'static str>{
         if !self.policy.chatgpt_cimd {return None;}
-        let id=params(query,16_384).ok()?.remove("client_id")?;
-        if id!=CIMD_CLIENT_ID || self.cached_metadata.as_ref().is_some_and(|(_,until)|*until>Instant::now())
+        let query=params(query,16_384).ok()?;
+        if query.get("client_id").map(String::as_str)!=Some(CIMD_CLIENT_ID)
+            || query.get("redirect_uri").map(String::as_str)!=Some(CIMD_CALLBACK)
+            || self.cached_metadata.as_ref().is_some_and(|(_,until)|*until>Instant::now())
             || self.metadata_fetch.is_some_and(|t|now-t<15_000)
             || !self.store.enabled_enrollment(now).ok()?
         {return None;}

@@ -770,11 +770,13 @@ pub fn fetch_public_https_bytes(raw_url: &str, max_bytes: usize) -> Result<(Vec<
     })?;
     let addrs = receiver.recv_timeout(Duration::from_secs(2)).ok().and_then(|r| r.ok())
         .ok_or_else(|| error("Remote HTTPS host does not resolve"))?;
-    let first = *addrs.first().ok_or_else(|| error("Remote HTTPS host does not resolve"))?;
+    if addrs.is_empty() {
+        return Err(error("Remote HTTPS host does not resolve"));
+    }
     if !addrs.iter().all(|a| public_ip(a.ip())) {
         return Err(error("Remote HTTPS host resolves to a non-public address"));
     }
-    fetch_https(url, max_bytes, Some((host, first)), Duration::from_secs(5))
+    fetch_https(url, max_bytes, Some((host, addrs)), Duration::from_secs(5))
 }
 
 /// Reject local, private and special-use addresses, including embedded IPv4.
@@ -815,7 +817,7 @@ fn clean_https_url(raw_url: &str) -> Result<Url> {
     Ok(url)
 }
 
-fn fetch_https(url: Url, max_bytes: usize, pin: Option<(String, std::net::SocketAddr)>,
+fn fetch_https(url: Url, max_bytes: usize, pin: Option<(String, Vec<std::net::SocketAddr>)>,
     timeout: Duration) -> Result<(Vec<u8>, Option<Instant>)> {
     if max_bytes == 0 || max_bytes > 32 * 1024 * 1024 {
         return Err(error("Invalid maximum remote archive byte limit"));
@@ -830,7 +832,7 @@ fn fetch_https(url: Url, max_bytes: usize, pin: Option<(String, std::net::Socket
         .tls_backend_preconfigured(https_tls()?)
         .connect_timeout(Duration::from_secs(5).min(timeout))
         .timeout(timeout);
-    if let Some((host, addr)) = pin { builder = builder.resolve(&host, addr); }
+    if let Some((host, addrs)) = pin { builder = builder.resolve_to_addrs(&host, &addrs); }
     let client = builder.build()
         .map_err(|_| error("Cannot initialize HTTPS download client"))?;
     let request = client.get(url);
