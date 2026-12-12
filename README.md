@@ -98,7 +98,7 @@ The [Unix panel checks](docs/UNIX-PARITY.md#capability-matrix) cover mode change
 
 The default Windows unified catalogue exposes 46 MCP tools. Other choices include five specialized views, the 22-tool foreground `stdio` catalogue and the 10-tool Mission Focus catalogue. The Rust CLI and Tauri desktop app run without a separate Node.js, Python or Electron installation. See the [2.8.0 release notes](docs/RELEASE-v2.8.0.md) for bundled versions and upgrade steps.
 
-Verify `SHA256SUMS.sig` with the [release public key](licenses/agent-bridge-release-public.pem) before checking a download. The signed list covers three desktop packages, the Windows CLI, the Rust source archive and the MPL source companion. Restricted Low-IL processes remain unsupported.
+Verify `SHA256SUMS.sig` with the [release public key](licenses/agent-bridge-release-public.pem) before checking a download. The signed list covers three desktop packages, the Windows CLI, the Rust source archive and the MPL source companion. On Windows, restricted Low-IL project commands remain unavailable. Both one-shot and interactive requests return `PROCESS_LOW_IL_UNQUALIFIED` before creating a process.
 
 For [Windows UI automation](docs/TOOLS.md#9-scoped-desktop-ui-up-to-4-tools), use tree snapshots on the unified Workstation. The stable WinApp bundle refuses exact-passive images. Dedicated work-window inspection has a separate local approval.
 

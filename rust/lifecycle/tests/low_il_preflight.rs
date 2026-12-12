@@ -1,6 +1,6 @@
 #![cfg(all(windows, feature = "low-il-specimen"))]
-// Read-only, opt-in diagnosis of the existing pinned project specimen.
-// Never consumes a PreparedProjectCommand, changes ACLs or spawns a child.
+// The opt-in preflight checks open only the pinned fixture and private state.
+// The separate echo test requires a qualified launcher. None of these tests changes ACLs.
 use agent_bridge_lifecycle::{initialize_operator_settings, git_revision_windows::{prepare_project_command, ProjectCommandSpec, GitRevisionError}};
 use std::{path::PathBuf, time::Duration};
 
@@ -153,6 +153,10 @@ fn exact_prepared_low_il_specimen_refuses_before_native_creation() {
         operator_catalog_file:&catalog,database_file:&database,additional_private_paths:&private,
         deadline:Duration::from_secs(5)};
     let prepared=prepare_project_command(&spec).expect("previously qualified access boundary");
+    assert!(matches!(prepared.run(),
+        Err(GitRevisionError::Refused(reason)) if reason == PROJECT_LOW_IL_UNQUALIFIED),
+        "one-shot execution must refuse before creating a job or process");
+    let prepared=prepare_project_command(&spec).unwrap();
     match prepared.start(){
         Err(GitRevisionError::Refused(reason))=>assert_eq!(reason,PROJECT_LOW_IL_UNQUALIFIED),
         Err(other)=>panic!("expected pre-start compatibility refusal, not {other}"),
@@ -161,5 +165,5 @@ fn exact_prepared_low_il_specimen_refuses_before_native_creation() {
             panic!("unqualified launcher unexpectedly created a process; cleanup_confirmed={}",cleanup.is_ok());
         }
     }
-    println!("LOW_IL_PREPARED_REFUSAL=VERIFIED no_child_handle_returned=true outcome=refused_before_start");
+    println!("LOW_IL_PREPARED_REFUSAL=VERIFIED run_and_start=true no_child_handle_returned=true outcome=refused_before_start");
 }

@@ -13,6 +13,7 @@ User-visible changes are grouped by version and dated using the UTC publication 
 
 ### Fixed
 
+- One-shot Windows project commands now enforce the same pre-launch refusal as interactive sessions. Restricted execution remains unavailable. [#4](https://github.com/ironlegends/AgentBridge/issues/4)
 - Windows desktop leases now reject mismatched HUD replies and unconfirmed stops. A failed start withdraws local control and requests cleanup. [#3](https://github.com/ironlegends/AgentBridge/issues/3)
 - Experimental WinApp capture now checks the observed process and thread before and after capture. The stable bundle still refuses this operation. [#2](https://github.com/ironlegends/AgentBridge/issues/2)
 - A pooled extension process can no longer carry browser state across OAuth callers or from HTTP into a local call. [#57](https://github.com/ironlegends/AgentBridge/issues/57)
