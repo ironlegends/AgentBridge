@@ -1,17 +1,26 @@
 --- a/src/winapp-CLI/WinApp.Cli/Commands/UiScreenshotCommand.cs
 +++ b/src/winapp-CLI/WinApp.Cli/Commands/UiScreenshotCommand.cs
-@@ -17,6 +17,10 @@
+@@ -17,6 +17,19 @@
  internal class UiScreenshotCommand : Command, IShortDescription
  {
      public string ShortDescription => "Capture a screenshot of a window or element";
-+    internal static readonly Option<bool> ExactPassiveOption = new("--exact-passive")
++    internal static readonly Option<string?> ExactPassiveOption = new("--exact-passive")
 +    {
-+        Description = "Capture only an explicit HWND, without window discovery, activation, restoration or screen capture."
++        Arity = ArgumentArity.ExactlyOne,
++        Validators = { result =>
++        {
++            if (result.Tokens.Count != 1 || result.Tokens[0].Value.Split(':') is not [var pid, var tid] ||
++                !uint.TryParse(pid, out var processId) || processId == 0 || !uint.TryParse(tid, out var threadId) || threadId == 0)
++            {
++                result.AddError("Expected PID:TID for the explicit window.");
++            }
++        } },
++        Description = "Capture only the explicit HWND belonging to PID:TID, without activation, restoration or screen capture."
 +    };
  
      public UiScreenshotCommand()
          : base("screenshot", "Capture the target window or element as a PNG image. " +
-@@ -31,6 +35,7 @@
+@@ -31,6 +44,7 @@
          Options.Add(SharedUiOptions.OutputOption);
          Options.Add(SharedUiOptions.CaptureScreenOption);
          Options.Add(SharedUiOptions.FocusOption);
@@ -19,38 +28,49 @@
      }
  
      public class Handler(
-@@ -56,11 +61,19 @@
+@@ -56,11 +70,36 @@
              var output = parseResult.GetValue(SharedUiOptions.OutputOption);
              var captureScreen = parseResult.GetValue(SharedUiOptions.CaptureScreenOption);
              var focus = parseResult.GetValue(SharedUiOptions.FocusOption);
-+            var exactPassive = parseResult.GetValue(ExactPassiveOption);
++            var owner = parseResult.GetValue(ExactPassiveOption);
++            bool exactPassive = owner is not null;
 +            if (exactPassive && (window is null or <= 0 || !string.IsNullOrWhiteSpace(app) ||
 +                !string.IsNullOrEmpty(selector) || focus || captureScreen))
 +            {
 +                UiJsonError.Emit(json, UiJsonError.CodeInvalidArguments,
-+                    "Exact passive capture requires only an explicit window and prohibits focus or screen capture.");
++                    "Exact passive capture requires an explicit window and prohibits focus or screen capture.");
 +                return 1;
++            }
++
++            void VerifyOwner(UiSessionInfo? session = null)
++            {
++                if (owner is null)
++                {
++                    return;
++                }
++                var handle = new Windows.Win32.Foundation.HWND((nint)window!.Value);
++                var tid = Windows.Win32.PInvoke.GetWindowThreadProcessId(handle, out var pid);
++                if (tid == 0 || pid == 0 || owner != $"{pid}:{tid}" ||
++                    session is not null && (!session.IsExplicitWindow || session.WindowHandle != window || session.ProcessId != pid))
++                {
++                    throw new InvalidOperationException("Passive window capture target changed.");
++                }
 +            }
  
              try
              {
++                VerifyOwner();
                  // Screenshot handles multi-window discovery itself (avoids duplicate warning from session resolution)
 -                if (selector is null)
 +                if (selector is null && !exactPassive)
                  {
                      var allWindows = DiscoverAllWindows(app, window);
                      if (allWindows is not null && allWindows.Count > 1)
-@@ -78,9 +91,16 @@
+@@ -78,9 +117,10 @@
  
                  // Single window capture (or element crop)
                  var singleSession = await sessionService.ResolveSessionAsync(app, window, cancellationToken);
-+                if (exactPassive && (!singleSession.IsExplicitWindow ||
-+                    singleSession.WindowHandle != window!.Value ||
-+                    singleSession.ProcessId <= 0 ||
-+                    systemQuery.GetProcessIdForWindow(singleSession.WindowHandle) != (uint)singleSession.ProcessId))
-+                {
-+                    throw new InvalidOperationException("Passive window capture target changed.");
-+                }
++                VerifyOwner(singleSession);
  
                  // Even for single-window session, check for owned dialogs
 -                if (selector is null)
@@ -58,14 +78,11 @@
                  {
                      var sessionHwnd = (nint)singleSession.WindowHandle;
                      var ownedWindows = ownedWindowFinder.FindOwnedWindows([(sessionHwnd, singleSession.ProcessId, singleSession.WindowTitle ?? "")]);
-@@ -96,6 +116,10 @@
+@@ -96,6 +136,7 @@
                  }
  
                  var (pixels, w, h) = await uiAutomation.ScreenshotAsync(singleSession, selector, captureScreen, focus, cancellationToken);
-+                if (exactPassive && systemQuery.GetProcessIdForWindow(singleSession.WindowHandle) != (uint)singleSession.ProcessId)
-+                {
-+                    throw new InvalidOperationException("Passive window capture target changed.");
-+                }
++                VerifyOwner(singleSession);
                  var pngBytes = EncodePng(pixels, w, h);
  
                  var filePath = output ?? "screenshot.png";

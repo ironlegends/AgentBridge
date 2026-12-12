@@ -204,7 +204,13 @@ This provider does not turn into the restricted provider during a live downgrade
 
 ### Windows
 
-Enabled only when `--local-window-read` is passed on the local CLI and confirmed via the native Win32 Yes/No dialog (defaulting to **No**). This Windows surface is preserved unchanged by the Unix adapters.
+The unified Workstation uses the pinned WinApp bundle at Full Control or higher. Call `desktop_ui_windows` with an app filter, select a `window_id`, then call `desktop_ui_snapshot` with `include_tree: true`. Pass its single-use `computer_observation_id` to the action within 30 seconds. Re-observe after any attempt.
+
+On the stable `0.5.0-agentbridge.2` bundle, leave `include_screenshot` off and choose `tree` or `none` for `observe_after`. A request for an image fails with `UI_EXACT_PASSIVE_UNQUALIFIED`. A post-action capture failure can follow a successful action. Check the result before retrying. No setting enables the experimental `.3` build. Its private capture command binds the window handle to the observed process and thread and refuses screen capture, activation and additional selectors.
+
+Background windows and leased desktops allow semantic `invoke`, `set_value`, `scroll`, targeted post-message `send_keys` and `wait` where supported. Physical `click`, `hover`, `drag`, wheel input and keyboard injection require the observed foreground target. A safety HUD cannot be a target.
+
+The separate [dedicated work-window mode](QUICKSTART.md#dedicated-work-window-inspection-windows) uses `--local-window-read` and a native confirmation dialog that defaults to **No**. The last three rows describe this narrower mode.
 
 | Tool | Supported Operations | Refused by Design |
 | --- | --- | --- |

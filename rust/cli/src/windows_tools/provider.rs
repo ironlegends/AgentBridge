@@ -255,7 +255,8 @@ impl Runtime {
             let path = self.runner.capture_path()?;
             let result = (|| -> Result<(Vec<u8>, u64, u64), RuntimeError> {
                 let value = self.runner.run(vec!["ui".to_owned(),"screenshot".to_owned(),"-w".to_owned(),hwnd,
-                    "--exact-passive".to_owned(),"--output".to_owned(),path.to_str().ok_or("UI_SCREENSHOT_PATH_ENCODING")?.to_owned()], Duration::from_secs(15))?;
+                    "--exact-passive".to_owned(),format!("{}:{}", record.native.pid, record.native.tid),
+                    "--output".to_owned(),path.to_str().ok_or("UI_SCREENSHOT_PATH_ENCODING")?.to_owned()], Duration::from_secs(15))?;
                 self.recheck_capture(record,lease.as_ref(),epoch,&current_desktop)?;
                 let (width,height)=screenshot_dimensions(&value,&record.native)?;
                 let reported=value["filePath"].as_str().ok_or("UI_SCREENSHOT_METADATA_INVALID")?;

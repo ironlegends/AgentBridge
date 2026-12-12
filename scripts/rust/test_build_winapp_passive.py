@@ -26,8 +26,8 @@ SPEC.loader.exec_module(BUILD)
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 PATCHES_DIR = REPO_ROOT / "native/winapp-patches"
-PATCH_0004_SHA256 = "5e022e69d4652b751f05634bcdd3a2a771c5dd6400a8abdd0df1155088391bba"
-EXACT_CONTRACT_SHA256 = "e138506eebc6d81faa89a24807dd706d88adbe8b20a75d91335229186619e908"
+PATCH_0004_SHA256 = "e073d6e25a47ba6cb10d6ea04a4234eb08fdbbd412f89c22c8c7762c664a614d"
+EXACT_CONTRACT_SHA256 = "e27172d6d363042cb04fb837bbadf7996c4842c48cf0dfff531de0b68ce37aaf"
 
 
 def sha256_bytes(data: bytes) -> str:
