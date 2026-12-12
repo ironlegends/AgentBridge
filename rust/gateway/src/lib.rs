@@ -566,7 +566,7 @@ impl<H: ToolHandler> McpGateway<H> {
 
         // La vue s'ajoute à la seule liste publiée : les définitions, et donc les
         // sceaux de catalogue calculés dessus, restent inchangées.
-        let app = config.app.as_ref().filter(|app| published_names.contains(&app.tool));
+        let app = config.app.as_ref().filter(|app| published_names.contains(app.tool));
         let modern_catalog = modern::Catalog::new(&filtered_catalog, config.catalog_partition.as_deref(), app);
         Self {
             config,
@@ -770,12 +770,11 @@ impl<H: ToolHandler> McpGateway<H> {
 
     /// La vue MCP Apps, seulement si son outil est publié dans cette vue.
     pub(crate) fn app(&self) -> Option<&apps::AppView> {
-        self.config.app.as_ref().filter(|app| self.has_published_tool(&app.tool))
+        self.config.app.as_ref().filter(|app| self.has_published_tool(app.tool))
     }
 
     /// `resources/list` et `resources/read` de l'ère `initialize` : la vue seule.
     fn handle_app(&self, id: JsonRpcId, method: &str, params: Option<Value>) -> JsonRpcResponse {
-        let Some(app) = self.app() else { return JsonRpcResponse::error(id, JsonRpcError::method_not_found(method)) };
         let params = match params {
             None | Some(Value::Null) => Map::new(),
             Some(Value::Object(map)) => map,
@@ -785,16 +784,7 @@ impl<H: ToolHandler> McpGateway<H> {
         if params.keys().any(|key| key != "_meta" && key != allowed) {
             return JsonRpcResponse::error(id, JsonRpcError::invalid_params(format!("unexpected {method} parameter")));
         }
-        if method == "resources/list" {
-            if params.contains_key("cursor") {
-                return JsonRpcResponse::error(id, JsonRpcError::invalid_params("resources/list params.cursor was not issued"));
-            }
-            return JsonRpcResponse::success(id, json!({"resources": [app.listing()]}));
-        }
-        match params.get("uri") {
-            Some(Value::String(uri)) if *uri == app.uri => JsonRpcResponse::success(id, app.contents()),
-            _ => JsonRpcResponse::error(id, JsonRpcError::invalid_params("unknown resource uri")),
-        }
+        self.handle_resource(id, method, &params, false)
     }
 
     fn handle_ping(&self, id: JsonRpcId, params: Option<Value>) -> JsonRpcResponse {

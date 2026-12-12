@@ -735,15 +735,13 @@ pub(crate) const SKILL_SOURCE: &str = "desktop_skill_manage";
 
 /// Vue MCP Apps en lecture seule du résultat de `agent_bridge_mission_list`.
 /// Le routeur ne l'annonce que là où cet outil est publié.
-pub(crate) fn missions_view() -> agent_bridge_gateway::apps::AppView {
-    agent_bridge_gateway::apps::AppView {
-        uri: "ui://agent-bridge/missions.html".into(),
-        name: "Agent Bridge missions".into(),
-        description: "Table of the missions returned by agent_bridge_mission_list.".into(),
-        html: include_str!("missions_view.html").into(),
-        tool: "agent_bridge_mission_list".into(),
-    }
-}
+pub(crate) const MISSIONS_VIEW: agent_bridge_gateway::apps::AppView = agent_bridge_gateway::apps::AppView {
+    uri: "ui://agent-bridge/missions.html",
+    name: "Agent Bridge missions",
+    description: "Table of the missions returned by agent_bridge_mission_list.",
+    html: include_str!("missions_view.html"),
+    tool: "agent_bridge_mission_list",
+};
 
 const WORKSTATION_READ_TOOLS: &[&str] = &[
     "desktop_get_file_info", "desktop_list_directory", "desktop_read_file", "desktop_search",
@@ -1003,7 +1001,7 @@ fn open_qualified(
         Ok(ToolCallResult::text(result.to_string()))
     });
     let mut config=GatewayConfig::new("agent-bridge", version).with_catalog_ttl_ms(CATALOG_TTL_MS)
-        .with_skills(SKILL_SOURCE).with_app(missions_view());
+        .with_skills(SKILL_SOURCE).with_app(MISSIONS_VIEW);
     if events {
         config = config.with_events(vec![agent_bridge_gateway::modern::EventDefinition {
             name: "mission.event".into(),
@@ -1783,8 +1781,8 @@ mod session_transport_tests {
     #[test]
     fn missions_view_exposes_the_list_tool_result_and_resource() {
         let (_fixture, router) = mission_fixture();
-        let call = |method: &str, params: Value| serde_json::to_value(router.handle_value(
-            json!({"jsonrpc":"2.0","id":1,"method":method,"params":params})).unwrap()).unwrap()["result"].clone();
+        let call = |method: &str, params: Value| router.handle_value(
+            json!({"jsonrpc":"2.0","id":1,"method":method,"params":params})).unwrap().result.unwrap();
         let tool = |name: &str, arguments: Value| -> Value { serde_json::from_str(
             call("tools/call", json!({"name":name,"arguments":arguments}))["content"][0]["text"].as_str().unwrap()).unwrap() };
         let listed = call("tools/list", json!({}))["tools"].as_array().unwrap().iter()

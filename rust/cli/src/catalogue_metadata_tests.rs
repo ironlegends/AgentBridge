@@ -668,6 +668,19 @@ fn workstation_editions_portable_overlays_verify_digests_content_and_isolation()
     for digest in sealed {
         assert!(crate::capability_manifest::strict_hash(digest));
     }
+
+    let mut handlers = ToolMapHandler::new();
+    for tool in &baseline {
+        handlers.register(tool.name.clone(), |_| Ok(agent_bridge_gateway::ToolCallResult::text("{}")));
+    }
+    let config = agent_bridge_gateway::GatewayConfig::new("fixture", "1").with_app(crate::runtime::MISSIONS_VIEW);
+    let router = agent_bridge_gateway::McpGateway::new(config, baseline, handlers);
+    // Le sceau vérifié au démarrage porte sur les définitions, pas sur la liste annotée.
+    let published: Vec<ToolDefinition> = router.published_tools().into_iter().cloned().collect();
+    assert_eq!(catalogue_digest(&published).unwrap(), ORIGINAL_CATALOGUE_SHA256);
+    let listed = router.handle_value(serde_json::json!({"jsonrpc":"2.0","id":1,"method":"tools/list"})).unwrap().result.unwrap();
+    let view = listed["tools"].as_array().unwrap().iter().find(|t| t["name"] == "agent_bridge_mission_list").unwrap();
+    assert_eq!(view["_meta"]["ui"]["resourceUri"], "ui://agent-bridge/missions.html");
 }
 
 #[test]
@@ -752,23 +765,4 @@ fn negative_regressions_reject_orphan_tool_missing_param_missing_output_schema_a
     assert!(validate_annotations("bad_str", &serde_json::json!({"readOnlyHint": "true"})).is_err());
     assert!(validate_annotations("bad_int", &serde_json::json!({"readOnlyHint": 1})).is_err());
     assert!(validate_annotations("bad_key", &serde_json::json!({"extraHint": true})).is_err());
-}
-
-#[test]
-fn missions_view_leaves_the_sealed_unified_catalogue_unchanged() {
-    let fix = TempFixture::new("workstation-46-view");
-    let baseline = build_portable_workstation_46_baseline(&fix);
-    let mut handlers = ToolMapHandler::new();
-    for tool in &baseline {
-        handlers.register(tool.name.clone(), |_| Ok(agent_bridge_gateway::ToolCallResult::text("{}")));
-    }
-    let config = agent_bridge_gateway::GatewayConfig::new("fixture", "1").with_app(crate::runtime::missions_view());
-    let router = agent_bridge_gateway::McpGateway::new(config, baseline, handlers);
-    // Le sceau vérifié au démarrage porte sur les définitions, pas sur la liste annotée.
-    let published: Vec<ToolDefinition> = router.published_tools().into_iter().cloned().collect();
-    assert_eq!(catalogue_digest(&published).unwrap(), ORIGINAL_CATALOGUE_SHA256);
-    let listed = router.handle_value(serde_json::json!({"jsonrpc":"2.0","id":1,"method":"tools/list"})).unwrap();
-    let tools = listed.result.unwrap()["tools"].clone();
-    let view = tools.as_array().unwrap().iter().find(|t| t["name"] == "agent_bridge_mission_list").unwrap();
-    assert_eq!(view["_meta"]["ui"]["resourceUri"], "ui://agent-bridge/missions.html");
 }

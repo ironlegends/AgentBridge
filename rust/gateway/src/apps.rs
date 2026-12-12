@@ -10,16 +10,17 @@ use serde_json::{json, Value};
 pub const UI_EXTENSION: &str = "io.modelcontextprotocol/ui";
 pub const UI_MIME_TYPE: &str = "text/html;profile=mcp-app";
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// Static, bundled resource. Cloning a gateway never copies its HTML.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct AppView {
     /// Adresse `ui://` de la vue.
-    pub uri: String,
-    pub name: String,
-    pub description: String,
+    pub uri: &'static str,
+    pub name: &'static str,
+    pub description: &'static str,
     /// Document HTML autonome : aucune ressource ni connexion externe.
-    pub html: String,
+    pub html: &'static str,
     /// Outil dont le résultat alimente la vue.
-    pub tool: String,
+    pub tool: &'static str,
 }
 
 impl AppView {
