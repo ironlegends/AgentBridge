@@ -92,6 +92,8 @@ pub(crate) struct PersistedAuditRecord {
     pub(crate) context_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) mission_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) trace_id: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -423,7 +425,18 @@ impl PersistedAuditRecord {
             wire_usage: None,
             context_id: None,
             mission_id: None,
+            trace_id: None,
         }
+    }
+
+    /// Only MCP requests can carry a W3C trace ID.
+    fn accepts_trace_id(&self, id: &str) -> bool {
+        self.event_kind == AuditEventKind::McpRequest && agent_bridge_gateway::trace::valid_trace_id(id)
+    }
+
+    pub(crate) fn with_trace_id(mut self, trace_id: Option<&str>) -> Self {
+        self.trace_id = trace_id.filter(|id| self.accepts_trace_id(id)).map(str::to_owned);
+        self
     }
 
     /// The only producer-side attribution API accepts a typed server receipt.
@@ -461,6 +474,9 @@ impl PersistedAuditRecord {
                 || usage.request_bytes > 48 * 1024 * 1024 || usage.response_bytes > 48 * 1024 * 1024
                 || (usage.replayed.is_some() && (self.method != "tools/call" || self.outcome != "success"))
             { return false; }
+        }
+        if self.trace_id.as_deref().is_some_and(|id| !self.accepts_trace_id(id)) {
+            return false;
         }
         if self.schema_version != SCHEMA_VERSION || !is_opaque_hex_id(&self.boot_id, 32) {
             return false;

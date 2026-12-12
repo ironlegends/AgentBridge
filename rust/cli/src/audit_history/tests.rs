@@ -1,6 +1,7 @@
 use super::*;
 use std::sync::atomic::AtomicUsize;
 
+const TRACE_ID: &str = "4bf92f3577b34da6a3ce929d0e0e4736";
 static TEST_SEQ: AtomicU64 = AtomicU64::new(0);
 
 struct TempDir(PathBuf);
@@ -87,7 +88,7 @@ fn audit_history_persists_and_survives_restart() {
         measured.wire_usage = Some(WireUsage {
             request_bytes: 54, response_bytes: 345, replayed: None,
         });
-        sink.enqueue(measured);
+        sink.enqueue(measured.with_trace_id(Some(TRACE_ID)));
         assert!(sink.flush(Duration::from_secs(2)));
         assert!(sink.available());
         assert_eq!(sink.lost(), 0);
@@ -108,6 +109,20 @@ fn audit_history_persists_and_survives_restart() {
     assert_eq!(diag.records[1].wire_usage.as_ref().map(|wire| wire.response_bytes), Some(345));
     assert_eq!(diag.records[2].method, "ping");
     assert_eq!(diag.records[2].wire_usage, None);
+    assert_eq!(diag.records[1].trace_id.as_deref(), Some(TRACE_ID));
+    assert_eq!(diag.records[2].trace_id, None);
+}
+
+#[test]
+fn trace_ids_are_exclusive_to_mcp_records() {
+    for method in ["oauth/token", "service/start"] {
+        let mut record = PersistedAuditRecord::from_fields(
+            1, 1, &boot_hex(1), None, None, None, None, method, None, "success", None, None, 1,
+        );
+        assert!(record.validate_persisted_record());
+        record.trace_id = Some(TRACE_ID.into());
+        assert!(!record.validate_persisted_record(), "{method}");
+    }
 }
 
 #[test]
@@ -969,11 +984,17 @@ fn recovery_idle_writer_expires_an_event_without_another_request() {
     let dir = root.path().join("history");
     let config = AuditHistoryConfig { max_age: Duration::from_millis(700), ..Default::default() };
     let sink = AuditHistorySink::open(&dir, config).unwrap();
-    sink.enqueue(sample_mcp_record(system_unix_ms(), 1, 1, 1, None));
+    sink.enqueue(sample_mcp_record(system_unix_ms(), 1, 1, 1, None).with_trace_id(Some(TRACE_ID)));
     assert!(sink.flush(Duration::from_secs(2)));
-    assert_eq!(list_segments(&dir).unwrap().len(), 1);
+    // Observe physical deletion under the same shared lock as read_history.
+    // Otherwise retention can unlink a segment between readdir and metadata.
+    let segment_count = || {
+        let _lock = private_store::lock_shared(&dir.join(LOCK_FILE_NAME)).unwrap().unwrap();
+        list_segments(&dir).unwrap().len()
+    };
+    assert_eq!(segment_count(), 1);
     let deadline = Instant::now() + Duration::from_secs(5);
-    while !list_segments(&dir).unwrap().is_empty() {
+    while segment_count() != 0 {
         assert!(Instant::now() < deadline, "idle writer did not expire the file");
         thread::sleep(Duration::from_millis(50));
     }

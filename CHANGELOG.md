@@ -25,6 +25,8 @@ User-visible changes are grouped by version and dated using the UTC publication 
 - **Gemini web dispatch blocking codes:** Replaces `permission_required` in `gemini.mjs` with `sign_in_required`, `consent_required`, and `challenge_required` for Google sign-in prompts, active consent buttons, `accounts.google.com`, and Google `/sorry` redirects. Blockers are checked again right before Enter, and a redirect after Enter makes the send `uncertain`. [#89](https://github.com/ironlegends/AgentBridge/pull/89)
 - **Approvals client names:** Pending connection requests name the client as Codex, Claude or Antigravity, from the name it declares at registration or from Antigravity's callback, and as Client otherwise. Approvals and `agent-bridge oauth approve` mark a declared name as not verified. Clients registered earlier show Client until they register again. [#87](https://github.com/ironlegends/AgentBridge/pull/87)
 
+- **W3C trace context:** A valid `traceparent` in request `params._meta` adds its `trace_id` to the [request audit and history](docs/MCP-MODERNIZATION.md#trace-context-sep-414). Extension tool calls receive a child `traceparent`. Only approved stdio extensions also receive valid `tracestate`. The bridge ignores `baggage`. Back up private history before downgrading to an older reader. [#111](https://github.com/ironlegends/AgentBridge/issues/111)
+
 ### Fixed
 
 - **Unix OAuth restarts** — After a clean stop, the OAuth writer releases its lock even if a child process is still starting. A running owner or an unexpected `running.lock` marker still blocks a second instance.

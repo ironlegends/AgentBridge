@@ -103,6 +103,7 @@ struct Shared {
     result_override: Option<Value>,
     launches: usize,
     methods: Vec<String>,
+    traces: Vec<(String, Value, Value)>,
     events: Vec<&'static str>,
     environments: Vec<BTreeMap<OsString, OsString>>,
     arguments: Vec<Vec<String>>,
@@ -188,6 +189,10 @@ impl Child {
     fn handle(&mut self, message: Value) {
         let Some(method) = message["method"].as_str().map(str::to_owned) else { return };
         self.state().methods.push(method.clone());
+        let meta = &message["params"]["_meta"];
+        if meta.get("traceparent").is_some() || meta.get("tracestate").is_some() {
+            self.state().traces.push((method.clone(), meta["traceparent"].clone(), meta["tracestate"].clone()));
+        }
         let id = message["id"].clone();
         let legacy = self.mode == Mode::Legacy;
         match method.as_str() {
@@ -737,7 +742,15 @@ fn pooled_stdio_sessions_are_reused_then_closed_when_idle_changed_or_failed() {
     let pool = SessionPool::with_idle(Duration::from_secs(1));
     let fake = Fake::new(Mode::Modern);
     let registry = enabled(&raw).with_stdio_launcher(fake.clone()).with_session_pool(pool.clone());
-    for _ in 0..2 { assert_eq!(call(&registry).unwrap()["content"][0]["text"], "fixture"); }
+    let parent = "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01";
+    let trace = Some((parent.to_owned(), Some("vendor=opaque".to_owned())));
+    let live = agent_bridge_extensions::LiveExtensionRegistry::new(
+        registry.clone(), pool.clone(), agent_bridge_extensions::StatusTracker::new());
+    let admitted = live.admit("example:search_items", ToolScope::DataOperations, |_| Ok(())).unwrap();
+    let first = agent_bridge_extensions::with_outbound_trace(trace, || admitted.execute(&query("alpha"))).unwrap();
+    assert_eq!(first["content"][0]["text"], "fixture");
+    assert_eq!(call(&registry).unwrap()["content"][0]["text"], "fixture");
+    assert_eq!(fake.state().traces, [("tools/call".to_owned(), json!(parent), json!("vendor=opaque"))]);
     assert_eq!(fake.state().launches, 1);
     assert_eq!(fake.state().methods, ["server/discover", "tools/list", "tools/call", "tools/list", "tools/call"]);
     assert!(fake.state().events.is_empty());

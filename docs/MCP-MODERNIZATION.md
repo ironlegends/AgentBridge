@@ -323,3 +323,15 @@ Each `desktop_mcp_tool_call` used to open a session: a new contained child and h
 - `extensions refresh-check`, `describe` and the public documentation refresh still open their own session. No new process, service or setting is added.
 
 Validation: Windows workspace 342 passed, 0 failed, 0 ignored. The stdio regression covers reuse with one handshake, idle shutdown, a changed entry, a refused call to a disabled server, a registry without launcher, the replaced broken session with a single `tools/call` and no other child evicted, a call without reply, pool drop, and the slot yield to a fifth server through a caller without a pool. Linux (WSL Ubuntu 24.04): extensions crate passed, 0 ignored. Real Obscura through the contained launcher (`browser_navigate` on `https://example.com/`): about 2 seconds per call without the pool; with it, 2.0 seconds, then 150 ms and 80 ms; the child was closed after the idle bound.
+
+## Trace context (SEP-414)
+
+Both MCP eras accept [W3C Trace Context](https://www.w3.org/TR/trace-context/) in request `params._meta` as described by [SEP-414](https://modelcontextprotocol.io/seps/414-request-meta.md). This optional metadata can correlate requests across systems. Never put credentials or personal information in it.
+
+- `traceparent` requires lowercase hexadecimal, nonzero trace and parent IDs, and a version other than `ff`. Version `00` requires exactly 55 bytes. Later versions may append a dash and additional fields, which the bridge discards. Invalid trace values do not block dispatch.
+- The operator's request audit and persisted history retain only the outer request's 32-character `trace_id`. The client controls this ID. It proves neither identity nor mission membership and grants no permissions.
+- For an actual `desktop_mcp_tool_call`, the outbound `tools/call` carries a version `00` child `traceparent` with the same trace ID, a fresh random span ID and only the sampled and random flags. This exposes the trace ID even to the public documentation services. If randomness is unavailable, the call proceeds without trace metadata. Discovery, listing and cache hits send no trace metadata.
+- Only approved stdio extensions receive `tracestate`. It requires a valid parent, at most 512 bytes, at most 32 members including empty entries, and unique keys following the W3C simple or multi-tenant grammar. The bridge removes empty entries and surrounding whitespace. Invalid state is dropped independently. HTTP documentation searches never forward this free-form field.
+- The bridge ignores `baggage` within the existing request frame limit. It retains and forwards zero bytes of that field.
+
+**Downgrade precaution.** The new reader accepts existing history. Older readers reject traced records as unknown. The `audit recent` command counts them in `corrupt_records`, while diagnostics include them in `lost`. An older writer can permanently discard those records during retention. Stop all writers and back up the private `audit-history` directory with owner-only permissions before downgrading. Keep the backup separate from the older writer.
