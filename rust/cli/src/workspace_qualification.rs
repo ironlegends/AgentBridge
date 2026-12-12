@@ -17,7 +17,7 @@ use std::path::{Path, PathBuf};
 const MAX_PATH_BYTES: usize = 4096;
 
 #[derive(Debug)]
-pub(super) struct WorkspaceError {
+pub(crate) struct WorkspaceError {
     code: &'static str,
     detail: String,
 }
@@ -110,12 +110,29 @@ pub(super) fn qualify(
     Ok(workspace)
 }
 
-pub(super) fn check_session_descriptor(workspace: &Path, descriptor: &Path) -> Result<()> {
+pub(crate) fn check_session_descriptor(workspace: &Path, descriptor: &Path) -> Result<()> {
     let directory = descriptor.parent().ok_or_else(|| fail(
         "WORKSPACE_REFERENCE_UNAVAILABLE", "The operator descriptor needs a private directory",
     ))?;
     reject_overlap(&compare_key(workspace)?, directory, "WORKSPACE_OVERLAPS_SESSION_DESCRIPTOR",
         "the private operator session descriptor directory")
+}
+
+pub(crate) fn check_lifecycle_descriptor(state: &Path, descriptor: &Path) -> Result<()> {
+    let code = "LIFECYCLE_DESCRIPTOR_CONFLICT";
+    let destination = |path: &Path| -> Result<PathBuf> {
+        let parent = path.parent().ok_or_else(|| fail(code, "Missing parent directory"))?;
+        let name = path.file_name().ok_or_else(|| fail(code, "Missing filename"))?;
+        Ok(canonical_directory(parent, code)?.join(name))
+    };
+    let root = match state.try_exists().map_err(|e| fail(code, e.to_string()))? {
+        true => canonical_directory(state, code)?,
+        false => destination(state)?,
+    };
+    if is_ancestor_or_same(&compare_key(&root)?, &compare_key(&destination(descriptor)?)?) {
+        return Err(fail(code, "Keep the audit descriptor outside lifecycle state"));
+    }
+    Ok(())
 }
 
 fn reject_overlap(

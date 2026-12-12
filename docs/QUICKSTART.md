@@ -572,10 +572,20 @@ try {
 }
 ```
 
-The snapshot is tied to the running workstation and covers its `/mcp` route in
-both unified and legacy OAuth modes. Audit diagnostics for standalone and
-managed local listeners, including `gemini serve` and `gemini project-read`, are
-deferred to issue #160. A standalone `agent-bridge ui` has no request audit.
+Each Workstation snapshot covers its own `/mcp` route in unified or legacy OAuth mode.
+For `stdio`, `serve`, `start`, `gemini serve` or `gemini project-read`, append
+`--ui-port <unused-port> --ui-audit-file <private-directory>/audit-view.json`.
+Choose a port distinct from MCP. Choose a new file in an existing owner-only
+directory outside both the shared project and the lifecycle state directory.
+Use the token from its private `ui_url` with the same header and port as above.
+This separate loopback port exposes only authenticated `GET /api/diagnostics`.
+It reports the live ring and history availability and loss counters. It cannot read
+another listener's archive. The descriptor disappears on clean shutdown. On Windows,
+read it with delete sharing enabled. Keep its contents out of reports and chat.
+
+`--ui-session-file` still exposes only sessions. Choose one view per listener.
+A standalone `agent-bridge ui` has no request audit. Local HTTP groups callers in
+one anonymous session. Its requests cannot identify a provider or an individual agent.
 
 1. Read a baseline snapshot. Note `boot_id`, the latest `sequence`, and the
    counters `evicted`, `evicted_verified`, and `evicted_unverified`. Ask Gemini
@@ -614,6 +624,19 @@ starts a new boot ID, sequence and counters. The audit stores allowlisted method
 and tool names, completion time, elapsed milliseconds and error codes. A request
 with a valid W3C `traceparent` in `params._meta` also records its `trace_id`.
 It omits credentials, request arguments, results, `baggage`, and mission handles.
+
+Use `boot_id/sequence` to correlate a live request with a retained record. The
+desktop also shows public session, context and mission IDs when available. For
+retained records, use `agent-bridge audit recent <private-settings-directory>`
+or `agent-bridge audit usage <private-settings-directory>`. Filter with
+`--boot-id`, `--session-id`, `--client-hash` or `--mission-id`. Use the Missions
+OAuth state directory for `gemini serve`. Local HTTP has no disk archive.
+
+Usage groups separate boots, sessions, clients, catalogues and methods. Bytes
+measure MCP traffic. Provider tokens and billed cost are unknown for that traffic.
+The Windows Missions panel can show the last provider token counter for a completed
+local review when the ephemeral thread and turn match. It stays in memory, outside
+the mission summary. No estimate or cost is inferred from request duration or size.
 
 If the quota prevents the assigned agent from continuing, the attached
 mission owner can release the subtask through an already authorized client.

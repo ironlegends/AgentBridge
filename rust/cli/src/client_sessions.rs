@@ -253,6 +253,7 @@ impl ClientSessions {
         &self.git_activity
     }
 
+    #[cfg(test)]
     pub(crate) fn dispatch(
         &self,
         client: Client,

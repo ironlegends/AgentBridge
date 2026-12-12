@@ -366,12 +366,10 @@ impl RequestAudit {
             .is_some_and(|history| history.flush(timeout))
     }
 
-    #[allow(dead_code)]
     pub(crate) fn history_lost(&self) -> u64 {
         self.history.as_ref().map_or(0, |history| history.lost())
     }
 
-    #[allow(dead_code)]
     pub(crate) fn history_available(&self) -> bool {
         self.history
             .as_ref()
@@ -1227,6 +1225,17 @@ mod activity_correlation_tests {
         assert_eq!(latest["records"][0]["context_id"],ca);
         assert_eq!(latest["records"][0]["mission_id"],mid_a);
         assert_ne!(latest["records"][0]["session_id"],records[4]["session_id"]);
+        assert!(reopened.flush_history(Duration::from_secs(2)));
+        let retained = reopened.history_diagnostics();
+        let groups = crate::audit_cli::summarize_usage(&retained.records);
+        for row in [&records[4], &records[5], &latest["records"][0]] {
+            let group = groups.as_array().unwrap().iter().find(|g|
+                g["session_id"] == row["session_id"] && g["boot_id"] == row["boot_id"]).unwrap();
+            assert_eq!(group["client_id_sha256"], row["client_id_sha256"]);
+            assert_eq!(group["totals"]["requests"], retained.records.iter()
+                .filter(|r| Some(r.boot_id.as_str()) == row["boot_id"].as_str()
+                    && r.session_id.as_deref() == row["session_id"].as_str()).count());
+        }
     }
 
     #[test]

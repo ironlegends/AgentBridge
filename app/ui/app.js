@@ -904,6 +904,7 @@
     const agents = nativeReviews();
     return listOf(agents?.maintenance?.definitions).map((row) => {
       const command = reviewAction(row);
+      const tokens = row.receipt?.review?.provider_tokens;
       const status = row.run ? row.run.state + " · last activity " + Math.floor(row.run.activity_age_ms / 1000) + "s ago"
         : row.preparation_uncertain ? "Reconcile preparation" : row.receipt?.status || row.task_status
           || row.membership || (row.context_id ? "Awaiting owner invitation" : "Not prepared");
@@ -911,7 +912,8 @@
       return '<div class="set-card"><div class="set-title">Local review · ' + escapeHtml(row.name) +
         '</div><div class="item-meta">' + escapeHtml(row.mission_id + " / " + row.subtask_id + " · " + status) +
         (row.context_id ? " · Context <code>" + escapeHtml(row.context_id) + "</code>" : "") +
-        (agents?.cleanup_pending ? " · Cleanup pending" : "") + "</div>" +
+        (row.receipt ? " · Provider tokens " + (Number.isSafeInteger(tokens) ? String(tokens) : "unavailable") +
+          " · Cost unavailable" : "") + (agents?.cleanup_pending ? " · Cleanup pending" : "") + "</div>" +
         (command ? '<button class="mini-btn sm" type="button" data-local-review="' + escapeHtml(row.name) +
           '" data-review-key="' + escapeHtml(row.run?.run_id || row.prepare_revision || "") + '">' +
           label[command.action] + "</button>" : "") + "</div>";
@@ -1313,9 +1315,7 @@
       const duration = typeof row.duration_ms === "number" && Number.isSafeInteger(row.duration_ms) && row.duration_ms >= 0
         ? row.duration_ms + " ms" : "";
       const source = row.provider && ["local", "chatgpt", "gemini", "client"].includes(row.provider) ? row.provider : "";
-      const context = /^ctx_[0-9a-f]{32}$/.test(row.context_id || "") ? row.context_id : "";
-      const mission = /^mis_[0-9a-f]{32}$/.test(row.mission_id || "") ? row.mission_id : "";
-      const meta = [when, source, duration, context, mission].filter(Boolean).join(" · ");
+      const meta = [when, source, duration, ...auditReferences(row)].filter(Boolean).join(" · ");
       return '<li class="audit-row"><div class="audit-main"><code>' + escapeHtml(label(row.tool_name) || label(row.method) || "other") +
         '</code> <span class="pill' + (row.outcome === "success" ? " ok" : " warn") + '">' +
         escapeHtml(label(row.outcome) || "unknown") + '</span></div><div class="audit-meta">' + escapeHtml(meta) + '</div></li>';
@@ -1992,6 +1992,18 @@
     }
   }
 
+  /** @param {AgentBridgeUI.SessionHistoryRecord} row */
+  function auditReferences(row) {
+    return [
+      /^[0-9a-f]{64}$/.test(row.client_id_sha256 || "") ? "client " + row.client_id_sha256?.slice(0, 8) : null,
+      /^[0-9a-f]{32}$/.test(row.boot_id || "") && Number.isSafeInteger(row.sequence)
+        ? "request " + row.boot_id + "/" + row.sequence : null,
+      /^[0-9a-f]{32}$/.test(row.session_id || "") ? "session " + row.session_id : null,
+      /^ctx_[0-9a-f]{32}$/.test(row.context_id || "") ? row.context_id : null,
+      /^mis_[0-9a-f]{32}$/.test(row.mission_id || "") ? row.mission_id : null,
+    ];
+  }
+
   /** @param {AgentBridgeUI.DiagnosticsSnapshot["mcpRequestAudit"]} audit @returns {string} */
   function renderRequestAudit(audit) {
     const heading = '<h3 class="list-heading">MCP request log</h3>';
@@ -2022,15 +2034,13 @@
         const tone = outcome === "success" ? " ok" : (outcome === "-" ? "" : " warn");
         const error = typeof record.error_code === "number" && Number.isFinite(record.error_code) ? String(record.error_code)
           : (typeof record.error_code === "string" && record.error_code ? record.error_code : null);
-        const client = typeof record.client_id_sha256 === "string" && record.client_id_sha256
-          ? record.client_id_sha256.slice(0, 8) : null;
         const details = [
           time,
           "HTTP " + count(record.http_status),
           error === null ? null : "error " + error,
           typeof record.duration_ms === "number" && Number.isFinite(record.duration_ms) ? record.duration_ms + " ms" : null,
           provider,
-          client === null ? null : "client " + client,
+          ...auditReferences(record),
         ].filter((part) => part !== null);
         return '<li class="audit-row"><div class="audit-main"><strong>' + escapeHtml(text(record.method)) + "</strong>" +
           (typeof record.tool_name === "string" && record.tool_name ? " <code>" + escapeHtml(record.tool_name) + "</code>" : "") +

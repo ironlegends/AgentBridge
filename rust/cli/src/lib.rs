@@ -102,7 +102,7 @@ pub(crate) fn warn_deprecated(option: &str) {
     eprintln!("agent-bridge: {option} is deprecated since 2.1.0 and will be removed in 3.0.0");
 }
 
-const USAGE: &str = "agent-bridge start [--state-dir <directory>] [--database <path>] [--port <number>]\nagent-bridge stop [--state-dir <directory>]\nagent-bridge web open <private-directory> <chatgpt|gemini> <mission-id> <subtask-id> <ChatGPT-project-URL|Gemini-notebook-URL>\nagent-bridge import <database-path> <task-room.json> [--historical-source-provider <provider>]\nagent-bridge settings init <private-directory>\nagent-bridge agents init <private-directory>\nagent-bridge agents review-home <private-directory> <definition>\nagent-bridge agents validate <private-directory> <workspace>\nagent-bridge oauth enroll <private-oauth-state> <https-origin> <missions|workstation>\nagent-bridge oauth requests <private-oauth-state> <https-origin> <missions|workstation>\nagent-bridge oauth approve <private-oauth-state> <https-origin> <missions|workstation> <request-id> <exact-callback-from-client-interface>\nagent-bridge workspace inspect <absolute-project-directory> [--git-revision <database> <private-settings-directory>]\nagent-bridge gemini serve <database> <private-state> <https-origin> <loopback-port> [--mission-webhooks]\nagent-bridge gemini project-read <db-boundary> <workstation-oauth-state> <https-workstation-origin> <loopback-port> --read-project <absolute-project> --missions-state <missions-oauth-state> --missions-origin <https-missions-origin> --settings-dir <private-settings-directory> --lifecycle-dir <private-lifecycle-directory>\nagent-bridge gemini workstation <db-boundary> <NEW-private-workstation-oauth-state> <DISTINCT-https-workstation-origin> <loopback-port> --project <absolute-project> --profile <read-only|workspace-write|full-control|fully-unlocked> --missions-state <missions-oauth-state> --missions-origin <https-missions-origin> --settings-dir <private-settings-directory> --lifecycle-dir <private-lifecycle-directory> [--enable-task-rooms] [--enable-settings-tools] [--enable-processes] [--unified-v1] [--cimd-separate-from <https-dcr-origin> [--cimd-client <https-document> <exact-callback>]] [--ui-port <port> [--ui-open]] [--local-window-read <dedicated-desktop|macos|x11:N> <absolute-executable> <class-or-bundle-id> <exact-title>] [--local-doc-page <relative-html-or-markdown> ... | --local-learn-url <exact-Microsoft-Learn-HTTPS-URL> | --local-chrome-page <project-relative-html> ... [--local-chrome-origin https://learn.microsoft.com]]\nagent-bridge extensions describe <private-directory> <server> <tool>\nagent-bridge extensions refresh-check <private-directory> <server>\nagent-bridge extensions reload <private-directory>\nagent-bridge extensions requests <private-directory>\nagent-bridge extensions request <private-directory> <request-id>\nagent-bridge extensions approve <private-directory> <request-id> [<request-id>...]\nagent-bridge extensions refuse <private-directory> <request-id>\nagent-bridge extensions compact <private-directory>\nagent-bridge extensions forget-absent <private-directory> <server-name>\nagent-bridge extensions import <private-directory> <mcp-json-path> [--inherit-path <stdio-server>]...\nagent-bridge db <inspect|init|migrate> <database-path>\nagent-bridge skills discover <absolute-approved-source-root>\nagent-bridge skills import <private-directory> <absolute-approved-source-root> <child-directory> [--activate]\nagent-bridge skills revoke <private-directory> <imported-name>\nagent-bridge stdio <database-path> [--catalogue <unified|core|code|desktop|automation|extensions>] [--workspace <directory> | --write-workspace <directory>] [--settings <private-directory>] [--ui-port <port> --ui-session-file <private-json-path>]\nagent-bridge stdio <database-path> --workspace <project> --local-doc-page <relative-html-or-markdown> [--local-doc-page <relative-html-or-markdown>]...\nagent-bridge stdio <database-path> --workspace <project> --local-window-read <dedicated-desktop|macos|x11:N> <absolute-executable> <class-or-bundle-id> <exact-title>\nagent-bridge stdio <database-path> --workspace <project> --local-learn-url <exact-Microsoft-Learn-HTTPS-URL>\nagent-bridge stdio <database-path> --workspace <project> --local-chrome-page <project-relative-html> [--local-chrome-page <project-relative-html>...] [--local-chrome-origin https://learn.microsoft.com]\nagent-bridge serve <database-path> --port <number> [--ui-port <port> --ui-session-file <private-json-path>]\nagent-bridge ui [--port <number>] [--database <path>] [--settings-dir <dir>] [--oauth-state <dir> --oauth-origin <https-origin> --oauth-audience <missions|workstation>] [--project <dir>] [--open]";
+const USAGE: &str = "agent-bridge start [--state-dir <directory>] [--database <path>] [--port <number>] [--ui-port <port> --ui-audit-file <private-json-path>]\nagent-bridge stop [--state-dir <directory>]\nagent-bridge web open <private-directory> <chatgpt|gemini> <mission-id> <subtask-id> <ChatGPT-project-URL|Gemini-notebook-URL>\nagent-bridge import <database-path> <task-room.json> [--historical-source-provider <provider>]\nagent-bridge settings init <private-directory>\nagent-bridge agents init <private-directory>\nagent-bridge agents review-home <private-directory> <definition>\nagent-bridge agents validate <private-directory> <workspace>\nagent-bridge oauth enroll <private-oauth-state> <https-origin> <missions|workstation>\nagent-bridge oauth requests <private-oauth-state> <https-origin> <missions|workstation>\nagent-bridge oauth approve <private-oauth-state> <https-origin> <missions|workstation> <request-id> <exact-callback-from-client-interface>\nagent-bridge workspace inspect <absolute-project-directory> [--git-revision <database> <private-settings-directory>]\nagent-bridge gemini serve <database> <private-state> <https-origin> <loopback-port> [--mission-webhooks] [--ui-port <port> --ui-audit-file <private-json-path>]\nagent-bridge gemini project-read <db-boundary> <workstation-oauth-state> <https-workstation-origin> <loopback-port> --read-project <absolute-project> --missions-state <missions-oauth-state> --missions-origin <https-missions-origin> --settings-dir <private-settings-directory> --lifecycle-dir <private-lifecycle-directory> [--ui-port <port> --ui-audit-file <private-json-path>]\nagent-bridge gemini workstation <db-boundary> <NEW-private-workstation-oauth-state> <DISTINCT-https-workstation-origin> <loopback-port> --project <absolute-project> --profile <read-only|workspace-write|full-control|fully-unlocked> --missions-state <missions-oauth-state> --missions-origin <https-missions-origin> --settings-dir <private-settings-directory> --lifecycle-dir <private-lifecycle-directory> [--enable-task-rooms] [--enable-settings-tools] [--enable-processes] [--unified-v1] [--cimd-separate-from <https-dcr-origin> [--cimd-client <https-document> <exact-callback>]] [--ui-port <port> [--ui-open]] [--local-window-read <dedicated-desktop|macos|x11:N> <absolute-executable> <class-or-bundle-id> <exact-title>] [--local-doc-page <relative-html-or-markdown> ... | --local-learn-url <exact-Microsoft-Learn-HTTPS-URL> | --local-chrome-page <project-relative-html> ... [--local-chrome-origin https://learn.microsoft.com]]\nagent-bridge extensions describe <private-directory> <server> <tool>\nagent-bridge extensions refresh-check <private-directory> <server>\nagent-bridge extensions reload <private-directory>\nagent-bridge extensions requests <private-directory>\nagent-bridge extensions request <private-directory> <request-id>\nagent-bridge extensions approve <private-directory> <request-id> [<request-id>...]\nagent-bridge extensions refuse <private-directory> <request-id>\nagent-bridge extensions compact <private-directory>\nagent-bridge extensions forget-absent <private-directory> <server-name>\nagent-bridge extensions import <private-directory> <mcp-json-path> [--inherit-path <stdio-server>]...\nagent-bridge db <inspect|init|migrate> <database-path>\nagent-bridge skills discover <absolute-approved-source-root>\nagent-bridge skills import <private-directory> <absolute-approved-source-root> <child-directory> [--activate]\nagent-bridge skills revoke <private-directory> <imported-name>\nagent-bridge stdio <database-path> [--catalogue <unified|core|code|desktop|automation|extensions>] [--workspace <directory> | --write-workspace <directory>] [--settings <private-directory>] [--ui-port <port> (--ui-session-file | --ui-audit-file) <private-json-path>]\nagent-bridge stdio <database-path> --workspace <project> --local-doc-page <relative-html-or-markdown> [--local-doc-page <relative-html-or-markdown>]...\nagent-bridge stdio <database-path> --workspace <project> --local-window-read <dedicated-desktop|macos|x11:N> <absolute-executable> <class-or-bundle-id> <exact-title>\nagent-bridge stdio <database-path> --workspace <project> --local-learn-url <exact-Microsoft-Learn-HTTPS-URL>\nagent-bridge stdio <database-path> --workspace <project> --local-chrome-page <project-relative-html> [--local-chrome-page <project-relative-html>...] [--local-chrome-origin https://learn.microsoft.com]\nagent-bridge serve <database-path> --port <number> [--ui-port <port> (--ui-session-file | --ui-audit-file) <private-json-path>]\nagent-bridge ui [--port <number>] [--database <path>] [--settings-dir <dir>] [--oauth-state <dir> --oauth-origin <https-origin> --oauth-audience <missions|workstation>] [--project <dir>] [--open]";
 
 // This workflow runs ONLY as an explicitly selected LOCAL CLI command.
 // OAuth HTTP/MCP handlers cannot invoke this function. A visible interactive
@@ -368,15 +368,11 @@ pub fn run_cli(args: &[OsString]) -> Result<(), RuntimeError> {
             Ok(())
         }
         [cmd, action, db, state, origin, port, extra @ ..] if cmd == "gemini" && action == "serve" => {
-            let webhooks = match extra {
-                [] => false,
-                [flag] if flag == "--mission-webhooks" => true,
-                _ => return Err(USAGE.into()),
-            };
+            let webhooks = extra.first().is_some_and(|flag| flag == "--mission-webhooks");
             gemini::serve(Path::new(db), Path::new(state), origin.to_str().ok_or(USAGE)?,
-                port.to_str().ok_or(USAGE)?.parse()?, webhooks)
+                port.to_str().ok_or(USAGE)?.parse()?, webhooks, ui::LocalView::audit(&extra[usize::from(webhooks)..])?)
         }
-        [cmd, action, db, state, origin, port, project_flag, project, state_flag, missions_state, origin_flag, missions_origin, settings_flag, settings_dir, lifecycle_flag, lifecycle_dir]
+        [cmd, action, db, state, origin, port, project_flag, project, state_flag, missions_state, origin_flag, missions_origin, settings_flag, settings_dir, lifecycle_flag, lifecycle_dir, extra @ ..]
             if cmd == "gemini" && action == "project-read"
                 && project_flag == "--read-project"
                 && state_flag == "--missions-state"
@@ -388,7 +384,7 @@ pub fn run_cli(args: &[OsString]) -> Result<(), RuntimeError> {
                 Path::new(db), Path::new(state), origin.to_str().ok_or(USAGE)?,
                 port.to_str().ok_or(USAGE)?.parse()?, Path::new(project),
                 Path::new(missions_state), missions_origin.to_str().ok_or(USAGE)?,
-                Path::new(settings_dir), Path::new(lifecycle_dir),
+                Path::new(settings_dir), Path::new(lifecycle_dir), ui::LocalView::audit(extra)?,
             )
         }
         [cmd, action, ..] if cmd == "gemini" && action == "workstation" => {
@@ -477,8 +473,8 @@ pub fn run_cli(args: &[OsString]) -> Result<(), RuntimeError> {
                     Some("--ui-port") if ui_port.is_none() => {
                         ui_port = Some(iter.next().and_then(|value| value.to_str()).ok_or(USAGE)?.parse()?);
                     }
-                    Some("--ui-session-file") if ui_session_file.is_none() => {
-                        ui_session_file = Some(Path::new(iter.next().ok_or(USAGE)?));
+                    Some("--ui-session-file" | "--ui-audit-file") if ui_session_file.is_none() => {
+                        ui_session_file = Some((Path::new(iter.next().ok_or(USAGE)?), flag == "--ui-audit-file"));
                     }
                     Some("--local-doc-page") if local_learn_url.is_none()
                         && local_chrome_pages.is_empty() => {
@@ -534,9 +530,9 @@ pub fn run_cli(args: &[OsString]) -> Result<(), RuntimeError> {
                 return Err("Browser and window tools require a locally selected workspace".into());
             }
             let ui = match (ui_port, ui_session_file) {
-                (Some(port), Some(path)) => Some((port, path)),
+                (Some(port), Some((descriptor, audit_only))) => Some(ui::LocalView { port, descriptor, audit_only }),
                 (None, None) => None,
-                _ => return Err("--ui-port and --ui-session-file must be specified together".into()),
+                _ => return Err("--ui-port requires one --ui-session-file or --ui-audit-file".into()),
             };
             runtime::serve_stdio(Path::new(path), selected.unwrap_or_default(), workspace, settings,
                 local_window, local_doc_pages, local_learn_url,
@@ -546,9 +542,11 @@ pub fn run_cli(args: &[OsString]) -> Result<(), RuntimeError> {
             runtime::serve_http(Path::new(path), port.to_str().ok_or(USAGE)?.parse()?, None)
         }
         [cmd, path, flag, port, ui_flag, ui_port, file_flag, file] if cmd == "serve"
-            && flag == "--port" && ui_flag == "--ui-port" && file_flag == "--ui-session-file" => {
+            && flag == "--port" && ui_flag == "--ui-port"
+            && (file_flag == "--ui-session-file" || file_flag == "--ui-audit-file") => {
             runtime::serve_http(Path::new(path), port.to_str().ok_or(USAGE)?.parse()?,
-                Some((ui_port.to_str().ok_or(USAGE)?.parse()?, Path::new(file))))
+                Some(ui::LocalView { port: ui_port.to_str().ok_or(USAGE)?.parse()?,
+                    descriptor: Path::new(file), audit_only: file_flag == "--ui-audit-file" }))
         }
         [cmd, action, path] if cmd == "db" => {
             database_command(action.to_str().ok_or(USAGE)?, Path::new(path))

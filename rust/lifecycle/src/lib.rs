@@ -764,17 +764,28 @@ mod session_view_retire_tests {
     }
 }
 
-/// Publish a local session-view credential into an existing owner-private
-/// directory. The selected file must not exist. Dropping the owner removes it.
-pub fn publish_session_view_descriptor(
-    path: &Path, record: &serde_json::Value,
-) -> Result<SessionViewDescriptor> {
+/// Check a local operator descriptor before committing lifecycle state.
+/// Publication repeats this check and creates the file exclusively.
+pub fn session_view_destination(path: &Path) -> Result<PathBuf> {
     let directory = path.parent().ok_or(LifecycleError::Invalid("operator descriptor directory required"))?;
     let directory = valid_root(directory, false)?;
     let name = path.file_name().and_then(|name| name.to_str())
         .filter(|name| name.len() <= 128 && name.ends_with(".json")
             && name.bytes().all(|byte| byte.is_ascii_alphanumeric() || b"-_.".contains(&byte)))
         .ok_or(LifecycleError::Invalid("invalid operator descriptor filename"))?;
+    let path = directory.join(name);
+    if existing_file(&path)? {
+        return Err(LifecycleError::Invalid("operator descriptor must be a new file"));
+    }
+    Ok(path)
+}
+
+/// Publish a local session-view credential into an existing owner-private
+/// directory. The selected file must not exist. Dropping the owner removes it.
+pub fn publish_session_view_descriptor(
+    path: &Path, record: &serde_json::Value,
+) -> Result<SessionViewDescriptor> {
+    let path = session_view_destination(path)?;
     let bytes = serde_json::to_vec(record)?;
     if bytes.len() > MAX_MARKER_BYTES as usize {
         return Err(LifecycleError::Invalid("operator descriptor exceeds limit"));
@@ -795,7 +806,6 @@ pub fn publish_session_view_descriptor(
         options.access_mode(GENERIC_READ | GENERIC_WRITE | DELETE)
             .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_DELETE_ON_CLOSE);
     }
-    let path = directory.join(name);
     let mut descriptor = SessionViewDescriptor {
         file: options.open(&path)?,
         #[cfg(unix)]

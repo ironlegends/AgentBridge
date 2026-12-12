@@ -460,6 +460,8 @@ declare namespace AgentBridgeUI {
 
   interface SessionHistoryRecord {
     boot_id?: string;
+    sequence?: number;
+    client_id_sha256?: string;
     session_id?: string;
     timestamp_unix_ms?: number;
     duration_ms?: number;
@@ -588,7 +590,7 @@ declare namespace AgentBridgeUI {
     task_status?: string | null;
     can_start?: boolean;
     run?: { run_id: string; state: string; activity_age_ms: number };
-    receipt?: { status: string } | null;
+    receipt?: { status: string; review?: { provider_tokens?: number | null } } | null;
   }
   interface AutomationSnapshot {
     local_agents?: {
@@ -617,16 +619,9 @@ declare namespace AgentBridgeUI {
     confinedProcesses?: boolean | null;
   }
 
-  interface McpRequestAuditRecord {
-    timestamp_unix_ms?: number;
-    method?: string;
-    tool_name?: string;
-    outcome?: string;
+  interface McpRequestAuditRecord extends SessionHistoryRecord {
     error_code?: string | number;
     http_status?: number;
-    duration_ms?: number;
-    provider?: string;
-    client_id_sha256?: string;
   }
 
   interface AuditHistorySnapshot {

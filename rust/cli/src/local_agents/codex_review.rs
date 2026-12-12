@@ -280,6 +280,7 @@ pub(super) struct Protocol {
     configured_identity: bool,
     binary: BinaryIdentity,
     reported_version: Option<String>,
+    pub(super) reported_tokens: Option<u64>,
     // A complete, accepted turn is not independent attestation of a remote
     // model's weights. The receipt reports the CLI-resolved identity only.
 }
@@ -309,6 +310,7 @@ impl Protocol {
             configured_identity: false,
             binary,
             reported_version: None,
+            reported_tokens: None,
         }
     }
 
@@ -567,9 +569,21 @@ impl Protocol {
                 self.thread = Some(id);
             }
             "remoteControl/status/changed" if p["status"] == "disabled" => {}
+            // Cumulative for this ephemeral, single-turn thread. Keep the
+            // latest valid counter locally, outside the shared mission.
+            "thread/tokenUsage/updated" => {
+                if self.phase == Phase::Review && p["threadId"].as_str() == self.thread.as_deref()
+                    && p["turnId"].as_str() == self.turn.as_deref()
+                {
+                    if let Some(total) = p["tokenUsage"]["total"]["totalTokens"].as_u64()
+                        .filter(|v| *v <= 9_007_199_254_740_991)
+                    {
+                        self.reported_tokens = Some(total);
+                    }
+                }
+            }
             "thread/status/changed"
             | "account/rateLimits/updated"
-            | "thread/tokenUsage/updated"
             | "serverRequest/resolved" => {}
             "turn/started" if matches!(self.phase, Phase::Turn | Phase::Review) => {
                 if p["threadId"].as_str() != self.thread.as_deref() {
@@ -929,6 +943,15 @@ mod tests {
     fn codex_review_accepts_only_pinned_identity_and_closed_report() {
         let mut p = protocol();
         review(&mut p);
+        let usage = |thread, turn, total| json!({
+            "method":"thread/tokenUsage/updated",
+            "params":{"threadId":thread,"turnId":turn,"tokenUsage":{"total":{"totalTokens":total}}}
+        });
+        p.accept(usage("thread-1", "turn-1", 12)).unwrap();
+        p.accept(usage("thread-1", "turn-1", 15)).unwrap();
+        p.accept(usage("thread-1", "turn-2", 80)).unwrap();
+        p.accept(usage("thread-2", "turn-1", 90)).unwrap();
+        p.accept(usage("thread-1", "turn-1", -1)).unwrap();
         p.accept(report(
             r#"{"findings":[{"file":0,"line":2,"severity":"medium","category":"logic"}]}"#,
         ))
@@ -942,6 +965,8 @@ mod tests {
         }))
         .unwrap();
         let result = p.result().unwrap();
+        assert_eq!(p.reported_tokens, Some(15));
+        assert!(result.get("provider_tokens").is_none());
         assert_eq!(result["findings"][0]["file"], "src/lib.rs");
         assert_eq!(result["identity"]["model"], "gpt-fixture");
         assert_eq!(result["identity"]["cli_version"], FIXTURE_VERSION);

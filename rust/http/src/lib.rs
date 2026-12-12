@@ -239,6 +239,28 @@ where
     H: Fn() -> HealthStatus + Send + Sync + 'static,
     S: Future<Output = ()> + Send + 'static,
 {
+    let dispatch: DispatchFn = Arc::new(dispatch);
+    let begin = move || {
+        let dispatch = dispatch.clone();
+        (move |body: &str| dispatch(body), |_| {})
+    };
+    serve_observed(listener, config, activity, begin, health, shutdown).await
+}
+
+/// Begin one observation per POST, including preflight refusals. A dropped
+/// request drops its completion closure without claiming an HTTP response.
+pub async fn serve_observed<D, C>(
+    listener: TcpListener,
+    config: HttpServerConfig,
+    activity: ServiceActivity,
+    begin: impl Fn() -> (D, C) + Send + Sync + 'static,
+    health: impl Fn() -> HealthStatus + Send + Sync + 'static,
+    shutdown: impl Future<Output = ()> + Send + 'static,
+) -> io::Result<()>
+where
+    D: FnOnce(&str) -> Option<String> + Send + 'static,
+    C: FnOnce(StatusCode) + Send + 'static,
+{
     let bound_addr = validate_loopback_listener(&listener)?;
     let max_in_flight = config.max_in_flight.max(1);
     let shutdown_timeout = config.shutdown_timeout;
@@ -247,16 +269,24 @@ where
     let state = Arc::new(AppState {
         bound_port: bound_addr.port(),
         config,
-        dispatch: Arc::new(dispatch),
         health: Arc::new(health),
         gate: Arc::clone(&gate),
         concurrency: Arc::new(Semaphore::new(max_in_flight)),
     });
 
+    let begin = Arc::new(begin);
+    let observed = move |state: State<Arc<AppState>>, headers: HeaderMap, body: Body| {
+        let (dispatch, finish) = begin();
+        async move {
+            let response = handle_mcp_post(state, headers, body, dispatch).await;
+            finish(response.status());
+            response
+        }
+    };
     let app = Router::new()
         .route(
             "/mcp",
-            post(handle_mcp_post).fallback(handle_mcp_method_not_allowed),
+            post(observed).fallback(handle_mcp_method_not_allowed),
         )
         .route(
             "/health",
@@ -314,7 +344,6 @@ where
 struct AppState {
     bound_port: u16,
     config: HttpServerConfig,
-    dispatch: DispatchFn,
     health: HealthFn,
     gate: Arc<AdmissionGate>,
     concurrency: Arc<Semaphore>,
@@ -443,6 +472,7 @@ async fn handle_mcp_post(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
     body: Body,
+    dispatch: impl FnOnce(&str) -> Option<String> + Send + 'static,
 ) -> Response {
     if let Err(err) = validate_host_header(&headers, state.bound_port) {
         return err.into_response();
@@ -543,7 +573,6 @@ async fn handle_mcp_post(
         }
     };
 
-    let dispatch = Arc::clone(&state.dispatch);
     let dispatch_result = tokio::task::spawn_blocking(move || {
         let _guard = in_flight_guard;
         let _permit = permit;

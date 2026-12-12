@@ -2016,6 +2016,10 @@ mod tests {
             assert_eq!(snap["recent_loops"][0]["stop_reason"], "completed");
             assert_eq!(snap["recent_loops"][0]["iterations"], 1);
             assert!(!snap.to_string().contains("fixture-source-secret"));
+            let status = h.manager.snapshot(DesktopProfile::FullControl);
+            let review = status["maintenance"]["definitions"].as_array().unwrap().iter()
+                .find(|row| row["name"] == "review").unwrap();
+            assert_eq!(review["receipt"]["review"]["provider_tokens"], 42);
 
             let sub = h.subtask_status(0);
             assert_eq!(sub.status, "completed");
@@ -2026,7 +2030,7 @@ mod tests {
             assert!(!sub
                 .summary
                 .as_deref()
-                .is_some_and(|s| s.contains("fixture-source-secret")));
+                .is_some_and(|s| s.contains("fixture-source-secret") || s.contains("provider_tokens")));
 
             // Re-running finished qualified subtask completes cleanly with 0 relaunches.
             let second = runtime.try_execute_schedule("codex-review-job", None, true).unwrap();

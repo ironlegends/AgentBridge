@@ -519,7 +519,8 @@ async fn handle_request(app: Gateway, request: Request, is_mcp: bool, audit: &Re
     response
 }
 
-pub fn serve(database: &Path, state: &Path, origin: &str, port: u16, webhooks: bool) -> Result<(),RuntimeError> {
+pub fn serve(database: &Path, state: &Path, origin: &str, port: u16, webhooks: bool,
+    view: Option<crate::ui::LocalView<'_>>) -> Result<(),RuntimeError> {
     runtime::check_port(port)?;
     let public_host = origin.parse::<Uri>()?.authority().ok_or("public origin needs an authority")?.as_str().to_owned();
     let event_loop = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build()?;
@@ -527,26 +528,44 @@ pub fn serve(database: &Path, state: &Path, origin: &str, port: u16, webhooks: b
         let listener = agent_bridge_http::bind_loopback(port).await?;
         let oauth = OAuthServer::open(OAuthConfig {state_dir:state.to_owned(),public_origin:origin.to_owned(),audience:Audience::Missions})?;
         let missions = if webhooks { runtime::missions_with_webhooks(database)? } else { runtime::missions(database)? };
-        // This listener's audit ring is reserved for local diagnostics in issue #160.
         let request_audit = Arc::new(RequestAudit::open_with_optional_history_dir(
             Some(&crate::audit_history::default_history_dir(state)),
         )?);
         let legacy_catalogue_sha256 = router_catalogue_digest(&missions)?;
         let app = Gateway { oauth:Arc::new(Mutex::new(oauth)),router:Arc::new(missions),
-            legacy_catalogue_sha256, request_audit: Arc::clone(&request_audit),
+            legacy_catalogue_sha256, request_audit,
             audience:Audience::Missions,expected_resource:None,
             public_host,loopback_host:format!("127.0.0.1:{port}"),requests:Arc::new(Semaphore::new(32)),
             effects:OperationAdmission::default(),
             extension_guard:None, unified:None };
-        let effects = app.effects.clone();
-        let router = axum::Router::new().fallback(handle).with_state(app);
-        axum::serve(listener,router).with_graceful_shutdown(async move {
-            let _ = tokio::signal::ctrl_c().await;
-            effects.close();
-        }).await?;
-        request_audit.flush_history(Duration::from_secs(2));
-        Ok(())
+        serve_standalone(listener, app, view).await
     })
+}
+
+async fn serve_standalone(listener: tokio::net::TcpListener, app: Gateway,
+    view: Option<crate::ui::LocalView<'_>>) -> Result<(), RuntimeError> {
+    let audit = app.request_audit.clone();
+    let effects = app.effects.clone();
+    let started = std::time::Instant::now();
+    let startup = StartupObservation::new(audit.clone(), started);
+    let local = match view {
+        Some(view) => Some(crate::ui::start_local_view(view, audit.clone(), None).await?),
+        None => None,
+    };
+    startup.complete();
+    let router = axum::Router::new().fallback(handle).with_state(app);
+    let served = axum::serve(listener, router).with_graceful_shutdown(async move {
+        let _ = tokio::signal::ctrl_c().await;
+        effects.close();
+    }).await;
+    let stopped = std::time::Instant::now();
+    let result = match local { Some(v) => v.stop().await, None => Ok(()) };
+    audit.record_lifecycle(if served.is_ok() && result.is_ok() {
+        LifecycleEvent::ServiceStopped
+    } else { LifecycleEvent::ServiceStopFailed }, stopped);
+    audit.flush_history(Duration::from_secs(2));
+    served?;
+    result
 }
 
 
@@ -625,6 +644,7 @@ pub fn serve_project_reads(
     missions_origin: &str,
     settings_dir: &Path,
     lifecycle_dir: &Path,
+    view: Option<crate::ui::LocalView<'_>>,
 ) -> Result<(), RuntimeError> {
     runtime::check_port(port)?;
     let workstation_origin=canonical_web_origin(workstation_origin)?;
@@ -643,6 +663,10 @@ pub fn serve_project_reads(
     )?;
     #[cfg(windows)]
     let _selected_project=agent_bridge_lifecycle::workspace_access::PinnedProjectDirectory::open(&qualified)?;
+    if let Some(view) = view {
+        runtime::check_session_descriptor(&qualified, view.descriptor)?;
+        view.preflight(port, lifecycle_dir)?;
+    }
     let was_empty=initial_workstation_state_empty(workstation_state)?;
     let resource=format!("{workstation_origin}/mcp");
     let host=workstation_origin.parse::<Uri>()?
@@ -689,7 +713,6 @@ pub fn serve_project_reads(
         // Only the authorization boundary is strengthened; never bind a
         // public network adapter or advertise anonymous workspace tools.
         let listener=agent_bridge_http::bind_loopback(port).await?;
-        // This listener's audit ring is reserved for local diagnostics in issue #160.
         let request_audit = Arc::new(RequestAudit::open_with_optional_history_dir(
             Some(&crate::audit_history::default_history_dir(settings_dir)),
         )?);
@@ -697,7 +720,7 @@ pub fn serve_project_reads(
         let app=Gateway{
             oauth:Arc::new(Mutex::new(oauth)),
             router:Arc::new(reader),
-            legacy_catalogue_sha256, request_audit: Arc::clone(&request_audit),
+            legacy_catalogue_sha256, request_audit,
             audience:Audience::Workstation,
             expected_resource:Some(resource),
             public_host:host,
@@ -706,12 +729,7 @@ pub fn serve_project_reads(
             effects:OperationAdmission::default(),
             extension_guard:None, unified:None,
         };
-        let router=axum::Router::new().fallback(handle).with_state(app);
-        axum::serve(listener,router)
-            .with_graceful_shutdown(async{let _=tokio::signal::ctrl_c().await;})
-            .await?;
-        request_audit.flush_history(Duration::from_secs(2));
-        Ok(())
+        serve_standalone(listener, app, view).await
     })
 }
 

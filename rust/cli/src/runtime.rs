@@ -1,5 +1,6 @@
 #[path = "workspace_qualification.rs"]
 mod workspace_qualification;
+pub(crate) use workspace_qualification::{check_lifecycle_descriptor, check_session_descriptor};
 #[path = "tool_docs.rs"]
 mod tool_docs;
 use tool_docs::document_stdio_workspace;
@@ -1102,9 +1103,9 @@ pub fn serve_stdio(
     local_learn_url: Option<String>,
     native_chrome_pages: Vec<String>,
     native_chrome_origins: Vec<String>,
-    ui: Option<(u16, &Path)>,
+    ui: Option<crate::ui::LocalView<'_>>,
 ) -> Result<(), RuntimeError> {
-    if let Some((port, _)) = ui { check_port(port)?; }
+    if let Some(view) = ui { check_port(view.port)?; }
     #[cfg(not(any(windows, unix)))]
     if !native_chrome_pages.is_empty() || !native_chrome_origins.is_empty() {
         return Err("Native Chrome interactive provider is unavailable on this platform".into());
@@ -1128,8 +1129,8 @@ pub fn serve_stdio(
         .map(|(root, _)| agent_bridge_lifecycle::workspace_access::PinnedProjectDirectory::open(root))
         .transpose()?;
     let qualified = qualified_workspace(database_path, workspace, settings)?;
-    if let (Some(work), Some((_, descriptor))) = (&qualified, ui) {
-        workspace_qualification::check_session_descriptor(&work.root, descriptor)?;
+    if let (Some(work), Some(view)) = (&qualified, ui) {
+        check_session_descriptor(&work.root, view.descriptor)?;
     }
     if let Some(work) = &qualified {
         eprintln!(
@@ -1211,10 +1212,10 @@ pub fn serve_stdio(
             Some(Arc::new(std::sync::RwLock::new(effective_profile))),
         );
     }
-    let local_view = if let Some((port, descriptor)) = ui {
+    let local_view = if let Some(view) = ui {
         let runtime = tokio::runtime::Builder::new_multi_thread().worker_threads(1).enable_all().build()?;
-        let view = runtime.block_on(crate::ui::start_local_session_view(
-            port, descriptor, Arc::clone(&audit), database,
+        let view = runtime.block_on(crate::ui::start_local_view(
+            view, Arc::clone(&audit), Some(database),
         ))?;
         Some((runtime, view))
     } else {
@@ -1301,22 +1302,17 @@ pub fn check_port(port: u16) -> Result<(), RuntimeError> {
     Ok(())
 }
 
-pub fn serve_http(database: &Path, port: u16, ui: Option<(u16, &Path)>) -> Result<(), RuntimeError> {
+pub fn serve_http(database: &Path, port: u16, ui: Option<crate::ui::LocalView<'_>>) -> Result<(), RuntimeError> {
     check_port(port)?;
-    if let Some((port, _)) = ui { check_port(port)?; }
+    if let Some(view) = ui { check_port(view.port)?; }
     let (router, database) = mission_transport(database, MissionTransport::Local)?;
-    let audit = Arc::new(crate::request_audit::RequestAudit::new()?);
     let runtime = tokio::runtime::Builder::new_multi_thread().enable_all().build()?;
     runtime.block_on(async move {
         let listener = agent_bridge_http::bind_loopback(port).await?;
-        let local_view = match ui {
-            Some((port, descriptor)) => Some(crate::ui::start_local_session_view(
-                port, descriptor, Arc::clone(&audit), database,
-            ).await?),
-            None => None,
-        };
+        let local_view = crate::ui::LocalSessionView::for_http(ui, Some(database)).await?;
+        let audit = local_view.as_ref().map(|v| v.audit.clone());
         let served = serve_http_mcp(
-            listener, router, audit,
+            listener, router, audit, agent_bridge_http::ServiceActivity::default(),
             async { let _ = tokio::signal::ctrl_c().await; },
         ).await;
         if let Some(view) = local_view { view.stop().await?; }
@@ -1326,19 +1322,48 @@ pub fn serve_http(database: &Path, port: u16, ui: Option<(u16, &Path)>) -> Resul
     Ok(())
 }
 
-async fn serve_http_mcp(
+pub(crate) async fn serve_http_mcp(
     listener: tokio::net::TcpListener,
     router: Router,
-    audit: Arc<crate::request_audit::RequestAudit>,
+    audit: Option<Arc<crate::request_audit::RequestAudit>>,
+    activity: agent_bridge_http::ServiceActivity,
     shutdown: impl std::future::Future<Output = ()> + Send + 'static,
 ) -> io::Result<()> {
     let config = agent_bridge_http::HttpServerConfig::default();
+    let Some(audit) = audit else {
+        return agent_bridge_http::serve_managed(listener, config, activity,
+            move |frame| router.handle_str(frame), agent_bridge_http::HealthStatus::ok, shutdown).await;
+    };
+    audit.record_lifecycle(crate::request_audit::LifecycleEvent::ServiceStarted, std::time::Instant::now());
     let response_limit = config.max_response_body_bytes;
-    agent_bridge_http::serve(
-        listener,
-        config,
-        move |frame| audit.sessions.dispatch(crate::client_sessions::Client::Local("http"), &router, frame,
-            response_limit, || router.handle_str(frame)),
+    use crate::request_audit::{ErrorCode, RequestObservation};
+    let router = Arc::new(router);
+    agent_bridge_http::serve_observed(
+        listener, config, activity,
+        move || {
+            let audit = audit.clone();
+            let router = router.clone();
+            let request = RequestObservation::new(Some(audit.clone()));
+            let details = request.details().clone();
+            details.refuse(ErrorCode::Named("mcp_preflight_refused"));
+            let dispatch = move |frame: &str| {
+                details.refuse(ErrorCode::Named("request_interrupted"));
+                details.observe_frame(frame.as_bytes());
+                // The entire loopback listener is one anonymous session. It
+                // cannot establish a verified provider or agent identity.
+                let (response, session, _) = audit.sessions.dispatch_observed(
+                    crate::client_sessions::Client::Local("http"), &router, frame,
+                    response_limit, || router.handle_str(frame));
+                if let Some(id) = session { details.observe_session_id(id); }
+                match response.as_deref() {
+                    Some(body) if body.len() > response_limit => details.refuse(ErrorCode::Named("response_too_large")),
+                    Some(body) => details.routed(agent_bridge_http::modern::ResponseMetadata::read(body)),
+                    None => details.routed(Default::default()),
+                }
+                response
+            };
+            (dispatch, move |status| request.complete(status))
+        },
         agent_bridge_http::HealthStatus::ok,
         shutdown,
     ).await
@@ -2008,7 +2033,8 @@ mod session_transport_tests {
         let listener = tokio::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).await.unwrap();
         let address = listener.local_addr().unwrap();
         let (stop, shutdown) = tokio::sync::oneshot::channel();
-        let server = tokio::spawn(serve_http_mcp(listener, large_reply_router(), audit.clone(),
+        let server = tokio::spawn(serve_http_mcp(listener, large_reply_router(), Some(audit.clone()),
+            agent_bridge_http::ServiceActivity::default(),
             async { let _ = shutdown.await; }));
         let response = tokio::task::spawn_blocking(move || {
             let timeout = Duration::from_secs(5);
@@ -2025,6 +2051,13 @@ mod session_transport_tests {
         let response = response.unwrap();
         assert!(response.starts_with("HTTP/1.1 500 "), "{response}");
         assert!(response.contains("response_too_large"));
+        let records = serde_json::to_value(audit.snapshot()).unwrap();
+        assert_eq!(records["records"][0]["method"], "service/start");
+        let rejected = &records["records"][1];
+        assert_eq!(rejected["http_status"], 500);
+        assert_eq!(rejected["outcome"], "http_refusal");
+        assert_eq!(rejected["error_code"], "response_too_large");
+        assert!(rejected["session_id"].is_null());
         let snapshot = audit.sessions.snapshot("fixture", None, None).unwrap();
         assert_eq!(snapshot["sessions"], json!([]));
     }

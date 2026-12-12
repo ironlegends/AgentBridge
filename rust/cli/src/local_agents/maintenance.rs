@@ -560,7 +560,10 @@ mod platform {
                 mission_id: run.selection.mission_id, run_id: id.to_owned(), task_revision: revision,
                 status: ReceiptStatus::terminal(status), cleanup_confirmed: true, exit_code: exit,
             });
-            if let Some(review) = review { state.reviews.insert(run.selection.subtask_id, review); }
+            if let Some(mut review) = review {
+                review["provider_tokens"] = json!(run.provider.reported_tokens);
+                state.reviews.insert(run.selection.subtask_id, review);
+            }
             state.receipts_dirty = true;
             let _ = self.flush_receipts(state);
         }
