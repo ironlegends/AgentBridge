@@ -112,7 +112,7 @@ Git checkpoints and confirmed workspace restore are available in the desktop **C
 
 - [Quick Start](docs/QUICKSTART.md)
 - [Web Worker Dispatch (Codex Coordination)](docs/WEB-DISPATCH.md) and [requirements for supervised delivery](docs/WEB-DISPATCH.md#supervised-remote-attempts)
-- [Desktop Application](docs/UNIFIED-DESKTOP.md)
+- [Desktop Application](docs/UNIFIED-DESKTOP.md) and [Windows tunnel executable verification](docs/UNIFIED-DESKTOP.md#optional-managed-tunnel)
 - [MCP Tools](docs/TOOLS.md)
 - [Permissions and Security](docs/WORKSTATION-MODES.md)
 - [Schedules and Approved Reviews](docs/SCHEDULES-AND-REVIEWS.md)

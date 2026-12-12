@@ -159,6 +159,8 @@ For an existing secure tunnel, replace `null` with the validated local connectio
 
 This is a reference to an existing connection, not a request to create or register a remote tunnel. The foreground client uses `run --profile <name> --profile-dir <directory>`. Preserve the profile's remote identity and the HTTPS route needed for OAuth and Gemini.
 
+Before every Windows tunnel launch, including retries, the desktop app hashes the executable through an open file handle. The configured `sha256` must match all 64 hexadecimal characters, in either case. A mismatch stops the launch before the app reads the DPAPI credential. After a client upgrade, verify the new executable independently before updating the pin.
+
 The profile must match the expected MCP URL and origin and refer to the key by `env:AGENT_BRIDGE_TUNNEL_API_KEY`. The application reads the user-protected DPAPI credential in native code and supplies it only to the tunnel child's environment. No plaintext credential belongs in this configuration, the renderer or a command line. The child also receives its state directory and the explicit HTTPS OAuth forwarding settings.
 
 Backend readiness, a live tunnel process and a successful remote client call are separate facts. A live child does not by itself prove that ChatGPT or Gemini can connect. Recovery after a network interruption must remain tied to the current runtime generation; Stop cancels further launches before releasing ownership.
