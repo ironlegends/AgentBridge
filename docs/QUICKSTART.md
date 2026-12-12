@@ -39,7 +39,7 @@ cargo build --locked --manifest-path app/src-tauri/Cargo.toml
 An ordinary `cargo test` has no ignored tests. Tests that need resources outside the repository are compiled only behind a Cargo feature and fail if a resource is missing:
 
 - `cargo test --locked -p agent-bridge --features qualification`: Windows-only release qualification tests with the pinned browser and native bundles (`AGENT_BRIDGE_BROWSER_BUNDLE`, `AGENT_BRIDGE_NATIVE_TEST_BUNDLE` and their manifest digests), the reviewed `search_model_context_protocol` descriptor file (`AGENT_BRIDGE_EXTENSION_TEST_DESCRIPTOR`), the WPF fixture and dedicated Virtual Desktops. It shows windows and sends synthetic input on the current session.
-- `cargo test --locked -p agent-bridge-lifecycle --features low-il-specimen`: the approved local Low-IL specimen (`AB_LOW_IL_SPECIMEN`). Low-IL execution is unsupported; these tests stay for diagnosis only.
+- `cargo test --locked -p agent-bridge-lifecycle --features low-il-specimen`: requires the approved local echo fixture, its SHA-256 and project SID, and a private scratch directory (`AB_LOW_IL_SPECIMEN`, `AB_LOW_IL_SHA256`, `AB_LOW_IL_EXPECTED_SID`, `AB_LOW_IL_SCRATCH`). The loader diagnostic checks the suspended token and observes startup. The separate functional echo test fails while launch remains unqualified. Never use a successful preflight or loader observation as evidence of working execution.
 
 Run `app/src-tauri/target/debug/agent-bridge-desktop-app` from the repository or extracted source root (append `.exe` on Windows). If you set `--target-dir` or `CARGO_TARGET_DIR`, use the `debug/` directory below that target instead. A `--release` build uses `release/`.
 

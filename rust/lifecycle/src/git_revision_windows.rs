@@ -829,7 +829,10 @@ pub struct PreparedProjectCommand {
 pub type ProjectCommandResult = GitRevisionResult;
 
 impl PreparedProjectCommand {
-    pub fn run(self) -> Result<ProjectCommandResult> { self.inner.run() }
+    pub fn run(self) -> Result<ProjectCommandResult> {
+        require_project_launch_qualification()?;
+        self.inner.run()
+    }
 }
 
 pub fn prepare_project_command(spec: &ProjectCommandSpec<'_>) -> Result<PreparedProjectCommand> {
@@ -971,6 +974,10 @@ mod access_result_tests {
         struct Cleanup(PathBuf);
         impl Drop for Cleanup{fn drop(&mut self){fs::remove_dir_all(&self.0).unwrap();}}
         let _cleanup=Cleanup(root.clone());
+        let project = PinnedProjectDirectory::open(&root).unwrap();
+        let current = unsafe { windows_sys::Win32::System::Threading::GetCurrentProcess() };
+        let error = workspace_access::verify_project_child(current, &project).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::PermissionDenied);
         let file=root.join("witness.txt");
         fs::write(&file,b"synthetic negative control").unwrap();
         let witness=private_witness(&file,true).unwrap();
@@ -1112,6 +1119,10 @@ impl PreparedGitRevision {
         let mapped=PathBuf::from(OsString::from_wide(&actual[..length as usize]));
         if !same_path(&mapped,&image.path).map_err(|_|uncertain("Cannot compare suspended image path"))? {
             return Err(uncertain("Suspended image path differs from pinned Git"));
+        }
+        if project_run.is_some() {
+            workspace_access::verify_project_child(child.process.raw(), &_directory)
+                .map_err(|_| uncertain("Suspended project token verification failed"))?;
         }
         image.reverify().map_err(|_|uncertain("Pinned Git changed before first instruction"))?;
         for item in &protected {

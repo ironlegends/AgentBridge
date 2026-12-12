@@ -146,6 +146,10 @@ impl PreparedProjectCommand {
             .map_err(|_|uncertain("Cannot compare suspended project image"))? {
             return Err(uncertain("Suspended project image differs from pin"));
         }
+        workspace_access::verify_project_child(child.process.raw(), &prepared._directory)
+            .map_err(|_| uncertain("Suspended project token verification failed"))?;
+        #[cfg(all(test, feature = "low-il-specimen"))]
+        if observe_loader { println!("LOADER_DIAGNOSTIC suspended_token=S-1-16-4096 restricting_sids=2 elevated=false"); }
         prepared.image.reverify()
             .map_err(|_|uncertain("Project executable changed before first instruction"))?;
         for witness in &prepared.protected {
@@ -390,6 +394,39 @@ mod loader_diagnostic {
         drop(pins);
         Ok(())
     }
+    // Request write access without changing the file, registry or event.
+    fn check_write_denials(primary: &PrimaryRestrictedToken, outside: PathBuf) {
+        use windows_sys::Win32::System::{
+            Registry::{RegCloseKey, RegOpenCurrentUser, KEY_SET_VALUE},
+            Threading::{CreateEventW, OpenEventW, EVENT_MODIFY_STATE},
+        };
+        fn rights(file: &Path, event: &[u16]) -> [u32; 3] {
+            let write = fs::OpenOptions::new().write(true).open(file)
+                .err().map_or(0, |e| e.raw_os_error().unwrap() as u32);
+            let mut key = ptr::null_mut();
+            let registry = unsafe { RegOpenCurrentUser(KEY_SET_VALUE, &mut key) };
+            if registry == 0 {
+                assert_eq!(unsafe { RegCloseKey(key) }, 0);
+            }
+            let handle = unsafe { OpenEventW(EVENT_MODIFY_STATE, 0, event.as_ptr()) };
+            let modify = if handle.is_null() {
+                io::Error::last_os_error().raw_os_error().unwrap() as u32
+            } else {
+                drop(Owned(handle));
+                0
+            };
+            [write, registry, modify]
+        }
+        let id = getrandom::u64().unwrap();
+        let name = wide(OsStr::new(&format!(r"Local\ab-low-{id:016x}"))).unwrap();
+        let event = unsafe { CreateEventW(ptr::null(), 1, 0, name.as_ptr()) };
+        let _event = Owned::wrap(event, "TEST_EVENT").unwrap();
+        assert_eq!(rights(&outside, &name), [0; 3]);
+        let denied = workspace_access::probe_with_primary_token(primary, move || {
+            Ok(rights(&outside, &name))
+        }).unwrap();
+        assert_eq!(denied, [ERROR_ACCESS_DENIED; 3]);
+    }
     /// Requires exact existing approved Low-IL echo specimen; test-only launch-time event observation.
     #[test]
     fn exact_approved_low_il_loader_events(){
@@ -416,6 +453,7 @@ mod loader_diagnostic {
             deadline:Duration::from_secs(8)};
         let prepared=prepare_project_command(&spec).unwrap();
         println!("LOADER_DIAGNOSTIC preflight=true same_restricted_token=true no_privilege_change=true");
+        check_write_denials(&prepared.inner.primary, catalog);
         inspect_system_inputs(&prepared.inner.primary).unwrap();
         let mut process=prepared.start_impl(true).unwrap_or_else(|error|panic!("LOADER_DIAGNOSTIC_BLOCKED {error}"));
         let until=Instant::now()+Duration::from_secs(2);

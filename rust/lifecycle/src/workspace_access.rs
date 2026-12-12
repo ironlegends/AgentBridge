@@ -86,7 +86,7 @@ pub use imp::PinnedProjectDirectory;
 /// Reuse the EXACT existing restricted-token construction for a primary token;
 /// no alternate/nonrestricted process creation path may use this API.
 #[cfg(windows)]
-pub(crate) use imp::PrimaryRestrictedToken;
+pub(crate) use imp::{verify_project_child, PrimaryRestrictedToken};
 #[cfg(windows)]
 pub(crate) fn primary_restricted_token(project: &PinnedProjectDirectory) -> io::Result<PrimaryRestrictedToken> {
     imp::make_primary_restricted_token(project)
@@ -892,8 +892,8 @@ mod imp {
     }
 
     // Read back the actual restricting list rather than inferring its
-    // contents from IsTokenRestricted. This is a stricter preflight only.
-    fn attest_restricting_sids(token:HANDLE, project:&LocalSid)->io::Result<usize> {
+    // contents from IsTokenRestricted. Apply this check again before resume.
+    fn attest_restricting_sids(token:HANDLE, project:&LocalSid)->io::Result<()> {
         use windows_sys::Win32::Security::{EqualSid, IsValidSid, TokenRestrictedSids, TOKEN_GROUPS};
         let mut needed=0u32;
         unsafe {GetTokenInformation(token,TokenRestrictedSids,ptr::null_mut(),0,&mut needed);}
@@ -920,10 +920,10 @@ mod imp {
             found_project|=unsafe{EqualSid(group.Sid,project.as_ptr())}!=0;
             found_collective|=unsafe{EqualSid(group.Sid,collective.as_ptr())}!=0;
         }
-        if !found_project||!found_collective {
-            return Err(io::Error::new(io::ErrorKind::PermissionDenied,"required project/Restricted Code SID absent"));
+        if count != 2 || !found_project || !found_collective {
+            return Err(io::Error::new(io::ErrorKind::PermissionDenied,"unexpected project/Restricted Code SID set"));
         }
-        Ok(count)
+        Ok(())
     }
 
     pub(super) fn make_primary_restricted_token(
@@ -933,6 +933,23 @@ mod imp {
         // use. An unsuccessful derivation fails before any process is started.
         let project_sid = LocalSid::from_str(&project_sid_text(project)?)?;
         let token = build_low_restricted_token(true, Some(&project_sid))?;
+        attest_primary(&token, &project_sid)?;
+        Ok(PrimaryRestrictedToken(token))
+    }
+
+    pub(crate) fn verify_project_child(process: HANDLE, project: &PinnedProjectDirectory) -> io::Result<()> {
+        let mut raw = ptr::null_mut();
+        // The caller retains the suspended child's process handle for the entire query.
+        if unsafe { OpenProcessToken(process, TOKEN_QUERY, &mut raw) } == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        let token = OwnedHandle::new(raw)?;
+        verify_non_elevated_interactive_token(token.as_raw())?;
+        attest_primary(&token, &LocalSid::from_str(&project_sid_text(project)?)?)
+    }
+
+    fn attest_primary(token: &OwnedHandle, project_sid: &LocalSid) -> io::Result<()> {
+        use windows_sys::Win32::Security::{EqualSid, IsValidSid};
         let mut token_type: i32 = 0;
         let mut read = 0u32;
         if unsafe {
@@ -956,8 +973,7 @@ mod imp {
             return Err(io::Error::new(io::ErrorKind::PermissionDenied,
                 "restricted process token integrity unavailable"));
         }
-        let word_count = (needed as usize + size_of::<usize>() - 1) / size_of::<usize>();
-        let mut raw = vec![0usize; word_count];
+        let mut raw = vec![0usize; (needed as usize).div_ceil(size_of::<usize>())];
         if unsafe {
             GetTokenInformation(token.as_raw(), TokenIntegrityLevel,
                 raw.as_mut_ptr().cast(), needed, &mut needed)
@@ -965,20 +981,14 @@ mod imp {
             return Err(io::Error::last_os_error());
         }
         let label = unsafe { &*(raw.as_ptr().cast::<TOKEN_MANDATORY_LABEL>()) };
-        let mut sid_str = ptr::null_mut();
-        if unsafe { ConvertSidToStringSidW(label.Label.Sid, &mut sid_str) } == 0
-            || sid_str.is_null()
+        let low = LocalSid::from_str(LOW_INTEGRITY_SID)?;
+        if label.Label.Sid.is_null() || unsafe { IsValidSid(label.Label.Sid) } == 0
+            || unsafe { EqualSid(label.Label.Sid, low.as_ptr()) } == 0
         {
-            return Err(io::Error::last_os_error());
-        }
-        let actual = unsafe { from_wide_ptr(sid_str) };
-        unsafe { LocalFree(sid_str.cast()); }
-        if actual != LOW_INTEGRITY_SID {
             return Err(io::Error::new(io::ErrorKind::PermissionDenied,
                 "restricted process token is not Low integrity"));
         }
-        attest_restricting_sids(token.as_raw(),&project_sid)?;
-        Ok(PrimaryRestrictedToken(token))
+        attest_restricting_sids(token.as_raw(), project_sid)
     }
 
     pub(super) fn probe_with_primary_token<T, F>(

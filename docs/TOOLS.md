@@ -187,7 +187,7 @@ Used by full-control workstations and the existing `stdio` path:
 
 | Tool | Purpose |
 | --- | --- |
-| `desktop_start_process` | Accepts only a SHA-256 pinned executable from `<settings>/commands.json`; arbitrary shells are refused. Restricted Low-IL launching is unsupported: on Windows the request is refused with `PROCESS_LOW_IL_UNQUALIFIED` before any process is created, and it never falls back to current-user execution. |
+| `desktop_start_process` | Requires a SHA-256 pin in `<settings>/commands.json` and refuses arbitrary shells. On Windows, restricted project requests return `PROCESS_LOW_IL_UNQUALIFIED` before job or process creation. Both `PreparedProjectCommand::run` and `start` enforce this refusal. Neither retries with the current account. |
 | `desktop_read_process` | Reads bounded stdout/stderr chunks from an owned process session. |
 | `desktop_interact_process` | Sends bounded input to a compatible owned process session. |
 | `desktop_terminate_process` | Terminates only a process session started by this gateway. |
