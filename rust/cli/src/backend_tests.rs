@@ -114,6 +114,59 @@ fn capability_local_unified_flag_is_explicit_and_preserves_legacy_arguments() {
     assert!(WorkstationConfig::from_cli_args(&args).is_err(), "duplicate local selection is ambiguous");
 }
 
+#[tokio::test]
+async fn cimd_issuer_requires_distinct_read_only_configuration_and_state() {
+    let _serial = BACKEND_TEST_OWNER.lock().unwrap_or_else(|p|p.into_inner());
+    let fixture = Fixture::new();
+    let mut legacy = fixture.args();
+    legacy[9] = "read-only".into();
+    legacy.truncate(18);
+    let mut pilot = legacy.clone();
+    pilot.extend(["--cimd-separate-from".into(),ORIGIN.into()]);
+    assert!(WorkstationConfig::from_cli_args(&pilot).is_err());
+    pilot[19] = "https://dcr.example.invalid".into();
+    pilot[9] = "workspace-write".into();
+    assert!(WorkstationConfig::from_cli_args(&pilot).is_err());
+    pilot[9] = "read-only".into();
+    pilot.push("--unified-v1".into());
+    assert!(WorkstationConfig::from_cli_args(&pilot).is_err());
+    let _=pilot.pop();
+
+    let mut running = start_backend(WorkstationConfig::from_cli_args(&legacy).unwrap()).await.unwrap();
+    assert!(running.shutdown().await.unwrap().clean);
+    let refusal = start_backend(WorkstationConfig::from_cli_args(&pilot).unwrap()).await.err().unwrap();
+    assert!(refusal.to_string().contains("Workstation authority changed"));
+    let mut running = start_backend(WorkstationConfig::from_cli_args(&legacy).unwrap()).await.unwrap();
+    assert!(running.shutdown().await.unwrap().clean);
+
+    let dedicated = Fixture::new();
+    let mut separate = dedicated.args();
+    separate[4] = "https://cimd.example.invalid".into();
+    separate[9] = "read-only".into();
+    separate.truncate(18);
+    separate.extend(["--cimd-separate-from".into(),ORIGIN.into()]);
+    let mut running = start_backend(WorkstationConfig::from_cli_args(&separate).unwrap()).await.unwrap();
+    let port=dedicated.port;
+    let response=tokio::task::spawn_blocking(move || {
+        use std::io::Read as _;
+        let mut socket=TcpStream::connect((Ipv4Addr::LOCALHOST,port)).unwrap();
+        socket.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        write!(socket,"GET /.well-known/oauth-authorization-server HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n").unwrap();
+        let mut response=String::new();
+        socket.take(8192).read_to_string(&mut response).unwrap();
+        response
+    }).await.unwrap();
+    let (prefix,body)=response.split_once("\r\n\r\n").unwrap();
+    assert!(prefix.starts_with("HTTP/1.1 200 "));
+    let discovery:Value=serde_json::from_str(body).unwrap();
+    assert_eq!(discovery["issuer"],separate[4]);
+    assert_eq!(discovery["token_endpoint_auth_methods_supported"],serde_json::json!(["none"]));
+    assert!(running.shutdown().await.unwrap().clean);
+    separate.truncate(18);
+    let refusal = start_backend(WorkstationConfig::from_cli_args(&separate).unwrap()).await.err().unwrap();
+    assert!(refusal.to_string().contains("Workstation authority changed"));
+}
+
 #[test]
 fn capability_selection_uses_private_operator_setting_reader() {
     let fixture = Fixture::new();

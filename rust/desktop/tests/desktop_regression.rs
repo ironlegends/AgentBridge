@@ -761,15 +761,24 @@ fn operator_skill_import_reuses_seven_actions_and_immutable_provenance() {
     let v2=second["version"].as_str().unwrap();
     assert_ne!(v2,version);
     assert_eq!(second["active_version"],version);
+    let active = || mgr.mcp("skills/get", Some("skill://demo/SKILL.md"), None);
+    assert_eq!(active().unwrap()["skill"]["frontmatter"]["version"], 1);
+    let script = || mgr.mcp("resources/read", Some("skill://demo/scripts/example.py"), None);
+    assert_eq!(script().unwrap()["contents"][0]["text"], "raise RuntimeError('documentary only')\n");
     mgr.dispatch(&json!({"action":"activate","name":"demo","version":v2})).unwrap();
+    assert_eq!(active().unwrap()["skill"]["frontmatter"]["version"], 2);
     let text=mgr.dispatch(&json!({"action":"read","name":"demo"})).unwrap();
     assert!(text["content"].as_str().unwrap().contains("Second approved revision"));
     assert!(!text["content"].as_str().unwrap().contains("Changed after approval"));
     assert_eq!(mgr.dispatch(&json!({"action":"rollback","name":"demo"})).unwrap()["active_version"],version);
+    assert_eq!(active().unwrap()["skill"]["frontmatter"]["version"], 1);
     assert!(SkillManager::revoke_operator_import(&store,"demo",||false).is_err());
     assert_eq!(SkillManager::revoke_operator_import(&store,"demo",||true).unwrap()["changed"],true);
     assert_eq!(SkillManager::revoke_operator_import(&store,"demo",||true).unwrap()["changed"],false);
     let reopened=files.documentary_skills(&store).unwrap();
+    assert_eq!(active().unwrap_err().code, SkillErrorCode::NotFound);
+    assert_eq!(reopened.mcp("skills/list", None, None).unwrap()["skills"], json!([]));
+    assert_eq!(script().unwrap_err().code, SkillErrorCode::NotFound);
     assert_eq!(reopened.dispatch(&json!({"action":"list"})).unwrap()["count"],0);
     for action in ["get","read","validate","activate","rollback"] {
         assert!(reopened.dispatch(&json!({"action":action,"name":"demo","version":version})).is_err(),
@@ -945,13 +954,22 @@ fn skills_are_published_over_mcp_only_when_exact_and_verified() {
     let entry = &listed["skills"][0];
     assert_eq!(entry["uri"], "skill://pub-skill/SKILL.md");
     assert_eq!(entry["frontmatter"], json!({"name":"pub-skill","description":"Shown","license":"MIT"}));
-    let uris: Vec<_> = entry["resources"].as_array().unwrap().iter().map(|r| r["uri"].as_str().unwrap()).collect();
-    assert_eq!(uris, ["skill://pub-skill/SKILL.md", "skill://pub-skill/ctl.txt", "skill://pub-skill/logo.bin",
-        "skill://pub-skill/refs/a%20b.md"]);
-    assert!(entry["resources"][0]["digest"].as_str().unwrap().starts_with("sha256:"));
+    let original = fs::read(ws.join("pub/SKILL.md")).unwrap();
+    let digest = |bytes: &[u8]| Sha256::digest(bytes).iter().map(|b| format!("{b:02x}")).collect::<String>();
+    assert_eq!(entry["resources"][0]["digest"], format!("sha256:{}", digest(&original)));
+    assert_eq!(entry["resources"][0]["size"], original.len());
     assert_eq!(mgr.mcp("skills/get", Some("skill://pub-skill/SKILL.md"), None).unwrap()["skill"], *entry);
-    assert_eq!(mgr.mcp("resources/list", None, None).unwrap()["resources"][0]["name"], "pub-skill");
-    // Pagination par nom : rien après le dernier nom servi, l'entrée après un nom antérieur.
+    let resources = mgr.mcp("resources/list", None, None).unwrap();
+    let files = &resources["resources"];
+    for list in [&entry["resources"], files] {
+        let uris = list.as_array().unwrap().iter().map(|r| r["uri"].as_str().unwrap());
+        assert!(uris.eq(["skill://pub-skill/SKILL.md", "skill://pub-skill/ctl.txt",
+            "skill://pub-skill/logo.bin", "skill://pub-skill/refs/a%20b.md"]), "{list}");
+    }
+    assert_eq!(files[0]["name"], "pub-skill");
+    assert_eq!((&files[3]["name"], &files[3]["size"]), (&json!("a b.md"), &json!(3)));
+    assert_eq!(mgr.mcp("resources/list", None, Some("pub-skill")).unwrap(), json!({"resources": []}));
+    // A cursor names the last skill already served.
     assert_eq!(mgr.mcp("skills/list", None, Some("pub-skill")).unwrap(), json!({"skills": []}));
     assert_eq!(mgr.mcp("skills/list", None, Some("a")).unwrap(), listed);
     let read = |uri: &str| mgr.mcp("resources/read", Some(uri), None).map(|r| r["contents"][0].clone());
@@ -964,4 +982,62 @@ fn skills_are_published_over_mcp_only_when_exact_and_verified() {
         assert_eq!(read(uri).unwrap_err().code, SkillErrorCode::NotFound, "{uri}");
     }
     assert_eq!(mgr.mcp("skills/get", Some("skill://nested-skill/SKILL.md"), None).unwrap_err().code, SkillErrorCode::NotFound);
+
+    let version = mgr.dispatch(&json!({"action":"get","name":"pub-skill"})).unwrap()["version"].clone();
+    let registry = store.join("registry.json");
+    let saved = fs::read(&registry).unwrap();
+    let mut orphan: Value = serde_json::from_slice(&saved).unwrap();
+    let owner = orphan["operator_id"].take();
+    orphan["operator_id"] = json!("another");
+    fs::write(&registry, serde_json::to_vec(&orphan).unwrap()).unwrap();
+    assert_eq!(mgr.mcp("skills/list", None, None).unwrap_err().code, SkillErrorCode::CorruptStore);
+    orphan["operator_id"] = owner;
+    orphan["skills"]["pub-skill"]["revisions"] = json!({});
+    fs::write(&registry, serde_json::to_vec(&orphan).unwrap()).unwrap();
+    assert_eq!(read("skill://pub-skill/SKILL.md").unwrap_err().code, SkillErrorCode::NotFound);
+    fs::write(&registry, saved).unwrap();
+    let revision = store.join("skills/pub-skill/revisions").join(version.as_str().unwrap().strip_prefix("sha256:").unwrap());
+    let resource = revision.join("files/refs/a b.md");
+    let uri = "skill://pub-skill/refs/a%20b.md";
+    fs::hard_link(&resource, tmp.path().join("alias")).unwrap();
+    assert!(read(uri).is_err());
+    fs::remove_file(tmp.path().join("alias")).unwrap();
+    fs::write(&resource, "new").unwrap();
+    assert!(read(uri).is_err());
+
+    // Updating a file and its manifest hash cannot change the approved revision.
+    let manifest = revision.join("manifest.json");
+    let mut data: Value = serde_json::from_slice(&fs::read(&manifest).unwrap()).unwrap();
+    let file = data["files"].as_array_mut().unwrap().iter_mut().find(|f| f["path"] == "refs/a b.md").unwrap();
+    file["sha256"] = json!(digest(b"new"));
+    fs::write(&manifest, serde_json::to_vec(&data).unwrap()).unwrap();
+    assert_eq!(read(uri).unwrap_err().code, SkillErrorCode::NotFound);
+    assert_eq!(mgr.mcp("skills/list", None, None).unwrap()["skills"], json!([]));
+}
+
+#[test]
+fn mcp_skills_page_whole_entries_and_refuse_oversized_files() {
+    let tmp = TempDir::new("skills-pages");
+    let (ws, store) = (tmp.path().join("ws"), tmp.path().join("store"));
+    fs::create_dir_all(&store).unwrap();
+    fs::create_dir_all(&ws).unwrap();
+    let mgr = DesktopFiles::open(DesktopConfig::new(&ws)).unwrap().documentary_skills(&store).unwrap();
+    for name in ["first", "second", "third"] {
+        let dir = ws.join(name);
+        fs::create_dir_all(&dir).unwrap();
+        let body = format!("---\nname: {name}\ndescription: Demo\nnote: {}\n---\n", "a".repeat(140 * 1024));
+        fs::write(dir.join("SKILL.md"), body).unwrap();
+        if name == "third" {
+            fs::write(dir.join("large"), vec![0u8; 384 * 1024 + 1]).unwrap();
+        }
+        mgr.dispatch(&json!({"action":"install","source_path":name,"activate":true})).unwrap();
+    }
+    let first = mgr.mcp("skills/list", None, None).unwrap();
+    assert_eq!(first["skills"].as_array().unwrap().len(), 1);
+    assert_eq!(first["nextCursor"], "first");
+    let second = mgr.mcp("skills/list", None, first["nextCursor"].as_str()).unwrap();
+    assert_eq!(second["skills"][0]["uri"], "skill://second/SKILL.md");
+    assert!(second.get("nextCursor").is_none());
+    assert_eq!(mgr.mcp("resources/list", None, None).unwrap()["resources"].as_array().unwrap().len(), 2);
+    assert!(mgr.mcp("resources/read", Some("skill://third/SKILL.md"), None).is_err());
 }

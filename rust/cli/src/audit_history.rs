@@ -1,6 +1,7 @@
 //! Owner-private bounded durable history for audited MCP, OAuth, and lifecycle events.
 
 use crate::capability_manifest::audit_tool_name;
+use crate::request_audit::ALLOWED_MCP_METHODS;
 use agent_bridge_missions::ActivityAttribution;
 use agent_bridge_lifecycle::{private_store, LifecycleError};
 use serde::{Deserialize, Serialize};
@@ -33,21 +34,6 @@ const MAX_META_BYTES: u64 = 16 * 1024;
 const WRITE_BATCH_LIMIT: usize = 64;
 const LOCK_FILE_NAME: &str = "audit.lock";
 const META_FILE_NAME: &str = "audit-meta.json";
-
-const ALLOWED_MCP_METHODS: &[&str] = &[
-    "initialize",
-    "notifications/initialized",
-    "ping",
-    "server/discover",
-    "events/list",
-    "events/poll",
-    "events/stream",
-    "events/subscribe",
-    "events/unsubscribe",
-    "tools/list",
-    "tools/call",
-    "other",
-];
 
 const ALLOWED_MCP_OUTCOMES: &[&str] = &[
     "success",

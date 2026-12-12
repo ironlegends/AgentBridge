@@ -629,7 +629,7 @@ fn exercise_every_tool(os_user: bool) {
     run.ok("desktop_skill_manage",json!({"action":"get","name":"catalogue-skill"}));
     assert!(run.ok("desktop_skill_manage",json!({"action":"read","name":"catalogue-skill"}))["content"]
         .as_str().unwrap().contains("Catalogue skill body"));
-    // Le même inventaire, publié par l'extension Skills du routeur moderne.
+    // The modern extension must resolve the same active revision as the tool.
     let meta=json!({"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{}});
     let listed=run.runtime.router.handle_modern(json!({"jsonrpc":"2.0","id":1,"method":"skills/list",
         "params":{"_meta":meta}})).and_then(|response|response.result).unwrap();

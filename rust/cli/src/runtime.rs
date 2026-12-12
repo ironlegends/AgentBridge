@@ -421,25 +421,22 @@ fn attach_desktop_surface(
             Some(Box::new(CliRemoteSkillProvider)),
         )?;
         let writable = work.write_files;
-        catalog.push(ToolDefinition::new("desktop_skill_manage",
+        catalog.push(ToolDefinition::new(SKILL_SOURCE,
             Some("Manage locally selected versioned documentary skills.".into()),
             agent_bridge_desktop::skills::input_schema()));
-        handlers.register("desktop_skill_manage", move |args| {
-            // Méthodes Skills du routeur moderne : lecture seule, erreurs JSON-RPC.
-            if args.get("action").and_then(Value::as_str) == Some("mcp") {
-                let text = |key| args.get(key).and_then(Value::as_str);
+        handlers.register(SKILL_SOURCE, move |args| {
+            // Only the modern router may issue the internal read-only action.
+            let text = |key| args.get(key).and_then(Value::as_str);
+            if text("action") == Some("mcp") {
+                use agent_bridge_desktop::skills::SkillErrorCode::{InvalidInput, NotFound};
                 return match manager.mcp(text("method").unwrap_or_default(), text("uri"), text("cursor")) {
-                    Ok(value) => Ok(ToolCallResult::text(value.to_string())),
-                    Err(error) if matches!(error.code, agent_bridge_desktop::skills::SkillErrorCode::NotFound
-                        | agent_bridge_desktop::skills::SkillErrorCode::InvalidInput) =>
+                    Ok(value) => Ok(ToolCallResult::structured("", value)),
+                    Err(error) if matches!(error.code, NotFound | InvalidInput) =>
                         Err(ToolDispatchError::invalid_params(error.message)),
-                    Err(error) => Err(ToolDispatchError::internal(error.to_string())),
+                    Err(_) => Err(ToolDispatchError::internal("Skill store unavailable")),
                 };
             }
-            if !writable && !matches!(
-                args.get("action").and_then(Value::as_str),
-                Some("list" | "get" | "read" | "validate")
-            ) {
+            if !writable && !matches!(text("action"), Some("list" | "get" | "read" | "validate")) {
                 return Ok(ToolCallResult::tool_error(
                     "WRITE_ACCESS_REQUIRED: this skill action changes the private store",
                 ));
@@ -730,8 +727,7 @@ pub(crate) fn workstation_router(
 /// call. Five minutes bounds how long a client may show a retired tool.
 pub(crate) const CATALOG_TTL_MS: u64 = 300_000;
 
-/// L'extension Skills n'est servie que là où cet outil est publié.
-pub(crate) const SKILL_SOURCE: &str = "desktop_skill_manage";
+pub(crate) const SKILL_SOURCE: &str = agent_bridge_desktop::skills::TOOL_NAME;
 
 /// Vue MCP Apps en lecture seule du résultat de `agent_bridge_mission_list`.
 /// Le routeur ne l'annonce que là où cet outil est publié.
@@ -761,8 +757,6 @@ fn live_tool_allowed(profile: DesktopProfile, name: &str, arguments: &serde_json
         || (name == "desktop_agent_desktop" && matches!(arguments.get("action").and_then(Value::as_str), Some("status" | "start" | "stop")))
         || (read_only_browser && matches!(name, "desktop_browser_session" | "desktop_browser_act"))
         || (name == "desktop_browser_session" && matches!(arguments.get("action").and_then(Value::as_str), Some("list" | "list_profiles" | "close")))
-        // Publication Skills en lecture seule : annoncée sous tous les profils.
-        || (name == "desktop_skill_manage" && arguments.get("action").and_then(Value::as_str) == Some("mcp"))
     {
         return true;
     }
@@ -774,7 +768,7 @@ fn live_tool_allowed(profile: DesktopProfile, name: &str, arguments: &serde_json
     {
         return profile.permits_processes();
     }
-    if name == "desktop_skill_manage" && arguments.contains_key("source_url") {
+    if name == SKILL_SOURCE && arguments.contains_key("source_url") {
         return rank(profile) >= rank(DesktopProfile::FullControl);
     }
     true
@@ -1295,6 +1289,15 @@ async fn serve_http_mcp(
 mod session_transport_tests {
     use super::*;
     use crate::request_audit::RequestAudit;
+
+    #[test]
+    fn web_workstation_downgrade_blocks_skill_reads_through_both_routes() {
+        for action in ["read", "mcp"] {
+            let args = serde_json::Map::from_iter([("action".into(), json!(action))]);
+            assert!(live_tool_allowed(DesktopProfile::WorkspaceWrite, SKILL_SOURCE, &args, false));
+            assert!(!live_tool_allowed(DesktopProfile::ReadOnly, SKILL_SOURCE, &args, false));
+        }
+    }
 
     #[test]
     fn specialized_stdio_uses_only_existing_locally_selected_providers() {

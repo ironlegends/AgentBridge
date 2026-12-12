@@ -40,6 +40,8 @@ use std::fmt;
 pub const LEGACY_SCHEMA: i64 = 1;
 pub const PUBLIC_ROTATION_MAX: usize = 1024;
 pub const PUBLIC_SCOPE: &str = "mcp";
+pub const CIMD_CLIENT_ID: &str = "https://chatgpt.com/oauth/client.json";
+pub const CIMD_CALLBACK: &str = "https://chatgpt.com/connector_platform_oauth_redirect";
 pub const MAX_INPUT_BYTES: usize = 8 * 1024 * 1024;
 const JS_MAX_SAFE_INTEGER: i64 = 9_007_199_254_740_991;
 
@@ -278,9 +280,14 @@ impl HistoricalSnapshot {
                 };
                 let method = record.get("method").and_then(Value::as_str);
                 // Check ONLY type/presence, not the sensitive hash contents.
-                let (auth_valid, is_public) = match (provider, method) {
-                    (Some("client"), Some("none")) => (!record.contains_key("secretHash"), true),
+                let (auth_valid, is_public) = match (id.starts_with("https://"), provider, method) {
+                    (true, Some("chatgpt"), Some("none")) => (id==CIMD_CLIENT_ID
+                        && policy.audience==Audience::Workstation && !record.contains_key("secretHash")
+                        && matches!(record.get("redirects").and_then(Value::as_array).map(Vec::as_slice),
+                            Some([redirect]) if redirect.as_str()==Some(CIMD_CALLBACK)), true),
+                    (false, Some("client"), Some("none")) => (!record.contains_key("secretHash"), true),
                     (
+                        false,
                         Some("legacy" | "gemini" | "chatgpt" | "client"),
                         Some("client_secret_basic" | "client_secret_post"),
                     ) => (record.get("secretHash").is_some_and(Value::is_string), false),

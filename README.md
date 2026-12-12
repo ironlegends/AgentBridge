@@ -36,7 +36,7 @@ No separate model API key is required for these web connections. Agent Bridge do
 | Missions and multi-agent | Share missions, subtasks, checkpoints, and Task Rooms in SQLite, with cancellation, optional Mission Focus (10 initial tools for one selected mission), and signed actor identities that survive restarts and support key recovery. Compatible hosts can show [attached missions in a read-only table](docs/MCP-MODERNIZATION.md#mcp-apps-missions-view-132). |
 | Scheduled missions & approved reviews | Schedule recurring missions and run operator-approved, read-only source reviews. Each selected Codex review requires an [operator-pinned, OpenAI-signed Windows executable and compatible read-only handshake](docs/SCHEDULES-AND-REVIEWS.md); the optional CLI is not required for gateway startup. Local emergency stop is durable, and unresolved review intents are retained instead of automatically replayed. Recurring runs keep the last three resume markers. |
 | Git changes and checkpoints | Review redacted diffs, save private-ref checkpoints, restore confirmed files, and run profile-gated stage, commit, fast-forward push, and `gh` PR actions ([Desktop Application](docs/UNIFIED-DESKTOP.md#git-changes-and-checkpoints)) |
-| Skills and extensions | Add documentary skills and locally approved external HTTP or `stdio` MCP servers |
+| Skills and extensions | Add documentary skills and locally approved external HTTP or `stdio` MCP servers. Compatible clients can [discover and read active skills](docs/MCP-MODERNIZATION.md#skills-over-mcp-129) with file sizes and SHA-256 digests. |
 
 ## How a message reaches your workstation
 
@@ -52,6 +52,8 @@ Ask your assistant to summarize the README. If the workspace allows the read, Ag
 | Gemini Web | Authenticated HTTPS / OAuth 2.1 route | `v2.7.0`, `v2.6.0`, `v2.5.0`, `v2.4.0`, and `main` |
 | Other compatible OAuth MCP clients (e.g., Claude Code, Codex CLI, Cursor, VS Code, web connectors) | Generic OAuth 2.1 `AI client` family (public clients, PKCE `S256`, rotating refresh tokens, local consent) | `v2.7.0`, `v2.6.0`, `v2.5.0`, and `main` (protocol-compatible; not all external clients tested) |
 | Local MCP harnesses (Claude Code, Codex CLI, Cursor, custom tools) | Local MCP over `stdio` (22 foreground workspace tools; declared output schemas since `v2.5.0`) or loopback HTTP | `v2.7.0`, `v2.6.0`, `v2.5.0`, `v2.4.0`, Glama (read-only `stdio`), and `main` |
+
+Dynamic Client Registration remains the default. An [isolated ChatGPT CIMD pilot](docs/QUICKSTART.md#optional-isolated-chatgpt-cimd-pilot) is available for local qualification; it does not change existing hosted connections.
 
 Since v2.7.0, foreground workspace `stdio` supports mission-owner cancellation on Windows, macOS, and Linux, even when project files are read-only. See [mission tools](docs/TOOLS.md#1-missions--shared-subtasks-16-tools).
 
@@ -110,7 +112,7 @@ Git checkpoints and confirmed workspace restore are available in the desktop **C
 
 - [Quick Start](docs/QUICKSTART.md)
 - [Web Worker Dispatch (Codex Coordination)](docs/WEB-DISPATCH.md) and [requirements for supervised delivery](docs/WEB-DISPATCH.md#supervised-remote-attempts)
-- [Desktop Application](docs/UNIFIED-DESKTOP.md)
+- [Desktop Application](docs/UNIFIED-DESKTOP.md) and [Windows tunnel executable verification](docs/UNIFIED-DESKTOP.md#optional-managed-tunnel)
 - [MCP Tools](docs/TOOLS.md)
 - [Permissions and Security](docs/WORKSTATION-MODES.md)
 - [Schedules and Approved Reviews](docs/SCHEDULES-AND-REVIEWS.md)

@@ -190,8 +190,7 @@ pub struct GatewayConfig {
     pub strict_version_negotiation: bool,
     /// Modern poll sources. An empty list leaves the Events extension unadvertised.
     pub events: Vec<modern::EventDefinition>,
-    /// Outil publié qui répond aux méthodes Skills (`action: "mcp"`). Sans lui,
-    /// ou s'il n'est pas dans le catalogue de la vue, l'extension n'est pas annoncée.
+    /// Published tool backing the Skills extension through a private read-only action.
     pub skills: Option<String>,
     /// Vue MCP Apps ; annoncée seulement si son outil est publié dans la vue.
     pub app: Option<apps::AppView>,
@@ -867,6 +866,14 @@ impl<H: ToolHandler> McpGateway<H> {
                 id,
                 JsonRpcError::invalid_params(format!("unknown or unavailable tool: {name}")),
             );
+        }
+
+        // The extension shares the tool's authorization checks, but its
+        // internal action is outside the public tool schema in both eras.
+        if self.config.skills.as_deref() == Some(name.as_str())
+            && arguments.get("action").and_then(Value::as_str) == Some("mcp")
+        {
+            return JsonRpcResponse::error(id, JsonRpcError::invalid_params("unknown skill action"));
         }
 
         match self.handler.call(&name, arguments) {
