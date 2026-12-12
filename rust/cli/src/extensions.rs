@@ -354,7 +354,7 @@ impl ExtensionScope {
         // Registration is inside both the live profile and journal gates.
         // No slow upstream effect holds either lock.
         drop(active);
-        Ok(agent_bridge_extensions::with_outbound_trace(outbound_trace(), || admitted.execute(params))?)
+        Ok(agent_bridge_extensions::with_outbound_trace(Some(outbound_trace), || admitted.execute(params))?)
     }
 
     /// Attaches the status tracker for one-shot operator probes without pooling.

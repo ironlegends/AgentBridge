@@ -758,15 +758,15 @@ fn pooled_stdio_sessions_are_reused_then_closed_when_idle_changed_or_failed() {
     let pool = SessionPool::with_idle(Duration::from_secs(1));
     let fake = Fake::new(Mode::Modern);
     let registry = enabled(&raw).with_stdio_launcher(fake.clone()).with_session_pool(pool.clone());
-    let parent = "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01";
-    let trace = Some((parent.to_owned(), Some("vendor=opaque".to_owned())));
+    const PARENT: &str = "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01";
+    let trace = || Some((PARENT.to_owned(), Some("vendor=opaque".to_owned())));
     let live = agent_bridge_extensions::LiveExtensionRegistry::new(
         registry.clone(), pool.clone(), agent_bridge_extensions::StatusTracker::new());
     let admitted = live.admit("example:search_items", ToolScope::DataOperations, |_| Ok(())).unwrap();
-    let first = agent_bridge_extensions::with_outbound_trace(trace, || admitted.execute(&query("alpha"))).unwrap();
+    let first = agent_bridge_extensions::with_outbound_trace(Some(trace), || admitted.execute(&query("alpha"))).unwrap();
     assert_eq!(first["content"][0]["text"], "fixture");
     assert_eq!(call(&registry).unwrap()["content"][0]["text"], "fixture");
-    assert_eq!(fake.state().traces, [("tools/call".to_owned(), json!(parent), json!("vendor=opaque"))]);
+    assert_eq!(fake.state().traces, [("tools/call".to_owned(), json!(PARENT), json!("vendor=opaque"))]);
     assert_eq!(fake.state().launches, 1);
     assert_eq!(fake.state().methods, ["server/discover", "tools/list", "tools/call", "tools/list", "tools/call"]);
     assert!(fake.state().events.is_empty());

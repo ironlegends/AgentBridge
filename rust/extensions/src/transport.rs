@@ -458,6 +458,18 @@ impl Session {
         Err(error("Extension catalog exceeds pagination limit"))
     }
 
+    fn traced<P: RequestParamsMeta>(&self, trace: Option<TraceSource>, mut params: P) -> P {
+        if let Some((parent, state)) = trace.and_then(|child| child()) {
+            params.set_traceparent(&parent);
+            // Only contained stdio children may receive opaque vendor state.
+            // HTTP adapters are restricted to public documentation searches.
+            if let Some(state) = state.filter(|_| self.child.is_some()) {
+                params.set_tracestate(&state);
+            }
+        }
+        params
+    }
+
     /// Only an explicit modern MRTR result permits another `tools/call`.
     /// All rounds share one deadline and keep the original tool and arguments.
     #[allow(dead_code)]
@@ -471,16 +483,9 @@ impl Session {
         let original = service.peer_info().filter(|info| info.protocol_version == ProtocolVersion::V_2026_07_28)
             .map(|_| arguments.clone());
         if !valid_tool_name(name) { return Err(error("Extension request name cannot be routed")); }
-        let mut params = CallToolRequestParams::new(name.to_owned()).with_arguments(arguments);
-        if let Some((parent, state)) = OUTBOUND_TRACE.take() {
-            params.set_traceparent(&parent);
-            // Only contained stdio children may receive opaque vendor state.
-            // HTTP adapters are restricted to public documentation searches.
-            if let Some(state) = state.filter(|_| self.child.is_some()) {
-                params.set_tracestate(&state);
-            }
-        }
-        match self.run_cancellable(self.service()?.call_tool_once(params), cancel)? {
+        let trace = OUTBOUND_TRACE.take();
+        let params = CallToolRequestParams::new(name.to_owned()).with_arguments(arguments);
+        match self.run_cancellable(service.call_tool_once(self.traced(trace, params)), cancel)? {
             CallToolResponse::InputRequired(mut input) => {
                 let args = original.ok_or_else(|| error("Unsupported legacy extension continuation"))?;
                 let mut sent = std::collections::HashSet::new();
@@ -497,21 +502,21 @@ impl Session {
                     let mut next = CallToolRequestParams::new(name.to_owned()).with_arguments(args.clone());
                     next.request_state = input.request_state;
                     next.input_responses = responses;
-                    match self.run_until(service.call_tool_once(next), cancel, deadline)? {
+                    match self.run_until(service.call_tool_once(self.traced(trace, next)), cancel, deadline)? {
                         CallToolResponse::InputRequired(more) => input = more,
-                        result => return self.finish_call(result, cancel),
+                        result => return self.finish_call(result, cancel, trace),
                     }
                 }
                 Err(error("Extension exceeded the continuation limit"))
             }
-            result => self.finish_call(result, cancel),
+            result => self.finish_call(result, cancel, trace),
         }
     }
 
-    fn finish_call(&self, response: CallToolResponse, cancel: Option<&CancellationToken>) -> Result<Value> {
+    fn finish_call(&self, response: CallToolResponse, cancel: Option<&CancellationToken>, trace: Option<TraceSource>) -> Result<Value> {
         match response {
             CallToolResponse::Complete(result) => Self::encode_result(result),
-            CallToolResponse::Task(created) => self.await_task(created.task, cancel, TASK_DEADLINE),
+            CallToolResponse::Task(created) => self.await_task(created.task, cancel, TASK_DEADLINE, trace),
             _ => Err(error("Unsupported extension reply")),
         }
     }
@@ -520,7 +525,7 @@ impl Session {
         serde_json::to_value(result).map_err(|_| error("Invalid extension tool result"))
     }
 
-    fn await_task(&self, mut task: Task, cancel: Option<&CancellationToken>, budget: Duration) -> Result<Value> {
+    fn await_task(&self, mut task: Task, cancel: Option<&CancellationToken>, budget: Duration, trace: Option<TraceSource>) -> Result<Value> {
         // L'extension n'est définie qu'en 2026-07-28 et seulement si le serveur l'annonce.
         let service = self.service()?;
         let negotiated = service.peer_info().is_some_and(|info|
@@ -531,17 +536,18 @@ impl Session {
         if id.is_empty() || id.len() > 1024 || id.trim() != id || id.chars().any(char::is_control) {
             return Err(error("Extension returned an invalid task identifier"));
         }
-        let outcome = self.poll_task(&mut task, cancel, Instant::now() + budget);
+        let outcome = self.poll_task(&mut task, cancel, Instant::now() + budget, trace);
         // Une tâche négociée encore ouverte après un échec reçoit au plus une
         // demande d'annulation. Une révocation interdit tout nouveau suivi.
         if !task.status.is_terminal() && !cancel.is_some_and(CancellationToken::is_cancelled) {
-            let _ = self.run_until(service.cancel_task(CancelTaskParams::new(task.task_id)), cancel, Instant::now() + CANCEL_DEADLINE);
+            let params = self.traced(trace, CancelTaskParams::new(task.task_id));
+            let _ = self.run_until(service.cancel_task(params), cancel, Instant::now() + CANCEL_DEADLINE);
         }
         outcome
     }
 
     /// Interroge `tasks/get` au rythme proposé (borné) jusqu'à un état final.
-    fn poll_task(&self, task: &mut Task, cancel: Option<&CancellationToken>, deadline: Instant) -> Result<Value> {
+    fn poll_task(&self, task: &mut Task, cancel: Option<&CancellationToken>, deadline: Instant, trace: Option<TraceSource>) -> Result<Value> {
         let mut answered = std::collections::BTreeSet::new();
         loop {
             match task.status {
@@ -556,8 +562,8 @@ impl Session {
                 TaskStatus::Completed => {}
                 _ => return Err(error("Extension task failed or was cancelled")),
             }
-            let reply = self.run_until(
-                self.service()?.get_task(GetTaskParams::new(task.task_id.clone())), cancel, deadline)?;
+            let params = self.traced(trace, GetTaskParams::new(task.task_id.clone()));
+            let reply = self.run_until(self.service()?.get_task(params), cancel, deadline)?;
             if !reply.result_type.is_complete() {
                 return Err(error("Extension returned an incomplete task poll"));
             }
@@ -573,7 +579,7 @@ impl Session {
                 if answered.len() > MAX_INPUTS { return Err(error("Extension task exceeded the input limit")); }
                 if !responses.is_empty() {
                     let update = UpdateTaskParams::new(task.task_id.clone(), responses);
-                    self.run_until(self.service()?.update_task(update), cancel, deadline)?;
+                    self.run_until(self.service()?.update_task(self.traced(trace, update)), cancel, deadline)?;
                 }
             } else if let TaskPayload::Completed { mut result } = polled.payload {
                 // Comme pour une réponse directe, un résultat sans contenu reste valide.
@@ -587,14 +593,15 @@ impl Session {
     }
 }
 
+type TraceSource = fn() -> Option<(String, Option<String>)>;
 thread_local! {
-    static OUTBOUND_TRACE: std::cell::RefCell<Option<(String, Option<String>)>> = const { std::cell::RefCell::new(None) };
+    static OUTBOUND_TRACE: std::cell::Cell<Option<TraceSource>> = const { std::cell::Cell::new(None) };
 }
 
-/// Supply a caller-validated child trace for the next synchronous tool call
-/// only. Restore the surrounding scope even when the call unwinds.
-pub fn with_outbound_trace<T>(trace: Option<(String, Option<String>)>, f: impl FnOnce() -> T) -> T {
-    struct Restore(Option<(String, Option<String>)>);
+/// Derive a fresh child per request within the next synchronous tool call only.
+/// Restore the surrounding scope even when the call unwinds.
+pub fn with_outbound_trace<T>(trace: Option<TraceSource>, f: impl FnOnce() -> T) -> T {
+    struct Restore(Option<TraceSource>);
     impl Drop for Restore {
         fn drop(&mut self) { OUTBOUND_TRACE.set(self.0.take()); }
     }
@@ -1324,8 +1331,8 @@ mod modern_tests {
         let mut session = Session::connect(endpoint(&address).unwrap(), None, headers, None).unwrap();
         assert_eq!(session.catalog().unwrap()[0]["name"], "echo");
         let arguments = json!({"value":1}).as_object().unwrap().clone();
-        let trace = Some((TRACEPARENT.to_owned(), Some("rojo=1".to_owned())));
-        let called = with_outbound_trace(trace, || session.call_tool("echo", arguments)).unwrap();
+        let trace = || Some((TRACEPARENT.to_owned(), Some("rojo=1".to_owned())));
+        let called = with_outbound_trace(Some(trace), || session.call_tool("echo", arguments)).unwrap();
         assert_eq!(called["content"][0]["text"], "fixture");
         server.join().unwrap();
     }
@@ -1364,8 +1371,8 @@ mod modern_tests {
         let (listener, address) = fixture();
         let server = thread::spawn(move || legacy_server(listener, "404"));
         let mut session = open(&address).unwrap();
-        let trace = Some((TRACEPARENT.to_owned(), Some("rojo=1".to_owned())));
-        with_outbound_trace(trace, || {
+        let trace = || Some((TRACEPARENT.to_owned(), Some("rojo=1".to_owned())));
+        with_outbound_trace(Some(trace), || {
             let nested = std::panic::catch_unwind(|| with_outbound_trace(None, || panic!("unwind")));
             assert!(nested.is_err());
             session.call_tool("echo", Map::new()).unwrap();
@@ -1501,7 +1508,7 @@ mod modern_tests {
             let task = Task::new("fixture-task", TaskStatus::Working, "2026-11-25T00:00:00Z", "2026-11-25T00:00:00Z")
                 .with_poll_interval_ms(250);
             let budget = if revoked { TASK_DEADLINE } else { Duration::from_millis(40) };
-            let err = session.await_task(task, Some(&token), budget).unwrap_err();
+            let err = session.await_task(task, Some(&token), budget, None).unwrap_err();
             assert!(err.to_string().contains(if revoked { "revocation" } else { "in time" }), "{err}");
             drop(session);
             server.join().unwrap();
@@ -1584,6 +1591,14 @@ mod modern_tests {
                 let caps = &incoming.body["params"]["_meta"]["io.modelcontextprotocol/clientCapabilities"];
                 assert!(caps["extensions"]["io.modelcontextprotocol/tasks"].is_object());
                 assert_eq!(caps["elicitation"], json!({"form":{}}));
+                let mut spans = std::collections::HashSet::new();
+                let mut check_trace = |meta: &Value| {
+                    let parent = meta["traceparent"].as_str().expect("missing child trace");
+                    assert!(parent.starts_with(&TRACEPARENT[..36]) && parent.ends_with("-01"), "{label}");
+                    assert!(spans.insert(parent.to_owned()), "reused span in {label}");
+                    assert!(meta.get("tracestate").is_none() && meta.get("baggage").is_none());
+                };
+                check_trace(&incoming.body["params"]["_meta"]);
                 let mut previous_id = incoming.body["id"].clone();
                 let mut previous = first;
                 reply(&mut call, "200 OK", &success(&previous_id, previous.clone()), "application/json");
@@ -1593,6 +1608,7 @@ mod modern_tests {
                     let incoming = receive(&mut next);
                     assert_eq!(incoming.body["method"], method, "{label}");
                     let params = &incoming.body["params"];
+                    check_trace(&params["_meta"]);
                     assert_ne!(incoming.body["id"], previous_id);
                     previous_id = incoming.body["id"].clone();
                     if method == "tools/call" {
@@ -1616,7 +1632,13 @@ mod modern_tests {
                 expect_silence(&listener, "Unexpected continuation, poll or replay");
             });
             let mut session = open(&address).unwrap();
-            let outcome = session.call_tool("echo", json!({"value":1}).as_object().unwrap().clone());
+            let trace = || {
+                use std::sync::atomic::AtomicU64;
+                static SPAN: AtomicU64 = AtomicU64::new(1);
+                let span = SPAN.fetch_add(1, Ordering::Relaxed);
+                Some((format!("{}{span:016x}-01", &TRACEPARENT[..36]), Some("rojo=1".to_owned())))
+            };
+            let outcome = with_outbound_trace(Some(trace), || session.call_tool("echo", json!({"value":1}).as_object().unwrap().clone()));
             assert_eq!(outcome.is_ok(), ok, "{label}");
             if matches!(label, "completed" | "direct" | "input in task") {
                 assert_eq!(outcome.as_ref().unwrap()["content"][0]["text"], "done");
