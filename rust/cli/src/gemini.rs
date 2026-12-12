@@ -256,9 +256,9 @@ async fn handle_request(app: Gateway, request: Request, is_mcp: bool, audit: &Re
             Err(reply) => HttpAction::Reply(reply),
             Ok(mut admitted) => {
                 // Only admitted requests may fetch a document, outside the OAuth lock.
-                if let Some(url) = oauth.client_metadata_to_fetch(&mut admitted) {
+                if let Some(url) = oauth.client_metadata_to_fetch(&mut admitted).map(str::to_owned) {
                     drop(oauth);
-                    let document = agent_bridge_extensions::fetch_public_https_bytes(url, 16 * 1024).ok();
+                    let document = agent_bridge_extensions::fetch_public_https_bytes(&url, 16 * 1024).ok();
                     let Ok(locked) = app.oauth.lock() else {
                         return refuse(audit, StatusCode::SERVICE_UNAVAILABLE, "oauth_unavailable", "OAuth unavailable");
                     };
@@ -737,13 +737,18 @@ pub struct WorkstationStart<'a> {
     pub ui_port: Option<u16>,
     pub ui_open: bool,
     pub unified_v1: bool,
-    pub cimd_separate_from: Option<&'a str>,
+    pub cimd: Option<&'a CimdIssuer>,
 }
 
-pub(crate) fn validate_cimd_issuer(dcr_origin:Option<&str>,issuer:&str,profile:DesktopProfile,unified_v1:bool)
+pub(crate) struct CimdIssuer {
+    pub dcr: String,
+    pub pin: agent_bridge_oauth_server::CimdClient,
+}
+
+pub(crate) fn validate_cimd_issuer(cimd:Option<&CimdIssuer>,issuer:&str,profile:DesktopProfile,unified_v1:bool)
     ->Result<(),RuntimeError>{
-    if let Some(dcr_origin)=dcr_origin {
-        if profile!=DesktopProfile::ReadOnly || unified_v1 || canonical_web_origin(dcr_origin)?==issuer {
+    if let Some(cimd)=cimd {
+        if profile!=DesktopProfile::ReadOnly || unified_v1 || canonical_web_origin(&cimd.dcr)?==issuer {
             return Err("CIMD requires a read-only Workstation without --unified-v1 and an HTTPS issuer distinct from DCR".into());
         }
     }
@@ -896,7 +901,14 @@ fn workstation_scope_base(
         "native_chrome_origins":native_chrome_origins,
         "effective_extension_authority":extensions
     });
-    if request.cimd_separate_from.is_some(){authority["oauth_client_registration"]=json!("chatgpt-cimd");}
+    if let Some(cimd)=request.cimd {
+        // Keep the exact authority marker of the original ChatGPT pilot.
+        authority["oauth_client_registration"]=if cimd.pin.provider()==ConnectorClient::ChatGpt {
+            json!("chatgpt-cimd")
+        } else {
+            json!({"cimd":cimd.pin.id(),"callback":cimd.pin.callback()})
+        };
+    }
     Ok(authority)
 }
 
@@ -1317,7 +1329,7 @@ pub(crate) async fn prepare_workstation(
 
     let workstation_origin=canonical_web_origin(request.workstation_origin)?;
     let missions_origin=canonical_web_origin(request.missions_origin)?;
-    validate_cimd_issuer(request.cimd_separate_from,&workstation_origin,request.permitted.profile,request.unified_v1)?;
+    validate_cimd_issuer(request.cimd,&workstation_origin,request.permitted.profile,request.unified_v1)?;
     if workstation_origin==missions_origin {
         return Err("Missions and Workstation require separate HTTPS OAuth resources".into());
     }
@@ -1450,7 +1462,7 @@ pub(crate) async fn prepare_workstation(
         Some(manifest)=>OAuthServer::open_with_capability(options,manifest.identity()?)?,
         None=>OAuthServer::open(options)?,
     };
-    let oauth_owner=if request.cimd_separate_from.is_some(){oauth_owner.with_chatgpt_cimd()?}else{oauth_owner};
+    let oauth_owner=if let Some(cimd)=request.cimd{oauth_owner.with_cimd(cimd.pin.clone())?}else{oauth_owner};
     let oauth=Arc::new(Mutex::new(oauth_owner));
     let mut supervisors = StartupSupervisors { items: Vec::new(), providers: Vec::new(), oauth: Arc::clone(&oauth) };
     // Only after local scope qualification and exclusive OAuth ownership.

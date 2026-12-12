@@ -128,7 +128,7 @@ impl OAuthServer {
 
     /// Reserve a CIMD fetch only for an admitted authorization request.
     /// Fetch outside the OAuth lock, then pass the result to the same server.
-    pub fn client_metadata_to_fetch(&mut self,admitted:&mut AdmittedHttpRequest<'_>)->Option<&'static str>{
+    pub fn client_metadata_to_fetch(&mut self,admitted:&mut AdmittedHttpRequest<'_>)->Option<&str>{
         if admitted.fetching_metadata || admitted.request.method!="GET" || admitted.path!="/oauth/authorize"{
             return None;
         }
@@ -225,7 +225,7 @@ impl OAuthServer {
             ("GET","/health")=>
                 Ok(HttpAction::Reply(HttpResponse::json(200,
                     json!({"ok":true,"name":"agent-bridge-gemini-access"})))),
-            ("POST","/oauth/register") if !self.policy.chatgpt_cimd=>{
+            ("POST","/oauth/register") if self.policy.cimd.is_none()=>{
                 require_content_type(request.content_type,"application/json")?;
                 let payload=request_json(request.body)?;
                 let reply=self.register(payload,now)?;
@@ -234,14 +234,16 @@ impl OAuthServer {
             ("GET","/oauth/authorize")=>{
                 let input=params(query,16_384)?;
                 match self.authorize(&input,now,fetched)?{
-                    AuthorizationFlow::PendingLocalApproval(id)=>{
+                    AuthorizationFlow::PendingLocalApproval(id,name)=>{
+                        let client=name.zip(self.policy.cimd.as_ref()).map(|(name,pin)|
+                            format!("Nom déclaré : {name}\nRetour : {}\n",pin.callback())).unwrap_or_default();
                         let scope=if self.policy.audience_str()=="workstation"{
                             "missions et outils de poste de travail de cet ordinateur"
                         }else{
-                            "outils MCP de mission autorises localement"
+                            "outils MCP de mission autorisés localement"
                         };
                         Ok(HttpAction::Reply(HttpResponse::text(200,format!(
-                            "Agent Bridge : approbation locale requise.\n\nDemande : {id}\nAcces : {scope}.\n\nLe proprietaire doit approuver cette demande localement. Actualisez ensuite cette page. Aucun acces n'est accorde en attendant.\n"
+                            "Agent Bridge : approbation locale requise.\n\nDemande : {id}\n{client}Accès : {scope}.\n\nLe propriétaire doit approuver cette demande localement. Actualisez ensuite cette page. Aucun accès n’est accordé en attendant.\n"
                         ))))
                     }
                     AuthorizationFlow::RedirectToGoogle(url)=>

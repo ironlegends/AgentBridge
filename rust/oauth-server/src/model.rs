@@ -26,7 +26,7 @@ pub(crate) struct Policy {
     pub base: String,
     pub resource: String,
     pub audience: Audience,
-    pub chatgpt_cimd: bool,
+    pub cimd: Option<CimdClient>,
 }
 
 impl Policy {
@@ -44,7 +44,7 @@ impl Policy {
         if base == "null" || base.len() > 8096 {
             return Err(OAuthError::Invalid("invalid_public_origin"));
         }
-        Ok(Self { resource: format!("{base}/mcp"), base, audience, chatgpt_cimd: false })
+        Ok(Self { resource: format!("{base}/mcp"), base, audience, cimd: None })
     }
     pub fn audience_str(&self) -> &'static str {
         match self.audience { Audience::Missions => "missions", Audience::Workstation => "workstation" }
@@ -71,7 +71,7 @@ impl Policy {
             "token_endpoint_auth_methods_supported":["client_secret_post","client_secret_basic"],
             "scopes_supported":[SCOPE]
         });
-        if self.chatgpt_cimd {
+        if self.cimd.is_some() {
             if let Some(fields)=metadata.as_object_mut(){fields.remove("registration_endpoint");}
             metadata["client_id_metadata_document_supported"] = json!(true);
             metadata["token_endpoint_auth_methods_supported"] = json!(["none"]);
@@ -159,10 +159,36 @@ impl ConnectorClient {
             Self::Generic => generic_callback(redirect),
         }
     }
-    pub(crate) fn matches_id(self, client_id: &str) -> bool {
-        (self==Self::ChatGpt && client_id==CIMD_CLIENT_ID)
-            || client_id.starts_with(self.id_prefix())
+    pub(crate) fn matches_id(self, client_id: &str, callback: &str) -> bool {
+        if client_id.starts_with("https://") {
+            return agent_bridge_oauth_compat::cimd_provider(client_id,callback)==Some(self.name());
+        }
+        client_id.starts_with(self.id_prefix())
                 && token_shape(&client_id[self.id_prefix().len()..])
+    }
+}
+
+/// The operator selects one immutable client per isolated issuer.
+#[derive(Clone, Debug)]
+pub struct CimdClient {
+    pub(crate) id: String,
+    pub(crate) callback: String,
+    pub(crate) provider: ConnectorClient,
+}
+impl CimdClient {
+    pub fn new(id: &str, callback: &str) -> Result<Self> {
+        let provider = callback_family(callback,false)
+            .filter(|kind| id.starts_with("https://") && kind.matches_id(id,callback))
+            .ok_or(OAuthError::Invalid("invalid_cimd_client"))?;
+        Ok(Self { id:id.into(), callback:callback.into(), provider })
+    }
+    pub fn id(&self) -> &str { &self.id }
+    pub fn callback(&self) -> &str { &self.callback }
+    pub fn provider(&self) -> ConnectorClient { self.provider }
+}
+impl Default for CimdClient {
+    fn default() -> Self {
+        Self { id:CIMD_CLIENT_ID.into(), callback:CIMD_CALLBACK.into(), provider:ConnectorClient::ChatGpt }
     }
 }
 
@@ -375,6 +401,8 @@ pub(crate) struct Binding {
     pub client_id: String,
     pub redirect: String,
     pub challenge: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cimd_name: Option<String>,
     pub state: String,
     pub resource: String,
     pub scope: String,
@@ -438,11 +466,12 @@ impl Client {
             || !redirects.iter().all(|url| provider.callback(url, true))
         { return None }
         let method = obj.get("method")?.as_str()?.to_owned();
-        if id.starts_with("https://") && !(id==CIMD_CLIENT_ID && provider==ConnectorClient::ChatGpt
-            && method=="none" && redirects==[CIMD_CALLBACK]) { return None; }
+        let cimd=id.starts_with("https://");
+        if cimd && (method!="none" || redirects.len()!=1 || !provider.callback(&redirects[0],false)
+            || !provider.matches_id(id,&redirects[0])) { return None; }
         let secret_hash = match method.as_str() {
             "none" => {
-                if (provider != ConnectorClient::Generic && id!=CIMD_CLIENT_ID)
+                if (provider != ConnectorClient::Generic && !cimd)
                     || obj.contains_key("secretHash") {
                     return None;
                 }

@@ -2351,6 +2351,23 @@ test("native Git pending restore and publication are invalidated by a same-profi
   }
 });
 
+test("Approvals distinguish simultaneous requests for the same CIMD client", async () => {
+  const data = panel("read-only");
+  const ui = await ready(data);
+  const ids = ["request-alpha", "request-beta"];
+  const pending = ids.map((id) => ({ id, provider: "client", clientId: "https://example.invalid/client",
+    clientName: "<Example> review", redirectUri: "https://example.invalid/cb", resource: "https://service.example.invalid/mcp" }));
+  await showApprovals(ui, data, { configured: true, origin: "https://service.example.invalid", pending });
+  const cards = ui.el("approvalsBody").innerHTML.split('<div class="request-block">').slice(1);
+  assert.equal(cards.length, ids.length);
+  cards.forEach((card, i) => {
+    const visible = card.replace(/<[^>]+>/g, "");
+    assert.ok(visible.includes(ids[i]) && !visible.includes(ids[1 - i]));
+    assert.match(visible, /&lt;Example&gt; review/);
+    assert.ok(visible.includes(pending[i].redirectUri));
+  });
+});
+
 test("Approvals names generic OAuth clients and marks declared names as not verified", async () => {
   const data = panel("read-only");
   const oauth = {

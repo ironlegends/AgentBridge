@@ -132,6 +132,17 @@ async fn cimd_issuer_requires_distinct_read_only_configuration_and_state() {
     assert!(WorkstationConfig::from_cli_args(&pilot).is_err());
     let _=pilot.pop();
 
+    let pin = ["--cimd-client", "https://claude.ai/oauth/mcp-oauth-client-metadata",
+        "https://claude.ai/api/mcp/auth_callback"].map(str::to_owned);
+    let mut selected=legacy.clone();
+    selected.extend(pin.clone());
+    assert!(WorkstationConfig::from_cli_args(&selected).is_err(), "never enable CIMD on the DCR issuer");
+    selected=pilot.clone();
+    selected.extend(pin.clone());
+    assert!(WorkstationConfig::from_cli_args(&selected).is_ok(), "accept a pinned Claude client");
+    selected.extend(pin.clone());
+    assert!(WorkstationConfig::from_cli_args(&selected).is_err(), "ambiguous client");
+
     let mut running = start_backend(WorkstationConfig::from_cli_args(&legacy).unwrap()).await.unwrap();
     assert!(running.shutdown().await.unwrap().clean);
     let refusal = start_backend(WorkstationConfig::from_cli_args(&pilot).unwrap()).await.err().unwrap();
@@ -162,6 +173,9 @@ async fn cimd_issuer_requires_distinct_read_only_configuration_and_state() {
     assert_eq!(discovery["issuer"],separate[4]);
     assert_eq!(discovery["token_endpoint_auth_methods_supported"],serde_json::json!(["none"]));
     assert!(running.shutdown().await.unwrap().clean);
+    separate.extend(pin);
+    let refusal = start_backend(WorkstationConfig::from_cli_args(&separate).unwrap()).await.err().unwrap();
+    assert!(refusal.to_string().contains("Workstation authority changed"));
     separate.truncate(18);
     let refusal = start_backend(WorkstationConfig::from_cli_args(&separate).unwrap()).await.err().unwrap();
     assert!(refusal.to_string().contains("Workstation authority changed"));

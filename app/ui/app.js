@@ -1711,6 +1711,7 @@
         const provider = String((req && req.provider) || "").toLowerCase();
         if (provider === "chatgpt") return "ChatGPT";
         if (provider === "gemini") return "Gemini";
+        if (String(req?.clientId).startsWith("https://")) return "Client";
         const name = String((req && req.clientName) || "").toLowerCase();
         if ((req && req.redirectUri) === "https://antigravity.google/oauth-callback" || name.includes("antigravity")) {
           return "Antigravity";
@@ -1735,9 +1736,11 @@
         } else {
           html += pending.map((req) => {
             const provider = String((req && req.provider) || "").toLowerCase();
-            const declaredNotice = provider === "chatgpt" || provider === "gemini"
-              ? ""
-              : '<div class="item-meta">Name declared by the client, not verified.</div>';
+            const declaredNotice = String(req.clientId).startsWith("https://")
+              ? '<div class="item-meta">Declared name (unverified) <code>' + escapeHtml(req.clientName) +
+                '</code><br>Match this request ID with the authorization page before approving<br><code>' + escapeHtml(req.id) + '</code></div>'
+              : provider === "chatgpt" || provider === "gemini" ? ""
+                : '<div class="item-meta">Name declared by the client, not verified.</div>';
             return '<div class="request-block">' +
               '<div class="set-row request-head"><span class="set-title">' + escapeHtml(requestClientLabel(req)) +
                 '</span><span class="pill accent" title="Client ID">' + escapeHtml(req.clientId) + "</span></div>" +
