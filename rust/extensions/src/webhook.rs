@@ -171,7 +171,9 @@ mod tests {
 
     #[test]
     fn signed_post_checks_all_answers_before_sending_and_preserves_the_wire_body() {
-        let message = Message { url: "https://hook.fixture/events?tenant=one", key: &[7; 24],
+        let mut key = [0; 24];
+        crate::transport::https_tls().unwrap().crypto_provider().secure_random.fill(&mut key).unwrap();
+        let message = Message { url: "https://hook.fixture/events?tenant=one", key: &key,
             id: "msg_test", subscription: "sub_one", body: br#"{"name":"mission.event"}"#, verification: false };
         let address = "93.184.216.34:443".parse().unwrap();
         for answers in [vec![], vec![address, "127.0.0.1:443".parse().unwrap()]] {
@@ -187,10 +189,14 @@ mod tests {
             assert_eq!(headers["content-type"], "application/json");
             assert_eq!(headers["webhook-id"], "msg_test");
             assert_eq!(headers["x-mcp-subscription-id"], "sub_one");
-            let at = headers["webhook-timestamp"].to_str().unwrap().parse().unwrap();
+            let at: u64 = headers["webhook-timestamp"].to_str().unwrap().parse().unwrap();
             let body = request.body().unwrap().as_bytes().unwrap();
             assert_eq!(body, br#"{"name":"mission.event"}"#);
-            assert_eq!(headers["webhook-signature"], signature(&[7; 24], "msg_test", at, body));
+            let tag = headers["webhook-signature"].to_str().unwrap().strip_prefix("v1,").unwrap();
+            let mut verifier = Hmac::<sha2::Sha256>::new_from_slice(&key).unwrap();
+            verifier.update(format!("msg_test.{at}.").as_bytes());
+            verifier.update(body);
+            verifier.verify_slice(&STANDARD.decode(tag).unwrap()).unwrap();
             Ok((204, vec![]))
         });
         assert_eq!(result, Ok((204, vec![])));
