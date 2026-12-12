@@ -365,7 +365,9 @@ The flag alone selects the [ChatGPT document](https://chatgpt.com/oauth/client.j
 
 Use interactive enrollment for this issuer. Compare the full request ID with the one on the authorization page, especially when two requests use the same client. Verify the document URL and exact callback. The client declares its own name. Only public clients offering `none` with `S256` PKCE qualify. This issuer rejects DCR, client secrets and JWT assertions. The advertised HTTPS OAuth endpoints must be independently reachable even with a Secure MCP Tunnel. Existing DCR clients need no change.
 
-The local flow was exercised with the public ChatGPT and Claude documents and synthetic generic and Google clients. Hosted sign-in remains unverified. Keep Gemini Web on DCR until a supported Google document and callback have been verified. See [client restrictions](ARCHITECTURE.md#any-client-oauth-trust-boundary).
+For [local Antigravity clients](https://antigravity.google/docs/mcp/), use `--cimd-client https://antigravity.google/oauth/client-metadata.json https://antigravity.google/oauth-callback`. This pair excludes Remote Agents.
+
+Local tests used public ChatGPT, Claude and Antigravity documents. Hosted sign-in remains unverified. Keep Gemini Web on DCR until its own document and exact app-specific callback are verified. See [client restrictions](ARCHITECTURE.md#any-client-oauth-trust-boundary).
 
 ### 5.5 Gemini Web and optional Missions-only connections
 
