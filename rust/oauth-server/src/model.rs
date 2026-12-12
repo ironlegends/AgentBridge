@@ -17,6 +17,7 @@ pub(crate) const PUBLIC_ROTATION_MAX: usize = agent_bridge_oauth_compat::PUBLIC_
 pub(crate) const ACCESS_TTL_MS: i64 = 3_600_000;
 pub(crate) const GRANT_TTL_MS: i64 = 30 * 86_400_000;
 pub(crate) const APPROVAL_TTL_MS: i64 = 600_000;
+pub(crate) use agent_bridge_oauth_compat::{CIMD_CALLBACK, CIMD_CLIENT_ID};
 pub(crate) const CODE_TTL_MS: i64 = 60_000;
 pub(crate) const MAX_SAFE_JS_INTEGER: i64 = 9_007_199_254_740_991;
 
@@ -25,6 +26,7 @@ pub(crate) struct Policy {
     pub base: String,
     pub resource: String,
     pub audience: Audience,
+    pub chatgpt_cimd: bool,
 }
 
 impl Policy {
@@ -42,7 +44,7 @@ impl Policy {
         if base == "null" || base.len() > 8096 {
             return Err(OAuthError::Invalid("invalid_public_origin"));
         }
-        Ok(Self { resource: format!("{base}/mcp"), base, audience })
+        Ok(Self { resource: format!("{base}/mcp"), base, audience, chatgpt_cimd: false })
     }
     pub fn audience_str(&self) -> &'static str {
         match self.audience { Audience::Missions => "missions", Audience::Workstation => "workstation" }
@@ -56,7 +58,7 @@ impl Policy {
         }
     }
     pub fn authorization_server_metadata(&self) -> Value {
-        json!({
+        let mut metadata = json!({
             "issuer":self.base,
             "authorization_endpoint":format!("{}/oauth/authorize",self.base),
             "token_endpoint":format!("{}/oauth/token",self.base),
@@ -68,7 +70,13 @@ impl Policy {
             "authorization_response_iss_parameter_supported":true,
             "token_endpoint_auth_methods_supported":["client_secret_post","client_secret_basic"],
             "scopes_supported":[SCOPE]
-        })
+        });
+        if self.chatgpt_cimd {
+            if let Some(fields)=metadata.as_object_mut(){fields.remove("registration_endpoint");}
+            metadata["client_id_metadata_document_supported"] = json!(true);
+            metadata["token_endpoint_auth_methods_supported"] = json!(["none"]);
+        }
+        metadata
     }
     pub fn protected_resource_metadata(&self) -> Value {
         json!({
@@ -152,8 +160,9 @@ impl ConnectorClient {
         }
     }
     pub(crate) fn matches_id(self, client_id: &str) -> bool {
-        client_id.starts_with(self.id_prefix())
-            && token_shape(&client_id[self.id_prefix().len()..])
+        (self==Self::ChatGpt && client_id==CIMD_CLIENT_ID)
+            || client_id.starts_with(self.id_prefix())
+                && token_shape(&client_id[self.id_prefix().len()..])
     }
 }
 
@@ -311,6 +320,15 @@ pub(crate) fn chatgpt_callback(raw:&str)->bool {
     !id.is_empty()&&id.len()<=128&&id.bytes().all(|b|
         b.is_ascii_alphanumeric()||b==b'_'||b==b'-')
 }
+/// A CIMD document describes client capabilities, not server grants.
+pub(crate) fn supported_cimd_flows(obj:&serde_json::Map<String,Value>)->bool{
+    obj.get("grant_types").is_none_or(|types|types.as_array().is_some_and(|types|
+        types.iter().all(|t|t.as_str().is_some_and(|t|!t.is_empty()))
+            && types.iter().any(|t|t.as_str()==Some("authorization_code"))))
+        && obj.get("response_types").is_none_or(|types|types.as_array().is_some_and(|types|
+            !types.is_empty() && types.iter().all(|t|t.as_str()==Some("code"))))
+}
+
 pub(crate) fn callback_family(raw:&str,registration:bool)->Option<ConnectorClient>{
     if ConnectorClient::ChatGpt.callback(raw,registration){Some(ConnectorClient::ChatGpt)}
     else if ConnectorClient::Gemini.callback(raw,registration){Some(ConnectorClient::Gemini)}
@@ -402,7 +420,7 @@ impl Client {
     pub fn is_public(&self) -> bool {
         self.method == "none"
     }
-    pub fn from_json(value: &Value) -> Option<Self> {
+    pub fn from_json(id: &str, value: &Value) -> Option<Self> {
         if revoked_extension(value) { return None }
         let obj = value.as_object()?;
         let redirects: Vec<_> = obj.get("redirects")?.as_array()?.iter()
@@ -420,9 +438,12 @@ impl Client {
             || !redirects.iter().all(|url| provider.callback(url, true))
         { return None }
         let method = obj.get("method")?.as_str()?.to_owned();
+        if id.starts_with("https://") && !(id==CIMD_CLIENT_ID && provider==ConnectorClient::ChatGpt
+            && method=="none" && redirects==[CIMD_CALLBACK]) { return None; }
         let secret_hash = match method.as_str() {
             "none" => {
-                if provider != ConnectorClient::Generic || obj.contains_key("secretHash") {
+                if (provider != ConnectorClient::Generic && id!=CIMD_CLIENT_ID)
+                    || obj.contains_key("secretHash") {
                     return None;
                 }
                 None
