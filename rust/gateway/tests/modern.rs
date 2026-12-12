@@ -275,6 +275,14 @@ fn app_view_is_attached_to_its_published_tool_in_both_eras() {
     }
     // En 2026-07-28, la vue ouvre la première page de ressources ; les suivantes viennent des compétences.
     let first = modern("resources/list", json!({})).result.unwrap();
+    let templates = "resources/templates/list";
+    let current = modern(templates, json!({})).result.unwrap();
+    assert_eq!(current["ttlMs"], 0);
+    assert_eq!(current["cacheScope"], "private");
+    for result in [legacy(&gw, templates, json!({})).result.unwrap(), current] {
+        assert_eq!(result["resourceTemplates"], json!([]));
+        assert!(result.get("nextCursor").is_none());
+    }
     for listed in [&legacy(&gw, "resources/list", json!({})).result.unwrap(), &first] {
         let view = &listed["resources"][0];
         assert_eq!((&view["uri"], &view["mimeType"]), (&json!("ui://fixture/view.html"), &json!(UI_MIME_TYPE)));
@@ -288,6 +296,7 @@ fn app_view_is_attached_to_its_published_tool_in_both_eras() {
         assert_eq!(read.result.unwrap()["contents"][0]["_meta"]["ui"]["csp"], json!({"connectDomains":[],"resourceDomains":[]}));
     }
     for (method, params) in [("resources/read", json!({"uri":"ui://fixture/other.html"})), ("resources/read", json!({})),
+        (templates, json!({"cursor":"unused"})), (templates, json!({"uri":"ui://fixture/view.html"})),
         ("resources/list", json!({"cursor":7})), ("resources/list", json!({"cursor":null})),
         ("resources/read", json!({"uri":"ui://fixture/view.html","x":1}))] {
         assert_eq!(legacy(&gw, method, params.clone()).error.unwrap().code, -32602, "{method} {params}");
@@ -299,6 +308,7 @@ fn app_view_is_attached_to_its_published_tool_in_both_eras() {
     assert!(legacy(&hidden, "initialize", json!({"protocolVersion":"2025-06-18"})).result.unwrap()["capabilities"]
         .get("extensions").is_none());
     assert_eq!(legacy(&hidden, "resources/list", json!({})).error.unwrap().code, -32601);
+    assert_eq!(legacy(&hidden, templates, json!({})).error.unwrap().code, -32601);
     let hidden_list = hidden.handle_modern(req("resources/list", json!({}))).unwrap().result.unwrap();
     assert_eq!(hidden_list["resources"], json!([{"uri":"skill://a/SKILL.md"}]));
     let hidden_read = hidden.handle_modern(req("resources/read", json!({"uri":"ui://fixture/view.html"}))).unwrap();
@@ -584,6 +594,7 @@ fn skills_are_served_only_through_a_published_source() {
     let hidden = McpGateway::new(config(), vec![], ToolMapHandler::new());
     let discovered = hidden.handle_modern(req("server/discover", json!({}))).unwrap().result.unwrap();
     assert!(discovered["capabilities"].get("resources").is_none());
+    assert_eq!(hidden.handle_modern(req("resources/templates/list", json!({}))).unwrap().error.unwrap().code, -32601);
     assert_eq!(hidden.handle_modern(req("skills/list", json!({}))).unwrap().error.unwrap().code, -32601);
 
     // The internal action is unavailable to tools/call in either era.

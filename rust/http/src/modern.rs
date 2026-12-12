@@ -15,23 +15,27 @@ const METHOD_HEADER: &str = "mcp-method";
 const NAME_HEADER: &str = "mcp-name";
 
 fn modern_intent(headers: &HeaderMap, message: &Value) -> bool {
-    let modern_body = agent_bridge_gateway::modern::has_modern_marker(message);
-    // A legacy `initialize` precedes any negotiated version header, so its
-    // version is negotiated from the body as the legacy spec requires.
-    let legacy_initialize = !modern_body
-        && message.get("method").and_then(Value::as_str) == Some("initialize");
-    let modern_version = match single(headers, VERSION_HEADER) {
-        // Several version lines are ambiguous and refused as modern.
-        Err(()) => true,
-        Ok(Some(version)) => !legacy_initialize
-            && !agent_bridge_gateway::DEFAULT_SUPPORTED_PROTOCOL_VERSIONS.contains(&version),
-        Ok(None) => false,
-    };
-    headers.contains_key(METHOD_HEADER)
+    if agent_bridge_gateway::modern::has_modern_marker(message)
         || headers.contains_key(NAME_HEADER)
         || headers.keys().any(|name| name.as_str().starts_with("mcp-param-"))
-        || modern_version
-        || modern_body
+    {
+        return true;
+    }
+    let Ok(version) = single(headers, VERSION_HEADER) else { return true };
+    let legacy = version.is_some_and(|v| agent_bridge_gateway::DEFAULT_SUPPORTED_PROTOCOL_VERSIONS.contains(&v));
+    let method = message.get("method").and_then(Value::as_str);
+    match single(headers, METHOD_HEADER) {
+        // Without routing hints, initialize negotiates its version from the body.
+        Ok(None) => method != Some("initialize") && version.is_some() && !legacy,
+        // Some legacy clients mirror these two handshake methods in a header.
+        Ok(Some(hint)) if legacy && method == Some(hint) => match hint {
+            "initialize" => message.get("id").is_none()
+                || message.pointer("/params/protocolVersion").and_then(Value::as_str) != version,
+            "notifications/initialized" => message.get("id").is_some(),
+            _ => true,
+        },
+        _ => true,
+    }
 }
 
 /// Read one header only. Multiple field lines are ambiguous and rejected.
@@ -126,20 +130,17 @@ pub enum Preflight {
     Reject(StatusCode, String),
 }
 
-/// Classify one POST body and validate modern routing headers. A request with
-/// any modern marker in its headers or body is never downgraded to legacy.
+/// A method hint is compatible with a matching legacy handshake only.
+/// Modern metadata and ambiguous routing headers never downgrade to legacy.
 pub fn preflight(headers: &HeaderMap, body: &str) -> Preflight {
-    let message = match serde_json::from_str::<Value>(body) {
+    let message = match agent_bridge_gateway::modern::parse_unique(body) {
         Ok(message) => message,
-        // Legacy parsing reports its own error for invalid JSON.
-        Err(_) if !headers_mark_modern(headers) => return Preflight::Legacy,
+        // Legacy owns malformed JSON. Syntactically valid duplicate keys are
+        // ambiguous in either era and must never reach the router.
+        Err(_) if !headers_mark_modern(headers) && serde_json::from_str::<Value>(body).is_err() =>
+            return Preflight::Legacy,
         Err(_) => return Preflight::Reject(StatusCode::BAD_REQUEST, parse_error()),
     };
-    // Duplicate keys are refused in both eras: the parser keeps the last
-    // duplicate, which could hide a modern marker and downgrade the request.
-    if agent_bridge_gateway::modern::parse_unique(body).is_err() {
-        return Preflight::Reject(StatusCode::BAD_REQUEST, parse_error());
-    }
     if !modern_intent(headers, &message) {
         return Preflight::Legacy;
     }
@@ -355,6 +356,37 @@ mod tests {
         unknown.insert(VERSION_HEADER, HeaderValue::from_static("2025-09-01"));
         assert!(matches!(preflight(&unknown, &initialize), Preflight::Legacy));
         assert!(matches!(preflight(&unknown, &legacy), Preflight::Reject(StatusCode::BAD_REQUEST, _)));
+    }
+
+    #[test]
+    fn legacy_handshake_accepts_only_matching_method_hints() {
+        let version = "2025-11-25";
+        let init = json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":version}});
+        let ack = json!({"jsonrpc":"2.0","method":"notifications/initialized"});
+        for request in [init, ack] {
+            let method = HeaderValue::from_str(request["method"].as_str().unwrap()).unwrap();
+            let mut h = HeaderMap::new();
+            h.insert(METHOD_HEADER, method.clone());
+            let body = request.to_string();
+            let refused = |h: &HeaderMap, body: &str| matches!(preflight(h, body), Preflight::Reject(StatusCode::BAD_REQUEST, _));
+            assert!(refused(&h, &body));
+            h.insert(VERSION_HEADER, HeaderValue::from_static(version));
+            assert!(matches!(preflight(&h, &body), Preflight::Legacy));
+            for (key, value) in [(METHOD_HEADER, "tools/call"), (NAME_HEADER, "echo"),
+                ("mcp-param-x", "y"), (VERSION_HEADER, "2026-07-28")] {
+                let mut bad = h.clone();
+                bad.insert(key, HeaderValue::from_static(value));
+                assert!(refused(&bad, &body));
+            }
+            if request["method"] == "initialize" {
+                assert!(refused(&h, &body.replace(version, "2025-06-18")));
+            }
+            let mut marked = request.clone();
+            marked["params"]["_meta"][VERSION_KEY] = json!("2026-07-28");
+            assert!(refused(&h, &marked.to_string()));
+            h.append(METHOD_HEADER, method);
+            assert!(refused(&h, &body));
+        }
     }
 
     #[test]

@@ -698,7 +698,7 @@ impl<H: ToolHandler> McpGateway<H> {
                 self.legacy_extension(id, &method, params),
             "tools/list" => self.handle_tools_list(id, params),
             "tools/call" => self.handle_tools_call(id, params),
-            "resources/list" | "resources/read" if self.app().is_some() => self.legacy_extension(id, &method, params),
+            "resources/list" | "resources/templates/list" | "resources/read" if self.app().is_some() => self.legacy_extension(id, &method, params),
             _ => JsonRpcResponse::error(
                 id,
                 JsonRpcError::method_not_found(format!("method not found: {method}")),
@@ -796,7 +796,7 @@ impl<H: ToolHandler> McpGateway<H> {
         self.config.app.as_ref().filter(|app| self.has_published_tool(app.tool))
     }
 
-    /// `resources/list` et `resources/read` de l'ère `initialize` : la vue seule.
+    /// Seule la vue MCP Apps est disponible après `initialize`.
     fn legacy_extension(&self, id: JsonRpcId, method: &str, params: Option<Value>) -> JsonRpcResponse {
         let params = match params {
             None | Some(Value::Null) => Map::new(),
@@ -806,7 +806,7 @@ impl<H: ToolHandler> McpGateway<H> {
         if method.starts_with("events/") {
             return JsonRpcResponse::from_result(id, self.dispatch_event(method, &params, true));
         }
-        let allowed = if method == "resources/list" { "cursor" } else { "uri" };
+        let allowed = if method == "resources/read" { "uri" } else { "cursor" };
         if params.keys().any(|key| key != "_meta" && key != allowed) {
             return JsonRpcResponse::error(id, JsonRpcError::invalid_params(format!("unexpected {method} parameter")));
         }

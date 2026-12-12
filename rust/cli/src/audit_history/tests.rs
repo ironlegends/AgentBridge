@@ -429,7 +429,7 @@ fn audit_history_safe_reader_skips_corrupt_oversized_and_tampered_lines() {
 #[test]
 fn audit_history_redacts_and_validates_restricted_non_mcp_events() {
     for method in ["events/list", "events/poll", "events/stream", "events/subscribe", "events/unsubscribe",
-        "skills/list", "skills/get", "resources/list", "resources/read"] {
+        "skills/list", "skills/get", "resources/list", "resources/templates/list", "resources/read"] {
         assert_eq!(classify_method(method), (AuditEventKind::McpRequest, method));
     }
     let mcp = PersistedAuditRecord::from_fields(

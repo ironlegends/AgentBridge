@@ -1,7 +1,7 @@
 //! Owner-private bounded durable history for audited MCP, OAuth, and lifecycle events.
 
 use crate::capability_manifest::audit_tool_name;
-use crate::request_audit::ALLOWED_MCP_METHODS;
+use crate::request_audit::allowlisted_mcp_method;
 use agent_bridge_missions::ActivityAttribution;
 use agent_bridge_lifecycle::{private_store, LifecycleError};
 use serde::{Deserialize, Serialize};
@@ -327,10 +327,6 @@ fn sanitize_error_code(code: Option<PersistedErrorCode>) -> Option<PersistedErro
             }
         }
     })
-}
-
-fn allowlisted_mcp_method(method: &str) -> &'static str {
-    crate::request_audit::allowlisted(Some(method), ALLOWED_MCP_METHODS)
 }
 
 fn classify_method(method: &str) -> (AuditEventKind, &'static str) {

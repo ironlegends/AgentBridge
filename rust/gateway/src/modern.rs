@@ -139,6 +139,10 @@ impl<H: ToolHandler> McpGateway<H> {
     pub(super) fn dispatch_resource(&self, method: &str, params: &Map<String, Value>, modern: bool) -> Result<Value, JsonRpcError> {
         let app = self.app();
         if !modern && app.is_none() { return Err(JsonRpcError::method_not_found(method)); }
+        if method == "resources/templates/list" {
+            if params.contains_key("cursor") { return Err(JsonRpcError::invalid_params("unknown template cursor")); }
+            return Ok(json!({"resourceTemplates": []}));
+        }
         let uri = params.get("uri").and_then(Value::as_str);
         if let Some(view) = app.filter(|v| method == "resources/read" && uri == Some(v.uri)) {
             return Ok(view.contents());
@@ -247,7 +251,7 @@ impl<H: ToolHandler> McpGateway<H> {
                 &["_meta", "name", "arguments", "cursor", "maxAgeMs", "maxEvents"],
             "skills/list" if self.skills().is_some() => &["_meta", "cursor"],
             "skills/get" if self.skills().is_some() => &["_meta", "uri"],
-            "resources/list" if resources() => &["_meta", "cursor"],
+            "resources/list" | "resources/templates/list" if resources() => &["_meta", "cursor"],
             "resources/read" if resources() => &["_meta", "uri"],
             _ => &[],
         };
@@ -312,7 +316,7 @@ impl<H: ToolHandler> McpGateway<H> {
                 if !self.config.events.is_empty() => JsonRpcResponse::from_result(id, self.dispatch_event(method, params, false)),
             "skills/list" | "skills/get" if self.skills().is_some() =>
                 JsonRpcResponse::from_result(id, self.dispatch_skill(method, params)),
-            "resources/list" | "resources/read" if resources() =>
+            "resources/list" | "resources/templates/list" | "resources/read" if resources() =>
                 JsonRpcResponse::from_result(id, self.dispatch_resource(method, params, true)),
             _ => JsonRpcResponse::error(
                 id,
@@ -321,7 +325,7 @@ impl<H: ToolHandler> McpGateway<H> {
         };
         if let Some(Value::Object(result)) = &mut response.result {
             result.insert("resultType".into(), json!("complete"));
-            if matches!(method, "skills/list" | "skills/get" | "resources/list" | "resources/read") {
+            if matches!(method, "skills/list" | "skills/get" | "resources/list" | "resources/templates/list" | "resources/read") {
                 // The active revision can change or be revoked between requests.
                 result.insert("ttlMs".into(), json!(0));
                 result.insert("cacheScope".into(), json!("private"));
