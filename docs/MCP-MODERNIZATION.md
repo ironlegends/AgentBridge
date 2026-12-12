@@ -239,13 +239,13 @@ Under [SEP-3415](https://modelcontextprotocol.io/seps/3415-events-extension), mo
 
 ### Signed mission webhooks
 
-On Linux and macOS, the operator can enable outbound HTTPS delivery on the OAuth Missions listener only.
+On Windows, Linux and macOS, only the OAuth Missions listener can send HTTPS webhooks. Use the private context handle of an attached member. A one-use Windows actor proof cannot authorize a subscription.
 
 ```sh
 agent-bridge gemini serve <database> <private-state> <https-origin> <loopback-port> --mission-webhooks
 ```
 
-Omit the flag to keep webhooks off. Stdio, unauthenticated loopback HTTP, Workstation and Windows do not offer webhooks. When enabled, `events/list` offers `poll` and `webhook` on 2026-07-28. Legacy `initialize` clients discover `capabilities.events` and see only `webhook` in the list.
+Omit the flag to keep webhooks off. Stdio, unauthenticated loopback HTTP and Workstation do not offer webhooks. When enabled, `events/list` offers `poll` and `webhook` on 2026-07-28. Legacy `initialize` clients discover `capabilities.events` and see only `webhook` in the list.
 
 1. Call `events/subscribe` with the poll name and arguments, plus `delivery: {mode: "webhook", url, secret}`. Prefix the base64 encoding of 24 to 64 random bytes with `whsec_`. Provide an optional replay `cursor`, `maxAgeMs` and suggested `ttlMs`. An omitted or null TTL grants one hour. Finite suggestions are clamped to one minute through one hour.
 2. Use a public HTTPS DNS name on port 443. Each attempt resolves the name, rejects mixed or non-public answers, pins the addresses and disables redirects, proxies and automatic retries. The first subscription for a grant and URL requires a signed verification POST. Verify the signature, then echo the challenge as `{"challenge":"<nonce>"}` in a 2xx JSON response of at most 64 KiB. Verification failure returns `CallbackEndpointError` (`-32027`) with a categorical `data.reason`.

@@ -154,7 +154,6 @@ pub fn inspect_revision(project: &Path, database: &Path, settings: &Path) -> Res
 /// Internal poll handler and signing name, never a published tool.
 const MISSION_EVENTS: &str = "agent_bridge_mission_events";
 /// Internal webhook subscription handler, never a published tool.
-#[cfg(not(windows))]
 const MISSION_WEBHOOKS: &str = "agent_bridge_mission_webhooks";
 
 #[derive(Default)]
@@ -162,7 +161,6 @@ enum MissionTransport {
     #[default]
     Local,
     Foreground,
-    #[cfg(not(windows))]
     OAuthWebhooks,
 }
 
@@ -170,7 +168,6 @@ pub fn missions(database_path: &Path) -> Result<Router, RuntimeError> {
     mission_transport(database_path, MissionTransport::default()).map(|(router, _)| router)
 }
 
-#[cfg(not(windows))]
 pub(crate) fn missions_with_webhooks(database_path: &Path) -> Result<Router, RuntimeError> {
     mission_transport(database_path, MissionTransport::OAuthWebhooks).map(|(router, _)| router)
 }
@@ -912,10 +909,8 @@ fn open_qualified(
             }
         });
     }
-    // A single-use Windows actor proof cannot authorize background delivery.
-    #[cfg(not(windows))]
+    // Only Core context handles can authorize background delivery. Never redeem a one-use actor proof here.
     let webhooks = events && matches!(transport, MissionTransport::OAuthWebhooks);
-    #[cfg(not(windows))]
     if webhooks {
         let registry = crate::webhooks::Registry::new(Arc::clone(&database));
         handlers.register(MISSION_WEBHOOKS, move |args| registry.handle(args));
@@ -1014,10 +1009,7 @@ fn open_qualified(
             payload_schema: json!({"type":"object","required":["mission_id","event_type"],"properties":{
                 "mission_id":{"type":"string"},"event_type":{"type":"string"}}}),
             handler: MISSION_EVENTS.into(),
-            #[cfg(not(windows))]
             webhook: webhooks.then(|| MISSION_WEBHOOKS.into()),
-            #[cfg(windows)]
-            webhook: None,
         }]);
     }
     if selected.is_unified() {
@@ -1782,7 +1774,6 @@ mod session_transport_tests {
         assert_eq!(poll(&stranger, Value::Null)["error"]["code"], -32024);
         assert_eq!(poll(&owner, json!("x"))["error"]["code"], -32602);
         assert_eq!(call("tools/call", json!({"name":MISSION_EVENTS,"arguments":{}}))["error"]["code"], -32602);
-        #[cfg(not(windows))]
         {
             let params = |url: &str| json!({"name":"mission.event",
                 "arguments":{"actor_context_handle":owner["context_handle"],"mission_id":mission["mission_id"]},

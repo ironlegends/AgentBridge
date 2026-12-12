@@ -64,7 +64,6 @@ mod extensions;
 mod gemini;
 pub(crate) mod audit_history;
 mod client_sessions;
-#[cfg(not(windows))]
 mod webhooks;
 mod request_audit;
 mod audit_cli;
@@ -330,7 +329,6 @@ pub fn run_cli(args: &[OsString]) -> Result<(), RuntimeError> {
         }
         [arg] if arg == "--help" || arg == "-h" => {
             println!("{USAGE}\n{}\n{}", audit_cli::USAGE, manifest_cli::USAGE);
-            #[cfg(not(windows))]
             println!("Optional for gemini serve only: --mission-webhooks enables signed HTTPS delivery on the OAuth Missions listener.");
             Ok(())
         }
@@ -372,8 +370,7 @@ pub fn run_cli(args: &[OsString]) -> Result<(), RuntimeError> {
         [cmd, action, db, state, origin, port, extra @ ..] if cmd == "gemini" && action == "serve" => {
             let webhooks = match extra {
                 [] => false,
-                [flag] if flag == "--mission-webhooks" && cfg!(not(windows)) => true,
-                [flag] if flag == "--mission-webhooks" => return Err("Mission webhooks are unavailable on Windows".into()),
+                [flag] if flag == "--mission-webhooks" => true,
                 _ => return Err(USAGE.into()),
             };
             gemini::serve(Path::new(db), Path::new(state), origin.to_str().ok_or(USAGE)?,

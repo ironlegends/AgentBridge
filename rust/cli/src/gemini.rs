@@ -241,7 +241,6 @@ async fn handle_request(app: Gateway, request: Request, is_mcp: bool, audit: &Re
             return refuse(audit, StatusCode::SERVICE_UNAVAILABLE, "workstation_stopping", "workstation is stopping");
         };
         if is_mcp { audit.observe_frame(&bytes); }
-        #[cfg(not(windows))]
         let needs_webhook = is_mcp && app.audience == Audience::Missions
             && app.router.needs_webhook_principal(&bytes);
         let (Ok(auth),Ok(origin),Ok(content_type)) = (header(&parts.headers,"authorization"),
@@ -347,7 +346,6 @@ async fn handle_request(app: Gateway, request: Request, is_mcp: bool, audit: &Re
                     oauth.mission_actor_subject(auth, &first).ok().map(crate::actor_proof::Audience::OAuthGrant)
                 } else { None };
                 // Keep no bearer or strong OAuth owner in a subscription.
-                #[cfg(not(windows))]
                 let webhook_caller = needs_webhook.then(|| oauth.webhook_subject(auth, &first).ok()).flatten()
                     .map(|held| {
                         let owner = Arc::downgrade(&app.oauth);
@@ -404,7 +402,6 @@ async fn handle_request(app: Gateway, request: Request, is_mcp: bool, audit: &Re
                 let (routed, admission) = app.request_audit.sessions.prepare_dispatch(client.clone(), router, frame, response_limit, || {
                     #[cfg(windows)]
                     let _actor_admission = crate::actor_proof::enter(actor_audience);
-                    #[cfg(not(windows))]
                     let _webhook_caller = crate::webhooks::enter(webhook_caller);
                     let routed = crate::extensions::with_authenticated_cache(cache_request, || {
                         if let Some(selected) = unified.as_ref().filter(|_| is_read_batch) {
@@ -516,12 +513,7 @@ pub fn serve(database: &Path, state: &Path, origin: &str, port: u16, webhooks: b
     event_loop.block_on(async move {
         let listener = agent_bridge_http::bind_loopback(port).await?;
         let oauth = OAuthServer::open(OAuthConfig {state_dir:state.to_owned(),public_origin:origin.to_owned(),audience:Audience::Missions})?;
-        let missions = if webhooks {
-            #[cfg(windows)]
-            return Err("Mission webhooks are unavailable on Windows".into());
-            #[cfg(not(windows))]
-            runtime::missions_with_webhooks(database)?
-        } else { runtime::missions(database)? };
+        let missions = if webhooks { runtime::missions_with_webhooks(database)? } else { runtime::missions(database)? };
         // This listener's audit ring is reserved for local diagnostics in issue #160.
         let request_audit = Arc::new(RequestAudit::open_with_optional_history_dir(
             Some(&crate::audit_history::default_history_dir(state)),
