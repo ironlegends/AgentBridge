@@ -8,6 +8,7 @@
 //! idle longer than the bound. Dropping the pool closes every session.
 
 use crate::transport::{CancellationToken, Session};
+use crate::CacheRequest;
 use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex, MutexGuard, Weak};
@@ -48,6 +49,7 @@ pub const DEFAULT_IDLE: Duration = Duration::from_secs(120);
 
 struct Pooled {
     key: String,
+    owner: Option<CacheRequest>,
     stdio: bool,
     session: Session,
     since: Instant,
@@ -130,23 +132,30 @@ impl SessionPool {
     }
 
     /// Takes the idle session for `key`, if it has not expired.
-    pub(crate) fn take(&self, key: &str, cancel: Option<&CancellationToken>) -> Option<Session> {
+    pub(crate) fn take(&self, key: &str, caller: Option<&CacheRequest>, cancel: Option<&CancellationToken>) -> Option<Session> {
         let (found, expired) = {
             let mut state = self.state();
             // Check cancellation under the same lock that transfers ownership.
             if cancel.is_some_and(CancellationToken::is_cancelled) { return None; }
             let expired = self.expire(&mut state);
             let found = state.entries.iter().position(|entry| entry.key == key)
-                .map(|index| state.entries.swap_remove(index).session);
+                .map(|index| state.entries.swap_remove(index));
             (found, expired)
         };
         drop(expired);
-        found
+        // Keep one idle slot per server. Close a different caller's session
+        // outside the lock before reserving a fresh child.
+        let entry = found?;
+        match (entry.owner, caller) {
+            (None, None) => Some(entry.session),
+            (Some(owner), Some(next)) if owner.same_session(next) => Some(entry.session),
+            _ => None,
+        }
     }
 
     /// Returns a healthy session after a confirmed reply. A second idle
     /// session for the same key is closed instead of kept.
-    pub(crate) fn put(self: &Arc<Self>, key: String, stdio: bool, session: Session, cancel: Option<&CancellationToken>) {
+    pub(crate) fn put(self: &Arc<Self>, key: String, owner: Option<CacheRequest>, stdio: bool, session: Session, cancel: Option<&CancellationToken>) {
         let spare = {
             let mut state = self.state();
             // Reload cancels before evicting idle entries. A return before
@@ -157,7 +166,7 @@ impl SessionPool {
                 || state.entries.iter().any(|entry| entry.key == key) {
                 Some(session)
             } else {
-                state.entries.push(Pooled { key, stdio, session, since: Instant::now() });
+                state.entries.push(Pooled { key, owner, stdio, session, since: Instant::now() });
                 if !state.reaper {
                     state.reaper = true;
                     let pool = Arc::downgrade(self);

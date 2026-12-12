@@ -77,6 +77,13 @@ pub fn validate_header_env(address: &str, references: &BTreeMap<String, String>,
     Ok(())
 }
 
+// Missing or stale HTTP authority must never select a local session.
+enum SessionUse {
+    Standalone,
+    Local,
+    Http(Option<CacheRequest>),
+}
+
 #[derive(Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Registry {
@@ -991,23 +998,16 @@ impl Registry {
         scope: ToolScope,
         cancel: Option<&CancellationToken>,
     ) -> Result<Value> {
-        self.call_inner(qualified, args, scope, cancel, false, None)
-    }
-
-    pub(crate) fn call_managed(
-        &self, qualified: &str, args: &Map<String, Value>, scope: ToolScope,
-        cancel: &CancellationToken, cache: Option<&CacheRequest>,
-    ) -> Result<Value> {
-        self.call_inner(qualified, args, scope, Some(cancel), true, cache)
+        self.call_inner(qualified, args, scope, cancel, SessionUse::Standalone)
     }
 
     fn call_inner(
         &self, qualified: &str, args: &Map<String, Value>, scope: ToolScope,
-        cancel: Option<&CancellationToken>, managed: bool, cache: Option<&CacheRequest>,
+        cancel: Option<&CancellationToken>, usage: SessionUse,
     ) -> Result<Value> {
         // Only the live registry owns its pool's eviction policy. An old
         // snapshot must never prune the new generation's idle entries.
-        if !managed {
+        if matches!(usage, SessionUse::Standalone) {
             if let Some(pool) = &self.session_pool { let _ = pool.retain(&self.session_keys()?); }
         }
         let (server_id, name) = qualified.split_once(':').ok_or_else(||error("An exact qualified tool name is required"))?;
@@ -1038,11 +1038,15 @@ impl Registry {
         let status_guard = self.status_tracker.as_ref()
             .map(|tracker| tracker.begin_starting_for(server_id, server_sha.as_deref(), cancel));
         let started = std::time::Instant::now();
-        let pool = self.session_pool.as_ref();
+        let (pool, cache) = match &usage {
+            SessionUse::Http(None) => (None, None),
+            SessionUse::Http(Some(request)) => (self.session_pool.as_ref(), Some(request)),
+            _ => (self.session_pool.as_ref(), None),
+        };
         let key = pool.map(|_| self.session_key(server_id)).transpose()?;
         // A reused session that fails before the tool call is replaced once.
         // Listing is read-only, so the replacement cannot repeat an effect.
-        let reused = pool.zip(key.as_deref()).and_then(|(pool, key)| pool.take(key, cancel));
+        let reused = pool.zip(key.as_deref()).and_then(|(pool, key)| pool.take(key, cache, cancel));
         let (mut session, descriptor) = match reused.map(|mut session| (session.tool_cancellable(name, cancel), session)) {
             Some((Ok(descriptor), session)) => (session, descriptor),
             stale => {
@@ -1074,7 +1078,7 @@ impl Registry {
                 drop(session);
                 return;
             }
-            if let (Some(pool), Some(key)) = (pool, &key) { pool.put(key.clone(), server.stdio.is_some(), session, cancel); }
+            if let (Some(pool), Some(key)) = (pool, &key) { pool.put(key.clone(), cache.cloned(), server.stdio.is_some(), session, cancel); }
         };
         if let Err(refusal) = admit(&descriptor, approval, args) {
             let class = if descriptor_hash(&descriptor) != approval.descriptor_sha256 {
@@ -1091,7 +1095,7 @@ impl Registry {
         // Cache is strictly downstream of the real admission, journal and
         // fresh upstream descriptor pin/schema checks, never a substitute.
         let flight=cache.zip(approval.result_cache)
-            .filter(|(_,policy)|managed && policy.valid(&descriptor))
+            .filter(|(_,policy)|policy.valid(&descriptor))
             .and_then(|(request,policy)|request.tool(server_id,name,&approval.descriptor_sha256,args,policy));
         if let Some(value)=flight.as_ref().and_then(|f|f.get(std::time::Instant::now(),cancel)){
             if let Some(guard)=status_guard {

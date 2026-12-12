@@ -341,16 +341,15 @@ impl ExtensionScope {
         // Only the exact OAuth-bound handler can use the transport scope.
         // A local/fixed/unbound call remains uncached even inside a nested
         // synchronous dispatch with an authenticated outer frame.
-        let cache=if bound.is_some(){authenticated_cache()}else{None};
-        let admitted = self.with_live(settings, |entry| entry.live.admit_with_cache(
-            name, tool_scope,cache.as_ref(),rank(profile), |registry| {
-            if let Some(expected) = bound {
+        let admitted = self.with_live(settings, |entry| {
+            let Some(expected) = bound else { return entry.live.admit(name, tool_scope, |_| Ok(())); };
+            entry.live.admit_with_cache(name, tool_scope, authenticated_cache().as_ref(), rank(profile), |registry| {
                 if !crate::runtime::registry_matches_authority(registry, expected).unwrap_or(false) {
                     return Err(io::Error::other("EXTENSION_AUTHORITY_CHANGED: new local OAuth authorization required"));
                 }
-            }
-            Ok(())
-        }))?;
+                Ok(())
+            })
+        })?;
         // Registration is inside both the live profile and journal gates.
         // No slow upstream effect holds either lock.
         drop(active);

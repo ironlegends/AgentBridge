@@ -8,7 +8,7 @@
 use crate::pool::SessionPool;
 use crate::status::StatusTracker;
 use crate::transport::CancellationToken;
-use crate::{error, Registry, Result, ToolScope};
+use crate::{error, Registry, Result, SessionUse, ToolScope};
 use crate::result_cache::{CacheCaller, CacheRequest, ResultCache};
 use serde::Serialize;
 use serde_json::{json, Map, Value};
@@ -172,13 +172,13 @@ pub struct AdmittedCall {
     scope: ToolScope,
     guard: InFlightGuard,
     cancel: CancellationToken,
-    cache: Option<CacheRequest>,
+    usage: SessionUse,
 }
 
 impl AdmittedCall {
     pub fn execute(self, args: &Map<String, Value>) -> Result<Value> {
-        let result = self.registry.call_managed(
-            &self.qualified, args, self.scope, &self.cancel, self.cache.as_ref(),
+        let result = self.registry.call_inner(
+            &self.qualified, args, self.scope, Some(&self.cancel), self.usage,
         );
         self.guard.finish(result)
     }
@@ -425,13 +425,6 @@ impl LiveExtensionRegistry {
         scope: ToolScope,
         authorize: impl FnOnce(&Registry) -> Result<()>,
     ) -> Result<AdmittedCall> {
-        self.admit_with_cache(qualified,scope,None,0,authorize)
-    }
-
-    pub fn admit_with_cache(
-        &self, qualified:&str, scope:ToolScope, request:Option<&CacheRequest>, profile:u8,
-        authorize:impl FnOnce(&Registry)->Result<()>,
-    )->Result<AdmittedCall>{
         let (server_id, _) = qualified.split_once(':')
             .ok_or_else(|| error("An exact qualified tool name is required"))?;
         let active = self.active.read().unwrap_or_else(|p| p.into_inner());
@@ -440,10 +433,19 @@ impl LiveExtensionRegistry {
             return Err(error("Extension unavailable or disabled by the operator"));
         }
         let (guard, cancel) = self.in_flight.register(server_id);
-        let cache=request.and_then(|request|request.claim(&self.cache,profile));
         Ok(AdmittedCall {
-            registry: Arc::clone(&active), qualified: qualified.to_owned(), scope, guard, cancel,cache,
+            registry: Arc::clone(&active), qualified: qualified.to_owned(), scope, guard, cancel,
+            usage: SessionUse::Local,
         })
+    }
+
+    pub fn admit_with_cache(
+        &self, qualified:&str, scope:ToolScope, request:Option<&CacheRequest>, profile:u8,
+        authorize:impl FnOnce(&Registry)->Result<()>,
+    )->Result<AdmittedCall>{
+        let mut admitted = self.admit(qualified, scope, authorize)?;
+        admitted.usage = SessionUse::Http(request.and_then(|r| r.claim(&self.cache, profile)));
+        Ok(admitted)
     }
 
     pub fn call(&self, qualified: &str, args: &Map<String, Value>, scope: ToolScope) -> Result<Value> {

@@ -1255,26 +1255,36 @@ fn check_cache_admission(mode: Mode) {
 
     let params=query("alpha");
     let first=cached_call(&live,1,2,&params).unwrap();
+    let starts = fake.state().launches;
     assert_eq!(first["structuredContent"],json!({"visible":"filtered result"}));
     assert_eq!(first["content"],json!([]));
     assert!(!first.to_string().contains("RAW_FIXTURE_PRIVATE"));
     assert_eq!(cached_call(&live,1,2,&params).unwrap(),first);
     assert_eq!(tool_calls(&fake),1,"one miss then one hit");
+    assert_eq!(fake.state().launches, starts, "same caller can reuse the session");
     assert!(fake.state().methods.iter().filter(|m|*m=="tools/list").count()>=2,
         "a cache hit still revalidates the live descriptor");
 
     // Two access tokens for the same client must not share cached results.
     cached_call(&live,2,2,&params).unwrap();
+    assert!(fake.state().launches > starts, "second caller inherited the first upstream session");
     cached_call(&live,1,3,&params).unwrap();
+    let starts = fake.state().launches;
     cached_call(&live,1,2,&query("beta")).unwrap();
+    assert!(fake.state().launches > starts, "profile change reused the old session");
     assert_eq!(tool_calls(&fake),4);
     // Neither a local call nor a scope with a mismatched effective profile
     // can borrow a cache partition.
+    let starts = fake.state().launches;
     live.call("example:search_items",&params,ToolScope::AnyGranted).unwrap();
+    assert!(fake.state().launches > starts, "local client inherited an authenticated session");
+    let starts = fake.state().launches;
     live.call("example:search_items",&params,ToolScope::AnyGranted).unwrap();
+    assert_eq!(fake.state().launches, starts);
     let wrong=live.cache_request([1;32],3).unwrap();
     live.admit_with_cache("example:search_items",ToolScope::AnyGranted,Some(&wrong),2,|_|Ok(()))
         .unwrap().execute(&params).unwrap();
+    assert!(fake.state().launches > starts, "stale authority inherited the local session");
     assert_eq!(tool_calls(&fake),7);
     let request=live.cache_request([1;32],2).unwrap();
     assert!(live.admit_with_cache("example:search_items",ToolScope::AnyGranted,Some(&request),2,
@@ -1309,7 +1319,15 @@ fn check_cache_admission(mode: Mode) {
     assert_eq!(tool_calls(&fake),11);
     let polls = fake.state().methods.iter().filter(|m| *m == "tasks/get").count();
     assert_eq!(polls, if mode == Mode::Tasks { 11 } else { 0 });
+    let starts = fake.state().launches;
+    live.invalidate_results();
+    cached_call(&live,1,2,&params).unwrap();
+    assert!(fake.state().launches > starts, "new generation inherited the old session");
+    assert_eq!(pool.idle_sessions(), 1);
     pool.close_all();
+    live.admit_with_cache("example:search_items", ToolScope::AnyGranted, None, 2, |_| Ok(()))
+        .unwrap().execute(&params).unwrap();
+    assert_eq!(pool.idle_sessions(), 0, "missing HTTP context must not seed a local session");
     std::fs::remove_dir_all(dir).unwrap();
 }
 
@@ -1334,7 +1352,9 @@ fn result_cache_old_inflight_cannot_publish_after_invalidation(){
         assert!(old.join().unwrap().is_ok());
     });
     assert_eq!(tool_calls(&fake),1);
+    let starts = fake.state().launches;
     cached_call(&live,9,2,&query("alpha")).unwrap();
+    assert!(fake.state().launches > starts, "late return restored the old session");
     assert_eq!(tool_calls(&fake),2,"late old result was fenced");
     cached_call(&live,9,2,&query("alpha")).unwrap();
     assert_eq!(tool_calls(&fake),2);

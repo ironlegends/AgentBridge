@@ -140,7 +140,13 @@ The legacy Web workstation requires `--enable-settings-tools` to publish the too
 
 ## 6. Browser Automation (3 Tools)
 
-The qualified Windows portable application can use the bundled, isolated Playwright/Chromium provider. Its pinned runtime and lifecycle are documented in [the browser worker README](../workers/browser-playwright/README.md). The following native Chrome CDP mode describes the separate CLI provider.
+On Windows, the portable app uses the [isolated Playwright/Chromium worker](../workers/browser-playwright/README.md). The CLI also supports native Chrome over private pipes. See [platform coverage](UNIX-PARITY.md#native-chrome).
+
+[Obscura](MCP-MODERNIZATION.md#tool-calls-reuse-idle-sessions-fifteenth-slice-127) is a separately approved stdio extension. Use it for nonvisual reads and simple form actions only when the current profile, descriptor and arguments permit them. Read-only extension calls reject browser controllers. A short-lived session can disappear between calls. Verify the page before continuing.
+
+Choose the isolated Chromium worker explicitly for Windows project transfers, visual checks and browser APIs missing from Obscura. Inspect the tool error before changing providers. A refusal stays in force. Never repeat an action whose outcome is uncertain. Agent Bridge does not copy tabs or credentials across providers. Other Chromium builds, Firefox, WebKit and experimental Servo are outside the qualified worker.
+
+### Native Chrome CLI
 
 Rust-only automation over private inherited CDP pipes (`--remote-debugging-pipe`), using Windows handles or Unix descriptors 3/4, with zero Node.js, zero Playwright, and zero exposed TCP debugging ports. The tool schemas are shared; Unix project file upload/download currently return `UNIX_PROJECT_BROWSER_TRANSFERS_UNAVAILABLE`. See [UNIX-PARITY.md](UNIX-PARITY.md) for qualified installations and native coverage.
 

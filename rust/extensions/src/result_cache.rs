@@ -28,7 +28,7 @@ impl Policy {
 
 // This is trusted host input only, supplied by the authenticated transport;
 // no Deserialize, Debug or Display implementation and no raw token.
-#[derive(Clone,Copy)]
+#[derive(Clone,Copy,PartialEq,Eq)]
 pub(crate) struct CacheCaller {
     token_hash:[u8;32],
     profile:u8,
@@ -104,6 +104,11 @@ pub struct CacheRequest {
     caller:CacheCaller,
 }
 impl CacheRequest {
+    pub(crate) fn same_session(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.cache, &other.cache)
+            && self.generation == other.generation && self.caller == other.caller
+    }
+
     /// Revalidate the early HTTP observation at the actual live registry gate.
     pub(crate) fn claim(&self,cache:&Arc<ResultCache>,profile:u8)->Option<Self>{
         if !Arc::ptr_eq(cache,&self.cache) || profile!=self.caller.profile{return None;}
