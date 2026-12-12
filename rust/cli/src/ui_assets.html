@@ -553,12 +553,13 @@
           '<div><strong>' + escapeHtml(req.provider.toUpperCase()) + "</strong> <code>" + escapeHtml(req.client_id) + "</code></div>" +
           statusBadge(req.audience) +
         "</div>" +
-        '<div class="muted">Request ID: <code>' + escapeHtml(req.id) + "</code></div>" +
+        (req.client_name ? '<div class="muted">Declared name (unverified) <code>' + escapeHtml(req.client_name) + '</code></div>' : '') +
+        '<div class="muted">Match the request ID on the authorization page <code>' + escapeHtml(req.id) + "</code></div>" +
         '<div class="muted">Resource: <code>' + escapeHtml(req.resource) + "</code> | Scope: <code>" + escapeHtml(req.scope) + "</code></div>" +
         '<details><summary>Contract: ' + escapeHtml((req.capability || {}).kind || "legacy") +
           '</summary><pre>' + escapeHtml(JSON.stringify(req.capability || {kind:"legacy"}, null, 2)) + "</pre></details>" +
         '<div class="muted" style="margin-top:6px;">Requested Callback: <code>' + escapeHtml(req.redirect_uri) + "</code></div>" +
-        '<div style="margin-top:10px;"><label class="muted">Paste exact callback URI shown in ChatGPT/Gemini client UI to confirm:</label>' +
+        '<div style="margin-top:10px;"><label class="muted">Paste the exact callback URI shown by the client</label>' +
           '<input type="text" data-cb-for="' + escapeHtml(req.id) + '" placeholder="' + escapeHtml(req.redirect_uri) + '" style="margin-top:4px;"></div>' +
         '<div class="row-actions" style="margin-top:10px;">' +
           '<button class="btn ok" data-approve-oauth="' + escapeHtml(req.id) + '">Approve This Exact Request</button>' +
@@ -593,7 +594,7 @@
         const input = $("tab-oauth").querySelector('[data-cb-for="' + id + '"]');
         const redirect_uri = input ? input.value.trim() : "";
         if (!redirect_uri) {
-          showToast("Paste the exact callback URI from the ChatGPT/Gemini UI first.", "error");
+          showToast("Paste the exact callback URI from the client first.", "error");
           return;
         }
         try {

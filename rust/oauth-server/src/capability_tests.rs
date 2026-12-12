@@ -546,7 +546,11 @@ fn approve_and_get_code(
         .find(|r| r.client_id == client_id && r.redirect_uri == redirect_uri)
         .unwrap();
     owner.approve_request(&req.id, |_| true).unwrap();
-    let redirect = authorize_get(server, client_id, redirect_uri, &challenge, "mcp", RESOURCE);
+    redirect_code(authorize_get(server, client_id, redirect_uri, &challenge, "mcp", RESOURCE))
+}
+
+#[track_caller]
+fn redirect_code(redirect:HttpResponse)->String {
     assert_eq!(redirect.status, 302);
     assert_eq!(header_value(&redirect, "cache-control"), Some("no-store"));
     assert_eq!(header_value(&redirect, "referrer-policy"), Some("no-referrer"));
@@ -1672,15 +1676,28 @@ fn chatgpt_cimd_fixture()->Value {
 }
 
 #[test]
-fn cimd_admits_only_the_chatgpt_pilot_document() {
+fn cimd_rejects_unpinned_callbacks_and_incompatible_documents() {
     for provider in [ConnectorClient::ChatGpt,ConnectorClient::Gemini,ConnectorClient::Generic] {
-        assert_eq!(provider.matches_id(CIMD_CLIENT_ID),provider==ConnectorClient::ChatGpt);
+        assert_eq!(provider.matches_id(CIMD_CLIENT_ID,CIMD_CALLBACK),provider==ConnectorClient::ChatGpt);
     }
     const CALLBACK: &str = "https://chatgpt.com/connector_platform_oauth_redirect";
+    for (id,cb) in [
+        ("https://example.test/client",CALLBACK),
+        ("https://chatgpt.com/other",CALLBACK),
+        ("https://claude.ai/other","https://claude.ai/api/mcp/auth_callback"),
+        ("https://gemini.google.com/doc","https://oauth-redirect-test.googleusercontent.com/r/fixture"),
+        ("https://example.test/doc","https://oauth-redirect.googleusercontent.com/r/fixture"),
+        ("https://example.test/doc","https://another.example.test/cb"),
+    ] { assert!(CimdClient::new(id,cb).is_err()); }
+    for id in ["http://example.test/client","https://example.test/","https://user@example.test/doc",
+        "https://example.test/doc#fragment","https://example.test:443/doc","https://example.test/a/../doc",
+        "https://example.test/doc?q=x","https://127.0.0.1/doc"] {
+        assert!(CimdClient::new(id,"http://127.0.0.1:4477/return").is_err(),"{id}");
+    }
     let valid = chatgpt_cimd_fixture();
     let root = TemporaryState::new();
     let server = OAuthServer::open(OAuthConfig { state_dir: root.0.clone(),
-        public_origin: ORIGIN.into(), audience: Audience::Workstation }).unwrap().with_chatgpt_cimd().unwrap();
+        public_origin: ORIGIN.into(), audience: Audience::Workstation }).unwrap().with_cimd(CimdClient::default()).unwrap();
     let patched = |key: &str, value: Value| {
         let mut doc = valid.clone();
         if value.is_null() { doc.as_object_mut().unwrap().remove(key); } else { doc[key] = value; }
@@ -1713,13 +1730,24 @@ fn cimd_admits_only_the_chatgpt_pilot_document() {
 }
 
 #[test]
-fn cimd_chatgpt_public_client_needs_enrollment_then_survives_restart() {
-    const ID: &str = "https://chatgpt.com/oauth/client.json";
-    const CALLBACK: &str = "https://chatgpt.com/connector_platform_oauth_redirect";
+fn pinned_cimd_clients_require_enrollment_and_survive_restart() {
+    for (id, callback, provider, name) in [
+        (CIMD_CLIENT_ID,CIMD_CALLBACK,ConnectorClient::ChatGpt,"ChatGPT"),
+        ("https://claude.ai/oauth/mcp-oauth-client-metadata","https://claude.ai/api/mcp/auth_callback",ConnectorClient::Generic,"Claude"),
+        ("https://gemini.google.com/fixture.json","https://oauth-redirect.googleusercontent.com/r/fixture",ConnectorClient::Gemini,"Test Google"),
+        ("https://tools.example.test/client.json","https://tools.example.test/return",ConnectorClient::Generic,"Example"),
+        ("https://tools.example.test/client.json","http://127.0.0.1:4477/return",ConnectorClient::Generic,"Loopback"),
+    ] {
+        exercise_cimd(id,callback,provider,name);
+    }
+}
+
+fn exercise_cimd(id:&str,callback_uri:&str,provider:ConnectorClient,name:&str) {
+    let pin=CimdClient::new(id,callback_uri).unwrap();
     let root = TemporaryState::new();
     let config = OAuthConfig { state_dir: root.0.clone(), public_origin: ORIGIN.into(),
         audience: Audience::Workstation };
-    let mut server = OAuthServer::open(config.clone()).unwrap().with_chatgpt_cimd().unwrap();
+    let mut server = OAuthServer::open(config.clone()).unwrap().with_cimd(pin.clone()).unwrap();
     let owner = LocalOwner::open(config.clone()).unwrap();
     let metadata=|server:&mut OAuthServer,target|serde_json::from_slice::<Value>(
         &send_http(server,HttpRequest {method:"GET",target,origin:None,authorization:None,
@@ -1736,7 +1764,7 @@ fn cimd_chatgpt_public_client_needs_enrollment_then_survives_restart() {
 
     let verifier = "V".repeat(43);
     let challenge = digest(&verifier);
-    let target = authorize_target(ID,CALLBACK,&challenge,"mcp",RESOURCE);
+    let target = authorize_target(id,callback_uri,&challenge,"mcp",RESOURCE);
     let request = |origin| HttpRequest { method:"GET", target:&target, origin,
         authorization:None, content_type:None, body:b"" };
     let admit = |server:&mut OAuthServer| server.admit_http_request(request(None))
@@ -1753,13 +1781,13 @@ fn cimd_chatgpt_public_client_needs_enrollment_then_survives_restart() {
     assert!(header_value(&closed,"location").is_none());
 
     owner.enable_enrollment(|| true).unwrap();
-    let bad_target = authorize_target(ID, "https://chatgpt.com/connector/oauth/fixture", &challenge, "mcp", RESOURCE);
+    let bad_target = authorize_target(id, "https://chatgpt.com/connector/oauth/fixture", &challenge, "mcp", RESOURCE);
     let mut bad_cb = server.admit_http_request(HttpRequest {
         method: "GET", target: &bad_target, origin: None, authorization: None, content_type: None, body: b"",
     }).unwrap_or_else(|reply| panic!("admission returned {}", reply.status));
     assert_eq!(server.client_metadata_to_fetch(&mut bad_cb), None, "invalid callback skips fetch");
     assert_eq!(finish(&mut server, bad_cb).status, 503);
-    assert_eq!(register_client(&mut server,json!({"redirect_uris":[CALLBACK]})).status,404);
+    assert_eq!(register_client(&mut server,json!({"redirect_uris":[callback_uri]})).status,404);
     assert_eq!(server.admit_http_request(request(Some("https://other.example.test"))).err().unwrap().status, 403);
     server.uncertain = true;
     assert_eq!(server.admit_http_request(request(None)).err().unwrap().status, 503);
@@ -1768,25 +1796,34 @@ fn cimd_chatgpt_public_client_needs_enrollment_then_survives_restart() {
     assert_eq!(server.admit_http_request(request(None)).err().unwrap().status, 429);
     server.public_requests -= 1;
     let mut admitted = admit(&mut server);
-    assert_eq!(server.client_metadata_to_fetch(&mut admitted), Some(ID));
+    assert_eq!(server.client_metadata_to_fetch(&mut admitted), Some(id));
     assert_eq!(server.client_metadata_to_fetch(&mut admitted), None, "one fetch per request");
     assert!(server.accept_client_metadata(&mut admitted, None).is_err());
     assert_eq!(finish(&mut server,admitted).status,503);
     assert_eq!(server.public_requests, 240, "resumption does not charge the request again");
     server.public_requests = 0;
 
-    let bytes = serde_json::to_vec(&chatgpt_cimd_fixture()).unwrap();
+    let document=if id==CIMD_CLIENT_ID { chatgpt_cimd_fixture() } else {
+        json!({"client_id":id,"redirect_uris":[callback_uri],"client_name":name,"token_endpoint_auth_method":"none"})
+    };
+    let bytes = serde_json::to_vec(&document).unwrap();
     let mut admitted = admit(&mut server);
-    assert_eq!(server.client_metadata_to_fetch(&mut admitted), Some(ID));
+    assert_eq!(server.client_metadata_to_fetch(&mut admitted), Some(id));
     let mut busy = admit(&mut server);
     assert_eq!(server.client_metadata_to_fetch(&mut busy), None, "one fetch at a time");
     assert_eq!(finish(&mut server,busy).status,503);
     server.accept_client_metadata(&mut admitted,Some((&bytes,None))).unwrap();
-    assert_eq!(finish(&mut server,admitted).status,200,"a no-store response can serve its own request");
-    let expiry=owner.pending_requests().unwrap()[0].expires_epoch_ms;
+    let waiting=finish(&mut server,admitted);
+    assert_eq!(waiting.status,200,"a no-store response can serve its own request");
+    let notice=String::from_utf8(waiting.body).unwrap();
+    assert!(notice.contains(name) && notice.contains(url::Url::parse(callback_uri).unwrap().host_str().unwrap()));
+    let pending=owner.pending_requests().unwrap();
+    assert_eq!(pending[0].client_name.as_deref(),Some(name));
+    assert_eq!(pending[0].redirect_uri,callback_uri);
+    let expiry=pending[0].expires_epoch_ms;
 
     let mut admitted = admit(&mut server);
-    assert_eq!(server.client_metadata_to_fetch(&mut admitted),Some(ID),"no-store requires a new read");
+    assert_eq!(server.client_metadata_to_fetch(&mut admitted),Some(id),"no-store requires a new read");
     let until=Instant::now()+std::time::Duration::from_secs(60);
     server.accept_client_metadata(&mut admitted,Some((&bytes,Some(until)))).unwrap();
     assert_eq!(finish(&mut server,admitted).status,200);
@@ -1795,24 +1832,33 @@ fn cimd_chatgpt_public_client_needs_enrollment_then_survives_restart() {
     assert_eq!(server.client_metadata_to_fetch(&mut admitted),None,"unexpired cache is reused");
 
     const OTHER_RESOURCE: &str = "https://other.example.test/mcp";
-    let early_refusal=authorize_get(&mut server,ID,"https://chatgpt.com/connector/oauth/fixture",&challenge,"mcp",RESOURCE);
+    let bad_redirect=if name=="Loopback" {"http://127.0.0.1:4478/return"} else {"https://chatgpt.com/connector/oauth/fixture"};
+    let early_refusal=authorize_get(&mut server,id,bad_redirect,&challenge,"mcp",RESOURCE);
     assert_eq!(early_refusal.status,400);
     assert!(header_value(&early_refusal,"location").is_none());
-    let refusal=authorize_get(&mut server,ID,CALLBACK,&challenge,"mcp",OTHER_RESOURCE);
+    let refusal=authorize_get(&mut server,id,callback_uri,&challenge,"mcp",OTHER_RESOURCE);
     assert_eq!(refusal.status,302);
     let mut callback=url::Url::parse(header_value(&refusal,"location").unwrap()).unwrap();
     let query=callback.query_pairs().into_owned().collect::<BTreeMap<_,_>>();
     callback.set_query(None);
-    assert_eq!(callback.as_str(),CALLBACK);
+    assert_eq!(callback.as_str(),callback_uri);
     assert_eq!(query,BTreeMap::from([("error".into(),"invalid_target".into()),
         ("iss".into(),ORIGIN.into()),("state".into(),"test-state-123".into())]));
 
-    let code = approve_and_get_code(&mut server, &owner, ID, CALLBACK, &verifier);
+    // The exact name the operator saw is part of the approval.
+    owner.approve_request(&pending[0].id, |_|true).unwrap();
+    server.cached_metadata.as_mut().unwrap().0.client_name=Some("Changed".into());
+    assert_eq!(authorize_get(&mut server,id,callback_uri,&challenge,"mcp",RESOURCE).status,200);
+    server.cached_metadata.as_mut().unwrap().0.client_name=Some(name.into());
+    let code=redirect_code(authorize_get(&mut server,id,callback_uri,&challenge,"mcp",RESOURCE));
     assert_eq!(form_post(&mut server,"/oauth/token",None,&[("grant_type","authorization_code"),
-        ("client_id",ID),("code",&code),("redirect_uri",CALLBACK),("code_verifier",&verifier),
+        ("client_id","https://wrong.example.test/client"),("code",&code),("redirect_uri",callback_uri),
+        ("code_verifier",&verifier)]).status,401);
+    assert_eq!(form_post(&mut server,"/oauth/token",None,&[("grant_type","authorization_code"),
+        ("client_id",id),("code",&code),("redirect_uri",callback_uri),("code_verifier",&verifier),
         ("client_assertion_type","urn:ietf:params:oauth:client-assertion-type:jwt-bearer")]).status,401);
     let exchange=|server:&mut OAuthServer,resource|form_post(server,"/oauth/token",None,&[("grant_type","authorization_code"),
-        ("client_id",ID),("code",&code),("redirect_uri",CALLBACK),("code_verifier",&verifier),("resource",resource)]);
+        ("client_id",id),("code",&code),("redirect_uri",callback_uri),("code_verifier",&verifier),("resource",resource)]);
     let wrong=exchange(&mut server,OTHER_RESOURCE);
     assert_eq!(wrong.status,400);
     assert_eq!(serde_json::from_slice::<Value>(&wrong.body).unwrap()["error"],"invalid_target");
@@ -1822,24 +1868,36 @@ fn cimd_chatgpt_public_client_needs_enrollment_then_survives_restart() {
     let access = token["access_token"].as_str().unwrap().to_owned();
     server.cached_metadata.as_mut().unwrap().1=Instant::now();
     let mut expired=admit(&mut server);
-    assert_eq!(server.client_metadata_to_fetch(&mut expired),Some(ID),"expired metadata requires a new read");
+    assert_eq!(server.client_metadata_to_fetch(&mut expired),Some(id),"expired metadata requires a new read");
     assert!(server.accept_client_metadata(&mut expired,None).is_err());
     assert_eq!(finish(&mut server,expired).status,503,"never reuse expired metadata on fetch failure");
     // A new authorization for a shared ID needs local enrollment.
     owner.files.enroll(1).unwrap();
-    let again = authorize_get(&mut server, ID, CALLBACK, &digest(&"W".repeat(43)), "mcp", RESOURCE);
+    let again = authorize_get(&mut server, id, callback_uri, &digest(&"W".repeat(43)), "mcp", RESOURCE);
     assert_eq!(again.status, 403);
 
     drop(server);
-    let mut server = OAuthServer::open(config).unwrap().with_chatgpt_cimd().unwrap();
+    let mut dcr=OAuthServer::open(config.clone()).unwrap();
+    assert!(!matches!(mcp_call(&mut dcr, &access),HttpAction::McpAuthorized(_)));
+    drop(dcr);
+    if name=="Example" {
+        let changed=CimdClient::new(id,"https://tools.example.test/new").unwrap();
+        assert!(OAuthServer::open(config.clone()).unwrap().with_cimd(changed).is_err());
+    }
+    let mut server = OAuthServer::open(config).unwrap().with_cimd(pin).unwrap();
     let HttpAction::McpAuthorized(identity) = mcp_call(&mut server, &access) else { panic!("bearer refused") };
-    assert_eq!((identity.client_id.as_str(), identity.provider), (ID, ConnectorClient::ChatGpt));
+    assert_eq!((identity.client_id.as_str(), identity.provider), (id, provider));
     assert_eq!(identity.resource,RESOURCE);
     let refreshed = form_post(&mut server, "/oauth/token", None, &[("grant_type", "refresh_token"),
-        ("client_id", ID), ("refresh_token", token["refresh_token"].as_str().unwrap())]);
+        ("client_id", id), ("refresh_token", token["refresh_token"].as_str().unwrap())]);
     assert_eq!(refreshed.status, 200);
+    let replay=form_post(&mut server, "/oauth/token", None, &[("grant_type", "refresh_token"),
+        ("client_id", id), ("refresh_token", token["refresh_token"].as_str().unwrap())]);
+    assert_eq!(replay.status,400);
+    let rotated:Value=serde_json::from_slice(&refreshed.body).unwrap();
+    assert!(!matches!(mcp_call(&mut server,rotated["access_token"].as_str().unwrap()),HttpAction::McpAuthorized(_)));
 
     owner.enable_enrollment(|| true).unwrap();
-    assert_eq!(authorize_get(&mut server, ID, CALLBACK, &digest(&"X".repeat(43)), "mcp", RESOURCE).status,
+    assert_eq!(authorize_get(&mut server, id, callback_uri, &digest(&"X".repeat(43)), "mcp", RESOURCE).status,
         503, "a new authorization after restart needs a fresh document");
 }

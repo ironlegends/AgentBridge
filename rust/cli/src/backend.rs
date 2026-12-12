@@ -147,7 +147,7 @@ pub struct WorkstationConfig {
     ui_port: Option<u16>,
     ui_open: bool,
     unified_v1: bool,
-    cimd_separate_from: Option<String>,
+    cimd: Option<gemini::CimdIssuer>,
 }
 impl WorkstationConfig {
     pub fn from_cli_args(args: &[String]) -> Result<Self, BackendError> {
@@ -168,7 +168,7 @@ impl WorkstationConfig {
         if workstation_origin==gemini::canonical_web_origin(&self.missions_origin)? {
             return Err("Missions and Workstation require separate HTTPS OAuth resources".into());
         }
-        gemini::validate_cimd_issuer(self.cimd_separate_from.as_deref(),&workstation_origin,
+        gemini::validate_cimd_issuer(self.cimd.as_ref(),&workstation_origin,
             self.permitted.profile,self.unified_v1)?;
         if self.permitted.profile == DesktopProfile::ReadOnly
             && (self.permitted.task_rooms || self.permitted.settings_tools || self.permitted.processes) {
@@ -203,7 +203,7 @@ impl WorkstationConfig {
             ui_port: self.ui_port,
             ui_open: self.ui_open,
             unified_v1: self.unified_v1,
-            cimd_separate_from: self.cimd_separate_from.as_deref(),
+            cimd: self.cimd.as_ref(),
         }
     }
 }
@@ -913,6 +913,7 @@ pub(crate) fn parse_cli(args: &[OsString]) -> Result<WorkstationConfig, BackendE
             let mut ui_open=false;
             let mut unified_v1=false;
             let mut cimd_separate_from=None;
+            let mut cimd_client=None;
             let mut local_window=None;
             let mut local_doc_pages:Vec<String>=Vec::new();
             let mut local_learn_url:Option<String>=None;
@@ -927,6 +928,10 @@ pub(crate) fn parse_cli(args: &[OsString]) -> Result<WorkstationConfig, BackendE
                     Some("--unified-v1") if !unified_v1=>unified_v1=true,
                     Some("--cimd-separate-from") if cimd_separate_from.is_none()=>{
                         cimd_separate_from=Some(rest.next().and_then(|v|v.to_str()).ok_or(USAGE)?.to_owned());
+                    }
+                    Some("--cimd-client") if cimd_client.is_none()=>{
+                        let mut arg=||rest.next().and_then(|v|v.to_str()).ok_or(USAGE);
+                        cimd_client=Some(agent_bridge_oauth_server::CimdClient::new(arg()?,arg()?)?);
                     }
                     Some("--ui-port") if ui_port.is_none()=>{
                         ui_port=Some(rest.next().and_then(|value|value.to_str())
@@ -996,7 +1001,11 @@ pub(crate) fn parse_cli(args: &[OsString]) -> Result<WorkstationConfig, BackendE
                 ui_port,
                 ui_open,
                 unified_v1,
-                cimd_separate_from,
+                cimd: match (cimd_separate_from,cimd_client) {
+                    (Some(dcr),pin) => Some(gemini::CimdIssuer { dcr, pin:pin.unwrap_or_default() }),
+                    (None,None) => None,
+                    (None,Some(_)) => return Err("--cimd-client requires --cimd-separate-from".into()),
+                },
             })
         }
         _ => Err(USAGE.into()),

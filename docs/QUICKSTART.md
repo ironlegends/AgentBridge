@@ -334,11 +334,21 @@ Mode changes in the attached Tauri panel stay within the startup ceiling and pre
 | OAuth browser step fails | Verify the advertised authorization endpoint is reachable and approve only the exact pending callback. |
 | Native file result is `{}` | Use a current Agent Bridge build and test `desktop_read_file` itself; a process-based fallback does not prove the native path. |
 
-### Optional isolated ChatGPT CIMD pilot
+<a id="optional-isolated-chatgpt-cimd-pilot"></a>
+
+### Optional isolated CIMD pilot
 
 Keep the existing DCR listener and tunnel unchanged. For local qualification, select `--profile read-only` on a separate `gemini workstation` listener and add `--cimd-separate-from <https-existing-dcr-origin>`. The pilot rejects `--unified-v1`. Give it a different HTTPS origin, loopback port and new owner-private OAuth state. Use a disposable project and separate database, settings and lifecycle directories. The reference DCR origin is operator-declared, not a check for DNS or tunnel aliases. Do not repoint an existing connector or reuse its state.
 
-The pilot issuer supports the stable ChatGPT CIMD document and callback with PKCE (`none`), not DCR or `private_key_jwt`. Use the existing interactive enrollment and exact callback approval for the pilot's own origin and state. Turning the flag on or off cannot repurpose the same bound OAuth state. A separate Secure MCP Tunnel can carry MCP traffic, but the pilot's advertised HTTPS OAuth endpoints must be reachable independently. The hosted flow has not been qualified.
+The flag alone selects the [ChatGPT document](https://chatgpt.com/oauth/client.json) and its stable callback, as in 2.8.0. In the current source, add `--cimd-client <https-document> <exact-callback>` to pin another client. Use a fresh state directory per pair. For [Claude](https://claude.ai/oauth/mcp-oauth-client-metadata), append these arguments to the isolated listener command.
+
+```text
+--cimd-client https://claude.ai/oauth/mcp-oauth-client-metadata https://claude.ai/api/mcp/auth_callback
+```
+
+Use interactive enrollment for this issuer. Compare the full request ID with the one on the authorization page, especially when two requests use the same client. Verify the document URL and exact callback. The client declares its own name. Only public clients offering `none` with `S256` PKCE qualify. This issuer rejects DCR, client secrets and JWT assertions. The advertised HTTPS OAuth endpoints must be independently reachable even with a Secure MCP Tunnel. Existing DCR clients need no change.
+
+The local flow was exercised with the public ChatGPT and Claude documents and synthetic generic and Google clients. Hosted sign-in remains unverified. Keep Gemini Web on DCR until a supported Google document and callback have been verified. See [client restrictions](ARCHITECTURE.md#any-client-oauth-trust-boundary).
 
 ### 5.5 Gemini Web and optional Missions-only connections
 

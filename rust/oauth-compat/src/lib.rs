@@ -42,6 +42,30 @@ pub const PUBLIC_ROTATION_MAX: usize = 1024;
 pub const PUBLIC_SCOPE: &str = "mcp";
 pub const CIMD_CLIENT_ID: &str = "https://chatgpt.com/oauth/client.json";
 pub const CIMD_CALLBACK: &str = "https://chatgpt.com/connector_platform_oauth_redirect";
+/// Classify a pinned document and callback, including when reopening state.
+/// Authorization also requires the server's production callback policy.
+pub fn cimd_provider(id: &str, redirect: &str) -> Option<&'static str> {
+    if id.len() > 2048 || redirect.len() > 2048 { return None; }
+    let doc = url::Url::parse(id).ok()?;
+    let cb = url::Url::parse(redirect).ok()?;
+    let host = doc.domain()?;
+    if doc.scheme() != "https"
+        || doc.path().trim_matches('/').is_empty() || !host.contains('.') || host.ends_with('.')
+        || doc.as_str() != id || cb.as_str() != redirect || doc.port().is_some()
+        || [&doc, &cb].iter().any(|u| !u.username().is_empty() || u.password().is_some()
+            || u.query().is_some() || u.fragment().is_some())
+    { return None; }
+    match host {
+        "chatgpt.com" => (id == CIMD_CLIENT_ID && redirect == CIMD_CALLBACK).then_some("chatgpt"),
+        "claude.ai" => (id == "https://claude.ai/oauth/mcp-oauth-client-metadata"
+            && redirect == "https://claude.ai/api/mcp/auth_callback").then_some("client"),
+        "gemini.google.com" => redirect.starts_with("https://oauth-redirect.googleusercontent.com/").then_some("gemini"),
+        _ if cb.origin() == doc.origin() || (cb.scheme() == "http"
+            && matches!(cb.host_str(), Some("127.0.0.1" | "[::1]" | "localhost"))) => Some("client"),
+        _ => None,
+    }
+}
+
 pub const MAX_INPUT_BYTES: usize = 8 * 1024 * 1024;
 const JS_MAX_SAFE_INTEGER: i64 = 9_007_199_254_740_991;
 
@@ -281,10 +305,10 @@ impl HistoricalSnapshot {
                 let method = record.get("method").and_then(Value::as_str);
                 // Check ONLY type/presence, not the sensitive hash contents.
                 let (auth_valid, is_public) = match (id.starts_with("https://"), provider, method) {
-                    (true, Some("chatgpt"), Some("none")) => (id==CIMD_CLIENT_ID
-                        && policy.audience==Audience::Workstation && !record.contains_key("secretHash")
+                    (true, Some(kind), Some("none")) => (policy.audience==Audience::Workstation
+                        && !record.contains_key("secretHash")
                         && matches!(record.get("redirects").and_then(Value::as_array).map(Vec::as_slice),
-                            Some([redirect]) if redirect.as_str()==Some(CIMD_CALLBACK)), true),
+                            Some([redirect]) if redirect.as_str().and_then(|cb| cimd_provider(id,cb))==Some(kind)), true),
                     (false, Some("client"), Some("none")) => (!record.contains_key("secretHash"), true),
                     (
                         false,

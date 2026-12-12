@@ -4,6 +4,10 @@ User-visible changes are grouped by version and dated using the UTC publication 
 
 ## [Unreleased]
 
+### Added
+
+- The isolated read-only CIMD issuer can pin an exact client document and callback, including Claude. Existing DCR and ChatGPT settings remain valid. [#105](https://github.com/ironlegends/AgentBridge/issues/105)
+
 ### Fixed
 
 - Outgoing MCP calls keep their trace ID across confirmation rounds and task requests. Each request gets a fresh span. [#111](https://github.com/ironlegends/AgentBridge/issues/111)
