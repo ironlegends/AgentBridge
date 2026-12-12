@@ -49,7 +49,7 @@ fn config(root: &Directory) -> TunnelConfig {
     agent_bridge_lifecycle::initialize_operator_settings(&credentials).unwrap();
     let program = root.0.join("fixture-tunnel.exe");
     std::fs::copy(std::env::current_exe().unwrap(), &program).unwrap();
-    let sha256 = format!("{:x}", Sha256::digest(std::fs::read(&program).unwrap()));
+    let sha256 = hex::encode(Sha256::digest(std::fs::read(&program).unwrap()));
     let config = TunnelConfig {
         program, sha256, profile: "fixture".into(), profile_dir: root.0.join("profiles"),
         state_dir: root.0.join("state"), dpapi_key_path: credentials.join("runtime-key.dpapi"),
@@ -96,11 +96,12 @@ fn dpapi_interoperates_with_powershell_and_bad_inputs_fail_before_spawn() {
     assert_eq!(&*unprotect_key(&key_file).unwrap(), KEY);
     drop(key_file);
     drop(pins);
+    let expected = selected.sha256.to_ascii_uppercase();
     selected.sha256 = "0".repeat(64);
     let failure = TunnelChild::spawn(&selected, &mut None).err().expect("wrong hash must fail");
     assert!(failure.contains("SHA-256"));
     assert!(!selected.state_dir.join("logs/native-tunnel.stdout.log").exists());
-    selected.sha256 = format!("{:x}", Sha256::digest(std::fs::read(&selected.program).unwrap()));
+    selected.sha256 = expected;
     std::fs::write(&selected.dpapi_key_path, b"0000").unwrap();
     let failure = TunnelChild::spawn(&selected, &mut None).err().expect("invalid DPAPI must fail");
     assert!(failure.contains("DPAPI"));
