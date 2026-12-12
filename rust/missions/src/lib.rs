@@ -20,6 +20,7 @@ pub mod handoff;
 pub mod operator;
 pub mod subtask;
 pub mod task_room;
+pub mod tasks;
 mod store;
 
 use chrono::{DateTime, FixedOffset, Utc};
@@ -311,7 +312,7 @@ fn dispatch_core(
     Ok(result)
 }
 
-fn tool_contract(name: &str) -> Result<(&'static str, &'static [&'static str])> {
+fn tool_contract(name: &str, args: &Value) -> Result<&'static str> {
     // Exact JSON argument keys from gateway/src/bridge-extras.mjs.
     // Unknown keys are rejected for the public MCP tool-names entry point.
     let contract: (&'static str, &'static [&'static str]) = match name {
@@ -351,7 +352,15 @@ fn tool_contract(name: &str) -> Result<(&'static str, &'static [&'static str])> 
             &["actor_context_handle","mission_id","if_revision","idempotency_key","outcome"]),
         _ => return Err(BridgeError::new("METHOD_NOT_FOUND", "Unknown Agent Bridge tool name.")),
     };
-    Ok(contract)
+    let (method, allowed) = contract;
+    let object = args.as_object().ok_or_else(|| invalid("Tool arguments must be a JSON object."))?;
+    if object.keys().any(|key| !allowed.contains(&key.as_str())) {
+        return Err(invalid("Unknown argument for Agent Bridge tool."));
+    }
+    if serde_json::to_vec(args)?.len() > 1024 * 1024 {
+        return Err(invalid("Tool arguments exceed 1 MiB."));
+    }
+    Ok(method)
 }
 
 /// Dispatch a named Gateway MCP mission tool with its plain JSON arguments.
@@ -372,14 +381,7 @@ pub fn dispatch_tool_observed(
 pub fn dispatch_tool_activity_observed(
     conn: &mut Connection, tool_name: &str, args: &Value, observe_activity: impl FnOnce(ActivityAttribution),
 ) -> Result<Value> {
-    let (method, allowed) = tool_contract(tool_name)?;
-    let object = args.as_object().ok_or_else(|| invalid("Tool arguments must be a JSON object."))?;
-    if object.keys().any(|key| !allowed.contains(&key.as_str())) {
-        return Err(invalid("Unknown argument for Agent Bridge tool."));
-    }
-    if serde_json::to_vec(args)?.len() > 1024 * 1024 {
-        return Err(invalid("Tool arguments exceed 1 MiB."));
-    }
+    let method = tool_contract(tool_name, args)?;
     // The Gateway accepts only JavaScript-safe integers for these fields.
     // Preserve that boundary even when this Rust API is called directly.
     for (field, minimum) in [("if_revision", 1), ("after_created_revision", 0)] {

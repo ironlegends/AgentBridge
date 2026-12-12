@@ -97,7 +97,7 @@ fn update_parameters(mission: &str, key: &str, subtask: &str, revision: i64) -> 
     if revision < 1 { return Err(invalid("A positive subtask revision is required.")); }
     Ok(())
 }
-fn open_mission(tx: &Connection, mission: &str) -> Result<crate::store::MissionDto> {
+pub(crate) fn open_mission(tx: &Connection, mission: &str) -> Result<crate::store::MissionDto> {
     let value = fetch_mission(tx, mission)?;
     if matches!(value.status.as_str(), "completed" | "cancelled") {
         return Err(BridgeError::new("INVALID_TRANSITION", "Terminal missions cannot modify subtasks."));
@@ -139,15 +139,31 @@ fn record(
 pub fn create_subtask(
     conn: &mut Connection, actor_handle: &str, request: CreateSubtaskRequest
 ) -> Result<SubtaskMutation> {
-    mutation_parameters(&request.mission_id, &request.idempotency_key)?;
-    require_text(&request.goal, 2048, "Subtask goal must be 1-2048 characters.")?;
-    if let Some(ref assignee) = request.assignee_context_id { require_id("ctx", assignee)?; }
-    let method = "Mission.Subtask.Create";
-    write(conn, |tx| {
-        let actor = require_context(tx, actor_handle)?;
-        membership(tx, &request.mission_id, &actor, true)?;
-        let digest = digest_json(&OperationDigest { method, actor: &actor, request: &request })?;
-        if let Some(prior) = replay::<MissionSubtask>(tx, &request.idempotency_key, &digest)? {
+    request.validate()?;
+    write(conn, |tx| request.create_in(tx, &require_context(tx, actor_handle)?))
+}
+
+impl CreateSubtaskRequest {
+    pub(crate) fn validate(&self) -> Result<()> {
+        mutation_parameters(&self.mission_id, &self.idempotency_key)?;
+        require_text(&self.goal, 2048, "Subtask goal must be 1-2048 characters.")?;
+        if let Some(assignee) = &self.assignee_context_id { require_id("ctx", assignee)?; }
+        Ok(())
+    }
+
+    const METHOD: &'static str = "Mission.Subtask.Create";
+
+    pub(crate) fn receipt(&self, tx: &Transaction<'_>, actor: &str) -> Result<(String, Option<MissionSubtask>)> {
+        membership(tx, &self.mission_id, actor, true)?;
+        let digest = digest_json(&OperationDigest { method: Self::METHOD, actor, request: self })?;
+        let prior = replay(tx, &self.idempotency_key, &digest)?;
+        Ok((digest, prior))
+    }
+
+    pub(crate) fn create_in(&self, tx: &Transaction<'_>, actor: &str) -> Result<SubtaskMutation> {
+        let request = self;
+        let (digest, prior) = self.receipt(tx, actor)?;
+        if let Some(prior) = prior {
             return Ok(SubtaskMutation { subtask: prior, replayed: true });
         }
         if let Some(ref assignee) = request.assignee_context_id {
@@ -162,8 +178,8 @@ pub fn create_subtask(
             created_revision: next.revision, mission_revision: next.revision,
             created_at: next.updated_at.clone(), updated_at: next.updated_at,
         };
-        record(tx, method, &request.idempotency_key, &digest, subtask)
-    })
+        record(tx, Self::METHOD, &request.idempotency_key, &digest, subtask)
+    }
 }
 
 pub fn assign_subtask(
@@ -221,10 +237,14 @@ pub fn update_subtask(
     if let Some(ref summary) = request.summary {
         require_text(summary, 4096, "Subtask summary must be 1-4096 characters.")?;
     }
-    let method = "Mission.Subtask.Update";
-    write(conn, |tx| {
-        let actor = require_context(tx, actor_handle)?;
-        membership(tx, &request.mission_id, &actor, false)?;
+    write(conn, |tx| request.update_in(tx, &require_context(tx, actor_handle)?))
+}
+
+impl UpdateSubtaskRequest {
+    pub(crate) fn update_in(self, tx: &Transaction<'_>, actor: &str) -> Result<SubtaskMutation> {
+        let request = self;
+        let method = "Mission.Subtask.Update";
+        membership(tx, &request.mission_id, actor, false)?;
         let current = read_subtask(tx, &request.mission_id, &request.subtask_id)?
             .ok_or_else(|| BridgeError::new("NOT_FOUND", "Subtask not found."))?;
         let is_assignee: Option<i64> = tx.query_row(
@@ -236,18 +256,18 @@ pub fn update_subtask(
         let cancelling = request.status == "cancelled";
         let owner_release = !cancelling && is_assignee.is_none();
         if cancelling {
-            membership(tx, &request.mission_id, &actor, true)?;
+            membership(tx, &request.mission_id, actor, true)?;
         } else if owner_release {
             if request.status != "blocked" {
                 return Err(denied("Only the assigned context can update this subtask."));
             }
-            membership(tx, &request.mission_id, &actor, true)?;
+            membership(tx, &request.mission_id, actor, true)?;
         }
-        let digest = digest_json(&OperationDigest { method, actor: &actor, request: &request })?;
+        let digest = digest_json(&OperationDigest { method, actor, request: &request })?;
         if let Some(prior) = replay::<MissionSubtask>(tx, &request.idempotency_key, &digest)? {
             // A release clears the assignment in its receipt; a regular update retains it.
             if cancelling || prior.assignee_context_id.is_none() {
-                membership(tx, &request.mission_id, &actor, true)?;
+                membership(tx, &request.mission_id, actor, true)?;
             } else if owner_release {
                 return Err(denied("Only the assigned context can update this subtask."));
             }
@@ -290,7 +310,7 @@ pub fn update_subtask(
             ..current
         };
         record(tx, method, &request.idempotency_key, &digest, updated)
-    })
+    }
 }
 
 pub fn list_subtasks(

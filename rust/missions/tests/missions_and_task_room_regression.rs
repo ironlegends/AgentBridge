@@ -36,6 +36,155 @@ impl Drop for TempDb {
     }
 }
 
+use agent_bridge_missions::tasks::{dispatch, Access};
+
+fn owner() -> Access<'static> { Access { subject: "owner", tasks: true, form: true, cancel: true, signer: None } }
+
+fn task(db: &mut rusqlite::Connection, subject: &str, method: &str, params: &Value)
+    -> agent_bridge_missions::Result<Value> {
+    dispatch(db, Access { subject, ..owner() }, method, params.as_object().unwrap(), &params["arguments"], |_| {})
+}
+
+fn accept(seed: &Value) -> Value {
+    json!({"taskId":seed["taskId"], "inputResponses":{"confirm":{"action":"accept","content":{"confirm":true}}}})
+}
+
+fn task_args(db: &mut CoreDatabase) -> Value {
+    let conn = db.connection_mut();
+    let owner = agent_bridge_missions::create_context(conn).unwrap();
+    let mission = dispatch_tool(conn, "agent_bridge_mission_create", &json!({
+        "actor_context_handle":owner.context_handle,"goal":"Verify","idempotency_key":"mission"})).unwrap();
+    json!({"actor_context_handle":owner.context_handle, "mission_id":mission["mission_id"],
+        "assignee_context_id":owner.context_id, "goal":"Inspect", "idempotency_key":"step"})
+}
+
+#[test]
+fn durable_task_reopens_consumes_once_and_follows_the_real_step() {
+    let f = TempDb::new("resume");
+    let path = f.dir.join("reopen.sqlite");
+    let mut db = CoreDatabase::initialize_new(&path).unwrap();
+    let args = task_args(&mut db);
+    let seed = task(db.connection_mut(), "owner", "tools/call", &json!({"arguments":args})).unwrap();
+    let id = &seed["taskId"];
+    assert_eq!(seed["status"], "input_required");
+    assert!(seed.get("inputRequests").is_none());
+    let update = accept(&seed);
+    let get = json!({"taskId":id});
+    assert!(task(db.connection_mut(), "other", "tasks/update", &update).is_err());
+    assert!(task(db.connection_mut(), "other", "tasks/cancel", &get).is_err());
+    let mut wrong = update.clone();
+    wrong["inputResponses"] = json!({"unknown":{"action":"accept"}});
+    assert_eq!(task(db.connection_mut(), "owner", "tasks/update", &wrong).unwrap(), json!({}));
+    drop(db);
+    let mut db = CoreDatabase::open_existing(&path).unwrap();
+    assert_eq!(task(db.connection_mut(), "owner", "tasks/get", &get).unwrap()["status"], "input_required");
+    let mut other = rusqlite::Connection::open(&path).unwrap();
+    let barrier = std::sync::Barrier::new(2);
+    let submit = |conn: &mut rusqlite::Connection| {
+        barrier.wait();
+        task(conn, "owner", "tasks/update", &update).unwrap()
+    };
+    std::thread::scope(|s| {
+        let competing = s.spawn(move || submit(&mut other));
+        assert_eq!(submit(db.connection_mut()), json!({}));
+        assert_eq!(competing.join().unwrap(), json!({}));
+    });
+    let working = task(db.connection_mut(), "owner", "tasks/get", &get).unwrap();
+    assert_eq!(working["status"], "working");
+    assert_eq!(task(db.connection_mut(), "owner", "tools/call", &json!({"arguments":args})).unwrap()["taskId"], *id);
+    let conn = db.connection_mut();
+    assert_eq!(conn.query_row("SELECT count(*) FROM events WHERE event_type='mission.subtask'", [], |r| r.get::<_,i64>(0)).unwrap(), 1);
+    for (revision, status) in [(1, "in_progress"), (2, "completed")] {
+        dispatch_tool(conn, "agent_bridge_mission_subtask_update", &json!({
+            "actor_context_handle":args["actor_context_handle"], "mission_id":args["mission_id"],
+            "subtask_id":working["statusMessage"], "if_revision":revision, "status":status,
+            "summary":"verified", "idempotency_key":status})).unwrap();
+    }
+    drop(db);
+    let mut db = CoreDatabase::open_existing(path).unwrap();
+    task(db.connection_mut(), "owner", "tasks/cancel", &get).unwrap();
+    let final_state = task(db.connection_mut(), "owner", "tasks/get", &get).unwrap();
+    assert_eq!(final_state["status"], "completed");
+    assert_eq!(final_state["result"]["structuredContent"]["subtask"]["summary"], "verified");
+}
+
+#[test]
+fn mrtr_binds_original_call_and_rejects_replay_expiry_or_lost_ownership() {
+    let mut f = TempDb::new("mrtr");
+    let mut args = task_args(&mut f.db);
+    let db = f.db.connection_mut();
+    let direct = |db: &mut rusqlite::Connection, subject: &str, params: Value, args: &Value|
+        dispatch(db, Access { subject, tasks:false, ..owner() }, "tools/call", params.as_object().unwrap(), args, |_| {});
+    let prompt = direct(db, "owner", json!({}), &args).unwrap();
+    assert_eq!(prompt["resultType"], "input_required");
+    let retry = json!({"requestState":prompt["requestState"],
+        "inputResponses":{"confirm":{"action":"accept","content":{"confirm":true}}}});
+    let mut bad = retry.clone();
+    bad["requestState"] = json!("mrtr_00000000000000000000000000000000");
+    assert!(direct(db, "owner", bad, &args).is_err());
+    assert!(direct(db, "other", retry.clone(), &args).is_err());
+    let mut changed = args.clone();
+    changed["goal"] = json!("replace");
+    assert!(direct(db, "owner", retry.clone(), &changed).is_err());
+    let ok = direct(db, "owner", retry.clone(), &args).unwrap();
+    assert_eq!(ok["structuredContent"]["subtask"]["goal"], "Inspect");
+    assert!(direct(db, "owner", retry, &args).is_err());
+    dispatch_tool(db, "agent_bridge_mission_subtask_update", &json!({
+        "actor_context_handle":args["actor_context_handle"], "mission_id":args["mission_id"],
+        "subtask_id":ok["structuredContent"]["subtask"]["subtask_id"], "if_revision":1,
+        "status":"in_progress", "idempotency_key":"start"})).unwrap();
+    let receipt = direct(db, "owner", json!({}), &args).unwrap();
+    assert_eq!(receipt["structuredContent"]["subtask"], ok["structuredContent"]["subtask"]);
+    assert_eq!(receipt["structuredContent"]["replayed"], true);
+    args["idempotency_key"] = json!("lease");
+    let seed = task(db, "owner", "tools/call", &json!({"arguments":args})).unwrap();
+    let get = json!({"taskId":seed["taskId"]});
+    db.execute("UPDATE resource_leases SET expires_at='2000-01-01T00:00:00Z'", []).unwrap();
+    assert!(task(db, "owner", "tasks/get", &get).is_err());
+    args["idempotency_key"] = json!("decline");
+    let seed = task(db, "owner", "tools/call", &json!({"arguments":args})).unwrap();
+    let mut refusal = accept(&seed);
+    refusal["inputResponses"]["confirm"] = json!({"action":"decline"});
+    task(db, "owner", "tasks/update", &refusal).unwrap();
+    task(db, "owner", "tasks/update", &accept(&seed)).unwrap();
+    let get = json!({"taskId":seed["taskId"]});
+    assert_eq!(task(db, "owner", "tasks/get", &get).unwrap()["status"], "cancelled");
+    args["idempotency_key"] = json!("owner");
+    let seed = task(db, "owner", "tools/call", &json!({"arguments":args})).unwrap();
+    db.execute("UPDATE mission_memberships SET role='member'", []).unwrap();
+    assert!(task(db, "owner", "tasks/update", &accept(&seed)).is_err());
+}
+
+#[test]
+fn task_creation_cancellation_and_expiration_respect_the_original_scope() {
+    let mut f = TempDb::new("scope");
+    let mut args = task_args(&mut f.db);
+    let db = f.db.connection_mut();
+    let mut call = |access, method, params: Value, args: &Value|
+        dispatch(db, access, method, params.as_object().unwrap(), args, |_| {}).unwrap();
+    let limits = Access { form:false, ..owner() };
+    let seed = call(limits, "tools/call", json!({}), &args);
+    assert_eq!(seed["status"], "working");
+    assert!(seed["createdAt"].as_str().unwrap() <= seed["lastUpdatedAt"].as_str().unwrap());
+    let get = json!({"taskId":seed["taskId"]});
+    call(Access { cancel:false, ..owner() }, "tasks/cancel", get.clone(), &Value::Null);
+    assert_eq!(call(owner(), "tasks/get", get.clone(), &Value::Null)["status"], "working");
+    call(owner(), "tasks/cancel", get.clone(), &Value::Null);
+    assert_eq!(call(owner(), "tasks/get", get.clone(), &Value::Null)["status"], "cancelled");
+    args["idempotency_key"] = json!("late");
+    let late = call(owner(), "tools/call", json!({}), &args);
+    dispatch_tool(db, "agent_bridge_mission_complete", &json!({"actor_context_handle":args["actor_context_handle"],
+        "mission_id":args["mission_id"],"if_revision":3,"idempotency_key":"close","outcome":"cancelled"})).unwrap();
+    task(db, "owner", "tasks/update", &accept(&late)).unwrap();
+    let failed = task(db, "owner", "tasks/get", &json!({"taskId":late["taskId"]})).unwrap();
+    assert_eq!(failed["status"], "failed");
+    assert!(failed["error"]["code"].is_number());
+    for date in ["2000-01-01T00:00:00Z", "2999-01-01T00:00:00Z"] {
+        db.execute("UPDATE executions SET created_utc=?1", [date]).unwrap();
+        assert!(task(db, "owner", "tasks/get", &get).is_err());
+    }
+}
+
 #[test]
 fn owner_can_cancel_subtasks_then_mission_and_replay_after_restart() {
     let fixture = TempDb::new("mission-cancel");

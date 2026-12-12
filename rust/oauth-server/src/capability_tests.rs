@@ -265,15 +265,19 @@ fn capability_http_new_authorization_binds_exact_local_identity_through_refresh(
     assert_eq!(reply.status, 200);
     let tokens: Value = serde_json::from_slice(&reply.body).unwrap();
     let access = tokens["access_token"].as_str().unwrap();
-    match fixture.access_action(access) {
-        HttpAction::McpAuthorized(identity_after) => assert_eq!(identity_after.capability, identity),
-        _ => panic!("approved unified token must authenticate to its exact contract"),
-    }
+    let HttpAction::McpAuthorized(admitted) = fixture.access_action(access) else {
+        panic!("approved unified token must authenticate to its exact contract");
+    };
+    assert_eq!(admitted.capability, identity);
+    let owner = fixture.server.mcp_subject(Some(&format!("Bearer {access}")), &admitted).unwrap();
     let grant_id = fixture.server.data["access"][digest(access)]["grant"].as_str().unwrap().to_owned();
     assert_eq!(fixture.server.data["grants"][&grant_id]["capability"], marker);
     fixture.refresh = tokens["refresh_token"].as_str().unwrap().to_owned();
     let refreshed = fixture.refresh_reply();
     assert_eq!(refreshed.status, 200);
+    let tokens: Value = serde_json::from_slice(&refreshed.body).unwrap();
+    let bearer = format!("Bearer {}", tokens["access_token"].as_str().unwrap());
+    assert_eq!(fixture.server.mcp_subject(Some(&bearer), &admitted).unwrap(), owner);
     assert_eq!(fixture.server.data["grants"][&grant_id]["capability"], marker,
         "refresh must preserve the contract identity byte-for-value");
     assert!(fixture.server.data["grants"][&fixture.grant].get("capability").is_none(),

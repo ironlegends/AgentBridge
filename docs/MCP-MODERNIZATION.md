@@ -99,7 +99,7 @@ The test-only outbound preview is removed. The production extension transport (`
 - A completed discovery result that lists 2026-07-28 and a `tools` capability selects the modern era. Later requests carry per-request metadata, `Mcp-Method` and, for `tools/call`, `Mcp-Name`; only `resultType: complete` results are used. There is no session and no DELETE.
 - A 4xx without a modern error body, or a JSON-RPC error that is not -32020, -32021 or -32022, selects the unchanged `initialize` handshake. This matches the spec's HTTP backward-compatibility rule. The public Microsoft Learn server answers the probe with HTTP 200, an SSE event and -32601, so it stays on 2025-06-18.
 - Modern errors, 401, 403, 407, 429, redirects, 5xx, timeouts and mismatched ids stop the session; none of them trigger a fallback. The probe is read-only, and an uncertain `tools/call` is still never replayed in either era.
-- Caller metadata and MRTR continuations are refused. A tool whose descriptor declares `x-mcp-header` is refused before the call, because this client does not send `Mcp-Param-*` headers. Descriptor pins and operator approvals are unchanged.
+- This early client refused caller metadata and continuations. See [outbound Tasks](#outbound-tasks) for current MRTR handling. A tool whose descriptor declares `x-mcp-header` is refused before the call, because this client does not send `Mcp-Param-*` headers. Descriptor pins and operator approvals are unchanged.
 
 Validation: extensions crate 19/19 (five new loopback and unit tests for the modern probe, both fallback shapes, refusals and no replay). Pinned-bundle `integration_every_46_tool_has_an_observed_real_effect_*` 2/2, including one real Microsoft Learn search that went through the probe and the legacy fallback.
 
@@ -238,14 +238,29 @@ Two third-party stdio servers used daily on the workstation were run through the
 
 Slices 12 to 15 below delivered the follow-ups: live-profile tool gates, per-server `PATH` opt-in, grouped import approvals, and idle session reuse.
 
+## Mission tasks and confirmations
+
+On MCP `2026-07-28`, OAuth Missions and Workstation views that publish `agent_bridge_mission_subtask_create` advertise [Tasks](https://modelcontextprotocol.io/extensions/tasks/overview) in `server/discover`. Use the same grant, resource and catalogue after reconnecting. A refreshed token for that grant works. A new grant, anonymous loopback and stdio cannot resume it. Client metadata never establishes identity.
+
+1. Call `agent_bridge_mission_subtask_create` with the usual owner credentials, mission, goal and stable idempotency key. Include `"extensions":{"io.modelcontextprotocol/tasks":{}}` in `params._meta["io.modelcontextprotocol/clientCapabilities"]` on each request. The server commits the operation and execution in SQLite before returning `resultType: "task"`. Without Tasks or form support, the original tool still returns immediately.
+2. Send `tasks/get` with `taskId`. For HTTP, set `Mcp-Method` to the method and `Mcp-Name` to the exact task ID. Poll at the suggested interval. A working task reports the subtask ID in `statusMessage`. The assigned worker uses the ordinary mission tools to report progress. Creating a task never starts a browser or sends a message.
+3. If the client also declares `"elicitation":{"form":{}}`, creation waits for confirmation. While `input_required`, read `inputRequests.confirm` from `tasks/get`. Call `tasks/update` with the ID and `"inputResponses":{"confirm":{"action":"accept","content":{"confirm":true}}}` to create the step. Declining or cancelling ends it without creating a subtask. Repeated or unknown input IDs have no effect.
+4. Poll after update or cancellation. `completed` carries the final tool `result`, `failed` carries an `error` if the mission closed before confirmation, and `cancelled` has no result. `tasks/cancel` is cooperative. It can stop a pending prompt. Once started, the step may still finish if cancellation is absent from either catalogue, the original actor required a signed proof, or an attempt requires reconciliation. Use the regular signed update for a signed actor.
+
+Pending prompts expire after 15 minutes. Started and terminal handles expire 24 hours after creation. Expiry does not erase mission history or stop a worker. After an uncertain reply, retry with the same idempotency key and arguments. A signed task retry needs a fresh proof for the same actor. Inspect the subtask list before submitting new work.
+
+Tasks survive a client reconnect and a clean server restart. After an abrupt stop, an OAuth owner marker or SQLite sidecar can block startup. Preserve the private state and database together. Never remove a lock or journal to force a restart.
+
+A form-capable client without Tasks receives a direct [multi-round-trip request](https://modelcontextprotocol.io/specification/2026-07-28/basic/patterns/mrtr). Repeat `tools/call` with a new JSON-RPC ID, the original arguments (including any signed proof), the exact opaque `requestState` and the response above. The prompt is consumed once in the same transaction as the effect. The grant, live profile, mission ownership, signing key and lease are rechecked. A proof used for a prompt cannot authorize an ordinary replay.
+
 ## Outbound Tasks
 
-The extension client advertises [Tasks (SEP-2663)](https://modelcontextprotocol.io/seps/2663-tasks-extension) on requests. It follows tasks only when the server announced `io.modelcontextprotocol/tasks` on MCP `2026-07-28`. A task ID must be nonempty, at most 1,024 bytes and free of control characters and surrounding whitespace. Other sessions and invalid IDs cause no poll or cancellation.
+The extension client follows task handles only on a negotiated MCP `2026-07-28` session with `io.modelcontextprotocol/tasks`. IDs must be nonempty, at most 1,024 bytes and free of control characters and surrounding whitespace. An unnegotiated or invalid handle causes no poll or cancellation.
 
-- A working task keeps the session busy. The client waits for the suggested interval, clamped to 250 ms through 5 seconds (default 1 second). The 60-second budget starts after creation and includes all waits and `tasks/get` requests. Each poll has at most 12 seconds. Completed seeds fetch their result immediately.
-- The final result follows the same descriptor, result policy, error and cache rules as an immediate reply. A changed ID or a transition out of a terminal state fails the call. A failed or cancelled task never triggers another cancellation.
-- Input requests are refused without confirmation or replay. If an error, unsupported input request or timeout leaves a negotiated task open, the client attempts `tasks/cancel` once for up to 2 more seconds. Cancellation is best effort. Revocation ends polling and prevents further `tasks/get` and `tasks/cancel` requests.
-- The gateway does not issue task handles, persist background work or implement `tasks/update` for interactive continuations.
+- Only an explicit `input_required` reply permits another direct call. At most ten requests share 12 seconds, with unchanged arguments, fresh IDs and the opaque state echoed exactly. Repeated continuations, unsupported input, state over 64 KiB and ambiguous transport failures stop the call.
+- The client declines form requests without content, including through `tasks/update`. It never approves, opens URLs or supplies local data. It accepts at most 16 inputs per direct round or task and answers each task key once.
+- A task keeps the session busy for up to 60 seconds after creation, including waits, polls and updates. Polls use the suggested interval clamped to 250 ms through 5 seconds (default 1 second), with at most 12 seconds per request. A completed handle fetches the result immediately.
+- Changed IDs, malformed replies and terminal regressions fail the call. Completed results follow the usual descriptor, result and cache rules. While authorized, a failure on an open task triggers at most one cancellation attempt lasting up to 2 more seconds. Revocation stops all follow-up requests.
 
 ## Extension gates follow the active profile (twelfth slice, #127)
 

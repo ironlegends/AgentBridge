@@ -111,8 +111,12 @@ fn legacy_route_does_not_advertise_modern_version() {
 fn request_state_never_reaches_a_legacy_tool_handler() {
     let (gw, count) = gateway();
     for key in ["requestState", "inputResponses", "inputRequestState", "task", "unexpected"] {
-        let response = gw.handle_modern(req("tools/call", json!({"name":"echo", (key): "untrusted"}))).unwrap();
-        assert_eq!(response.error.unwrap().code, -32602);
+        let mut frame = req("tools/call", json!({"name":"echo", (key): "untrusted"}));
+        assert_eq!(gw.handle_modern(frame.clone()).unwrap().error.unwrap().code, -32602);
+        if key != "unexpected" {
+            frame["params"].as_object_mut().unwrap().remove("_meta");
+            assert_eq!(gw.handle_value(frame).unwrap().error.unwrap().code, -32602);
+        }
     }
     assert_eq!(count.load(Ordering::SeqCst), 0);
 }

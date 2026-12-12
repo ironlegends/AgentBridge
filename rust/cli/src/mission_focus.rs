@@ -80,7 +80,7 @@ mod windows {
                 let active = live.read().map_err(|_| ToolDispatchError::internal("PROFILE_STATE_UNAVAILABLE"))?;
                 let mut db = connection.lock().map_err(|_| ToolDispatchError::internal("CORE_UNAVAILABLE"))?;
                 let result = crate::actor_proof::run_with(&mut db, name, args,
-                    |db, operation, data| dispatch(db, operation, data, *active != DesktopProfile::ReadOnly, &key));
+                    |db, operation, data, _| dispatch(db, operation, data, *active != DesktopProfile::ReadOnly, &key));
                 Ok(match result {
                     Ok(value) => ToolCallResult::text(value.to_string()),
                     Err(error) => ToolCallResult::tool_error(format!("CORE_{}: {}", error.code, error.message)),

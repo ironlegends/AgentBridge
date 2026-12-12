@@ -211,10 +211,11 @@ pub(crate) fn unified_router(
         }
     }
     Ok(WorkstationRuntime {
-        router:McpGateway::new(selected.configure(
+        router: with_tasks(McpGateway::new(selected.configure(
             GatewayConfig::new("agent-bridge-workstation",env!("CARGO_PKG_VERSION"))
                 .with_catalog_ttl_ms(CATALOG_TTL_MS),&partition),
             catalogue,handlers),
+            &database, Some(profile)),
         database:Some(database),
         extension_scope: Some(unified_scope),
     })

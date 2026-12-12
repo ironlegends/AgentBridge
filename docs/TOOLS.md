@@ -51,7 +51,7 @@ Backed by SQLite schema v8 (`contracts/mission-tools-v1.json`). Available in `st
 | `agent_bridge_mission_checkpoint` | Persists a durable result summary at `if_revision`. |
 | `agent_bridge_mission_checkpoints` | Reads bounded durable result checkpoints without replay. |
 | `agent_bridge_mission_complete` | Completes a mission at `if_revision` with a stable `idempotency_key`. |
-| `agent_bridge_mission_subtask_create` | Creates a shared subtask under a mission at `if_revision`. |
+| `agent_bridge_mission_subtask_create` | Creates a shared subtask as mission owner with a stable `idempotency_key`. Eligible MCP clients can [follow progress or confirm creation](MCP-MODERNIZATION.md#mission-tasks-and-confirmations). |
 | `agent_bridge_mission_subtask_assign` | Assigns a subtask to a target context ID at `if_revision`. |
 | `agent_bridge_mission_subtask_update` | Updates subtask status/result summary with optimistic concurrency. |
 | `agent_bridge_mission_subtask_list` | Lists subtasks for a mission. |

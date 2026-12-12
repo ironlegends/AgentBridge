@@ -9,6 +9,7 @@
 //! semantics, even when its metadata is malformed. Self-reported client
 //! metadata is never an authenticated identity or an authorization input;
 //! transports keep their own authentication in front of this router.
+//! The base contract below excludes separately registered, authenticated Tasks.
 //!
 //! Only `server/discover`, `tools/list` and `tools/call` are served. Tasks,
 //! Multi Round-Trip Requests, subscriptions, resources and prompts are not
@@ -40,8 +41,16 @@ pub const MISSING_REQUIRED_CLIENT_CAPABILITY: i64 = -32021;
 pub const UNSUPPORTED_PROTOCOL_VERSION: i64 = -32022;
 
 /// Continuation and task fields belong to extensions this server does not
-/// advertise. They are refused so that a forged state never reaches a tool.
-const UNSUPPORTED_CONTINUATIONS: &[&str] = &["inputResponses", "requestState", "inputRequestState", "task"];
+/// advertise by default. Ordinary tools cannot receive them.
+pub(super) const CONTINUATIONS: &[&str] = &["inputResponses", "requestState", "inputRequestState", "task"];
+
+pub const TASKS_EXTENSION: &str = "io.modelcontextprotocol/tasks";
+type TaskFn = dyn Fn(&str, &str, &Map<String, Value>) -> Result<Value, JsonRpcError> + Send + Sync;
+
+pub(super) struct Tasks {
+    tool: &'static str,
+    call: Box<TaskFn>,
+}
 
 fn validate_metadata(params: &Map<String, Value>) -> Result<(), JsonRpcError> {
     let meta = params
@@ -95,6 +104,19 @@ impl<H: ToolHandler> McpGateway<H> {
     /// Serve one request under the stateless 2026-07-28 rules. Notifications
     /// never dispatch and never produce a response.
     pub fn handle_modern(&self, message: Value) -> Option<JsonRpcResponse> {
+        self.handle_modern_for(message, None)
+    }
+
+    /// Register a task provider only on a view publishing its source tool.
+    pub fn with_tasks(mut self, tool: &'static str, call: impl Fn(&str, &str, &Map<String, Value>)
+        -> Result<Value, JsonRpcError> + Send + Sync + 'static) -> Self {
+        if self.has_published_tool(tool) {
+            self.tasks = Some(Tasks { tool, call: Box::new(call) });
+        }
+        self
+    }
+
+    pub(super) fn handle_modern_for(&self, message: Value, subject: Option<&str>) -> Option<JsonRpcResponse> {
         let Some(obj) = message.as_object() else {
             return Some(JsonRpcResponse::error(
                 JsonRpcId::Null,
@@ -129,7 +151,41 @@ impl<H: ToolHandler> McpGateway<H> {
         if let Err(error) = validate_metadata(params) {
             return Some(JsonRpcResponse::error(id, error));
         }
-        if UNSUPPORTED_CONTINUATIONS.iter().any(|key| params.contains_key(*key)) {
+        let provider = self.tasks.as_ref().zip(subject.filter(|s| !s.is_empty()));
+        let caps = &params["_meta"][CAPABILITIES_KEY];
+        let extension = caps["extensions"].get(TASKS_EXTENSION);
+        let form = caps["elicitation"].get("form");
+        if extension.is_some_and(|v| !v.is_object()) || form.is_some_and(|v| !v.is_object()) {
+            return Some(JsonRpcResponse::error(id, JsonRpcError::invalid_params("Invalid Tasks or form capability")));
+        }
+        let negotiated = extension.is_some();
+        if let Some((handler, subject)) = provider.filter(|(t, _)| match method {
+            "tools/call" => params.get("name").and_then(Value::as_str) == Some(t.tool) && (negotiated || form.is_some()),
+            "tasks/get" | "tasks/update" | "tasks/cancel" => true,
+            _ => false,
+        }) {
+            let keys: &[&str] = match method {
+                "tools/call" if negotiated => &["_meta", "name", "arguments"],
+                "tools/call" => &["_meta", "name", "arguments", "inputResponses", "requestState"],
+                _ if !negotiated => return Some(JsonRpcResponse::error(id,
+                    JsonRpcError::new(MISSING_REQUIRED_CLIENT_CAPABILITY, "Tasks capability required", None))),
+                "tasks/update" => &["_meta", "taskId", "inputResponses"],
+                _ => &["_meta", "taskId"],
+            };
+            if params.keys().any(|key| !keys.contains(&key.as_str())) {
+                return Some(JsonRpcResponse::error(id, JsonRpcError::invalid_params("Unexpected task parameter")));
+            }
+            return Some(match (handler.call)(subject, method, params) {
+                Ok(Value::Object(mut result)) => {
+                    result.entry("resultType").or_insert_with(|| json!("complete"));
+                    result.insert("_meta".into(), json!({SERVER_INFO_KEY: self.config.server_info}));
+                    JsonRpcResponse::success(id, Value::Object(result))
+                }
+                Ok(_) => JsonRpcResponse::error(id, JsonRpcError::internal_error("Invalid task response")),
+                Err(error) => JsonRpcResponse::error(id, error),
+            });
+        }
+        if CONTINUATIONS.iter().any(|key| params.contains_key(*key)) {
             return Some(JsonRpcResponse::error(
                 id,
                 JsonRpcError::invalid_params("continuations and tasks are not supported by this server"),
@@ -155,6 +211,9 @@ impl<H: ToolHandler> McpGateway<H> {
                 });
                 if let Some(instructions) = &self.config.instructions {
                     result["instructions"] = json!(instructions);
+                }
+                if provider.is_some() {
+                    result["capabilities"]["extensions"][TASKS_EXTENSION] = json!({});
                 }
                 JsonRpcResponse::success(id, result)
             }

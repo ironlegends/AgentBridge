@@ -497,6 +497,7 @@ pub struct McpGateway<H: ToolHandler> {
     /// authorization view) holds its own listing.
     modern_catalog: modern::Catalog,
     handler: H,
+    tasks: Option<modern::Tasks>,
 }
 
 impl<H: ToolHandler> McpGateway<H> {
@@ -542,6 +543,7 @@ impl<H: ToolHandler> McpGateway<H> {
             published_names,
             modern_catalog,
             handler,
+            tasks: None,
         }
     }
 
@@ -573,8 +575,13 @@ impl<H: ToolHandler> McpGateway<H> {
     /// JSON-RPC notifications (no response must be sent) and `Some(json)` for
     /// requests or protocol errors.
     pub fn handle_str(&self, raw_json: &str) -> Option<String> {
+        self.handle_authenticated(raw_json, None)
+    }
+
+    /// Only the transport can supply a stable authenticated subject.
+    pub fn handle_authenticated(&self, raw_json: &str, subject: Option<&str>) -> Option<String> {
         let response = match modern::classify(raw_json) {
-            Ok((value, true)) => self.handle_modern(value)?,
+            Ok((value, true)) => self.handle_modern_for(value, subject)?,
             Ok((value, false)) => self.handle_value(value)?,
             Err(_) if serde_json::from_str::<Value>(raw_json).is_ok() => modern::ambiguous_json(),
             Err(err) => JsonRpcResponse::error(
@@ -781,6 +788,9 @@ impl<H: ToolHandler> McpGateway<H> {
             }
         };
 
+        if modern::CONTINUATIONS.iter().any(|key| map.contains_key(*key)) {
+            return JsonRpcResponse::error(id, JsonRpcError::invalid_params("Unexpected tool continuation"));
+        }
         let name = match map.remove("name") {
             Some(Value::String(name)) if !name.trim().is_empty() => name,
             _ => {
