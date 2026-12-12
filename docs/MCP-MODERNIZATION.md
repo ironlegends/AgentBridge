@@ -1,4 +1,4 @@
-# MCP support in Agent Bridge 2.8
+# MCP support in Agent Bridge
 
 Capabilities depend on the active catalogue, transport and grant. Use `server/discover` on MCP `2026-07-28`. A client-supplied identifier never establishes authority. These routes share the same limits on Windows, macOS and Linux.
 
@@ -11,120 +11,21 @@ Capabilities depend on the active catalogue, transport and grant. Use `server/di
 | Call a task-capable extension | [Outbound Tasks](#outbound-tasks) |
 | Correlate calls or prepare a downgrade | [Trace context](#trace-context-sep-414) |
 
-The implementation history below dates from the 2.1 prototype. Its early feature flags, exclusions and test results describe those revisions. The linked sections above describe the current contract.
+## Revision and transport contract
 
-## Initial prototype (#126)
+The section numbers below identify historical integration gates. [Issue #10](https://github.com/ironlegends/AgentBridge/issues/10) tracks the public work. See [qualification and opt-in boundaries](MCP-EXTENSION-INTEGRATION-GATES.md) before adding another revision or transport.
 
-- Explicit per-request params._meta with protocolVersion and clientCapabilities required; clientInfo optional and untrusted.
-- Discovery with supportedVersions and identity in result._meta; resultType complete.
-- Direct reuse of existing catalog and dispatch in synthetic tests; invalid metadata and unsupported continuation fail before any dispatch.
-- No cache TTL, MRTR, Tasks, subscriptions, resources, transport claims or capability additions in the live catalog.
-- Existing initialize path and supported version list remain unchanged.
+| Route | Negotiation | Limits |
+| --- | --- | --- |
+| [Modern HTTP](https://modelcontextprotocol.io/specification/2026-07-28/basic/transports/streamable-http) | Send `server/discover` or a request with the protocol version and client capabilities in `params._meta`. Each request is independent. | Match `MCP-Protocol-Version` and `Mcp-Method` to the body. Match `Mcp-Name` to the tool, prompt, resource URI, event or task ID when required. |
+| [Legacy HTTP](https://modelcontextprotocol.io/specification/2025-11-25/basic/transports) | `initialize` negotiates `2025-11-25`, `2025-06-18`, `2025-03-26` or `2024-11-05`. An unknown request version negotiates down to `2025-11-25`. | With no routing hints the initialization body determines the version. After initialization only a supported legacy version header is accepted. |
+| Stdio | The first successful modern request or legacy initialization fixes the protocol era until EOF. | A mixed frame or a legacy call before initialization fails with `-32602`. |
 
-## Integration gates
+On the development branch, a legacy client may mirror `initialize` or its `notifications/initialized` acknowledgement in a single `Mcp-Method` header. Supply a known legacy version header and match the initialization body. A mismatched hint, duplicate header, name, parameter header or modern metadata cannot authorize a legacy call.
 
-1. Compare official SDK vs adapter: feature-level dependency and license inventory, locked builds and measured runtime footprint; choose only after evidence.
-2. Dual-era HTTP and stdio routing: validate version and routing headers (including encoded names and duplicate headers), error status mapping, no modern-to-legacy implicit dispatch, no replay of uncertain mutations. Review protocol error envelope, request cancellation, subscription semantics, schema dialect and validation. Preserve OAuth gates before any handler. Qualify modern and legacy with official conformance.
-3. Outbound client discovery and version fallback on safe probe only; carry per-request metadata. Retain pinned transport/security from #100.
-4. Catalog cache isolation and capabilities, Skills, Tasks/MRTR, then optional file/App extensions. Do not claim unsupported capabilities. Use separate tickets.
-5. Cross-client and three-OS integration after parity; no production rollout without owner approval. Use local targeted tests first and avoid redundant full builds.
+The gateway rejects duplicate JSON keys in either era. On HTTP, authorization precedes protocol dispatch. The body supplies operation arguments. The bridge strips `x-mcp-header` annotations and refuses `Mcp-Param-*`. Malformed modern requests never fall back to legacy dispatch. An unknown modern method returns HTTP 404. A routing mismatch returns HTTP 400. Client metadata confers no permissions.
 
-References:
-- https://modelcontextprotocol.io/specification/2026-07-28/basic/versioning
-- https://modelcontextprotocol.io/specification/2026-07-28/basic/index
-- https://modelcontextprotocol.io/specification/2026-07-28/server/discover
-- https://modelcontextprotocol.io/specification/2026-07-28/basic/transports/streamable-http
-- https://github.com/modelcontextprotocol/rust-sdk
-- https://github.com/modelcontextprotocol/conformance
-
-## Initial validation status
-
-The targeted Cargo test was attempted with the existing portable Cargo 1.99.1, but stopped before compilation: rustc -vV could not execute (program not found, exit 101). Six new fixture tests are written, not executed. No toolchain was installed or changed. The initial commit is an unqualified local prototype; run the locked targeted tests before any integration.
-
-## Dual-era transport qualification (second local slice)
-
-The existing Windows build wrapper was located and reused without installation or global environment changes. Cargo and rustc are 1.99.1. Tests run in the dedicated worktree target/mcp-preview with two build jobs. The shared wrapper configures MSVC and the existing registry cache; the target is explicitly overridden. The old toolchain does not include rustfmt.
-
-The opt-in transport prototype uses the existing bounded stdio framing and Axum loopback server. The stdio fixture locks its wire era after successful discovery or initialization; the HTTP fixture accepts both eras on the same temporary endpoint. Modern version, method, and name headers must match the body; duplicate headers, invalid Base64 sentinel encodings, ambiguous JSON keys, and unsupported MRTR continuations are rejected before dispatch. The preview supports only the synthetic catalog with no x-mcp-header annotations; annotated schemas and parameter routing remain unqualified. No production entry point opts into this feature. Existing authentication and operator admission are separate and not inferred from metadata.
-
-Validation command (run from the dedicated worktree):
-
-    cargo-local.cmd test --locked --offline -p agent-bridge-gateway -p agent-bridge-http --features agent-bridge-gateway/modern-preview,agent-bridge-http/modern-preview --target-dir target/mcp-preview
-
-Result: 18/18 passed, zero failed/ignored (10 modern gateway, 5 header validation, 1 real loopback dual-era fixture, 2 legacy regression tests). The loopback fixture uses an OS-assigned port and a synthetic counting handler, verifies two admitted calls and no dispatch for header mismatches or duplicate JSON, then shuts down. This is not official conformance or client qualification. Production wiring, strict schema validation, notification/cancellation behavior, x-mcp-header support, and OAuth integration remain open.
-
-### SDK comparison (initial evidence)
-
-The official Rust SDK release rmcp 3.11.0 supports modern discovery, the legacy lifecycle, stateless Streamable HTTP, stdio, header validation, MRTR, caching, subscriptions, and feature-gated Skills/Tasks. It does not implement the removed two-endpoint 2024-11-05 HTTP+SSE binding. Agent Bridge has a small serde/serde_json gateway and an Axum transport; this preview adds only an already locked Base64 version plus an optional workspace gateway dependency. Evaluate the SDK as a protocol adapter rather than a replacement for authorization, catalog, leases, process supervision, and SQLite missions. Pin the SDK version in an isolated experiment and compare equivalent traces, process footprint and latency before selecting the production strategy. No SDK runtime measurement is claimed here.
-
-Sources: https://docs.rs/crate/rmcp/3.11.0 ; https://github.com/modelcontextprotocol/rust-sdk ; https://modelcontextprotocol.io/specification/2026-07-28/basic/transports/streamable-http ; https://modelcontextprotocol.io/specification/2026-07-28/basic/transports/stdio.
-
-## English-only deliverables
-
-All new project code, comments, docs, descriptions, issues, commits, and pull requests must be in English. This rule also applies to ongoing updates to issues #125–#133.
-
-## Outbound adapter and conservative cache contract (third local slice)
-
-The extension crate now contains a test-only opt-in client for literal IPv4 loopback fixtures. Discovery selects the modern era on a confirmed modern result; explicit legacy-like discovery failures may select the existing legacy transport. Authentication challenges, recognized modern protocol errors, rate limits, redirects, server failures, mismatched responses and ambiguous tool failures never cause a tool call to be replayed or downgraded. Requests carry version/client metadata and routing headers; response size and timeouts are bounded. No registry, remote endpoint, credential store or production extension call path selects this adapter. The existing #100 transport and OAuth work must be reconciled before generalization.
-
-Modern discovery and tool listing now emit the required ttlMs=0 and cacheScope=private, and tool listings are sorted by name. Unissued cursors are rejected. Legacy responses remain unchanged. These are conservative wire hints, not a cache implementation. Positive TTL and progressive discovery require authenticated partition keys, revision invalidation, capability-aware clients and real provider token measurements (#128).
-
-Combined local validation: 30 passed, 0 failed, 0 ignored (22 modern fixture tests and 8 existing regression tests across gateway, HTTP and extensions). The first catalog-order test failed because its synthetic tools were missing registered handlers; the fixture was corrected without weakening catalog authorization. An earlier outbound fixture failure was corrected by switching accepted Windows sockets to blocking mode; the final rerun passed. No external services or live agent tools were used. The Windows toolchain wrapper continues to emit preexisting AutoRun/PATH warnings but exits successfully. The build does not contain rustfmt.
-
-Command:
-
-    cargo-local.cmd test --locked --offline -p agent-bridge-gateway -p agent-bridge-http -p agent-bridge-extensions --features agent-bridge-gateway/modern-preview,agent-bridge-http/modern-preview,agent-bridge-extensions/modern-preview --target-dir target/mcp-preview
-
-Reference: https://py.sdk.modelcontextprotocol.io/client/caching/
-
-## Dual-era production routing (fourth slice)
-
-Branch feat/mcp-2026-07-28-integration merges the prototype onto current main and removes the gateway and HTTP modern-preview features. The extensions crate keeps its test-only feature for the outbound client (#127).
-
-- `McpGateway::handle_str` classifies each frame. A `server/discover` method or any reserved `io.modelcontextprotocol/*` key in `params._meta` selects stateless 2026-07-28 handling; everything else, including `initialize`, keeps the unchanged legacy path (2025-06-18, 2025-03-26, 2024-11-05). Modern frames are parsed with duplicate-key refusal.
-- Stdio locks its era on the first successful discovery-era request or `initialize`; mixed frames are refused with -32602.
-- HTTP (`agent-bridge-http` and the OAuth workstation route) runs `modern::preflight` after authorization and before dispatch. Modern requests need matching `MCP-Protocol-Version` and `Mcp-Method` headers, plus `Mcp-Name` for `tools/call`, `prompts/get` and `resources/read`. Mismatches return HTTP 400 with -32020, a missing body version returns -32602, an unsupported version returns -32022 with `supported` and `requested`, and unknown or removed methods return HTTP 404 with -32601. Legacy requests keep HTTP 200 and their existing envelopes.
-- No tool declares `x-mcp-header`; the annotation is stripped from modern listings and every `Mcp-Param-*` header is refused. Discovery advertises only `tools`. Lists stay at `ttlMs=0` and `cacheScope=private`.
-- OAuth stays ahead of era selection: a modern request without a valid bearer is refused with 401, and each grant still sees only its sealed catalogue.
-
-Local validation on Windows x64 (debug build, isolated SQLite fixture on 127.0.0.1):
-
-- Gateway modern tests 14/14, HTTP crate 10/10 (8 unit, 2 integration including the live loopback dual-era test), OAuth route tests 9/9 including the new modern route test.
-- Pinned-bundle catalogue tests (`integration_real_catalogue_46_*`, both filesystem scopes): a 2026-07-28 `tools/list` returns the same 46 schemas as the legacy list, ordered by name. Workspace suite: 297 passed, 0 failed, 35 ignored.
-- Official runner `@modelcontextprotocol/conformance` 0.2.0-alpha.12, `--spec-version 2026-07-28`, scenarios server-stateless, caching, http-header-validation, tools-list and dns-rebinding-protection: 45 checks passed, 6 skipped (subscriptions), 7 not applicable. Four of those need the runner's diagnostic tools (`test_missing_capability`, `test_streaming_elicitation`, `test_logging_tool`), which a production catalogue does not publish. Three are caching checks for `prompts/list`, `resources/list` and `resources/templates/list`, which the server does not advertise and correctly answers with -32601.
-- The same runner with `--spec-version 2025-06-18` (server-initialize, ping, tools-list, server-session-lifecycle): 6 passed, 2 informational.
-- The first stateless run found that `resources/subscribe` and `resources/unsubscribe` were refused as header mismatches. `Mcp-Name` is now required only for the three core methods above, so removed methods reach the router and return 404 with -32601; a regression test covers it.
-
-Still open before closing #126 and #133: real-client qualification, resource and token measurements on the 46-tool catalogue, independent review, and rollout after #115.
-
-## Outbound extension client (fifth slice, #127)
-
-The test-only outbound preview is removed. The production extension transport (`rust/extensions/src/transport.rs`) now opens every session with one `server/discover` probe that carries 2026-07-28 metadata, `MCP-Protocol-Version` and `Mcp-Method`, plus the configured bearer and header credentials from #100.
-
-- A completed discovery result that lists 2026-07-28 and a `tools` capability selects the modern era. Later requests carry per-request metadata, `Mcp-Method` and, for `tools/call`, `Mcp-Name`; only `resultType: complete` results are used. There is no session and no DELETE.
-- A 4xx without a modern error body, or a JSON-RPC error that is not -32020, -32021 or -32022, selects the unchanged `initialize` handshake. This matches the spec's HTTP backward-compatibility rule. The public Microsoft Learn server answers the probe with HTTP 200, an SSE event and -32601, so it stays on 2025-06-18.
-- Modern errors, 401, 403, 407, 429, redirects, 5xx, timeouts and mismatched ids stop the session; none of them trigger a fallback. The probe is read-only, and an uncertain `tools/call` is still never replayed in either era.
-- This early client refused caller metadata and continuations. See [outbound Tasks](#outbound-tasks) for current MRTR handling. A tool whose descriptor declares `x-mcp-header` is refused before the call, because this client does not send `Mcp-Param-*` headers. Descriptor pins and operator approvals are unchanged.
-
-Validation: extensions crate 19/19 (five new loopback and unit tests for the modern probe, both fallback shapes, refusals and no replay). Pinned-bundle `integration_every_46_tool_has_an_observed_real_effect_*` 2/2, including one real Microsoft Learn search that went through the probe and the legacy fallback.
-
-## 2026-07-28 only (sixth slice)
-
-The owner chose to serve only 2026-07-28. Clients that still use the `initialize` handshake lose access to this server until they migrate. The tenth slice below restores the legacy handshake and supersedes this section. The outbound extension client keeps its legacy fallback, because qualified extensions such as Microsoft Learn do not yet answer `server/discover`.
-
-- `McpGateway::handle_str` parses every frame with duplicate-key refusal and serves it under 2026-07-28. A legacy `initialize` (no `params._meta`) returns -32022 with `{"supported":["2026-07-28"],"requested":<its protocolVersion>}`, as the spec recommends for a modern-only server. A modern-shaped `initialize` and `ping` return -32601 like any removed method. Any other frame without valid metadata returns -32602 before dispatch.
-- The legacy version list, version negotiation, `InitializeResult`, the stdio era lock (`StdioEra`) and per-frame era classification are removed. Stdio now calls `handle_str` directly. `handle_value` remains an in-process `tools/list` and `tools/call` dispatcher for internal providers; it is not a wire entry point and serves no handshake.
-- HTTP `modern::preflight` validates every request after authorization: invalid or ambiguous JSON returns 400 with -32700, a legacy `initialize` returns 400 with -32022, and missing or disagreeing routing headers return 400 with -32020 (or -32602 when only the body version is missing). Response status mapping (400 for protocol errors, 404 for -32601) now applies to every response, including -32602 for an unavailable tool.
-- OAuth still runs first: a legacy `initialize` without a bearer gets 401, not the version refusal.
-- Test fixtures and helpers that used `initialize` and legacy frames now use `server/discover` and per-request metadata with routing headers. No safety assertion was removed; the dual-era assertions were replaced by refusal assertions.
-
-Local validation on Windows x64 (debug build, isolated SQLite fixture on 127.0.0.1):
-
-- Workspace suite: 302 passed, 0 failed, 35 ignored. Pinned-bundle `integration_real_catalogue_46_*` and `integration_every_46_tool_has_an_observed_real_effect_*`: 4/4, including a real Microsoft Learn search through the outbound legacy fallback.
-- Official runner 0.2.0-alpha.12, `--spec-version 2026-07-28` (same five scenarios): 45 passed, 6 skipped, 7 not applicable, unchanged from the fourth slice.
-- The same runner with `--spec-version 2025-06-18` (server-initialize, ping, tools-list): the legacy handshake is refused with HTTP 400 and -32022 naming 2026-07-28, as intended.
-
-Rollout to the running workstation still waits for #115 with the owner. Before that, confirm which connected clients (ChatGPT, Claude, Gemini) already send 2026-07-28; any that do not will be refused.
+A view that advertises resources also answers [`resources/templates/list`](https://modelcontextprotocol.io/specification/2026-07-28/server/resources) on the development branch. The list is empty and unpaged. Modern responses carry `ttlMs: 0` and `cacheScope: "private"`. Read the exact URIs returned by `resources/list`. A client cannot invent a template, cursor, file path or URL.
 
 ## Catalog cache hints and progressive discovery (#128)
 
@@ -134,43 +35,18 @@ Each router serves one authorization view: the OAuth route picks the router from
 - `cacheScope` stays `private`. Keep cached listings separate for each authorization context. Independent grants of the same app can return the same revision. Their sessions use the server-verified grant, resource and capability. Token refresh preserves that binding. A desktop profile change can restrict calls without changing the listing.
 - Modern discovery and listing results carry `_meta["io.github.ironlegends/catalogRevision"]`, a SHA-256 digest of the sorted published descriptors with `x-mcp-header` stripped. Specialized catalogues additionally bind the selection and local authority seal; the default catalogue revision remains descriptor-only. Tool results carry no cache hints.
 - Live checks and invalidation: the catalog is fixed per router. OAuth-protected HTTP requests recheck authorization and revocation, including applicable capability, manifest and extension authority checks. Tool execution remains subject to current permissions and applicable live desktop profile checks. The five-minute TTL is a freshness hint, not a guaranteed request interval or UI eviction deadline. A cached listing never authorizes a call.
-- Pagination is not added. Progressive tool discovery and Tool Search are host features in 2026-07-28: the host fetches `tools/list` once and defers definitions behind its own search tool. Paging the server's list would add round trips without reducing the model's context. Unissued cursors are still refused.
+The server returns the entire selected tool catalogue. For smaller initial listings, choose an approved specialized view or [Mission Focus](https://github.com/ironlegends/AgentBridge/issues/54). Seven matched local runs per view on Windows measured median request and response totals of 59,737 bytes in three calls for unified and 9,802 bytes in four calls for Mission Focus. Median local dispatch times were 6.91 and 7.05 ms. Provider tokens and remote cache behavior remain unknown. A separate discovery CLI would need a workflow that improves on existing search, schema inspection and invocation.
 
-Measurements on the real 46-tool unified catalog (Windows x64, from the pinned-bundle `integration_real_catalogue_46_*` run):
+## Outbound HTTP and negotiation
 
-- One `tools/list` result is 34,176 bytes of compact JSON: 24,770 bytes of input schemas and 5,885 characters of descriptions. Every tool has a description. The largest entry is `desktop_browser_act` (3,215 bytes); the median is 567 bytes.
-- About 8,500 tokens, estimated as bytes divided by four. No provider tokenizer was run, so this is not a measured token count (#120).
-- Building the listing takes about 0.5 ms once per router. In a release build, answering `tools/list` takes 0.29 ms, compared with 0.81 ms when the listing is serialized and sorted on every call (2,000 iterations, in process, transport excluded).
+The official [rmcp 3.13.0](https://github.com/modelcontextprotocol/rust-sdk/releases/tag/rmcp-v3.13.0) client (Apache-2.0) handles Streamable HTTP and the CLI’s contained stdio pipes. Agent Bridge validates destinations, credential policy, headers, catalogue bounds, descriptor pins and approvals.
 
-Validation: workspace 303 passed, 0 failed, 35 ignored, including a new gateway test that covers the configured TTL, the private scope, the revision and the absence of hints on tool results. Pinned-bundle `integration_real_catalogue_46_*` 2/2 now also assert the production TTL and scope.
-
-## Outbound MCP client and Microsoft Learn removal (seventh slice, #127)
-
-This slice originally selected only `2026-07-28` and removed Microsoft Learn. The next slice restored the legacy handshake. The current client uses [rmcp 3.13.0](https://github.com/modelcontextprotocol/rust-sdk/releases/tag/rmcp-v3.13.0) (Apache-2.0) for Streamable HTTP with reqwest and for the CLI's contained stdio pipes with `transport-async-rw`. Agent Bridge still validates endpoints, credentials, headers, catalogue bounds, descriptor pins and approvals.
-
-- `ClientLifecycleMode::Auto` probes `server/discover` once. Only a legacy peer gets one `initialize` handshake. Both paths require a known version and the `tools` capability. An interrupted SSE reply cannot trigger a resume GET under `NeverRetry`.
-- The SDK adds 2026-07-28 metadata, `MCP-Protocol-Version`, `Mcp-Method` and, where routed, `Mcp-Name` to every request. The transport runs with one concurrent request, `NeverRetry` for SSE, `reinit_on_expired_session(false)`, 1 MiB JSON and SSE event limits, and a 12-second deadline around each discovery, listing and call. The reqwest client keeps no redirects, no retries, no proxy and a 4-second connect timeout.
-- A tool call uses `call_tool_once`. Ambiguous outcomes are never replayed. `x-mcp-header` descriptors stay refused. For task replies see [outbound Tasks](#outbound-tasks).
-- TLS for the SDK client, the archive fetcher and outbound OAuth is an explicit rustls configuration with the ring provider and the bundled webpki roots, as with reqwest 0.12. The operating system certificate store is not trusted, and aws-lc is not built. reqwest 0.13 still compiles its platform verifier, but no client uses it.
-- Descriptor hashes are computed on the SDK's serialized `Tool`. The live `search_model_context_protocol` descriptor keeps the same hash through that round trip.
-- The single verified adapter is now the public, tokenless MCP documentation server: endpoint `https://modelcontextprotocol.io/mcp`, operation `search_model_context_protocol`, server name `mcp_docs`. It answers `server/discover` with 2026-07-28. The grant still allows exactly one `query` of type `search_terms`; the optional `version` filter, `query_docs_filesystem_model_context_protocol` and `submit_feedback` are not authorized. Credentials for that host are refused under every spelling, as before.
-- `extensions refresh-check <private-directory> mcp_docs` and the `refresh` proposal replace the Learn-only probe. The refresh report no longer has `remote_session_close`; it states `protocol_version`.
-- The browser Learn reader is removed: `--local-learn-url`, the `learn` provider, its example and `--local-chrome-origin`. Native Chrome reaches only the operator's selected project files. The sealed Web workstation authority keeps `public_learn_home_url: null` and `native_chrome_origins: []`, so existing version 2 seals still compare equal. Both options were later [restored as deprecated for 2.x](#browser-learn-reader-restored-for-2x-compatibility).
-
-Operators who still have a `microsoft_learn` entry in `extensions.json` will see its calls refused at discovery. Replace it with an `mcp_docs` entry that pins the reviewed `search_model_context_protocol` descriptor.
-
-## Legacy outbound compatibility and Microsoft Learn (eighth slice, #127)
-
-The owner allowed the legacy protocol again for outbound connections, for compatibility. This supersedes the modern-only outbound rule of the seventh slice. The tenth slice restores the legacy handshake for inbound clients too.
-
-- `transport::Session::open` now runs the SDK client in `ClientLifecycleMode::Auto`. It sends one `server/discover` for 2026-07-28 first. Only a server the SDK classifies as legacy gets one `initialize` with `2025-11-25` (`LATEST_WITH_INITIALIZE`), then `notifications/initialized`. The SDK treats as legacy a correlated JSON-RPC error that is not a modern rejection (for example -32601), including one carried by a non-success status such as a 500 or 307 with a JSON-RPC error body, and any other 4xx without a session except 401, 403 and 429 (for example an empty 400 or 404). Redirects are never followed, so the fallback `initialize` goes to the same endpoint, and both requests are read-only. Over HTTP a discovery that never answers is refused at the 12-second request deadline without a fallback: the single-request worker is still waiting when the SDK's 10-second probe timer ends.
-- Refusals stay closed: 401, 403, 429, a 5xx or redirect without a JSON-RPC error body, -32022 with no common version, a discovery result naming no served version, a missing `tools` capability, and a failed legacy handshake. The negotiated version must be one the SDK knows. Opening a session is bounded by 24 seconds (the 10-second probe and one 12-second handshake); each listing and call keeps its 12-second deadline.
-- In a legacy session the SDK carries `Mcp-Session-Id` on every request, and the session ends with a DELETE when the client closes, bounded to 3 seconds. The session runtime shuts down in the background, so a pending system DNS lookup cannot extend the close. The session is never re-initialized after expiry. Tool calls keep `call_tool_once`, completed results only and no replay.
-- The `microsoft_learn` adapter is restored next to `mcp_docs`: endpoint `https://learn.microsoft.com/api/mcp`, operation `microsoft_docs_search`, one `query` of type `search_terms`. `microsoft_docs_fetch`, code-sample search and every other tool stay unauthorized. Credentials for `learn.microsoft.com` are refused under every spelling, as for `modelcontextprotocol.io`.
-- `extensions refresh-check <private-directory> <mcp_docs|microsoft_learn>` and the `refresh` proposal accept both public documentation servers. The report states the negotiated `protocol_version`. Learn answered the `2025-11-25` initialize with `2025-06-18` in the live check.
-- The browser Learn reader (`--local-learn-url`) stayed removed in this slice. See the later [2.x compatibility restoration](#browser-learn-reader-restored-for-2x-compatibility).
-
-Existing `mcp_docs` entries keep working unchanged. A `microsoft_learn` entry that pins the reviewed `microsoft_docs_search` descriptor works again.
+- Probe `server/discover` once. The SDK can negotiate legacy support with one `initialize` on the same endpoint if the probe yields a legacy response. A correlated legacy JSON-RPC error can arrive on a non-success HTTP status. The client never follows a redirect. Both probes are read-only.
+- Refuse authentication errors, rate limiting, incompatible revisions, missing tool support and failed handshakes. The HTTP client uses no proxy or retries. A stalled probe times out without sending a second request. The connection timeout is four seconds. Opening a session takes at most 24 seconds. Each discovery request, listing and call has a 12-second deadline.
+- Only one request runs at a time. JSON replies and individual SSE events are limited to 1 MiB each. Disable SSE reconnection and automatic session reinitialization. An ambiguous tool result ends the operation. Never replay a call or accept an unapproved descriptor. See [outbound Tasks](#outbound-tasks) for continuations.
+- A legacy session can return a `Mcp-Session-Id`. The client repeats it on requests and allows up to three seconds for DELETE at close. Modern sessions need neither.
+- TLS uses rustls with ring and bundled webpki roots. Host certificate stores are excluded. Hash the SDK’s serialized tool descriptor. Refuse tools that require `x-mcp-header`.
+- `extensions refresh-check <private-directory> <mcp_docs|microsoft_learn>` reports the negotiated protocol. The two built-in public adapters pin `search_model_context_protocol` at `https://modelcontextprotocol.io/mcp` and `microsoft_docs_search` at `https://learn.microsoft.com/api/mcp`. Each accepts only an approved search query. Neither accepts credentials.
 
 ## Outbound stdio extensions and mcp.json import (ninth slice, #127)
 
@@ -217,19 +93,6 @@ Operators can now register locally approved outbound `stdio` MCP extension serve
 - **Unix session escape:** A descendant that calls `setsid` or `setpgid` leaves the process group and is not killed with it. A leader stuck in uninterruptible sleep past the reap deadlines stays a zombie until the bridge exits.
 - **Unix sudden host crash:** Unlike Windows Job objects (`KILL_ON_JOB_CLOSE`), a `SIGKILL` of the bridge process itself cannot run user-space drop handlers to signal the child's process group.
 - **Stale-revision batch UX:** The [fourteenth slice](#import-proposals-are-approved-together-fourteenth-slice-127) resolves this for CLI operators with `extensions approve <dir> <id> <id>...`. The operator UIs still decide one proposal at a time; re-run `extensions import` to queue remaining proposals at the new journal revision.
-
-## Inbound legacy compatibility restored (tenth slice, #126)
-
-The owner requires backward compatibility in both directions. This supersedes the sixth slice: the Agent Bridge server again accepts clients that open with `initialize`, next to stateless 2026-07-28 clients. Connected agents (ChatGPT, Gemini, Claude Code, Codex, Antigravity, Cursor, Copilot) keep access whichever revision they send.
-
-- Both eras share each endpoint. A request selects 2026-07-28 only through explicit markers: the `server/discover` method or reserved `io.modelcontextprotocol/*` keys in `params._meta`. A request with modern markers is never served under legacy semantics, even when its metadata is malformed, and it is parsed with duplicate-key refusal.
-- Legacy `initialize` negotiates `2025-11-25`, `2025-06-18`, `2025-03-26` or `2024-11-05`. An unknown version negotiates down to `2025-11-25`, as the legacy spec requires. `ping` is served in the legacy era.
-- Stdio fixes the era with the first successful `server/discover`, modern request or `initialize`; a frame from the other era is then refused. Before either, a legacy frame other than `initialize` is refused, so a malformed first frame never enables tools. HTTP routes each request by its markers.
-- OAuth still runs first on HTTP, and authorization is checked on every call in both eras. The catalog cache hints (#128) apply to 2026-07-28 listings; legacy listings carry no cache hints.
-- Duplicate JSON object keys are refused in both eras, before routing, so a later key cannot hide a modern marker. A legacy `initialize` negotiates from its body whatever `MCP-Protocol-Version` header precedes it; afterwards several version lines, or a version this server does not serve, are refused. A legacy `tools/list` refuses any cursor, since none is issued, and errors echo a requested version only when it is at most 32 bytes.
-- Self-reported client metadata is never an authenticated identity or an authorization input.
-
-The reverted modern-only commit is `b01a592`; its refusal tests are replaced by the dual-era assertions it had replaced. Real-client qualification of each connected agent on the deployed build is still tracked in #126.
 
 ## Mission journal polling
 
@@ -280,17 +143,6 @@ A catalogue that publishes `agent_bridge_mission_list` also advertises `resource
 - On MCP `2026-07-28`, supply `extensions["io.modelcontextprotocol/ui"].mimeTypes` with `text/html;profile=mcp-app` in the client capabilities on each request. The tool listing then includes `_meta.ui.resourceUri`. Plain and UI listings have distinct catalogue revisions. The stateless legacy listing always includes the annotation.
 - `resources/list` includes `ui://agent-bridge/missions.html` on the first page. `resources/read` returns the self-contained document with empty external connection and resource allowlists. Use the host's sandbox. The view never calls tools.
 - The view accepts `ui/notifications/tool-result` from the initialized parent frame at the same origin. It displays up to 100 attached missions as text. Invitations are excluded. New tool input, errors, cancellation and teardown clear previous results.
-
-## Real extension qualification (eleventh slice, #127)
-
-Two third-party stdio servers used daily on the workstation were run through the bridge's own launcher, pinned executable and outbound session, then their live catalogs were checked against the approval gates. No grant was written and no tool was called.
-
-- **Obscura 0.2.7** (`obscura.exe mcp`): the session opens through the legacy fallback (`2024-11-05`) in about 1 second, with 38 tools and no stderr output.
-- **Firecrawl Local 0.1.0** (`firecrawl-local.exe mcp --public-only`): the handshake fails, because the launcher starts `npx -y firecrawl-mcp` and the fixed child `PATH` has no Node.js directory. With the Node.js directory added, the server answers `initialize` with `2025-11-25` after about 3.6 seconds and lists 31 tools, through a chain of five processes (the launcher, `cmd`, `npx`, `cmd` and `node`).
-- **Approval gates:** none of the 38 Obscura tools can be granted, because `data_tool` refuses the `browser` word. Firecrawl `firecrawl_scrape`, `firecrawl_map` and `firecrawl_crawl` fail both gates: their names carry no allowed verb, and `check_schema` refuses their optional `array`, `object` and `number` properties and the `url` property name. No grant parameter type accepts a URL.
-- **Import:** `extensions import` refused the Claude Code entry for Obscura with `executable_unavailable`, because the path used forward slashes. This slice stores such paths with backslashes; both servers now queue as `add_stdio` proposals.
-
-Slices 12 to 15 below delivered the follow-ups: live-profile tool gates, per-server `PATH` opt-in, grouped import approvals, and idle session reuse.
 
 ## Mission tasks and confirmations
 
@@ -382,4 +234,4 @@ Both MCP eras accept [W3C Trace Context](https://www.w3.org/TR/trace-context/) i
 - Only approved stdio extensions receive `tracestate`. It requires a valid parent, at most 512 bytes, at most 32 members including empty entries, and unique keys following the W3C simple or multi-tenant grammar. The bridge removes empty entries and surrounding whitespace. Invalid state is dropped independently. HTTP documentation searches never forward this free-form field.
 - The bridge ignores `baggage` within the existing request frame limit. It retains and forwards zero bytes of that field.
 
-**Downgrade precaution.** Version 2.8 reads existing history. Version 2.7 rejects records with a trace ID or an `events/*`, `skills/*`, `resources/*` or `tasks/*` method. Its `audit recent` command counts them in `corrupt_records` without changing the files. Diagnostics include them in `lost`. Rewriting a segment during retention can permanently erase their contents. Stop all writers, keep an owner-only copy of the new `audit-history` directory and restore the pre-upgrade history before starting 2.7.
+**Before a downgrade**, stop all writers and keep an owner-only copy of the new `audit-history` directory. Restore the history saved for the target version. Version 2.8.0 rejects records for `resources/templates/list` added on the development branch. Version 2.7 also rejects records with a trace ID or an `events/*`, `skills/*`, `resources/*` or `tasks/*` method. Older readers count unsupported records in `corrupt_records` and report them as `lost`. Reading leaves the files intact. A retention rewrite can permanently erase their contents.

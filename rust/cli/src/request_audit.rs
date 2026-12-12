@@ -121,24 +121,14 @@ impl Drop for StartupObservation {
     }
 }
 
-pub(crate) const ALLOWED_MCP_METHODS: &[&str] = &[
-    "initialize",
-    "notifications/initialized",
-    "ping",
-    "server/discover",
-    "events/list",
-    "events/poll",
-    "events/stream",
-    "events/subscribe",
-    "events/unsubscribe",
-    "skills/list",
-    "skills/get",
-    "resources/list",
-    "resources/read",
-    "tools/list",
-    "tools/call",
-    "other",
-];
+pub(crate) fn allowlisted_mcp_method(method: &str) -> &'static str {
+    [
+        "initialize", "notifications/initialized", "ping", "server/discover",
+        "events/list", "events/poll", "events/stream", "events/subscribe", "events/unsubscribe",
+        "skills/list", "skills/get", "resources/list", "resources/templates/list", "resources/read",
+        "tasks/get", "tasks/update", "tasks/cancel", "tools/list", "tools/call",
+    ].into_iter().find(|name| *name == method).unwrap_or("other")
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -508,11 +498,6 @@ pub(crate) fn requested_tool(frame: &str) -> Option<String> {
     frame_params::<CallParams<'_>>(frame.as_bytes())?.name.map(Cow::into_owned)
 }
 
-pub(crate) fn allowlisted(value: Option<&str>, names: &[&'static str]) -> &'static str {
-    names.iter().chain(&["tasks/get", "tasks/update", "tasks/cancel"])
-        .copied().find(|name| Some(*name) == value).unwrap_or("other")
-}
-
 pub(crate) struct RequestObservation {
     audit: Option<Arc<RequestAudit>>,
     started: Instant,
@@ -619,7 +604,7 @@ impl RequestDetails {
             return;
         }
         if let Ok(JsonObject(frame)) = serde_json::from_slice::<JsonObject<Frame<'_>>>(bytes) {
-            let method = allowlisted(frame.method.as_deref(), ALLOWED_MCP_METHODS);
+            let method = allowlisted_mcp_method(frame.method.as_deref().unwrap_or_default());
             let tool_name = (method == "tools/call").then(|| {
                 let params = frame_params::<CallParams<'_>>(bytes);
                 audit_tool_name(params.as_ref().and_then(|params| params.name.as_deref()))
@@ -797,7 +782,8 @@ mod tests {
         let audit = Arc::new(RequestAudit::new().unwrap());
         let methods = ["ping", "tools/list", "tools/call", "events/list", "events/poll",
             "events/stream", "events/subscribe", "events/unsubscribe",
-            "skills/list", "skills/get", "resources/list", "resources/read"];
+            "skills/list", "skills/get", "resources/list", "resources/templates/list", "resources/read",
+            "tasks/get", "tasks/update", "tasks/cancel"];
         for method in methods {
             let observation = RequestObservation::new(Some(audit.clone()));
             let frame = serde_json::json!({"jsonrpc":"2.0", "id":1,
