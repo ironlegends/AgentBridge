@@ -73,7 +73,13 @@ const outcome = await coordinatorAssignAndWait(ownerCall, {
 
 The opt-in gateway ledger records a `worker_conversation_v1` attempt against an operator-approved conversation. The current web dispatcher cannot bind a provider send to that approval. A request containing `remoteAttempt` stops before any mission call or provider send, including when its value is `undefined`. The reply reports `sent: false`, `assigned: false`, and `receiptState: "not_observed"`. Keep the refusal when supervision is required. Omitting the property selects ordinary dispatch.
 
-Activation requires an authenticated host that checks the approved account, workspace, and exact conversation at handoff. It must consume each fresh commit once, honor stop and revocation, and return a receipt for that send. After a lost acknowledgement, observe the held attempt and reconcile its outcome before further work. A provider acknowledgement and a worker completion are separate receipts. See [the gateway mandate](WORKSTATION-MODES.md) and [issue #56](https://github.com/ironlegends/AgentBridge/issues/56).
+An embedding Rust host can call [`Coordinator::deliver_remote`](../rust/missions/src/attempts/remote.rs) for an owner-claimed attempt. This is a local API. The shipped Web adapters lack an atomic session check and a per-message provider receipt, so supervised Web delivery stays unavailable. The tests use a simulated host.
+
+1. Keep the operator's approved `HostSession` private. Bind the manifest account and conversation to a project or notebook, selected model, session and attached worker. Read the authenticated live session independently. On sign-in, quota, consent, a challenge, stop or revocation, withhold the live session.
+2. Record a mission checkpoint. The bridge checks the assignment, lease and latest checkpoint and reserves one outstanding supervised send per provider in that database. The host must compare the live target and authorization again during submission. Return the fresh send ID and a provider message ID. A thread ID alone is insufficient.
+3. Read the attempt to recover the checkpoint link, session digest and hashed submission receipt. A missing or mismatched acknowledgement leaves an unknown outcome. A crash may leave a running attempt. Recover an expired lease and reconcile with evidence in the same conversation. Never resend on uncertainty. Worker deposit and independent review remain separate.
+
+See [the gateway mandate](WORKSTATION-MODES.md) and [issue #56](https://github.com/ironlegends/AgentBridge/issues/56).
 
 ### Ordinary web dispatch
 

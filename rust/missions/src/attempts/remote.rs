@@ -184,12 +184,34 @@ pub struct RemoteReconciliation {
     pub evidence_ref: String, pub reconciled_at: UtcTimestamp,
 }
 
+/// Operator approval and live observations stay in the embedding host.
+#[derive(Clone, PartialEq, Eq)]
+pub struct HostSession {
+    pub binding: RemoteBinding, pub workspace_ref: String, pub model: String,
+    pub session_ref: String, pub worker_context_id: String,
+}
+
+pub struct HostReceipt { pub send_id: String, pub provider_message_id: String }
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RemoteDelivery {
+    pub send_id: String, pub session_sha256: String, pub checkpoint_id: String,
+    pub receipt_sha256: Option<String>,
+}
+
+fn latest_checkpoint(conn: &Connection, mission: &str) -> Result<String> {
+    conn.query_row("SELECT checkpoint_id FROM mission_checkpoints WHERE mission_id=?1 ORDER BY revision DESC LIMIT 1",
+        [mission], |row| row.get(0)).optional()?.ok_or_else(|| denied("Supervised delivery requires a mission checkpoint."))
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RemoteAttempt {
     pub attempt_id: String, pub plan: RemoteMandate, pub revision: i64, pub state: RemoteState,
     pub claimant_context_id: Option<String>, pub claim_instance_id: Option<String>,
     pub worker_context_id: Option<String>, pub subtask_revision: Option<i64>,
     pub heartbeat_at: Option<UtcTimestamp>, pub committed_stage: Option<CommitStage>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub delivery: Option<RemoteDelivery>,
     pub candidate_deposit: Option<RemoteDeposit>, pub deposit: Option<RemoteDeposit>,
     pub reconciliation: Option<RemoteReconciliation>, pub review: Option<Review>,
 }
@@ -456,12 +478,13 @@ impl<C: Clock + Clone> Coordinator<C> {
         require_active(tx, &stored.attempt.plan.mission_id)?;
         let task = read_subtask(tx, &stored.attempt.plan.mission_id, &stored.attempt.plan.subtask_id)?.ok_or_else(subtask_missing)?;
         if !matches!(task.status.as_str(), "pending" | "in_progress")
-            || task.assignee_context_id.as_deref().is_none()
             || task.assignee_context_id != stored.attempt.worker_context_id
             || Some(task.revision) != stored.attempt.subtask_revision
         {
             return Err(BridgeError::new("ASSIGNMENT_CHANGED", "Observe and reconcile the subtask revision."));
         }
+        let worker = task.assignee_context_id.as_deref().ok_or_else(|| denied("Remote worker is no longer assigned."))?;
+        attached_assignee(tx, &stored.attempt.plan.mission_id, worker)?;
         if !self.current_remote(tx, stored)? { return Err(BridgeError::new("STALE_FENCE", "Attempt lease is not current.")); }
         Ok(())
     }
@@ -527,7 +550,7 @@ impl<C: Clock + Clone> Coordinator<C> {
                 attempt_id: id, plan: plan.clone(), revision: 1, state: RemoteState::Prepared,
                 claimant_context_id: None, claim_instance_id: None, worker_context_id: task.assignee_context_id.clone(),
                 subtask_revision: None, heartbeat_at: None, committed_stage: None,
-                candidate_deposit: None, deposit: None, reconciliation: None, review: None,
+                delivery: None, candidate_deposit: None, deposit: None, reconciliation: None, review: None,
             };
             let stored = StoredRemote {
                 attempt: a.clone(), root_operation_id: op.clone(), grant: None, claim_count: 0, claimed_at: None,
@@ -586,6 +609,7 @@ impl<C: Clock + Clone> Coordinator<C> {
                 if !matches!(task.status.as_str(), "pending" | "in_progress") {
                     return Err(denied("Subtask must be pending or in_progress to claim."));
                 }
+                attached_assignee(tx, &plan.mission_id, assignee)?;
                 if ctx.actor != assignee && !is_owner(tx, &plan.mission_id, &ctx.hash)? {
                     return Err(denied("Only the mission owner or subtask assignee can claim."));
                 }
@@ -674,8 +698,70 @@ impl<C: Clock + Clone> Coordinator<C> {
         &self, conn: &mut Connection, handle: &str, scope: &RemoteScope, id: &str, revision: i64, key: &str,
         stage: CommitStage, stop_requested: impl Fn() -> bool,
     ) -> Result<RemoteMutation> {
+        self.commit_inner(conn, handle, scope, id, revision, key, stage, stop_requested, None)
+    }
+
+    /// Trusted local host only. The operator pins the session independently of
+    /// the host's authenticated observation. Never take either from MCP input.
+    /// The host returns None on stop, revocation or missing evidence. At the
+    /// effect boundary it must compare the live session and submit atomically.
+    #[allow(clippy::too_many_arguments)]
+    pub fn deliver_remote(
+        &self, conn: &mut Connection, handle: &str, scope: &RemoteScope, id: &str, revision: i64, key: &str,
+        approved: &HostSession, current: impl Fn() -> Option<HostSession>,
+        submit_if_current: impl FnOnce(&HostSession, &RemoteAttempt) -> Option<HostReceipt>,
+    ) -> Result<RemoteObservation> {
+        let live = || current().is_some_and(|session| &session == approved);
+        let binding = &approved.binding;
+        if binding.provider == RemoteProvider::Mcp || scope.resolve_binding(&binding.binding_id)? != binding
+            || ![&approved.workspace_ref, &approved.model, &approved.session_ref].iter()
+                .all(|s| valid_printable_ascii(s, 128, false)) || !live()
+        { return Err(denied("Authenticated conversation does not match approval.")); }
+        let committed = self.commit_inner(conn, handle, scope, id, revision, key, CommitStage::Single, || false, Some(approved))?;
+        if committed.send_authorized != Some(true) || committed.replayed {
+            return self.get_remote_by_id(conn, handle, scope, id);
+        }
+        let a = &committed.attempt;
+        let send = a.delivery.as_ref().ok_or_else(corrupt)?;
+        // No provider call holds a transaction. A crash leaves the durable hold.
+        let ready = live() && Self::read_remote_tx(conn, handle, scope, "att", id, |tx| {
+            require_not_emergency_stopped(tx)?;
+            let stored = load_remote(tx, &scope.mission_id, id)?;
+            let actor = require_context(tx, handle)?;
+            membership(tx, &scope.mission_id, &actor, true)?;
+            self.require_remote_claimant(tx, &stored, &public_actor(tx, &actor)?)?;
+            Ok(stored.attempt.revision == a.revision && latest_checkpoint(tx, &scope.mission_id)? == send.checkpoint_id)
+        }).unwrap_or(false);
+        let receipt = ready.then(|| submit_if_current(approved, a)).flatten()
+            .filter(|ack| ack.send_id == send.send_id && valid_safe_ref(&ack.provider_message_id)
+                && ack.provider_message_id != binding.conversation_id)
+            .map(|ack| sha256_hex(ack.provider_message_id.as_bytes()));
+        // The public send ID cannot double as a caller-controlled request key.
+        self.change_remote(conn, handle, scope, id, a.revision, &new_id("op"),
+            "Mission.RemoteAttempt.Delivery", json!({"receipt":receipt}), true, true, |tx, s, _| {
+                if s.attempt.state != RemoteState::Running || s.attempt.delivery.as_ref() != Some(send) {
+                    return Err(uncertain());
+                }
+                if receipt.is_none() {
+                    self.release_remote(tx, s)?;
+                    s.attempt.state = RemoteState::Unknown;
+                }
+                s.attempt.delivery.as_mut().ok_or_else(corrupt)?.receipt_sha256 = receipt;
+                Ok((None, None))
+            }).map_err(|_| uncertain())?;
+        self.get_remote_by_id(conn, handle, scope, id)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn commit_inner(
+        &self, conn: &mut Connection, handle: &str, scope: &RemoteScope, id: &str, revision: i64, key: &str,
+        stage: CommitStage, stop_requested: impl Fn() -> bool, host: Option<&HostSession>,
+    ) -> Result<RemoteMutation> {
+        let mut extra = json!({"stage": stage});
+        let session = host.map(|h| digest_json(&(&h.binding, &h.workspace_ref, &h.model, &h.session_ref, &h.worker_context_id))).transpose()?;
+        if let Some(hash) = &session { extra["session_sha256"] = json!(hash); }
         self.run_remote(
-            conn, handle, scope, id, revision, key, "Mission.RemoteAttempt.Commit", json!({"stage": stage}), false, Some(&stop_requested),
+            conn, handle, scope, id, revision, key, "Mission.RemoteAttempt.Commit", extra, host.is_some(), Some(&stop_requested),
             |tx, stored, prior| {
                 if stored.attempt.state == RemoteState::Running && self.current_remote(tx, stored)? {
                     return Ok(replayed_mutation(prior, Some(false), false));
@@ -690,6 +776,21 @@ impl<C: Clock + Clone> Coordinator<C> {
                 }
                 self.require_remote_claimant(tx, s, &ctx.actor)?;
                 if has_other_unresolved_hold(tx, id, &s.attempt.plan.resource_sha256)? { return Err(uncertain()); }
+                if let (Some(h), Some(session_sha256)) = (host, session) {
+                    if h.binding.binding_id != s.attempt.plan.binding_id
+                        || s.attempt.worker_context_id.as_ref() != Some(&h.worker_context_id)
+                    { return Err(denied("Remote assignment does not match approved worker.")); }
+                    let busy: bool = tx.query_row(
+                        "SELECT EXISTS(SELECT 1 FROM executions e JOIN operations o ON o.operation_id=e.checkpoint_ref \
+                         WHERE e.state IN ('ab_attempt_running','ab_attempt_unknown') \
+                         AND json_extract(o.result_json,'$.attempt.delivery.send_id') IS NOT NULL \
+                         AND json_extract(o.result_json,'$.attempt.plan.provider')=?1)",
+                        [h.binding.provider.as_str()], |r| r.get(0))?;
+                    if busy { return Err(BridgeError::new("RESOURCE_BUSY", "Provider already has an outstanding send.")); }
+                    s.attempt.delivery = Some(RemoteDelivery {
+                        send_id: new_id("rcpt"), session_sha256, checkpoint_id: latest_checkpoint(tx, &scope.mission_id)?, receipt_sha256: None,
+                    });
+                }
                 if stop_requested() { return Err(err_stop()); }
                 s.attempt.state = RemoteState::Running;
                 s.attempt.committed_stage = Some(stage);
@@ -752,6 +853,9 @@ impl<C: Clock + Clone> Coordinator<C> {
                 };
                 match s.attempt.state {
                     RemoteState::Running => {
+                        if s.attempt.delivery.as_ref().is_some_and(|d| d.receipt_sha256.is_none()) {
+                            return Err(uncertain());
+                        }
                         if s.attempt.worker_context_id.as_deref() != Some(actor) {
                             return Err(denied("Current in-progress assignment to the caller is required for deposit."));
                         }
