@@ -53,6 +53,8 @@ Ask your assistant to summarize the README. If the workspace allows the read, Ag
 | Other compatible OAuth MCP clients (e.g., Claude Code, Codex CLI, Cursor, VS Code, web connectors) | Generic OAuth 2.1 `AI client` family (public clients, PKCE `S256`, rotating refresh tokens, local consent) | `v2.7.0`, `v2.6.0`, `v2.5.0`, and `main` (protocol-compatible; not all external clients tested) |
 | Local MCP harnesses (Claude Code, Codex CLI, Cursor, custom tools) | Local MCP over `stdio` (22 foreground workspace tools; declared output schemas since `v2.5.0`) or loopback HTTP | `v2.7.0`, `v2.6.0`, `v2.5.0`, `v2.4.0`, Glama (read-only `stdio`), and `main` |
 
+Dynamic Client Registration remains the default. An [isolated ChatGPT CIMD pilot](docs/QUICKSTART.md#optional-isolated-chatgpt-cimd-pilot) is available for local qualification; it does not change existing hosted connections.
+
 Since v2.7.0, foreground workspace `stdio` supports mission-owner cancellation on Windows, macOS, and Linux, even when project files are read-only. See [mission tools](docs/TOOLS.md#1-missions--shared-subtasks-16-tools).
 
 In this source tree, a client attached to a mission can [poll its journal](docs/MCP-MODERNIZATION.md#mission-journal-polling) when `server/discover` advertises Events. This does not add a tool to the unified workstation or wake an idle client.
