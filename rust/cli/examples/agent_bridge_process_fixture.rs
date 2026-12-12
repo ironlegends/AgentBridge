@@ -125,6 +125,8 @@ pub(super) fn codex_review_fixture() {
     assert!(text.contains("src/lib.rs")&&text.contains("fixture-source-secret"));
     assert!(!text.contains("context_handle")&&!text.contains("ctx_"));
     send(json!({"id":6,"result":{"turn":{"id":"fixture-turn","status":"inProgress"}}}));
+    send(json!({"method":"thread/tokenUsage/updated","params":{"threadId":"fixture-thread",
+        "turnId":"fixture-turn","tokenUsage":{"total":{"totalTokens":42}}}}));
     send(json!({"method":"item/completed","params":{"threadId":"fixture-thread",
         "turnId":"fixture-turn","item":{"type":"agentMessage","text":
             r#"{"findings":[{"file":0,"line":2,"severity":"medium","category":"logic"}]}"#}}}));

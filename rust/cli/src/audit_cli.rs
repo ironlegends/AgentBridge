@@ -85,12 +85,13 @@ struct UsageTotals {
     replayed_mutations: u64,
 }
 
-fn summarize_usage(records: &[PersistedAuditRecord]) -> serde_json::Value {
+pub(crate) fn summarize_usage(records: &[PersistedAuditRecord]) -> serde_json::Value {
     let mut groups = std::collections::BTreeMap::<_, UsageTotals>::new();
     for record in records {
         let Some(provider) = record.provider.as_deref() else { continue };
         if !matches!(record.method.as_str(), "tools/list" | "tools/call") { continue; }
-        let totals = groups.entry((provider, record.catalogue_sha256.as_deref(), record.method.as_str()))
+        let totals = groups.entry((provider, &record.catalogue_sha256, &record.method,
+            &record.client_id_sha256, &record.boot_id, &record.session_id))
             .or_default();
         totals.requests += 1;
         totals.successful_responses += u64::from(record.outcome == "success");
@@ -105,7 +106,9 @@ fn summarize_usage(records: &[PersistedAuditRecord]) -> serde_json::Value {
             }
         }
     }
-    serde_json::json!(groups.into_iter().map(|((provider, catalogue_sha256, method), totals)|
-        serde_json::json!({"provider":provider, "catalogue_sha256":catalogue_sha256, "method":method, "totals":totals})
-    ).collect::<Vec<_>>())
+    groups.into_iter().map(|((provider, catalogue, method, client, boot, session), totals)|
+        serde_json::json!({"provider":provider, "catalogue_sha256":catalogue, "method":method,
+            "client_id_sha256":client, "boot_id":boot, "session_id":session, "totals":totals,
+            "provider_tokens":null, "actual_cost_usd":null})
+    ).collect()
 }

@@ -1,5 +1,5 @@
 use crate::runtime::{self, RuntimeError};
-use agent_bridge_http::{HealthStatus, HttpServerConfig, ServiceActivity};
+use agent_bridge_http::ServiceActivity;
 use agent_bridge_lifecycle::{
     launch, stop, HostResult, HostRuntime, LaunchOptions, StopApproval, StopOptions, StopOutcome,
     DEFAULT_TIMEOUT,
@@ -29,6 +29,7 @@ pub fn control(command: &OsStr, args: &[OsString]) -> Result<(), RuntimeError> {
     let mut state = None;
     let mut database = None;
     let mut port = None;
+    let mut view = Vec::new();
     let mut args = args.iter();
     while let Some(flag) = args.next() {
         let value = args.next().ok_or("missing option value")?;
@@ -38,6 +39,7 @@ pub fn control(command: &OsStr, args: &[OsString]) -> Result<(), RuntimeError> {
             Some("--port") if starting && port.is_none() => {
                 port = Some(value.to_str().ok_or("invalid port")?.parse::<u16>()?);
             }
+            Some("--ui-port" | "--ui-audit-file") if starting => view.extend([flag.clone(), value.clone()]),
             _ => return Err("unrecognized or repeated lifecycle option".into()),
         }
     }
@@ -52,9 +54,14 @@ pub fn control(command: &OsStr, args: &[OsString]) -> Result<(), RuntimeError> {
         if agent_bridge_core::inspect_existing(&database)?.pending_migrations != 0 {
             return Err("offline database migration required before startup".into());
         }
+        if let Some(config) = crate::ui::LocalView::audit(&view)? {
+            config.preflight(port, &state_dir)?;
+        }
+        let mut host_args = vec![database.into_os_string(), port.to_string().into()];
+        host_args.extend(view);
         let session = launch(LaunchOptions {
             state_dir,
-            host_args: vec![database.into_os_string(), port.to_string().into()],
+            host_args,
             timeout: DEFAULT_TIMEOUT,
         })?;
         println!("{}", serde_json::json!({"status":"started","session_id":session.id,"port":port}));
@@ -72,6 +79,7 @@ struct RunningHost {
     activity: ServiceActivity,
     shutdown: oneshot::Sender<()>,
     server: JoinHandle<io::Result<()>>,
+    view: Option<crate::ui::LocalSessionView>,
 }
 
 #[derive(Default)]
@@ -81,23 +89,22 @@ pub struct MissionHost {
 
 impl HostRuntime for MissionHost {
     fn start(&mut self, args: &[OsString]) -> HostResult {
-        let [database, port] = args else { return Err("invalid host arguments".into()); };
+        let [database, port, extra @ ..] = args else { return Err("invalid host arguments".into()); };
+        let view = crate::ui::LocalView::audit(extra)?;
         let port = port.to_str().ok_or("invalid host port")?.parse::<u16>()?;
         runtime::check_port(port)?;
         let event_loop = Builder::new_multi_thread().worker_threads(2).enable_all().build()?;
         let listener = event_loop.block_on(agent_bridge_http::bind_loopback(port))?;
         let router = runtime::missions(Path::new(database))?;
+        let view = event_loop.block_on(crate::ui::LocalSessionView::for_http(view, None))?;
+        let audit = view.as_ref().map(|v| v.audit.clone());
         let activity = ServiceActivity::default();
         let (shutdown, received) = oneshot::channel();
-        let server = event_loop.spawn(agent_bridge_http::serve_managed(
-            listener,
-            HttpServerConfig::default(),
-            activity.clone(),
-            move |frame| router.handle_str(frame),
-            HealthStatus::ok,
+        let server = event_loop.spawn(runtime::serve_http_mcp(
+            listener, router, audit, activity.clone(),
             async { let _ = received.await; },
         ));
-        self.running = Some(RunningHost { runtime: event_loop, activity, shutdown, server });
+        self.running = Some(RunningHost { runtime: event_loop, activity, shutdown, server, view });
         Ok(())
     }
 
@@ -112,7 +119,9 @@ impl HostRuntime for MissionHost {
     fn cooperative_stop(&mut self) -> HostResult {
         let host = self.running.take().ok_or("host not running")?;
         host.shutdown.send(()).map_err(|_| "shutdown receiver closed")?;
-        host.runtime.block_on(host.server)??;
+        let result = host.runtime.block_on(host.server);
+        if let Some(view) = host.view { host.runtime.block_on(view.stop())?; }
+        result??;
         Ok(())
     }
 }

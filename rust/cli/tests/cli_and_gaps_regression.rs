@@ -251,6 +251,11 @@ impl Drop for StdioMcp {
 
 #[test]
 fn connected_sessions_stdio_is_visible_only_through_its_authenticated_read() {
+    verify_local_view("--ui-session-file", "sessions", "diagnostics");
+    verify_local_view("--ui-audit-file", "diagnostics", "sessions");
+}
+
+fn verify_local_view(flag: &str, endpoint: &str, forbidden: &str) {
     use std::io::Read;
     use std::net::{Ipv4Addr, TcpListener, TcpStream};
     use std::time::Duration;
@@ -267,35 +272,48 @@ fn connected_sessions_stdio_is_visible_only_through_its_authenticated_read() {
     let port = address.port().to_string();
     let mut mcp = StdioMcp::spawn(
         &["stdio", path.to_str().unwrap(), "--ui-port", &port,
-            "--ui-session-file", descriptor.to_str().unwrap()], sandbox.path(), "read-only",
+            flag, descriptor.to_str().unwrap()], sandbox.path(), "read-only",
     );
     let report: Value = serde_json::from_slice(&fs::read(descriptor).unwrap()).unwrap();
-    assert_eq!(report["session_view_only"], true);
+    assert_eq!(report["session_view_only"], endpoint == "sessions");
     let token = report["ui_url"].as_str().unwrap().split_once("?token=").unwrap().1;
     let (failed, context) = mcp.call_tool("agent_bridge_context_create", json!({}));
     assert!(!failed, "{context}");
-    let read = |authorization: &str| {
+    let read = |route: &str, authorization: &str| {
         let mut stream = TcpStream::connect_timeout(&address, Duration::from_secs(3)).unwrap();
         stream.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
-        write!(stream, "GET /api/sessions HTTP/1.1\r\nHost: {address}\r\n{authorization}Connection: close\r\n\r\n").unwrap();
+        write!(stream, "GET /api/{route} HTTP/1.1\r\nHost: {address}\r\n{authorization}Connection: close\r\n\r\n").unwrap();
         let mut response = String::new();
         stream.read_to_string(&mut response).unwrap();
         response
     };
-    let refused = read("");
+    let refused = read(endpoint, "");
     assert!(refused.starts_with("HTTP/1.1 401 "));
     assert!(!refused.contains("\"sessions\""));
-    let response = read(&format!("X-Agent-Bridge-Token: {token}\r\n"));
+    assert!(!refused.contains("mcp_request_audit"));
+    assert!(read(endpoint, "X-Agent-Bridge-Token: invalid\r\n").starts_with("HTTP/1.1 401 "));
+    let auth = format!("X-Agent-Bridge-Token: {token}\r\n");
+    assert!(read(forbidden, &auth).starts_with("HTTP/1.1 404 "));
+    let response = read(endpoint, &auth);
     assert!(response.starts_with("HTTP/1.1 200 "));
     let body: Value = serde_json::from_str(response.split_once("\r\n\r\n").unwrap().1).unwrap();
-    assert_eq!(body["totals"], json!({"connected":1,"live":1}));
-    assert_eq!(body["sessions"][0]["provider"], "local");
-    assert_eq!(body["sessions"][0]["transport"], "stdio");
-    assert_eq!(body["sessions"][0]["contexts"][0]["context_id"], context["context_id"]);
+    if endpoint == "sessions" {
+        assert_eq!(body["totals"], json!({"connected":1,"live":1}));
+        assert_eq!(body["sessions"][0]["provider"], "local");
+        assert_eq!(body["sessions"][0]["transport"], "stdio");
+        assert_eq!(body["sessions"][0]["contexts"][0]["context_id"], context["context_id"]);
+    } else {
+        let audit = &body["mcp_request_audit"];
+        assert_eq!(report["audit_view_only"], true);
+        assert!(audit["records"].as_array().unwrap().iter().any(|r|
+            r["boot_id"] == audit["boot_id"] && r["context_id"] == context["context_id"]
+                && r["tool_name"] == "agent_bridge_context_create" && r["outcome"] == "success"));
+    }
     assert!(!response.contains(token));
     assert!(!response.contains(context["context_handle"].as_str().unwrap()));
     let mut stderr = mcp.child.stderr.take().unwrap();
     assert_eq!(mcp.close(), 0);
+    assert!(!private.join("session-view.json").exists());
     let mut diagnostics = String::new();
     stderr.read_to_string(&mut diagnostics).unwrap();
     assert!(!diagnostics.contains(token));
@@ -329,11 +347,31 @@ fn init_env(sb: &TempSandbox) -> (PathBuf, PathBuf, PathBuf) {
 #[test]
 fn start_releases_redirected_output_while_the_host_is_running() {
     let sandbox = TempSandbox::new("start-pipes");
-    let (_, db, _) = init_env(&sandbox);
+    let (_, db, settings) = init_env(&sandbox);
+    let descriptor = settings.join("audit-view.json");
     let state = sandbox.path().join("state");
-    let port = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap().local_addr().unwrap().port();
+    let bind = || std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    let mcp = bind();
+    let port = mcp.local_addr().unwrap().port();
+    let occupied = bind();
+    let ui = occupied.local_addr().unwrap().port();
+    drop(mcp);
+    let refuse = |ui: u16, target: &Path| {
+        let failed = Command::new(bin()).arg("start").arg("--state-dir").arg(&state)
+            .arg("--database").arg(&db).arg("--port").arg(port.to_string())
+            .arg("--ui-port").arg(ui.to_string()).arg("--ui-audit-file").arg(target)
+            .output().unwrap();
+        assert!(!failed.status.success());
+        assert!(!state.join("current.json").exists());
+    };
+    refuse(port, &descriptor);
+    refuse(ui, &descriptor);
+    drop(occupied);
+    refuse(ui, &settings.join("extensions.json"));
+    refuse(ui, Path::new("relative.json"));
     let mut launcher = Command::new(bin()).arg("start").arg("--state-dir").arg(&state)
-        .arg("--database").arg(db).arg("--port").arg(port.to_string())
+        .arg("--database").arg(&db).arg("--port").arg(port.to_string())
+        .arg("--ui-port").arg(ui.to_string()).arg("--ui-audit-file").arg(&descriptor)
         .stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
     assert!(launcher.wait().unwrap().success());
 
@@ -341,12 +379,15 @@ fn start_releases_redirected_output_while_the_host_is_running() {
     let (send, receive) = std::sync::mpsc::channel();
     let reader = std::thread::spawn(move || send.send(launcher.wait_with_output()).unwrap());
     let receipt = receive.recv_timeout(std::time::Duration::from_secs(5));
-    let stop = Command::new(bin()).args(["stop", "--state-dir"]).arg(state).output().unwrap();
+    let active = fs::read(&descriptor);
+    let stop = Command::new(bin()).args(["stop", "--state-dir"]).arg(&state).output().unwrap();
     assert!(stop.status.success(), "{stop:?}");
     reader.join().unwrap();
     let output = receipt.expect("service kept the caller's pipes open").unwrap();
     assert!(output.stderr.is_empty());
     assert_eq!(serde_json::from_slice::<Value>(&output.stdout).unwrap()["status"], "started");
+    assert_eq!(serde_json::from_slice::<Value>(&active.unwrap()).unwrap()["audit_view_only"], true);
+    assert!(!descriptor.exists());
 }
 
 #[test]

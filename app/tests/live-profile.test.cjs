@@ -1419,6 +1419,11 @@ test("Settings diagnostics refresh while open and stop polling after leaving", a
     client_id_sha256: "1234abcd".repeat(8),
     provider: "gemini",
   }));
+  const requestKey = audit.boot_id + "/19";
+  const session = "b".repeat(32);
+  const mission = "mis_" + "a".repeat(32);
+  Object.assign(records.at(-3), { boot_id: audit.boot_id, session_id: session, mission_id: mission,
+    client_id_sha256: "8765abcd".repeat(8) });
   Object.assign(records.at(-2), {
     outcome: "http_refusal", http_status: 429, error_code: "request_limit",
     client_id_sha256: null, provider: null,
@@ -1444,6 +1449,7 @@ test("Settings diagnostics refresh while open and stop polling after leaving", a
   assert.match(box.innerHTML, /<strong>tools\/call<\/strong> <code>fixture-tool-21&lt;&amp;&gt;<\/code> <span class="pill warn">jsonrpc_error<\/span><\/div><div class="audit-meta">2025-01-01T00:00:00\.000Z · HTTP 200 · error -32602 · 0 ms · gemini · client 1234abcd<\/div>/);
   assert.match(box.innerHTML, /<code>fixture-tool-20<\/code> <span class="pill warn">http_refusal<\/span><\/div><div class="audit-meta">2025-01-01T00:00:00\.000Z · HTTP 429 · error request_limit · 0 ms · Unverified<\/div>/);
   assert.match(box.innerHTML, /<code>fixture-tool-19<\/code> <span class="pill ok">success<\/span>/);
+  for (const ref of [requestKey, mission, session, "client 8765abcd"]) assert.ok(box.innerHTML.includes(ref), ref);
   assert.doesNotMatch(box.innerHTML, /No requests recorded|fixture-tool-21<|1234abcd1234abcd/);
 
   const malformedRefresh = ui.runTimer(3000);

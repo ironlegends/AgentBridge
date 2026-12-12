@@ -6,6 +6,7 @@ User-visible changes are grouped by version and dated using the UTC publication 
 
 ### Added
 
+- Local and standalone listeners can expose an authenticated audit view. Usage separates clients and sessions. Completed native reviews can show provider-reported tokens. [#53](https://github.com/ironlegends/AgentBridge/issues/53)
 - The native Windows Missions panel can prepare, attach, start and stop an approved local review. Codex checks now cover paginated feature lists. [#58](https://github.com/ironlegends/AgentBridge/issues/58)
 - A local Rust host can bind one supervised delivery to an approved session and a mission checkpoint. Web adapters still require provider support. [#56](https://github.com/ironlegends/AgentBridge/issues/56)
 - The isolated read-only CIMD issuer can pin an exact client document and callback, including Claude. Existing DCR and ChatGPT settings remain valid. [#105](https://github.com/ironlegends/AgentBridge/issues/105)

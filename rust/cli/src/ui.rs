@@ -184,14 +184,52 @@ async fn serve(config: UiConfig) -> Result<(), RuntimeError> {
     serve_with_profile(config, None, None, None, None, None, OperationAdmission::default()).await
 }
 
-/// The optional local transport view exposes a single read and uses the
-/// same loopback authentication as the workstation operator.
+#[derive(Clone, Copy)]
+pub(crate) struct LocalView<'a> {
+    pub port: u16,
+    pub descriptor: &'a Path,
+    pub audit_only: bool,
+}
+
+impl<'a> LocalView<'a> {
+    pub(crate) fn preflight(&self, gateway_port: u16, state: &Path) -> Result<(), RuntimeError> {
+        if self.port == gateway_port { return Err("Audit and MCP ports must be distinct".into()); }
+        let path = agent_bridge_lifecycle::session_view_destination(self.descriptor)?;
+        crate::runtime::check_lifecycle_descriptor(state, &path)?;
+        // Reject an occupied port before publishing a durable launch record.
+        // The host still owns the authoritative bind and exclusive file create.
+        std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, self.port))?;
+        Ok(())
+    }
+
+    pub(crate) fn audit(args: &'a [OsString]) -> Result<Option<Self>, RuntimeError> {
+        match args {
+            [] => Ok(None),
+            [flag, port, kind, path] if flag == "--ui-port" && kind == "--ui-audit-file" => {
+                let port = port.to_str().ok_or(crate::USAGE)?.parse()?;
+                crate::runtime::check_port(port)?;
+                Ok(Some(Self { port, descriptor: Path::new(path), audit_only: true }))
+            }
+            _ => Err(crate::USAGE.into()),
+        }
+    }
+}
+
+/// A separate credential exposes exactly one authenticated read.
 pub(crate) struct LocalSessionView {
+    pub audit: Arc<crate::request_audit::RequestAudit>,
     shutdown: watch::Sender<bool>,
     task: tokio::task::JoinHandle<std::io::Result<()>>,
 }
 
 impl LocalSessionView {
+    pub(crate) async fn for_http(view: Option<LocalView<'_>>, database: Option<SharedCoreDatabase>)
+        -> Result<Option<Self>, RuntimeError> {
+        let Some(view) = view else { return Ok(None); };
+        let audit = Arc::new(crate::request_audit::RequestAudit::new()?);
+        start_local_view(view, audit, database).await.map(Some)
+    }
+
     pub(crate) async fn stop(self) -> Result<(), RuntimeError> {
         let _ = self.shutdown.send(true);
         self.task.await??;
@@ -199,12 +237,12 @@ impl LocalSessionView {
     }
 }
 
-pub(crate) async fn start_local_session_view(
-    port: u16,
-    descriptor: &Path,
+pub(crate) async fn start_local_view(
+    view: LocalView<'_>,
     audit: Arc<crate::request_audit::RequestAudit>,
-    database: SharedCoreDatabase,
+    database: Option<SharedCoreDatabase>,
 ) -> Result<LocalSessionView, RuntimeError> {
+    let LocalView { port, descriptor, audit_only } = view;
     let listener = agent_bridge_http::bind_loopback(port).await?;
     let port = listener.local_addr()?.port();
     let token = agent_bridge_missions::operator::random_token_hex(32);
@@ -214,27 +252,31 @@ pub(crate) async fn start_local_session_view(
         "ui_url": format!("{LOOPBACK_SCHEME}://{listen}/?token={token}"),
         "token_required": true, "loopback_only": true,
         "live_profile_control": false, "workstation_shutdown_control": false,
-        "session_view_only": true,
+        "session_view_only": !audit_only, "audit_view_only": audit_only,
     }))?;
     let effects = OperationAdmission::default();
     let state = Arc::new(UiState {
         config: UiConfig {
             port, database: None, settings_dir: None, oauth_state: None, oauth_origin: None,
             oauth_audience: None, project: None, open_browser: false, capability_selection: None,
-            request_audit: Some(audit), extension_status: None,
+            request_audit: Some(audit.clone()), extension_status: None,
         },
         token,
         bound_port: port,
         started_at_unix: SystemTime::now().duration_since(UNIX_EPOCH)
             .map(|duration| duration.as_secs()).unwrap_or(0),
         profile: None,
-        live_database: Some(database),
+        live_database: database,
         automation: None,
         shutdown_sender: None,
         oauth_owner: crate::extensions::UiOAuthOwner::default(),
         effects: effects.clone(),
     });
-    let app = Router::new().route("/api/sessions", get(handle_sessions)).with_state(state);
+    let app = if audit_only {
+        Router::new().route("/api/diagnostics", get(handle_local_audit))
+    } else {
+        Router::new().route("/api/sessions", get(handle_sessions))
+    }.with_state(state);
     let (shutdown, receiver) = watch::channel(false);
     let task = tokio::spawn(async move {
         let _descriptor = descriptor;
@@ -247,7 +289,18 @@ pub(crate) async fn start_local_session_view(
         effects.drain().await;
         served
     });
-    Ok(LocalSessionView { shutdown, task })
+    Ok(LocalSessionView { audit, shutdown, task })
+}
+
+async fn handle_local_audit(State(state): State<Arc<UiState>>, headers: HeaderMap) -> Response {
+    if let Err(response) = validate_loopback_request(&headers, &state, true) { return response; }
+    let Some(audit) = state.config.request_audit.as_ref() else {
+        return json_response(StatusCode::SERVICE_UNAVAILABLE, json!({"error":"AUDIT_UNAVAILABLE"}));
+    };
+    json_response(StatusCode::OK, json!({
+        "mcp_request_audit": audit.snapshot(),
+        "history_available": audit.history_available(), "history_lost": audit.history_lost(),
+    }))
 }
 
 /// Shares the already authorized workstation's live profile controller. The
@@ -2553,20 +2606,26 @@ mod native_operator_tests {
         let free_port = || std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
             .unwrap().local_addr().unwrap().port();
 
-        let first = start_local_session_view(free_port(), &path, audit.clone(), database.clone()).await.unwrap();
+        let view = || LocalView { port: free_port(), descriptor: &path, audit_only: false };
+        assert!(view().preflight(0, &private).is_err());
+        assert!(view().preflight(0, &path).is_err());
+        #[cfg(windows)]
+        assert!(view().preflight(0, &directory.join("OPERATOR")).is_err());
+        view().preflight(0, &directory.join("state")).unwrap();
+        let first = start_local_view(view(), audit.clone(), Some(database.clone())).await.unwrap();
         let read_descriptor = || {
             let bytes = std::fs::read(&path).unwrap();
             let record = serde_json::from_slice::<Value>(&bytes).unwrap();
             assert_eq!(record["session_view_only"], true);
         };
         read_descriptor();
-        assert!(start_local_session_view(free_port(), &path, audit.clone(), database.clone()).await.is_err());
+        assert!(start_local_view(view(), audit.clone(), Some(database.clone())).await.is_err());
         read_descriptor();
         let reader = std::fs::File::open(&path).unwrap();
         first.stop().await.unwrap();
         assert!(!path.exists());
 
-        let second = start_local_session_view(free_port(), &path, audit, database).await.unwrap();
+        let second = start_local_view(view(), audit, Some(database)).await.unwrap();
         read_descriptor();
         drop(reader);
         read_descriptor();
