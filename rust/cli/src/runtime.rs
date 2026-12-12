@@ -157,7 +157,9 @@ const MISSION_EVENTS: &str = "agent_bridge_mission_events";
 #[cfg(not(windows))]
 const MISSION_WEBHOOKS: &str = "agent_bridge_mission_webhooks";
 
+#[derive(Default)]
 enum MissionTransport {
+    #[default]
     Local,
     Foreground,
     #[cfg(not(windows))]
@@ -165,7 +167,7 @@ enum MissionTransport {
 }
 
 pub fn missions(database_path: &Path) -> Result<Router, RuntimeError> {
-    mission_transport(database_path, MissionTransport::Local).map(|(router, _)| router)
+    mission_transport(database_path, MissionTransport::default()).map(|(router, _)| router)
 }
 
 #[cfg(not(windows))]
