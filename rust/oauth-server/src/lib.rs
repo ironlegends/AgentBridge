@@ -263,8 +263,15 @@ impl OAuthServer {
     /// mission actor admission; client metadata is not an identity.
     pub fn mission_actor_subject(&self, authorization: Option<&str>,
         expected: &AuthorizedIdentity) -> Result<String> {
-        if self.authorize_mcp(authorization)? != *expected
-            || expected.audience != Audience::Workstation || expected.capability.is_legacy() {
+        if expected.audience != Audience::Workstation || expected.capability.is_legacy() {
+            return Err(OAuthError::bad("invalid_token",401));
+        }
+        self.mcp_subject(authorization, expected)
+    }
+
+    /// Bind a continuation to one verified grant, including its resource and capability.
+    pub fn mcp_subject(&self, authorization: Option<&str>, expected: &AuthorizedIdentity) -> Result<String> {
+        if self.authorize_mcp(authorization)? != *expected {
             return Err(OAuthError::bad("invalid_token",401));
         }
         let bearer=authorization.and_then(|s|s.strip_prefix("Bearer "))

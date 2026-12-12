@@ -180,20 +180,20 @@ pub(crate) fn run(
     name: &str,
     args: Map<String, Value>,
 ) -> Result<Value> {
-    run_with(db, name, args, dispatch)
+    run_with(db, name, args, |db, tool, args, _| dispatch(db, tool, args))
 }
 
 pub(crate) fn run_with(
     db: &mut agent_bridge_core::CoreDatabase,
     name: &str,
     mut args: Map<String, Value>,
-    dispatch: impl FnOnce(&mut agent_bridge_core::CoreDatabase, &str, Value) -> Result<Value>,
+    dispatch: impl FnOnce(&mut agent_bridge_core::CoreDatabase, &str, Value, Option<(String, [u8; 32])>) -> Result<Value>,
 ) -> Result<Value> {
     let conn = db.connection_mut();
     let encoded = args.get("actor_context_handle").and_then(Value::as_str);
     let signed = encoded.is_some_and(|value| value.starts_with("abp1:"));
     if !(signed || name == REGISTER && !args.is_empty()) {
-        return dispatch(db, name, Value::Object(args));
+        return dispatch(db, name, Value::Object(args), None);
     }
     if !uses_actor(name) {
         return Err(denied());
@@ -251,8 +251,9 @@ pub(crate) fn run_with(
             .map_err(|_| denied())?;
     let handle = String::from_utf8(native).map_err(|_| denied())?;
     store::consume(conn, proof.id, audience, proof.sequence, None)?;
+    let signer = (proof.id.to_owned(), current.verification_key);
     args.insert("actor_context_handle".into(), Value::String(handle));
-    dispatch(db, name, Value::Object(args))
+    dispatch(db, name, Value::Object(args), Some(signer))
 }
 
 pub(crate) fn dispatch(

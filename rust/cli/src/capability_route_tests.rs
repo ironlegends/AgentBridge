@@ -911,6 +911,72 @@ fn modern(method:&str,mut params:Value,version:&str)->Value {
     json!({"jsonrpc":"2.0","id":7,"method":method,"params":params})
 }
 
+async fn task_wire(app: &Gateway, token: &str, method: &str, params: Value, caps: Value) -> Value {
+    let mut frame = modern(method, params, "2026-07-28");
+    frame["id"] = json!(NEXT.fetch_add(1, Ordering::Relaxed));
+    frame["params"]["_meta"]["io.modelcontextprotocol/clientCapabilities"] = caps;
+    let mut headers = vec![("mcp-protocol-version", "2026-07-28"), ("mcp-method", method)];
+    let p = &frame["params"];
+    let name = p.get("name").or_else(|| p.get("taskId")).and_then(Value::as_str).map(str::to_owned);
+    if let Some(value) = &name { headers.push(("mcp-name", value)); }
+    mcp_modern(app.clone(), Some(token), frame, &headers).await.1
+}
+
+#[tokio::test(flavor="multi_thread", worker_threads=2)]
+async fn tasks_are_negotiated_per_request_and_bound_to_the_grant() {
+    const TOOL: &str = "agent_bridge_mission_subtask_create";
+    const TASKS: &str = "io.modelcontextprotocol/tasks";
+    let fixture = Fixture::with_router(|root| {
+        let path = root.join("tasks.sqlite");
+        drop(agent_bridge_core::CoreDatabase::initialize_new(&path).unwrap());
+        runtime::missions(&path).unwrap()
+    });
+    let app = &fixture.app;
+    let access = &fixture.unified_access;
+    let discover = task_wire(app, access, "server/discover", json!({}), json!({})).await;
+    assert_eq!(discover["result"]["capabilities"]["extensions"][TASKS], json!({}));
+    let plain = async |name: &str, args: Value| -> Value {
+        let (_, reply) = mcp(app.clone(), access, call(name, args)).await;
+        serde_json::from_str(reply["result"]["content"][0]["text"].as_str().unwrap()).unwrap()
+    };
+    let owner = plain("agent_bridge_context_create", json!({})).await;
+    let handle = &owner["context_handle"];
+    let mission = plain("agent_bridge_mission_create", json!({"actor_context_handle":handle,
+        "goal":"test","idempotency_key":"mission"})).await;
+    let mut create = json!({"name":TOOL, "arguments":{"actor_context_handle":handle,
+        "mission_id":mission["mission_id"], "idempotency_key":"sync","goal":"verify"}});
+    let ordinary = task_wire(app, access, "tools/call", create.clone(), json!({})).await;
+    assert_eq!(ordinary["result"]["resultType"], "complete");
+    create["arguments"]["idempotency_key"] = json!("task");
+    let malformed = task_wire(app, access, "tools/call", create.clone(), json!({"extensions":{(TASKS):true}})).await;
+    assert_eq!(malformed["error"]["code"], -32602);
+    let caps = json!({"extensions":{(TASKS):{}}, "elicitation":{"form":{}}});
+    let seed = task_wire(app, access, "tools/call", create.clone(), caps.clone()).await;
+    assert_eq!(seed["result"]["resultType"], "task");
+    let task = json!({"taskId":seed["result"]["taskId"]});
+    create["arguments"] = json!({"goal":"verify","idempotency_key":"task",
+        "mission_id":mission["mission_id"],"actor_context_handle":handle});
+    assert_eq!(task_wire(app, access, "tools/call", create.clone(), caps.clone()).await["result"]["taskId"],
+        task["taskId"]);
+    let get = async |token: &str, capabilities: Value| task_wire(app, token, "tasks/get", task.clone(), capabilities).await;
+    assert_eq!(get(access, json!({})).await["error"]["code"], -32021);
+    // A second OAuth registration must respect the admission window.
+    tokio::time::sleep(std::time::Duration::from_millis(1001)).await;
+    let other = issue_access(&mut app.oauth.lock().unwrap(), &fixture._root.0, "other").0;
+    assert!(get(&other, caps.clone()).await["error"].is_object());
+    let pending = get(access, caps.clone()).await;
+    assert_eq!(pending["result"]["status"], "input_required");
+    assert_eq!(pending["result"]["inputRequests"]["confirm"]["method"], "elicitation/create");
+    let cancelled = task_wire(app, access, "tasks/cancel", task.clone(), caps.clone()).await;
+    assert_eq!(cancelled["result"]["resultType"], "complete");
+    assert_eq!(get(access, caps.clone()).await["result"]["status"], "cancelled");
+    assert_eq!(task_wire(app, access, "tools/call", create, caps).await["result"]["taskId"], seed["result"]["taskId"]);
+    let log = serde_json::to_value(app.request_audit.snapshot()).unwrap();
+    assert!(log["records"].as_array().unwrap().iter().any(|r| r["method"] == "tasks/cancel"));
+    let text = log.to_string();
+    for private in [handle, &task["taskId"]] { assert!(!text.contains(private.as_str().unwrap())); }
+}
+
 #[tokio::test(flavor="multi_thread",worker_threads=2)]
 async fn modern_requests_keep_oauth_and_selected_catalogue_and_refuse_mismatched_headers() {
     let fixture=Fixture::new();
@@ -1196,22 +1262,47 @@ async fn web_actor_proof_is_bound_to_admitted_http_grant() {
     let reopened = mcp(fixture.app.clone(), &owner, read).await.1;
     assert_eq!(text_value(&reopened)["mission_id"], mission["mission_id"]);
 
-    let rotate = signed(&recovery, 2, "agent_bridge_context_create",
+    let caps = json!({"extensions":{"io.modelcontextprotocol/tasks":{}}, "elicitation":{"form":{}}});
+    let create = signed(&pair, 2, "agent_bridge_mission_subtask_create",
+        json!({"mission_id":mission["mission_id"],"idempotency_key":"proof-step","goal":"Review"}));
+    let seed = task_wire(&fixture.app, &owner, "tools/call", create["params"].clone(), caps.clone()).await;
+    assert_eq!(seed["result"]["status"], "input_required");
+    let approve = json!({"taskId":seed["result"]["taskId"],
+        "inputResponses":{"confirm":{"action":"accept","content":{"confirm":true}}}});
+    let rotate = signed(&recovery, 3, "agent_bridge_context_create",
         json!({"verification_key":hex::encode(replacement.public_key())}));
     let response = mcp(fixture.app.clone(), &owner, rotate.clone()).await.1;
     assert_eq!(text_value(&response)["context_id"], id);
     assert_eq!(mcp(fixture.app.clone(), &owner, rotate).await.1["result"]["isError"], true);
-    let write = |key| signed(key, 3, "agent_bridge_mission_checkpoint",
+    assert!(task_wire(&fixture.app, &owner, "tasks/update", approve, caps).await["error"].is_object());
+    let write = |key| signed(key, 4, "agent_bridge_mission_checkpoint",
         json!({"mission_id":mission["mission_id"],"if_revision":1,"summary":"same actor"}));
     assert_eq!(mcp(fixture.app.clone(), &owner, write(&pair)).await.1["result"]["isError"], true);
     let after_write = text_value(&mcp(fixture.app.clone(), &owner, write(&replacement)).await.1);
     assert_eq!(after_write["revision"], 2);
-    let read = signed(&replacement, 4, "agent_bridge_mission_checkpoints",
+    let read = signed(&replacement, 5, "agent_bridge_mission_checkpoints",
         json!({"mission_id":mission["mission_id"],"limit":1}));
     let listed = text_value(&mcp(fixture.app.clone(), &owner, read).await.1);
     assert_eq!(listed[0]["mission_id"], mission["mission_id"]);
     assert_eq!(listed[0]["revision"], 2);
     assert_eq!(listed[0]["summary"], "same actor");
+
+    let form_only = json!({"elicitation":{"form":{}}});
+    let original = signed(&replacement, 6, "agent_bridge_mission_subtask_create",
+        json!({"goal":"Review","mission_id":mission["mission_id"],"idempotency_key":"signed-form"}));
+    let mut params = original["params"].clone();
+    let submit = async |params| task_wire(&fixture.app, &owner, "tools/call", params, form_only.clone()).await;
+    let prompt = submit(params.clone()).await;
+    assert_eq!(prompt["result"]["resultType"], "input_required");
+    params["requestState"] = prompt["result"]["requestState"].clone();
+    params["inputResponses"] = json!({"confirm":{"action":"accept","content":{"confirm":true}}});
+    let mut forged = params.clone();
+    forged["arguments"]["goal"] = json!("different");
+    assert!(submit(forged).await["error"].is_object());
+    assert_eq!(submit(params.clone()).await["result"]["structuredContent"]["subtask"]["goal"], "Review");
+    assert!(submit(params).await["error"].is_object());
+    assert_eq!(mcp(fixture.app.clone(), &owner, original).await.1["result"]["isError"], true);
+    assert_eq!(text_value(&mcp(fixture.app.clone(), &owner, challenge.clone()).await.1)["next_sequence"], 7);
     let form = format!("client_id={client}&client_secret={secret}&token={owner}");
     let revoked = oauth_reply(&mut fixture.app.oauth.lock().unwrap(), "POST", "/oauth/revoke",
                               form.as_bytes(), Some("application/x-www-form-urlencoded"));

@@ -330,11 +330,7 @@ fn sanitize_error_code(code: Option<PersistedErrorCode>) -> Option<PersistedErro
 }
 
 fn allowlisted_mcp_method(method: &str) -> &'static str {
-    ALLOWED_MCP_METHODS
-        .iter()
-        .copied()
-        .find(|allowed| *allowed == method)
-        .unwrap_or("other")
+    crate::request_audit::allowlisted(Some(method), ALLOWED_MCP_METHODS)
 }
 
 fn classify_method(method: &str) -> (AuditEventKind, &'static str) {
@@ -508,7 +504,7 @@ impl PersistedAuditRecord {
         }
         match self.event_kind {
             AuditEventKind::McpRequest => {
-                if !ALLOWED_MCP_METHODS.contains(&self.method.as_str()) {
+                if self.method != allowlisted_mcp_method(&self.method) {
                     return false;
                 }
                 if self.method == "tools/call" {

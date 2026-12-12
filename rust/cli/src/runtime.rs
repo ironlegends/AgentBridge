@@ -1030,7 +1030,44 @@ fn open_qualified(
         None=>config,
     };
     let router = McpGateway::new(config,catalog, handlers);
-    Ok((router, database))
+    Ok((with_tasks(router, &database, None), database))
+}
+
+pub(crate) fn with_tasks(router: Router, database: &SharedCoreDatabase, profile: Option<ProfileControl>) -> Router {
+    use agent_bridge_gateway::{modern::{CAPABILITIES_KEY, TASKS_EXTENSION}, JsonRpcError};
+    use agent_bridge_missions::tasks;
+    let cancel = router.published_tools().into_iter().any(|tool|
+        tool.name == "agent_bridge_mission_subtask_update" && tool.input_schema["properties"]["status"]["enum"]
+            .as_array().is_some_and(|states| states.iter().any(|s| s == "cancelled")));
+    let database = Arc::clone(database);
+    router.with_tasks(tasks::TOOL, move |subject, method, params| {
+        let active = profile.as_ref().map(ProfileControl::read).transpose()
+            .map_err(|_| JsonRpcError::internal_error("Profile unavailable"))?;
+        if active.as_deref() == Some(&DesktopProfile::ReadOnly) {
+            return Err(JsonRpcError::invalid_params("Mission writes require an active write profile."));
+        }
+        let capabilities = &params["_meta"][CAPABILITIES_KEY];
+        let mut db = database.lock().map_err(|_| JsonRpcError::internal_error("Core unavailable"))?;
+        let dispatch = |db: &mut CoreDatabase, args: &Value, signer| {
+            let access = tasks::Access { subject, cancel, signer,
+                tasks: capabilities["extensions"][TASKS_EXTENSION].is_object(),
+                form: capabilities["elicitation"]["form"].is_object() };
+            tasks::dispatch(db.connection_mut(), access, method, params, args, crate::client_sessions::link_activity)
+        };
+        let args = params.get("arguments").unwrap_or(&Value::Null);
+        // A continuation can only consume the exact prompt bound to the original proof.
+        #[cfg(windows)]
+        let result = if method == "tools/call" && !params.contains_key("requestState") {
+            crate::actor_proof::run_with(&mut db, tasks::TOOL, args.as_object().cloned().unwrap_or_default(),
+                |db, _, args, signer| dispatch(db, &args, signer))
+        } else { dispatch(&mut db, args, None) };
+        #[cfg(not(windows))]
+        let result = dispatch(&mut db, args, None);
+        result.map_err(|err| match err.code {
+            "DATABASE_BUSY" | "INTERNAL_ERROR" => JsonRpcError::internal_error("Task storage unavailable"),
+            _ => JsonRpcError::invalid_params(err.message),
+        })
+    })
 }
 
 pub fn serve_stdio(

@@ -123,7 +123,7 @@ Git checkpoints and confirmed workspace restore are available in the desktop **C
 - [Architecture](docs/ARCHITECTURE.md)
 - [CI budget and native qualification diagnostics](docs/CI-BUDGET.md#full-native-qualification)
 - [Unix Platform Parity](docs/UNIX-PARITY.md)
-- [MCP Modernization](docs/MCP-MODERNIZATION.md)
+- [MCP Modernization](docs/MCP-MODERNIZATION.md), including [durable mission tasks and confirmations](docs/MCP-MODERNIZATION.md#mission-tasks-and-confirmations) and [outbound tasks](docs/MCP-MODERNIZATION.md#outbound-tasks)
 - [Public Release Scope](docs/PUBLIC-RELEASE-SCOPE.md)
 - [Release Notes (v2.7.0)](docs/RELEASE-v2.7.0.md)
 - [Release Notes (v2.6.0)](docs/RELEASE-v2.6.0.md)

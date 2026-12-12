@@ -315,15 +315,12 @@ async fn handle_request(app: Gateway, request: Request, is_mcp: bool, audit: &Re
                 let Ok(frame) = std::str::from_utf8(&bytes) else {
                     return refuse(audit, StatusCode::BAD_REQUEST, "invalid_mcp_payload", "invalid MCP payload");
                 };
-                if first.audience != app.audience
-                    || first.scope != "mcp"
-                    || app.expected_resource.as_ref().is_some_and(|wanted| wanted != &first.resource)
-                    || !oauth.authorize_mcp(auth).is_ok_and(|current|
-                        current == first && current.audience == app.audience
-                        && app.expected_resource.as_ref().is_none_or(|wanted| wanted == &current.resource))
-                {
+                let Some(subject) = oauth.mcp_subject(auth, &first).ok().filter(|_|
+                    first.audience == app.audience && first.scope == "mcp"
+                        && app.expected_resource.as_ref().is_none_or(|resource| resource == &first.resource)
+                ) else {
                     return refuse(audit, StatusCode::UNAUTHORIZED, "authorization_expired_or_revoked", "authorization expired or revoked");
-                }
+                };
                 // Select the complete immutable view while authorization is
                 // still verified. A shared name never borrows another view's
                 // schema or handler, and no remote parameter selects this view.
@@ -357,7 +354,7 @@ async fn handle_request(app: Gateway, request: Request, is_mcp: bool, audit: &Re
                 #[cfg(windows)]
                 let actor_audience = if crate::request_audit::requested_tool(frame).as_deref().is_some_and(crate::actor_proof::uses_actor)
                     && unified.as_ref().is_some_and(|route| crate::actor_proof::is_advertised(&route.router)) {
-                    oauth.mission_actor_subject(auth, &first).ok().map(crate::actor_proof::Audience::OAuthGrant)
+                    Some(crate::actor_proof::Audience::OAuthGrant(subject.clone()))
                 } else { None };
                 drop(oauth);
                 let (router, extension_guard, response_limit, response_permit) =
@@ -441,7 +438,7 @@ async fn handle_request(app: Gateway, request: Request, is_mcp: bool, audit: &Re
                             read_receipts = receipts;
                             reply
                         } else {
-                            router.handle_str(frame)
+                            router.handle_authenticated(frame, Some(&subject))
                         }
                     });
                     if app.audience == Audience::Workstation && first.provider == ConnectorClient::ChatGpt {

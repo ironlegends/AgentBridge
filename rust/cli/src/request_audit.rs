@@ -510,8 +510,9 @@ pub(crate) fn requested_tool(frame: &str) -> Option<String> {
     frame_params::<CallParams<'_>>(frame.as_bytes())?.name.map(Cow::into_owned)
 }
 
-fn allowlisted(value: Option<&str>, names: &[&'static str]) -> &'static str {
-    names.iter().copied().find(|name| Some(*name) == value).unwrap_or("other")
+pub(crate) fn allowlisted(value: Option<&str>, names: &[&'static str]) -> &'static str {
+    names.iter().chain(&["tasks/get", "tasks/update", "tasks/cancel"])
+        .copied().find(|name| Some(*name) == value).unwrap_or("other")
 }
 
 pub(crate) struct RequestObservation {
