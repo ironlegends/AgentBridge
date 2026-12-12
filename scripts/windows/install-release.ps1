@@ -3,11 +3,13 @@
 [CmdletBinding()]
 param(
     [Parameter(Mandatory)]
-    [ValidateSet('Install','Update','Setup','Rollback','Uninstall','Inspect','Launch')]
+    [ValidateSet('Install','Update','Setup','VerifySetup','Rollback','RollForward','Uninstall','Inspect','Launch')]
     [string]$Action,
     [string]$Archive,
     [string]$Checksums,
     [string]$Signature,
+    [ValidatePattern('\A[0-9a-f]{64}\z')]
+    [string]$SetupSha256,
     [switch]$GuiConsent
 )
 Set-StrictMode -Version Latest
@@ -32,7 +34,7 @@ if (!$local -or ![IO.Path]::IsPathFullyQualified($local)) { throw 'Current-user 
 $root=Join-Path $local 'Programs/AgentBridge'
 # Public Launch has no caller path. This is the fixed current-user file.
 $managedConfig=Join-Path (Join-Path $local 'AgentBridge') 'workstation-app.json'
-if ($Action -in 'Install','Update','Setup') {
+if ($Action -in 'Install','Update','Setup','VerifySetup') {
     if (!$Archive -or !$Checksums -or !$Signature) { throw 'Explicit archive, SHA256SUMS, and SHA256SUMS.sig paths are required.' }
     $Archive=[IO.Path]::GetFullPath($Archive)
     $Checksums=[IO.Path]::GetFullPath($Checksums)
@@ -40,6 +42,8 @@ if ($Action -in 'Install','Update','Setup') {
 } elseif ($Archive -or $Checksums -or $Signature) {
     throw 'This action uses only the retained authenticated releases.'
 }
+if ($SetupSha256 -and $Action -notin 'Setup','VerifySetup') { throw 'Unexpected setup pin.' }
+if ($Action -eq 'Setup' -and $GuiConsent -and !$SetupSha256) { throw 'Missing setup pin.' }
 function Assert-LocalQuiescence {
     # Do not terminate or enumerate other application families. A running
     # Agent Bridge desktop (including a portable instance) requires the
@@ -63,7 +67,7 @@ $consent={
             "Destination: $destination" + [Environment]::NewLine +
             "Authenticated stable version: $version" + [Environment]::NewLine +
             "Archive SHA-256: $digest" + [Environment]::NewLine +
-            "Only application code is changed; operator state is retained. For rollback, check data-schema compatibility and retain a backup."
+            "Only application code is changed; operator state is retained. Back up private data and preserve the audit history for each version."
         $answer = [Windows.Forms.MessageBox]::Show($message, 'Agent Bridge - local release consent',
             [Windows.Forms.MessageBoxButtons]::YesNo,
             [Windows.Forms.MessageBoxIcon]::Warning,
@@ -75,17 +79,17 @@ $consent={
     Write-Host "Authenticated stable version: $version"
     Write-Host "Archive SHA-256: $digest"
     Write-Host 'No services, registry, startup entries or operator data are changed.'
-    if ($operation -eq 'Rollback') {
-        Write-Host 'Rollback changes application code only; verify data-schema compatibility and retain your own backup.'
+    if ($operation -in 'Rollback','RollForward') {
+        Write-Host 'Only application code changes. Back up private data and preserve the audit history for each version.'
     }
     if ($operation -eq 'Uninstall') { Write-Host 'Only authenticated installer-owned packages are removed. Private state is retained.' }
     $challenge="$operation $version"
     return ((Read-Host "Type exactly '$challenge' to proceed") -ceq $challenge)
 }
-if ($Action -in 'Launch','Rollback') {
-    if (!(Test-ExactAbsolutePath $managedConfig)) { throw 'Managed Launch refused: guarded configuration is absent or invalid' }
+if ($Action -in 'Launch','Rollback','RollForward') {
+    if (!(Test-ExactAbsolutePath $managedConfig)) { throw 'Managed operation refused: guarded configuration is absent or invalid' }
     $result=Invoke-ReleaseInstall $Action $root $publicKey $consent -ManagedConfig $managedConfig
 } else {
-    $result=Invoke-ReleaseInstall $Action $root $publicKey $consent $Archive $Checksums $Signature
+    $result=Invoke-ReleaseInstall $Action $root $publicKey $consent $Archive $Checksums $Signature -SetupSha256 $SetupSha256
 }
 $result | ConvertTo-Json -Depth 5

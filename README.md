@@ -90,7 +90,7 @@ If a call to an [MCP extension](docs/TOOLS.md#7-mcp-extensions-over-streamable-h
 
 | Platform | Release package ([latest GitHub release](https://github.com/ironlegends/AgentBridge/releases/latest)) | Qualification and signing tradeoffs |
 |---|---|---|
-| Windows 10/11 x64 | Portable desktop ZIP (WebView2) or standalone CLI ZIP | Detached checksum signature. No Authenticode signature or automatic updater. |
+| Windows 10/11 x64 | Portable desktop ZIP (WebView2) or standalone CLI ZIP | Signed checksums and [manual update and recovery](docs/QUICKSTART.md#managed-windows-x64-installation-from-a-signed-archive). Agent Bridge binaries lack Authenticode. No installer EXE or automatic updater. |
 | macOS Apple Silicon (ARM64) | Desktop ZIP | Ad-hoc signed, unnotarized (no Apple notarization), and covered by `SHA256SUMS.sig`. Check the signed GitHub release for native qualification receipts. |
 | Linux x64 (Ubuntu 24.04) | Debian `.deb` package (Glama also publishes a read-only `stdio` image) | Covered by `SHA256SUMS.sig`. Check the signed GitHub release for native qualification receipts. |
 

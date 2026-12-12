@@ -78,10 +78,27 @@ managed release lives under `%LOCALAPPDATA%\Programs\AgentBridge`. Launch uses
 `%LOCALAPPDATA%\AgentBridge\workstation-app.json` and holds the installer lock
 until shutdown. It checks that SQLite opens the selected physical Core file.
 
-`-Action Rollback` verifies the retained releases and requires matching Core
-schema versions. It checks the chosen database using a private copy before
-asking for consent. Rollback preserves the original database and the highest
-accepted release version.
+Use `-Action Rollback` to switch to the retained older release. Use
+`-Action RollForward` to return to the exact highest accepted version.
+Both commands verify signatures, file inventory, matching Core schemas
+and a private database copy before requesting local consent. They preserve
+the highest accepted version and change only the selected code. Back up
+private data first and keep each version’s audit history separately.
+The installer never restores a database, audit history or OAuth state.
+
+Quit before `-Action Uninstall`. It removes the verified packages and retains private data and the deactivation record. Manage your login task and shortcut separately. Remove or update them before deleting a portable copy. Never register a second owner.
+
+#### Check a Windows setup candidate
+
+Keep the staging directory produced by `package-desktop.py` beside the ZIP with the same basename. After signing, check the exact archive, manifest and extracted files from an authenticated checkout.
+
+```powershell
+pwsh -NoProfile -File scripts/windows/install-release.ps1 -Action VerifySetup -Archive <desktop.zip> -Checksums <SHA256SUMS> -Signature <SHA256SUMS.sig>
+```
+
+This read-only check requires [valid embedded Authenticode signatures](https://learn.microsoft.com/en-us/powershell/module/microsoft.powershell.security/get-authenticodesignature) and timestamp certificates on all Windows images. A catalog signature alone fails. Keep staging paths short enough for Windows signature verification. The 2.8.0 portable ZIP uses detached signing and does not pass this additional check.
+
+The source-only NSIS recipe repeats the check at build time. Supply absolute paths for `AB_PWSH`, `AB_ARCHIVE`, `AB_SUMS`, `AB_SIGNATURE` and `AB_SETUP`. Set `AB_ARCHIVE_NAME` to the ZIP filename and `AB_ARCHIVE_SHA256` to its lowercase signed digest. Use the Windows compiler with `/NOCONFIG`. The embedded installer checks that same digest and requires interactive consent. Review and sign the finished installer separately before distribution. No setup executable, automatic login registration or automatic updater ships in 2.8.0.
 
 ### Run a unified native Workstation
 

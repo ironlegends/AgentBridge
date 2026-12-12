@@ -1,5 +1,9 @@
 # Windows attribution and toolchain records
 
+## Windows setup prototype
+
+The Windows-only [NSIS](https://nsis.sourceforge.io/) recipe uses the Unicode stub, zlib compression, the bundled nsExec plug-in and the LogicLib and x64 headers. Review the exact compiler distribution and its `COPYING` file with the finished setup. The NSIS 3.13 distribution identifies the contributors and the zlib/libpng license for those components. Record the installer signature, timestamp and digest separately from the embedded archive. The portable ZIP contains no NSIS installer.
+
 ## 2.8.0 inventory
 
 The locked x64 Windows desktop closure has 370 packages, 685 notice files and 17 review items. The separately resolved CLI has 192 packages, 336 notice files and 12 review items. The nine LLVM exceptions, two bundled SQLite checks, ring and WebView2 retain their recorded versions and notices. Desktop build metadata covers `tauri@2.13.0`, `tauri-plugin-dialog@2.9.0`, `tauri-plugin-fs@2.8.0` and `tauri-plugin-opener@2.7.3`.

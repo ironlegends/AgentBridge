@@ -13,7 +13,7 @@ $qualifyCore=$PSBoundParameters.ContainsKey('CoreInspector')
 $script:preserveTestRoot=$false
 $ErrorActionPreference='Stop'
 . (Join-Path $PSScriptRoot 'installer-core.ps1')
-$testRoot=Join-Path ([IO.Path]::GetTempPath()) ('ab-install-fixture-'+[guid]::NewGuid().ToString('N'))
+$testRoot=Join-Path ([IO.Path]::GetTempPath()) ('ab-i-'+[guid]::NewGuid().ToString('N'))
 if ($qualifyCore -and [IO.Path]::GetPathRoot($testRoot) -ine 'C:\') { throw 'Core qualification requires a temporary directory on C:' }
 [void][IO.Directory]::CreateDirectory($testRoot)
 $key=[Security.Cryptography.ECDsa]::Create([Security.Cryptography.ECCurve]::CreateFromOid([Security.Cryptography.Oid]::new('1.2.840.10045.3.1.7')))
@@ -42,7 +42,7 @@ function New-FixturePe([uint16]$Subsystem) {
     [BitConverter]::GetBytes($Subsystem).CopyTo($pe,156)
     return ,$pe
 }
-function New-Fixture([string]$Version,[string]$Channel='stable',[switch]$BadInventory,[switch]$Traversal,$CoreSchema=7,[IO.Stream]$InspectorStream=$null,[scriptblock]$InspectorDescriptorEdit=$null) {
+function New-Fixture([string]$Version,[string]$Channel='stable',[switch]$BadInventory,[switch]$Traversal,$CoreSchema=7,[IO.Stream]$InspectorStream=$null,[scriptblock]$InspectorDescriptorEdit=$null,[switch]$DisguisedPe) {
     $dir=Join-Path $testRoot ('input-'+[guid]::NewGuid().ToString('N'))
     [void][IO.Directory]::CreateDirectory($dir)
     $commit='0123456789abcdef0123456789abcdef01234567'
@@ -50,6 +50,7 @@ function New-Fixture([string]$Version,[string]$Channel='stable',[switch]$BadInve
     $archive=Join-Path $dir ($prefix+'.zip')
     [byte[]]$pe=New-FixturePe 2
     $payload=[ordered]@{'agent-bridge-desktop-app.exe'=$pe;'resources/fixture.txt'=$script:Utf8.GetBytes("fixture $Version")}
+    if ($DisguisedPe) { $payload['resources/image.txt']=$pe }
     if ($null -ne $InspectorStream) {
         if (!$InspectorStream.CanRead -or !$InspectorStream.CanSeek -or
             $InspectorStream.Length -lt 1 -or $InspectorStream.Length -gt $script:MaxFile) {
@@ -353,6 +354,32 @@ function Test-CoreInspection([string]$Inspector,$Legacy,$Current) {
         Check ($guard.Names($dataPin).Length -eq 0) 'Core fixture directory starts empty'
         $init=Invoke-CoreProbe 'init' $db
         Check ($init.ExitCode -eq 0) 'checkout CLI initializes a real isolated SQLite database'
+        # Exercise both directions on the same fresh Core before taking the exclusive test pin.
+        $pair=Join-Path $testRoot 'retained-pair'
+        $config=Join-Path $testRoot 'managed.json'
+        $argsList=@('gemini','workstation',$db,(Join-Path $testRoot 'oauth'),'https://bridge.example','18856',
+            '--project',(Join-Path $testRoot 'workspace'),'--profile','read-only',
+            '--missions-state',(Join-Path $testRoot 'missions'),'--missions-origin','https://missions.example',
+            '--settings-dir',(Join-Path $testRoot 'settings'),'--lifecycle-dir',(Join-Path $testRoot 'lifecycle'))
+        Write-New $config ($script:Utf8.GetBytes((@{version=1;arguments=$argsList}|ConvertTo-Json -Compress)))
+        $beforeHash=(Get-FileHash -LiteralPath $db).Hash
+        foreach ($version in '2.5.0','2.6.0') {
+            $release=New-Fixture $version -CoreSchema 8 -InspectorStream $cli.Stream -InspectorDescriptorEdit {
+                param($manifest) $manifest.managed_startup_protocol=1
+            }
+            [void](Apply 'Setup' $pair $release)
+        }
+        $installed=Read-InstallState $pair
+        $back=Invoke-ReleaseInstall 'Rollback' $pair $spki $approved -ManagedConfig $config
+        Check ($back.version -ceq '2.5.0' -and $back.high_water -ceq '2.6.0') 'verified rollback keeps the stable floor'
+        Refuses { Invoke-ReleaseInstall 'RollForward' $pair $spki $refused -ManagedConfig $config } 'Operator refused' 'roll-forward requires separate consent'
+        Check ((Read-InstallState $pair).active -ceq $installed.previous) 'refusal keeps the rollback active'
+        $forward=Invoke-ReleaseInstall 'RollForward' $pair $spki $approved -ManagedConfig $config
+        $selected=Read-InstallState $pair
+        Check ($forward.status -ceq 'rolled-forward' -and $selected.active -ceq $installed.high_water -and
+            $selected.previous -ceq $installed.previous -and $selected.high_water -ceq $installed.high_water -and
+            (Get-FileHash -LiteralPath $db).Hash -ceq $beforeHash) 'roll-forward restores the exact retained version without changing Core'
+        Refuses { Apply 'Update' $pair $release } 'downgrade or replay' 'round trip cannot authorize replay'
         $dbPin=$guard.File($db,'exclusive_read')
         Check ($dbPin.Stream.CanRead -and !$dbPin.Stream.CanWrite) 'exclusive source database pin is read-only'
         $dbHash=Hash-Stream $dbPin.Stream
@@ -470,7 +497,7 @@ try {
     [void][IO.Directory]::CreateDirectory($private)
     $sentinel=Join-Path $private 'operator-state.txt'
     Write-New $sentinel ($script:Utf8.GetBytes('preserve me'))
-    $a=New-Fixture '2.2.0'
+    $a=New-Fixture '2.2.0' -DisguisedPe
     $b=New-Fixture '2.3.0'
     $c=New-Fixture '2.4.0'
     $dev=New-Fixture '9.0.0' 'development'
@@ -491,6 +518,16 @@ try {
     $r=Apply 'Install' $root $a
     Check ($r.version -ceq '2.2.0' -and (Test-Path -LiteralPath $r.executable -PathType Leaf)) 'signed stable x64 install'
     $state1=Read-InstallState $root
+    Refuses { Invoke-ReleaseInstall 'RollForward' $root $spki $approved } '^No retained roll-forward target$' 'roll-forward requires an explicit prior rollback'
+    $noConsent={throw 'validation requested consent'}
+    $stage=[IO.Path]::ChangeExtension($a.Archive,$null)
+    Refuses { Invoke-ReleaseInstall 'Setup' $root $spki $noConsent $b.Archive $b.Sums $b.Signature -SetupSha256 ('0'*64) } 'Setup archive changed' 'setup refuses another signed archive before consent'
+    Refuses { Apply 'VerifySetup' $root $a $noConsent } 'Win32 [23]' 'setup verification requires staged bytes'
+    [IO.Compression.ZipFile]::ExtractToDirectory($a.Archive,[IO.Path]::GetDirectoryName($stage))
+    Refuses { Apply 'VerifySetup' $root $a $noConsent } 'Authenticode required on 2 of 2 images' 'setup rejects unsigned images even with a text extension'
+    [IO.File]::AppendAllText((Join-Path $stage 'resources/fixture.txt'),'changed')
+    Refuses { Apply 'VerifySetup' $root $a $noConsent } 'Installed payload changed' 'setup refuses a changed resource before checking signatures'
+    Check ((Read-InstallState $root).active -ceq $state1.active) 'setup validation cannot activate a release'
     $activeFile=Join-Path (Join-Path (Join-Path $root 'releases') $state1.active) 'app/resources/fixture.txt'
     $editor=[IO.FileStream]::new($activeFile,'Open','ReadWrite','ReadWrite, Delete')
     try {
@@ -506,6 +543,7 @@ try {
     $r=Apply 'Update' $root $b
     Check ($r.version -ceq '2.3.0') 'authenticated upgrade'
     $state2=Read-InstallState $root
+    Refuses { Invoke-ReleaseInstall 'RollForward' $root $spki $noConsent } '^No retained roll-forward target$' 'roll-forward cannot select an older version'
     $editor=[IO.FileStream]::new($activeFile,'Open','ReadWrite','ReadWrite, Delete')
     try {
         Refuses {Invoke-ReleaseInstall 'Rollback' $root $spki $approved} 'Win32 32' 'previous release editor refuses rollback'

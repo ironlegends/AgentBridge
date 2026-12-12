@@ -6,6 +6,7 @@ User-visible changes are grouped by version and dated using the UTC publication 
 
 ### Added
 
+- The Windows installer can restore the highest retained version with `RollForward` after a rollback. The NSIS build now checks the staged files and timestamped signatures with `VerifySetup`. [#5](https://github.com/ironlegends/AgentBridge/issues/5)
 - Local and standalone listeners can expose an authenticated audit view. Usage separates clients and sessions. Completed native reviews can show provider-reported tokens. [#53](https://github.com/ironlegends/AgentBridge/issues/53)
 - The native Windows Missions panel can prepare, attach, start and stop an approved local review. Codex checks now cover paginated feature lists. [#58](https://github.com/ironlegends/AgentBridge/issues/58)
 - A local Rust host can bind one supervised delivery to an approved session and a mission checkpoint. Web adapters still require provider support. [#56](https://github.com/ironlegends/AgentBridge/issues/56)
