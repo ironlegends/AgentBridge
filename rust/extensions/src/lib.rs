@@ -14,8 +14,9 @@ mod transport;
 pub use oauth::{ClientAuthMethod, OAuthServerConfig, OAuthTokenStore, TokenStatusSummary};
 pub use pool::{PoolSummary, SessionPool};
 pub use reload::{AdmittedCall, AdmittedProbe, InFlightTracker, LiveExtensionRegistry, PreparedReload, ReloadAuditRecord, ReloadMode};
+pub use transport::with_outbound_trace;
 pub use status::{StatusTracker, UpstreamState};
-pub use transport::{fetch_https_bytes, fetch_public_https_bytes, with_outbound_trace, CancellationToken};
+pub use transport::{fetch_https_bytes, fetch_public_https_bytes, CancellationToken};
 
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};

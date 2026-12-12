@@ -6,8 +6,6 @@ User-visible changes are grouped by version and dated using the UTC publication 
 
 ### Added
 
-- **W3C trace context:** A valid `traceparent` in request `params._meta` adds its `trace_id` to the [request audit and history](docs/MCP-MODERNIZATION.md#trace-context-sep-414), and extension calls receive a child `traceparent` and a valid `tracestate`. Invalid values are ignored; `baggage` is never read or forwarded. [#111](https://github.com/ironlegends/AgentBridge/issues/111)
-
 - **Isolated ChatGPT CIMD pilot (opt-in):** A separate read-only Workstation issuer can advertise Client ID Metadata Documents and public PKCE (`none`) instead of Dynamic Client Registration (DCR). It admits only ChatGPT's stable document and exact callback, with local enrollment and owner approval. The existing issuer, grants and catalogue stay unchanged. Document reuse is capped at 60 seconds and requires explicit fresh cache headers. Hosted qualification, other CIMD clients and `private_key_jwt` are outside this pilot. [#105](https://github.com/ironlegends/AgentBridge/issues/105)
 
 - **MCP Events extension (poll):** Attached members can [poll their mission journal](docs/MCP-MODERNIZATION.md#mission-journal-polling) via mission-only HTTP and eligible foreground stdio views. MCP `2026-07-28` clients discover `mission.event` with `events/list` and read entry types with `events/poll`. Cursors are mission-local; details stay behind the mission tools. No new tool, unified workstation Web capability, stream or webhook. [#106](https://github.com/ironlegends/AgentBridge/issues/106)
@@ -21,6 +19,8 @@ User-visible changes are grouped by version and dated using the UTC publication 
 - **Gemini quota notices and late pickup:** Gemini web dispatch reports `failureClass: "quota"` for a visible English or French quota notice before typing (`not_sent`), after an unconfirmed Enter (`uncertain`), or in the timed-out `two_stage` marker turn. Only a `quotaNotice` attribute is stored, never the text. In `two_stage`, a worker that picks up during the Stage 1 observation now gets Stage 2 once instead of a stale timeout, and `recoverWorkStage: true` accepts a timeout checkpoint written just after the pickup. [#100](https://github.com/ironlegends/AgentBridge/pull/100)
 - **Gemini web dispatch blocking codes:** Replaces `permission_required` in `gemini.mjs` with `sign_in_required`, `consent_required`, and `challenge_required` for Google sign-in prompts, active consent buttons, `accounts.google.com`, and Google `/sorry` redirects. Blockers are checked again right before Enter, and a redirect after Enter makes the send `uncertain`. [#89](https://github.com/ironlegends/AgentBridge/pull/89)
 - **Approvals client names:** Pending connection requests name the client as Codex, Claude or Antigravity, from the name it declares at registration or from Antigravity's callback, and as Client otherwise. Approvals and `agent-bridge oauth approve` mark a declared name as not verified. Clients registered earlier show Client until they register again. [#87](https://github.com/ironlegends/AgentBridge/pull/87)
+
+- **W3C trace context:** A valid `traceparent` in request `params._meta` adds its `trace_id` to the [request audit and history](docs/MCP-MODERNIZATION.md#trace-context-sep-414). Extension tool calls receive a child `traceparent`. Only approved stdio extensions also receive valid `tracestate`. The bridge ignores `baggage`. Back up private history before downgrading to an older reader. [#111](https://github.com/ironlegends/AgentBridge/issues/111)
 
 ### Fixed
 

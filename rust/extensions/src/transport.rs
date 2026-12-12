@@ -434,10 +434,14 @@ impl Session {
     pub fn call_tool_cancellable(&mut self, name: &str, arguments: Map<String, Value>, cancel: Option<&CancellationToken>) -> Result<Value> {
         if !valid_tool_name(name) { return Err(error("Extension request name cannot be routed")); }
         let mut params = CallToolRequestParams::new(name.to_owned()).with_arguments(arguments);
-        OUTBOUND_TRACE.with(|slot| if let Some((parent, state)) = slot.borrow().as_ref() {
-            params.set_traceparent(parent);
-            if let Some(state) = state { params.set_tracestate(state); }
-        });
+        if let Some((parent, state)) = OUTBOUND_TRACE.take() {
+            params.set_traceparent(&parent);
+            // Only contained stdio children may receive opaque vendor state.
+            // HTTP adapters are restricted to public documentation searches.
+            if let Some(state) = state.filter(|_| self.child.is_some()) {
+                params.set_tracestate(&state);
+            }
+        }
         match self.run_cancellable(self.service()?.call_tool_once(params), cancel)? {
             CallToolResponse::Complete(result) => serde_json::to_value(result)
                 .map_err(|_| error("Invalid extension tool result")),
@@ -450,9 +454,8 @@ thread_local! {
     static OUTBOUND_TRACE: std::cell::RefCell<Option<(String, Option<String>)>> = const { std::cell::RefCell::new(None) };
 }
 
-/// Portée synchrone du contexte de trace enfant (`traceparent`, `tracestate`)
-/// joint au prochain `tools/call` sortant de ce fil. L'appelant le valide ;
-/// le contexte précédent est restauré, y compris en cas de panique.
+/// Supply a caller-validated child trace for the next synchronous tool call
+/// only. Restore the surrounding scope even when the call unwinds.
 pub fn with_outbound_trace<T>(trace: Option<(String, Option<String>)>, f: impl FnOnce() -> T) -> T {
     struct Restore(Option<(String, Option<String>)>);
     impl Drop for Restore {
@@ -1161,7 +1164,7 @@ mod modern_tests {
                         assert!(incoming.headers.contains("mcp-name: echo"));
                         assert_eq!(incoming.body["params"]["arguments"], json!({"value":1}));
                         assert_eq!(incoming.body["params"]["_meta"]["traceparent"], TRACEPARENT);
-                        assert_eq!(incoming.body["params"]["_meta"]["tracestate"], "rojo=1");
+                        assert!(incoming.body["params"]["_meta"].get("tracestate").is_none());
                         assert!(incoming.body["params"]["_meta"].get("baggage").is_none());
                         success(&incoming.body["id"], json!({"resultType":"complete","content":[{"type":"text","text":"fixture"}]}))
                     }
@@ -1214,6 +1217,28 @@ mod modern_tests {
                 assert!(headers.contains("mcp-session-id: legacy-session"), "{refusal} {method}: {headers}");
             }
         }
+    }
+
+    #[test]
+    fn legacy_child_trace_is_consumed_once_even_after_a_nested_unwind() {
+        let (listener, address) = fixture();
+        let server = thread::spawn(move || legacy_server(listener, "404"));
+        let mut session = open(&address).unwrap();
+        let trace = Some((TRACEPARENT.to_owned(), Some("rojo=1".to_owned())));
+        with_outbound_trace(trace, || {
+            let nested = std::panic::catch_unwind(|| with_outbound_trace(None, || panic!("unwind")));
+            assert!(nested.is_err());
+            session.call_tool("echo", Map::new()).unwrap();
+            session.call_tool("echo", Map::new()).unwrap();
+        });
+        drop(session);
+        let seen = server.join().unwrap();
+        let mut calls = seen.iter().filter(|(method, _, _)| method == "tools/call");
+        let first = &calls.next().unwrap().2["params"]["_meta"];
+        assert_eq!(first["traceparent"], TRACEPARENT);
+        let next = &calls.next().unwrap().2["params"]["_meta"];
+        assert!(next.get("traceparent").is_none());
+        assert!(first.get("tracestate").is_none() && next.get("tracestate").is_none());
     }
 
     /// A legacy server that never answers the closing DELETE cannot hold the

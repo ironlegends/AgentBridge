@@ -447,9 +447,10 @@ impl PersistedAuditRecord {
         }
     }
 
-    /// Identifiant de trace W3C : 32 caractères hexadécimaux, non nul.
+    /// Only MCP requests can carry a W3C trace ID.
     pub(crate) fn with_trace_id(mut self, trace_id: Option<&str>) -> Self {
-        self.trace_id = trace_id.filter(|id| valid_trace_id(id)).map(str::to_owned);
+        self.trace_id = trace_id.filter(|id| self.event_kind == AuditEventKind::McpRequest && valid_trace_id(id))
+            .map(str::to_owned);
         self
     }
 
@@ -489,7 +490,7 @@ impl PersistedAuditRecord {
                 || (usage.replayed.is_some() && (self.method != "tools/call" || self.outcome != "success"))
             { return false; }
         }
-        if self.trace_id.as_deref().is_some_and(|id| !valid_trace_id(id)) {
+        if self.trace_id.as_deref().is_some_and(|id| self.event_kind != AuditEventKind::McpRequest || !valid_trace_id(id)) {
             return false;
         }
         if self.schema_version != SCHEMA_VERSION || !is_opaque_hex_id(&self.boot_id, 32) {

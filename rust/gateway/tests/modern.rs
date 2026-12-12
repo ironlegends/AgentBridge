@@ -291,6 +291,31 @@ fn parameter_header_annotations_are_not_republished_to_modern_clients() {
 }
 
 #[test]
+fn trace_context_is_scoped_to_the_tool_call_in_both_eras() {
+    let mut handlers = ToolMapHandler::new();
+    handlers.register("echo", |_| {
+        let seen = agent_bridge_gateway::trace::current().map(|c| c.trace_id().to_owned());
+        Ok(ToolCallResult::text(seen.unwrap_or_default()))
+    });
+    let catalog = vec![ToolDefinition::new("echo", None, json!({"type":"object"}))];
+    let gw = McpGateway::new(GatewayConfig::new("fixture", "1"), catalog, handlers);
+    let id = "4bf92f3577b34da6a3ce929d0e0e4736";
+    let parent = format!("00-{id}-00f067aa0ba902b7-01");
+    for (parent, expected) in [(parent.as_str(), id), ("00-bad", "")] {
+        let mut modern = req("tools/call", json!({"name":"echo"}));
+        modern["params"]["_meta"]["traceparent"] = json!(parent);
+        let legacy = json!({"jsonrpc":"2.0","id":1,"method":"tools/call",
+            "params":{"name":"echo","_meta":{"traceparent":parent}}});
+        let answers = [gw.handle_modern(modern).unwrap().result.unwrap(),
+            serde_json::to_value(gw.handle_value(legacy).unwrap()).unwrap()["result"].clone()];
+        for answer in answers {
+            assert_eq!(answer["content"][0]["text"], expected, "{parent}");
+        }
+        assert!(agent_bridge_gateway::trace::current().is_none());
+    }
+}
+
+#[test]
 fn tool_errors_remain_complete_results_in_the_modern_era() {
     let mut handlers = ToolMapHandler::new();
     handlers.register("fails", |_| Ok(ToolCallResult::tool_error("intentional")));
@@ -367,30 +392,5 @@ fn events_poll_reuses_the_handler_and_maps_errors() {
         if let Some(cursor) = cursor { params["cursor"] = cursor; }
         let fresh = gw.handle_modern(req("events/poll", params)).unwrap().result.unwrap();
         assert_eq!(fresh["events"][0]["data"]["seen"], json!({}));
-    }
-}
-
-#[test]
-fn trace_context_is_scoped_to_the_tool_call_in_both_eras() {
-    let mut handlers = ToolMapHandler::new();
-    handlers.register("echo", |_| {
-        let seen = agent_bridge_gateway::trace::current().map(|c| c.trace_id().to_owned());
-        Ok(ToolCallResult::text(seen.unwrap_or_default()))
-    });
-    let catalog = vec![ToolDefinition::new("echo", None, json!({"type":"object"}))];
-    let gw = McpGateway::new(GatewayConfig::new("fixture", "1"), catalog, handlers);
-    let id = "4bf92f3577b34da6a3ce929d0e0e4736";
-    let parent = format!("00-{id}-00f067aa0ba902b7-01");
-    for (parent, expected) in [(parent.as_str(), id), ("00-bad", "")] {
-        let mut modern = req("tools/call", json!({"name":"echo"}));
-        modern["params"]["_meta"]["traceparent"] = json!(parent);
-        let legacy = json!({"jsonrpc":"2.0","id":1,"method":"tools/call",
-            "params":{"name":"echo","_meta":{"traceparent":parent}}});
-        let answers = [gw.handle_modern(modern).unwrap().result.unwrap(),
-            serde_json::to_value(gw.handle_value(legacy).unwrap()).unwrap()["result"].clone()];
-        for answer in answers {
-            assert_eq!(answer["content"][0]["text"], expected, "{parent}");
-        }
-        assert!(agent_bridge_gateway::trace::current().is_none());
     }
 }

@@ -35,8 +35,7 @@ pub(crate) fn with_authenticated_cache<T>(request:Option<CacheRequest>,f:impl Fn
     f()
 }
 
-/// Contexte de trace enfant pour l'appel sortant, dérivé de la requête
-/// `tools/call` en cours. `baggage` n'est jamais transmis.
+/// Derive a fresh child for the admitted call. Entropy failure skips tracing.
 fn outbound_trace() -> Option<(String, Option<String>)> {
     let context = agent_bridge_gateway::trace::current()?;
     let mut span = [0u8; 8];
@@ -770,7 +769,7 @@ mod connection_tests {
         assert!(outbound_trace().is_none());
         for (state, forwarded) in [(Some("rojo=1"), Some("rojo=1")), (Some("Bad=1"), None), (None, None)] {
             let context = TraceContext::parse(&parent, state);
-            let (child, kept) = in_scope(context, outbound_trace).expect("contexte enfant");
+            let (child, kept) = in_scope(context, outbound_trace).expect("child trace");
             let (other, _) = in_scope(TraceContext::parse(&parent, state), outbound_trace).unwrap();
             assert_eq!(kept.as_deref(), forwarded);
             assert!(child.starts_with(&format!("00-{id}-")) && child.ends_with("-01") && child.len() == 55);

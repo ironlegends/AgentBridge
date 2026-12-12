@@ -20,9 +20,9 @@
 //! Requests with MCP 2026-07-28 per-request metadata, and `server/discover`,
 //! are served by [`modern`] instead of the legacy `initialize` era.
 
+pub mod trace;
 pub mod stdio;
 pub mod modern;
-pub mod trace;
 
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Number, Value};
@@ -780,6 +780,12 @@ impl<H: ToolHandler> McpGateway<H> {
     }
 
     fn handle_tools_call(&self, id: JsonRpcId, params: Option<Value>) -> JsonRpcResponse {
+        // Each synchronous tool call gets its own scope, including untraced calls.
+        let trace = trace::TraceContext::from_meta(params.as_ref().and_then(|p| p.get("_meta")));
+        trace::in_scope(trace, || self.dispatch_tool(id, params))
+    }
+
+    fn dispatch_tool(&self, id: JsonRpcId, params: Option<Value>) -> JsonRpcResponse {
         let mut map = match params {
             Some(Value::Object(map)) => map,
             _ => {
@@ -822,9 +828,7 @@ impl<H: ToolHandler> McpGateway<H> {
             );
         }
 
-        // Le contexte de trace ne vit que pendant l'appel synchrone de l'outil.
-        let trace = trace::TraceContext::from_meta(map.get("_meta"));
-        match trace::in_scope(trace, || self.handler.call(&name, arguments)) {
+        match self.handler.call(&name, arguments) {
             Ok(result) => serialize_success(id, result),
             Err(ToolDispatchError::ToolError { message, content }) => {
                 let resolved_content = if content.is_empty() {

@@ -1,22 +1,18 @@
-//! Contexte de trace W3C (SEP-414) lu dans `params._meta`.
-//!
-//! Seuls `traceparent` et `tracestate` sont lus. `baggage` n'est jamais lu,
-//! transmis ni utilisé pour une décision : c'est une donnée du client.
+//! W3C trace context in MCP `params._meta` (SEP-414).
+//! Trace metadata is untrusted and never grants authority. Ignore baggage.
 
 use serde_json::Value;
 use std::cell::RefCell;
 
-/// Taille maximale d'un `tracestate` accepté (W3C : 512 caractères).
 const TRACESTATE_MAX: usize = 512;
-/// Nombre maximal de membres d'un `tracestate` (W3C : 32).
 const TRACESTATE_MEMBERS: usize = 32;
 
-/// Contexte validé d'une requête entrante.
+/// Validated, request-local trace context.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TraceContext {
     trace_id: String,
-    parent_id: String,
-    flags: String,
+    parent_id: u64,
+    flags: u8,
     tracestate: Option<String>,
 }
 
@@ -32,7 +28,7 @@ fn keychar(b: u8) -> bool {
     b.is_ascii_lowercase() || b.is_ascii_digit() || b"_-*/".contains(&b)
 }
 
-/// Clé W3C : `simple-key` ou `tenant-id@system-id`.
+/// W3C Trace Context 1.0 permits a simple key or `tenant-id@system-id`.
 fn key(key: &str) -> bool {
     let rest_ok = |part: &str| part.bytes().skip(1).all(keychar);
     match key.split_once('@') {
@@ -43,34 +39,44 @@ fn key(key: &str) -> bool {
     }
 }
 
-/// Membre `clé=valeur` d'un `tracestate`, selon la grammaire W3C.
-fn member(item: &str) -> Option<(&str, &str)> {
+fn member_key(item: &str) -> Option<&str> {
     let (name, value) = item.split_once('=')?;
     let value_ok = (1..=256).contains(&value.len()) && !value.ends_with(' ')
         && value.bytes().all(|b| (0x20..=0x7e).contains(&b) && b != b',' && b != b'=');
-    (key(name) && value_ok).then_some((name, value))
+    (key(name) && value_ok).then_some(name)
 }
 
-/// Un `tracestate` invalide est ignoré, sans invalider le `traceparent`.
-/// Les membres valides sont réassemblés, sans blancs ni membres vides.
+/// Invalid state never invalidates its parent. Empty entries count towards
+/// the W3C list limit even though they are omitted on output.
 fn tracestate(raw: &str) -> Option<String> {
     if raw.len() > TRACESTATE_MAX {
         return None;
     }
-    let mut members: Vec<(&str, &str)> = Vec::new();
-    for item in raw.split(',').map(|item| item.trim_matches([' ', '\t'])).filter(|i| !i.is_empty()) {
-        let member = member(item)?;
-        if members.iter().any(|(name, _)| *name == member.0) || members.len() == TRACESTATE_MEMBERS {
+    let mut keys = Vec::new();
+    let mut state = String::with_capacity(raw.len());
+    for (index, entry) in raw.split(',').enumerate() {
+        if index >= TRACESTATE_MEMBERS {
             return None;
         }
-        members.push(member);
+        let item = entry.trim_matches([' ', '\t']);
+        if item.is_empty() {
+            continue;
+        }
+        let name = member_key(item)?;
+        if keys.contains(&name) {
+            return None;
+        }
+        keys.push(name);
+        if !state.is_empty() {
+            state.push(',');
+        }
+        state.push_str(item);
     }
-    (!members.is_empty()).then(|| members.iter().map(|(k, v)| format!("{k}={v}")).collect::<Vec<_>>().join(","))
+    (!state.is_empty()).then_some(state)
 }
 
 impl TraceContext {
-    /// Valide un `traceparent` W3C. Une version future est lue sur ses
-    /// 55 premiers caractères ; la version `ff` est refusée.
+    /// Decode the known 55-byte prefix of future versions, excluding `ff`.
     pub fn parse(traceparent: &str, tracestate_raw: Option<&str>) -> Option<Self> {
         let head = traceparent.get(..55).filter(|head| head.is_ascii())?;
         let version = &head[..2];
@@ -87,13 +93,13 @@ impl TraceContext {
         }
         Some(Self {
             trace_id: trace_id.to_owned(),
-            parent_id: parent_id.to_owned(),
-            flags: flags.to_owned(),
+            parent_id: u64::from_str_radix(parent_id, 16).ok()?,
+            flags: u8::from_str_radix(flags, 16).ok()? & 0x03,
             tracestate: tracestate_raw.and_then(tracestate),
         })
     }
 
-    /// Lit le contexte d'un objet `_meta` ; toute autre forme est ignorée.
+    /// Read only trace metadata from an object-shaped `_meta`.
     pub fn from_meta(meta: Option<&Value>) -> Option<Self> {
         let meta = meta?.as_object()?;
         let parent = meta.get("traceparent")?.as_str()?;
@@ -108,16 +114,13 @@ impl TraceContext {
         self.tracestate.as_deref()
     }
 
-    /// `traceparent` enfant (version 00) : même trace, nouveau span. Seuls
-    /// les drapeaux définis (échantillonné, aléatoire) sont recopiés.
+    /// Emit a distinct, nonzero span ID and only the sampled and random flags.
     pub fn child(&self, span: [u8; 8]) -> String {
-        let mut span = span;
-        if span == [0; 8] {
-            span[7] = 1;
+        let mut span = u64::from_be_bytes(span).max(1);
+        if span == self.parent_id {
+            span = span.wrapping_add(1).max(1);
         }
-        let span: String = span.iter().map(|b| format!("{b:02x}")).collect();
-        let flags = u8::from_str_radix(&self.flags, 16).unwrap_or(0) & 0x03;
-        format!("00-{}-{span}-{flags:02x}", self.trace_id)
+        format!("00-{}-{span:016x}-{:02x}", self.trace_id, self.flags)
     }
 }
 
@@ -125,8 +128,7 @@ thread_local! {
     static CURRENT: RefCell<Option<TraceContext>> = const { RefCell::new(None) };
 }
 
-/// Portée synchrone et réentrante ; le contexte précédent est restauré,
-/// y compris en cas de panique.
+/// Restore the surrounding synchronous scope even on unwind.
 pub fn in_scope<T>(context: Option<TraceContext>, f: impl FnOnce() -> T) -> T {
     struct Restore(Option<TraceContext>);
     impl Drop for Restore {
@@ -138,7 +140,7 @@ pub fn in_scope<T>(context: Option<TraceContext>, f: impl FnOnce() -> T) -> T {
     f()
 }
 
-/// Contexte de la requête `tools/call` en cours sur ce fil.
+/// Current synchronous `tools/call` context on this thread.
 pub fn current() -> Option<TraceContext> {
     CURRENT.with(|slot| slot.borrow().clone())
 }
@@ -179,7 +181,15 @@ mod tests {
         let long = format!("k={}", "v".repeat(TRACESTATE_MAX));
         let many = (0..33).map(|i| format!("k{i}=v")).collect::<Vec<_>>().join(",");
         let tenant = format!("{}@x=v", "a".repeat(242));
+        let at_limit = format!("{}k=v", ",".repeat(31));
+        let over_limit = format!(",{at_limit}");
+        let max_bytes = format!("a={},b={}", "x".repeat(256), "y".repeat(251));
+        let too_long = format!("{max_bytes}z");
         let cases = [
+            (&at_limit[..], true),
+            (&over_limit[..], false),
+            (&max_bytes[..], true),
+            (&too_long[..], false),
             ("congo=t61rcWkgMzE, rojo=00f067aa0ba902b7", true),
             ("tenant@sys=x", true),
             ("1t@sys=x", true),
@@ -198,7 +208,7 @@ mod tests {
             (many.as_str(), false),
         ];
         for (raw, ok) in cases {
-            let context = TraceContext::parse(&parent, Some(raw)).expect("parent valide");
+            let context = TraceContext::parse(&parent, Some(raw)).expect("valid parent");
             assert_eq!(context.tracestate().is_some(), ok, "{raw}");
         }
         let context = TraceContext::parse(&parent, Some("\t, a=1 ,,b=2\t")).unwrap();
@@ -208,9 +218,15 @@ mod tests {
     #[test]
     fn child_keeps_the_trace_and_scope_restores_the_parent() {
         let meta = json!({"traceparent": format!("00-{ID}-00f067aa0ba902b7-01"), "baggage": "role=admin"});
-        let context = TraceContext::from_meta(Some(&meta)).expect("contexte");
+        let context = TraceContext::from_meta(Some(&meta)).expect("trace context");
         assert_eq!(context.child([0; 8]), format!("00-{ID}-0000000000000001-01"));
         assert_eq!(context.child([0xab; 8]), format!("00-{ID}-abababababababab-01"));
+        let collision = TraceContext::parse(&format!("00-{ID}-0000000000000001-01"), None).unwrap();
+        for span in [0u64, 1] {
+            let child = collision.child(span.to_be_bytes());
+            assert_ne!(child, format!("00-{ID}-0000000000000001-01"));
+            assert!(TraceContext::parse(&child, None).is_some());
+        }
         for (flags, child) in [("ff", "03"), ("fe", "02"), ("00", "00")] {
             let future = TraceContext::parse(&format!("01-{ID}-00f067aa0ba902b7-{flags}-zz"), None).unwrap();
             assert_eq!(future.child([1; 8]), format!("00-{ID}-0101010101010101-{child}"));
@@ -219,7 +235,8 @@ mod tests {
         assert!(TraceContext::from_meta(Some(&json!("x"))).is_none());
         in_scope(Some(context.clone()), || {
             assert_eq!(current().as_ref(), Some(&context));
-            let caught = std::panic::catch_unwind(|| in_scope(None, || panic!("déroulement")));
+            assert!(std::thread::spawn(current).join().unwrap().is_none());
+            let caught = std::panic::catch_unwind(|| in_scope(None, || panic!("unwind")));
             assert!(caught.is_err());
             assert_eq!(current().as_ref(), Some(&context));
         });

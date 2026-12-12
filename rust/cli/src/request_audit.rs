@@ -187,7 +187,7 @@ struct Record {
     response: Option<(u64, Option<bool>)>,
     #[serde(flatten)]
     activity: Option<ActivityAttribution>,
-    /// Identifiant de trace W3C validé, lu dans `params._meta.traceparent`.
+    /// Validated trace ID supplied by the client, independent of verified activity.
     #[serde(skip_serializing_if = "Option::is_none")]
     trace_id: Option<String>,
 }
@@ -626,7 +626,7 @@ impl RequestDetails {
                 let name = params.as_ref().and_then(|JsonObject(params)| params.name.as_deref());
                 audit_tool_name(name)
             });
-            // Seul l'identifiant de trace validé est gardé ; jamais `baggage`.
+            // Parse independently so malformed metadata cannot hide the method or tool.
             let trace_id = serde_json::from_slice::<JsonObject<TraceFrame<'_>>>(bytes).ok()
                 .and_then(|JsonObject(frame)| frame.params)
                 .and_then(|JsonObject(params)| params.meta)

@@ -305,10 +305,12 @@ Validation: Windows workspace 342 passed, 0 failed, 0 ignored. The stdio regress
 
 ## Trace context (SEP-414)
 
-A client can put a W3C trace context in `params._meta` of any request, in both eras.
+Both MCP eras accept [W3C Trace Context](https://www.w3.org/TR/trace-context/) in request `params._meta` as described by [SEP-414](https://modelcontextprotocol.io/seps/414-request-meta.md). This optional metadata can correlate requests across systems. Never put credentials or personal information in it.
 
-- `traceparent` is checked against the W3C format: lowercase hexadecimal, a non-zero trace and parent id, and no version `ff`. A later version is read from its first 55 characters. An invalid value is ignored and never refuses the request.
-- `tracestate` is kept only with a valid `traceparent`, at most 512 characters and 32 unique members that follow the W3C key and value grammar. An invalid one is dropped alone; a valid one is sent on without blanks or empty members.
-- `baggage` is never read, stored or forwarded, so no decision can depend on it. Its size is bounded only by the request frame limit.
-- The request audit and its persisted history record the 32-character `trace_id` of the outer request. History written before this change still opens; an earlier release that reads newer history counts traced records as lost.
-- During a `tools/call`, `desktop_mcp_tool_call` sends the extension a child `traceparent`: the same trace id, a new random parent id, the sampled and random flags only, version `00`. A valid `tracestate` goes with it. Discovery, listing and a cached result send nothing.
+- `traceparent` requires lowercase hexadecimal, nonzero trace and parent IDs, and a version other than `ff`. Version `00` requires exactly 55 bytes. Later versions may append a dash and additional fields, which the bridge discards. Invalid trace values do not block dispatch.
+- The operator's request audit and persisted history retain only the outer request's 32-character `trace_id`. The client controls this ID. It proves neither identity nor mission membership and grants no permissions.
+- For an actual `desktop_mcp_tool_call`, the outbound `tools/call` carries a version `00` child `traceparent` with the same trace ID, a fresh random span ID and only the sampled and random flags. This exposes the trace ID even to the public documentation services. If randomness is unavailable, the call proceeds without trace metadata. Discovery, listing and cache hits send no trace metadata.
+- Only approved stdio extensions receive `tracestate`. It requires a valid parent, at most 512 bytes, at most 32 members including empty entries, and unique keys following the W3C simple or multi-tenant grammar. The bridge removes empty entries and surrounding whitespace. Invalid state is dropped independently. HTTP documentation searches never forward this free-form field.
+- The bridge ignores `baggage` within the existing request frame limit. It retains and forwards zero bytes of that field.
+
+**Downgrade precaution.** The new reader accepts existing history. Older readers reject traced records as unknown. The `audit recent` command counts them in `corrupt_records`, while diagnostics include them in `lost`. An older writer can permanently discard those records during retention. Stop all writers and back up the private `audit-history` directory with owner-only permissions before downgrading. Keep the backup separate from the older writer.

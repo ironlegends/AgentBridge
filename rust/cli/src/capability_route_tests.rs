@@ -1052,12 +1052,19 @@ async fn attached_extension_route_keeps_valid_base_and_revokes_before_next_admis
     fixture.app.router=router;
     fixture.app.extension_guard=Some(ExtensionGuard{settings:settings.clone(),authority:bound.clone(),scope:Some(scope.clone())});
     // This exact invalid argument fails locally, before network access.
-    let request=call("desktop_mcp_tool_call",json!({"name":"mcp_docs:search_model_context_protocol",
+    let mut request=call("desktop_mcp_tool_call",json!({"name":"mcp_docs:search_model_context_protocol",
         "arguments":{"query":"not allowed!"}}));
+    request["params"]["_meta"]=json!({
+        "traceparent":"00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01",
+        "tracestate":"vendor=private-state", "baggage":"role=admin"
+    });
     let (status,before)=mcp(fixture.app.clone(),&fixture.legacy_access,request.clone()).await;
     assert_eq!(status,200);
     assert_eq!(before["result"]["isError"],true);
     assert!(before.to_string().contains("Arguments outside the operator-approved contract"));
+    let snapshot=serde_json::to_value(fixture.app.request_audit.snapshot()).unwrap();
+    assert_eq!(snapshot["records"][0]["trace_id"],"4bf92f3577b34da6a3ce929d0e0e4736");
+    assert!(!snapshot.to_string().contains("private-state") && !snapshot.to_string().contains("role=admin"));
     crate::write_private(settings.join("extensions.json"),b"{invalid");
     assert!(scope.reload_from_disk(&settings).is_err());
     let (status,after)=mcp(fixture.app.clone(),&fixture.legacy_access,request.clone()).await;
