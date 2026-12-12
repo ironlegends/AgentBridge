@@ -42,6 +42,96 @@ fn supervisor_configuration_accepts_only_a_literal_local_task_name() {
     }
 }
 
+#[test]
+fn unix_supervisors_require_one_literal_user_service_or_gui_label() {
+    for (kind, key, name) in [
+        ("systemd-user", "unit", "agent-bridge.service"),
+        ("launchd-gui", "label", "org.example.agent-bridge"),
+    ] {
+        let parse = |value: &str| serde_json::from_value::<SupervisorConfig>(
+            serde_json::json!({"kind":kind, (key):value})
+        ).unwrap().validate();
+        assert!(parse(name).is_ok());
+        for invalid in ["", "-a.service", "a.*.service", "a@.service", "a..b.service",
+            "/tmp/a.service", "gui/0/a", "a\nb.service", "a b.service", &"a".repeat(256)] {
+            assert!(parse(invalid).is_err(), "accepted {invalid:?}");
+        }
+        if kind == "systemd-user" {
+            for invalid in ["a", "a.timer", "a.socket"] { assert!(parse(invalid).is_err()); }
+        }
+        for extra in ["uid", "command", "domain", "args"] {
+            let config = serde_json::json!({"kind":kind, (key):name, (extra):"other"});
+            assert!(serde_json::from_value::<SupervisorConfig>(config).is_err());
+        }
+    }
+}
+
+#[test]
+fn systemd_requires_exact_identity_manual_start_and_consistent_state() {
+    let service = "Id=fixture.service\nLoadState=loaded\nCanStart=yes\nRefuseManualStart=no\n\
+        NeedDaemonReload=no\nRestart=no\nRestartForceExitStatus=\nTriggeredBy=\nUser=\n\
+        DynamicUser=no\nRemainAfterExit=no\nOnSuccess=\nOnFailure=\nUpheldBy=\nJob=\n";
+    let state = |record: &str| unix_supervisor::systemd_state("fixture.service", record);
+    let idle = format!("{service}ActiveState=inactive\nSubState=dead\nMainPID=0\n");
+    assert!(matches!(state(&idle), Ok(TaskState::Ready)));
+    assert!(matches!(state(&idle.replace("Job=", "Job=17")), Ok(TaskState::Queued)));
+    assert!(matches!(state(&format!("{service}ActiveState=active\nSubState=running\nMainPID=59\n")), Ok(TaskState::Running)));
+    for (from, to) in [
+        ("Id=fixture", "Id=other"), ("User=\n", "User=root\n"), ("CanStart=yes", "CanStart=no"),
+        ("LoadState=loaded", "LoadState=masked"), ("Restart=no", "Restart=always"),
+        ("Restart=no", "Restart=no\nRestart=no"), ("Restart=no\n", ""),
+        ("RestartForceExitStatus=", "RestartForceExitStatus=0"), ("TriggeredBy=", "TriggeredBy=a.timer"),
+        ("OnSuccess=", "OnSuccess=a.service"), ("OnFailure=", "OnFailure=a.service"),
+        ("UpheldBy=", "UpheldBy=a.service"), ("Job=", "Job=0"), ("Job=", "Job=x"),
+        ("MainPID=0", "MainPID=42"),
+        ("SubState=dead", "SubState=failed"), ("NeedDaemonReload=no", "NeedDaemonReload=yes"),
+    ] {
+        assert!(state(&idle.replace(from, to)).is_err(), "accepted {to:?}");
+    }
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[test]
+fn unix_manager_client_rejects_excessive_output_and_timeouts() {
+    use std::process::Command;
+    let output = |count: &str| {
+        let mut command = Command::new("/usr/bin/head");
+        command.args(["-c", count, "/dev/zero"]);
+        unix_supervisor::invoke(command)
+    };
+    assert_eq!(output("3").unwrap(), "\0\0\0");
+    assert!(output("65537").is_err());
+    let mut sleep = Command::new("/bin/sleep");
+    sleep.arg("3");
+    assert!(unix_supervisor::invoke(sleep).is_err());
+}
+
+#[test]
+fn launchd_requires_matching_gui_domain_loaded_agent_and_manual_policy() {
+    let label = "org.example.fixture";
+    let path = "/Users/test/Library/LaunchAgents/org.example.fixture.plist";
+    let plist = serde_json::json!({"Label":label,"ProgramArguments":["/bin/sleep", "5"],"KeepAlive":false});
+    let record = format!("gui/501/{label} = {{\n\tpath = {path}\n\ttype = LaunchAgent\n\
+        \tdomain = gui/501 [100002]\n\tprogram = /bin/sleep\n\tproperties = inferred program\n");
+    let state = |text: &str, job: &serde_json::Value| unix_supervisor::launchd_state(501, label, path, text, job);
+    let idle = format!("{record}\tstate = not running\n}}\n");
+    assert!(matches!(state(&idle, &plist), Ok(TaskState::Ready)));
+    assert!(matches!(state(&format!("{record}\tstate = running\n\tpid = 123\n}}\n"), &plist), Ok(TaskState::Running)));
+    for (from, to) in [
+        ("gui/501", "gui/502"), ("org.example.fixture", "org.other"), ("LaunchAgent", "LaunchDaemon"),
+        ("not running", "running"), ("not running", "not running\n\tpid = 123"),
+        ("not running", "not running\n\tstate = running"), ("inferred program", "keepalive | inferred program"),
+        ("inferred program", "inferred program\n\tevent triggers = {"), ("/bin/sleep", "/bin/other"),
+    ] {
+        assert!(state(&idle.replace(from, to), &plist).is_err(), "accepted {to:?}");
+    }
+    for key in ["KeepAlive", "RunAtLoad", "StartInterval", "Sockets", "UserName", "OnDemand"] {
+        let mut invalid = plist.clone();
+        invalid[key] = true.into();
+        assert!(state(&idle, &invalid).is_err(), "accepted {key}");
+    }
+}
+
 type Events = Rc<RefCell<Vec<&'static str>>>;
 struct FakeOwner { events: Events, remaining: usize, runs: usize, reject_run: bool }
 impl TaskOwner for FakeOwner {
@@ -56,7 +146,7 @@ impl TaskOwner for FakeOwner {
             Ok(TaskState::Ready)
         }
     }
-    fn run(&mut self) -> Result<(), String> {
+    fn run(&mut self, _deadline: Option<Instant>) -> Result<(), String> {
         self.events.borrow_mut().push("run");
         if self.reject_run { return Err("owner refused".into()); }
         self.runs += 1;
@@ -226,7 +316,7 @@ fn restart_refuses_ready_or_queued_owner_before_shutdown() {
     struct InactiveOwner(TaskState);
     impl TaskOwner for InactiveOwner {
         fn state(&mut self) -> Result<TaskState, String> { Ok(self.0) }
-        fn run(&mut self) -> Result<(), String> { panic!("inactive owner must not be started"); }
+        fn run(&mut self, _deadline: Option<Instant>) -> Result<(), String> { panic!("inactive owner must not be started"); }
     }
     for initial in [TaskState::Ready, TaskState::Queued] {
         let (events, _, mut workstation) = fixture();

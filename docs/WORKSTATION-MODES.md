@@ -59,20 +59,29 @@ On Windows, an existing scheduled task can provide explicit start and restart ow
 
 Replace the example task name with the existing task that launches this workstation and writes the configured log. The task must be enabled, belong to the current Windows user, use least privilege, allow on-demand starts and ignore duplicate instances. The desktop application validates these conditions through Task Scheduler before enabling the corresponding action. It does not create or rewrite the task.
 
+On Linux or macOS, replace the example `supervisor` object with one of these values. The service must already launch this workstation in the foreground and write the configured private log.
+
+| Platform | Value of `supervisor` | Required setup |
+| --- | --- | --- |
+| Linux | `{"kind":"systemd-user","unit":"agent-bridge.service"}` | An existing `systemctl --user` service with the exact unit ID, manual starts allowed, the default user, `Restart=no` and `RemainAfterExit=no`. Forced restart statuses, activation triggers, success or failure handlers, upholding units and pending reloads disable panel starts. |
+| macOS | `{"kind":"launchd-gui","label":"org.example.agent-bridge"}` | A loaded GUI LaunchAgent with an owner-controlled `~/Library/LaunchAgents/<label>.plist`. Set `Label` and `ProgramArguments` with an absolute executable. Omit `KeepAlive`, `RunAtLoad` and `Disabled` or set them to false. Other supported keys are `WorkingDirectory`, `EnvironmentVariables`, `StandardOutPath`, `StandardErrorPath` and `ProcessType`. |
+
+Use a literal name up to 255 ASCII bytes. Each dot-separated part starts with a letter or digit and may also contain hyphens or underscores. The panel derives the user from the process credentials and rejects root or mismatched credentials. It never installs, enables, reloads or edits services. On macOS it cross-checks the plist against the live agent in `gui/<uid>`. An unrecognized `launchctl print` format disables Start and Restart. Each manager call has a two-second timeout and a 64 KiB output limit.
+
 | Connection and runtime state | Available lifecycle actions |
 | --- | --- |
-| Authenticated session with cooperative shutdown and a validated Windows task in the Running state | Stop and Restart |
+| Authenticated session with cooperative shutdown and a validated supervisor in the Running state | Stop and Restart |
 | Authenticated session with cooperative shutdown and an absent, unsupported, inaccessible or unvalidated supervisor | Stop |
-| Authenticated session with cooperative shutdown and a validated Windows task outside the Running state | Stop |
-| Disconnected service, validated Windows task in the Ready state and both service ports free | Start |
+| Authenticated session with cooperative shutdown and a validated supervisor outside the Running state | Stop |
+| Disconnected service, validated supervisor in the Ready state and both service ports free | Start |
 | Authenticated session without cooperative shutdown | Use the external owner |
 | A lifecycle action is pending | Wait for confirmation or an error. Other lifecycle, mode and settings changes are disabled. |
 
-Stop uses the authenticated operator API and waits for both configured ports to close after the service acknowledges the request. Restart also waits for the task to become Ready before running it without extra arguments. Start and Restart finish when the task is Running and the panel has authenticated to the new operator session.
+Stop uses the authenticated operator API and waits for both configured ports to close after the service acknowledges the request. Restart also waits for the supervisor to become Ready before requesting a start. Unix starts use `systemctl --user start` or `launchctl kickstart` without a forced restart. The panel never signals the service. Start and Restart finish when the supervisor reports Running and the panel has authenticated to the new operator session.
 
 The panel displays **Starting**, **Stopping** or **Restarting** as soon as an action begins. It reconciles the result against the current backend state, refreshes on failure and suppresses stale responses. A timeout reports the unresolved operation so the operator can check the service or startup owner.
 
-**Starting or restarting uses the task's configured startup profile.** A lower active mode chosen for the previous process is not preserved automatically. Reusing the same OAuth state and startup authority keeps the existing grants; the local operator token rotates with the process. A live mode change within the startup ceiling does not restart the service.
+**Starting or restarting uses the supervisor's configured startup profile.** A lower active mode chosen for the previous process is not preserved automatically. Reusing the same OAuth state and startup authority keeps the existing grants; the local operator token rotates with the process. A live mode change within the startup ceiling does not restart the service.
 
 ### Windows OAuth ownership after process exit
 

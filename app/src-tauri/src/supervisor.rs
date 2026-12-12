@@ -6,11 +6,18 @@ use std::time::{Duration, Instant};
 #[serde(tag = "kind", rename_all = "kebab-case", deny_unknown_fields)]
 pub enum SupervisorConfig {
     WindowsTask { #[serde(rename = "taskName")] task_name: String },
+    SystemdUser { unit: String },
+    LaunchdGui { label: String },
 }
 
 impl SupervisorConfig {
     pub fn validate(&self) -> Result<(), String> {
-        let Self::WindowsTask { task_name } = self;
+        let task_name = match self {
+            Self::WindowsTask { task_name } => task_name,
+            Self::SystemdUser { unit } if unit.ends_with(".service") => return literal_name(unit),
+            Self::SystemdUser { .. } => return Err("Expected one local user .service unit.".into()),
+            Self::LaunchdGui { label } => return literal_name(label),
+        };
         let name = task_name.strip_prefix('\\').unwrap_or(task_name);
         if name.is_empty() || task_name.trim() != task_name
             || task_name.encode_utf16().count() > 512
@@ -21,6 +28,16 @@ impl SupervisorConfig {
         }
         Ok(())
     }
+}
+
+fn literal_name(name: &str) -> Result<(), String> {
+    if name.len() > 255 || name.split('.').any(|part| {
+        !part.as_bytes().first().is_some_and(u8::is_ascii_alphanumeric)
+            || !part.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
+    }) {
+        return Err("The supervisor must name a single literal user service.".into());
+    }
+    Ok(())
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -71,7 +88,7 @@ pub trait Workstation {
 
 pub trait TaskOwner {
     fn state(&mut self) -> Result<TaskState, String>;
-    fn run(&mut self) -> Result<(), String>;
+    fn run(&mut self, deadline: Option<Instant>) -> Result<(), String>;
 }
 
 trait Clock {
@@ -171,7 +188,7 @@ fn execute(
     if stop_deadline.is_some_and(|deadline| clock.now() >= deadline) {
         return Err(STOP_TIMEOUT.into());
     }
-    owner.run()?;
+    owner.run(stop_deadline)?;
     let deadline = clock.now() + limits.start;
     while clock.now() < deadline {
         let running = owner.state()? == TaskState::Running;
@@ -189,16 +206,20 @@ fn execute(
 
 pub fn connect(config: &SupervisorConfig) -> Result<Box<dyn TaskOwner>, String> {
     config.validate()?;
-    #[cfg(windows)]
-    {
-        let SupervisorConfig::WindowsTask { task_name } = config;
-        Ok(Box::new(windows_task::ScheduledTask::open(task_name)?))
-    }
-    #[cfg(not(windows))]
-    {
-        Err("The configured Windows task supervisor is unavailable on this platform. Start the workstation through its local external owner.".into())
+    match config {
+        #[cfg(windows)]
+        SupervisorConfig::WindowsTask { task_name } => Ok(Box::new(windows_task::ScheduledTask::open(task_name)?)),
+        #[cfg(target_os = "linux")]
+        SupervisorConfig::SystemdUser { unit } => unix_supervisor::open(unit),
+        #[cfg(target_os = "macos")]
+        SupervisorConfig::LaunchdGui { label } => unix_supervisor::open(label),
+        _ => Err("The configured supervisor is unavailable on this platform. Use its local external owner.".into()),
     }
 }
+
+#[cfg(any(test, target_os = "linux", target_os = "macos"))]
+#[path = "unix_supervisor.rs"]
+mod unix_supervisor;
 
 #[cfg(windows)]
 mod windows_task {
@@ -327,7 +348,7 @@ mod windows_task {
             }
         }
 
-        fn run(&mut self) -> Result<(), String> {
+        fn run(&mut self, _deadline: Option<std::time::Instant>) -> Result<(), String> {
             if self.state()? != TaskState::Ready {
                 return Err("The configured supervisor is already active.".into());
             }
