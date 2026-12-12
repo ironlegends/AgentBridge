@@ -172,7 +172,13 @@ Field rules:
 - `private_root` must already exist and be disjoint from the workspace and from the existing private roots (database, settings, OAuth and lifecycle directories). A sibling such as `private/automation` satisfies this.
 - The three `state_root` directories must already exist and be separate physical children of `private_root`. They must not overlap each other or any bundle root.
 - Bundle roots must not overlap the workspace or any protected root. Point them at the extracted, read-only release directory.
-- `agent_desktop.desktops` is the experimental Agent Desktop pool: up to 16 entries of the form `{"desktop_id": "<Windows virtual desktop GUID>", "desktop_number": <2 or higher>}`, each GUID and number unique. Desktop 1 is never accepted. Leave it empty unless you are qualifying that feature.
+- Leave `agent_desktop.desktops` empty to disable the experimental Windows pool. The local operator can select up to 16 existing desktops. Each entry pairs a unique nonzero Windows GUID with its current number from 2 through 128, for example `{"desktop_id":"<desktop GUID>","desktop_number":2}`. Desktop 1 is reserved.
+
+#### Change the Windows desktop pool
+
+End active leases first. Save the prior settings and private state for rollback. Edit the pool locally in `unified-v1.json`, run `manifest check` below and qualify the new selection. A pool change alters the authority seal even when the tool catalogue stays identical. Obtain fresh OAuth authorization for that selection. A client cannot edit the pool through MCP.
+
+At Full Control or higher, call `desktop_agent_desktop` with `action: "status"`. Start a free `desktop_number` and retain the returned `control.lease_id` for status and stop. A ready HUD is visible only on its own desktop. If a desktop disappears or changes number, stop using the old lease. Check the GUID and number again locally. Loss of the heartbeat, connection or required profile also invalidates control. A stop request retires its lease ID locally before contacting the helper. If stop is unconfirmed, check status and the HUD. Reusing the retired ID cannot stop a remaining HUD. Choose **Exit Agent Control** on the HUD.
 
 #### Generate and check `unified-v1.json` locally
 

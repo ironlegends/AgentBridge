@@ -12,26 +12,13 @@ use agent_bridge_desktop::DesktopProfile;
 use agent_bridge_gateway::{ToolDefinition, ToolMapHandler, ToolCallResult, ToolDispatchError};
 use serde_json::{json, Map, Value};
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Duration;
 #[cfg(windows)]
 use std::time::Instant;
 
-#[derive(Clone, Debug)]
-pub(crate) struct AgentDesktopConfig {
-    pub(crate) bundle_root: PathBuf,
-    pub(crate) manifest_sha256: String,
-    pub(crate) state_root: PathBuf,
-    pub(crate) desktops: Vec<DesktopBinding>,
-}
-#[derive(Clone, Debug, serde::Deserialize, serde::Serialize, Eq, PartialEq)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct DesktopBinding {
-    pub(crate) desktop_id: String,
-    pub(crate) desktop_number: u32,
-}
+pub(crate) use crate::capability_manifest::{DesktopBinding, DesktopSelection as AgentDesktopConfig};
 pub(crate) type TaskBindingValidator = Arc<dyn Fn(&str, &str) -> Result<(), RuntimeError> + Send + Sync>;
 
 #[derive(Clone)]
@@ -42,6 +29,27 @@ pub(crate) struct DesktopLease {
     pub(crate) desktop: DesktopBinding,
     authority: Arc<()>,
 }
+impl DesktopLease {
+    fn matches(&self, reply: &Value) -> bool {
+        reply["active"] == true && reply["hud_ready"] == true && reply["lease_id"] == self.id
+            && reply["generation"] == self.generation && reply["desktop_id"] == self.desktop.desktop_id
+            && reply["desktop_number"] == self.desktop.desktop_number
+    }
+}
+#[test]
+fn hud_reply_must_identify_the_same_lease_and_desktop() {
+    let desktop = DesktopBinding { desktop_number: 2, desktop_id: "second".into() };
+    let lease = DesktopLease { id: "current".into(), generation: 2, connection: 3, desktop, authority: Arc::new(()) };
+    let reply = json!({"active":true,"hud_ready":true,"lease_id":"current","generation":2,
+        "desktop_id":"second","desktop_number":2,"hud_visible":false});
+    assert!(lease.matches(&reply));
+    for (field, value) in [("active", json!(false)), ("hud_ready", json!(false)), ("lease_id", json!("other")),
+        ("generation", json!(3)), ("desktop_id", json!("other")), ("desktop_number", json!(3))] {
+        let mut changed = reply.clone();
+        changed[field] = value;
+        assert!(!lease.matches(&changed), "{field}");
+    }
+}
 #[derive(Clone)]
 struct LeaseRecord { lease: DesktopLease, ready: bool, task: Option<(String, String)> }
 struct DesktopRuntime {
@@ -50,7 +58,7 @@ struct DesktopRuntime {
     generation: AtomicU64, closed: AtomicBool,
 }
 
-fn bindings_valid(bindings: &[DesktopBinding]) -> Result<(), RuntimeError> {
+pub(crate) fn bindings_valid(bindings: &[DesktopBinding]) -> Result<(), RuntimeError> {
     let mut ids = BTreeSet::new(); let mut numbers = BTreeSet::new();
     if bindings.len() > 16 { return Err("AGENT_DESKTOP_POOL_LIMIT".into()); }
     for item in bindings {
@@ -130,7 +138,7 @@ impl AgentDesktopHandle {
     pub(crate) fn local_pool_candidates(&self) -> Result<Vec<DesktopBinding>, RuntimeError> {
         let runtime = self.runtime()?; let profile = runtime.profile.read().map_err(|_| "PROFILE_STATE_UNAVAILABLE")?;
         if rank(*profile) < rank(DesktopProfile::FullControl) { return Err("PROFILE_FULL_CONTROL_REQUIRED".into()); }
-        Ok(runtime.actual_desktops()?.into_iter().filter(|item| item.desktop_number != 1).collect())
+        Ok(runtime.actual_desktops()?.0.into_iter().filter(|item| item.desktop_number != 1).collect())
     }
     #[cfg(all(test, windows, feature = "qualification"))]
     pub(crate) fn local_create_desktop(&self) -> Result<DesktopBinding, RuntimeError> {
@@ -153,49 +161,63 @@ impl AgentDesktopHandle {
     }
 }
 impl DesktopRuntime {
-    fn actual_desktops(&self) -> Result<Vec<DesktopBinding>, RuntimeError> {
+    fn actual_desktops(&self) -> Result<(Vec<DesktopBinding>, String), RuntimeError> {
         let value = self.client.call("desktops", json!({}), Duration::from_secs(2))?;
-        let items: Vec<DesktopBinding> = serde_json::from_value(value["desktops"].clone())?;
-        if items.is_empty() || items.len() > 128 || items.iter().enumerate().any(|(index, item)| item.desktop_number as usize != index + 1 || !bundle::valid_uuid(&item.desktop_id)) {
+        let mut items: Vec<DesktopBinding> = serde_json::from_value(value["desktops"].clone())?;
+        let current = value["current_desktop_id"].as_str().ok_or("NATIVE_DESKTOP_LIST_INVALID")?.to_ascii_lowercase();
+        for item in &mut items { item.desktop_id.make_ascii_lowercase(); }
+        let mut ids = BTreeSet::new();
+        if items.len() > 128 || items.iter().enumerate().any(|(index, item)| {
+            item.desktop_number as usize != index + 1 || !bundle::valid_uuid(&item.desktop_id)
+                || !ids.insert(item.desktop_id.as_str())
+        }) || !ids.contains(current.as_str()) {
             return Err("NATIVE_DESKTOP_LIST_INVALID".into());
         }
-        Ok(items)
+        Ok((items, current))
     }
-    fn remove_authority(&self, id: &str) {
-        self.leases.lock().unwrap_or_else(|error| error.into_inner()).remove(id);
+    fn stop(&self, id: &str) -> Result<(), RuntimeError> {
+        let record = self.leases.lock().unwrap_or_else(|error| error.into_inner())
+            .remove(id).ok_or("AGENT_DESKTOP_LEASE_EXPIRED")?;
+        if record.lease.connection != self.client.epoch() { return Err("AGENT_DESKTOP_CONNECTION_CHANGED".into()); }
+        let reply = self.client.call("stop_lease", json!({"lease_id":id}), Duration::from_secs(2))?;
+        if reply["stopped"] != true { return Err("AGENT_DESKTOP_STOP_UNCONFIRMED".into()); }
+        Ok(())
     }
     fn verify(&self, id: &str) -> Result<DesktopLease, RuntimeError> {
         if self.closed.load(Ordering::Acquire) { return Err("AGENT_DESKTOP_CLOSED".into()); }
         let record = self.leases.lock().map_err(|_| "AGENT_DESKTOP_STATE_UNAVAILABLE")?.get(id).cloned().ok_or("AGENT_DESKTOP_LEASE_EXPIRED")?;
         if !record.ready || record.lease.connection != self.client.epoch() || !self.client.fresh() {
             let reason=if record.lease.connection!=self.client.epoch(){"AGENT_DESKTOP_CONNECTION_CHANGED"}else if !self.client.fresh(){"AGENT_DESKTOP_HEARTBEAT_EXPIRED"}else{"AGENT_DESKTOP_NOT_READY"};
-            self.remove_authority(id); return Err(reason.into());
+            let _ = self.stop(id); return Err(reason.into());
         }
         if let Some((task_id, handle)) = &record.task {
             if (self.validator)(task_id, handle).is_err() {
-                self.remove_authority(id);
-                let _ = self.client.call("stop_lease", json!({"lease_id":id}), Duration::from_secs(2));
+                let _ = self.stop(id);
                 return Err("AGENT_DESKTOP_TASK_BINDING_INVALID".into());
             }
         }
         let value = match self.client.call("lease_status", json!({"lease_id":id}), Duration::from_secs(2)) {
-            Ok(value) => value, Err(error) => { self.remove_authority(id); return Err(error); }
+            Ok(value) => value, Err(error) => { let _ = self.stop(id); return Err(error); }
         };
-        if value["active"] != true || value["hud_ready"] != true || value["generation"] != record.lease.generation
-            || value["desktop_id"] != record.lease.desktop.desktop_id || value["desktop_number"] != record.lease.desktop.desktop_number
-            || record.lease.connection != self.client.epoch() || !self.client.fresh() {
+        if !record.lease.matches(&value) || record.lease.connection != self.client.epoch() || !self.client.fresh() {
             let reason=self.client.revocation_reason(id).unwrap_or_else(||"LEASE_STATE_CHANGED".to_owned());
-            self.remove_authority(id); return Err(format!("AGENT_DESKTOP_REVOKED_{reason}").into());
+            let _ = self.stop(id); return Err(format!("AGENT_DESKTOP_REVOKED_{reason}").into());
         }
-        let records = self.leases.lock().map_err(|_| "AGENT_DESKTOP_STATE_UNAVAILABLE")?;
+        let mut records = self.leases.lock().map_err(|_| "AGENT_DESKTOP_STATE_UNAVAILABLE")?;
+        self.client.retain_current(&mut records)?;
         if !records.get(id).is_some_and(|current| Arc::ptr_eq(&current.lease.authority, &record.lease.authority)) { return Err("AGENT_DESKTOP_LEASE_EXPIRED".into()); }
         Ok(record.lease)
     }
     fn status(&self, own: Option<&str>) -> Result<Value, RuntimeError> {
-        let actual = self.actual_desktops()?;
-        let ids: Vec<_> = self.leases.lock().map_err(|_| "AGENT_DESKTOP_STATE_UNAVAILABLE")?.keys().cloned().collect();
-        for id in ids { let _ = self.verify(&id); }
-        let records = self.leases.lock().map_err(|_| "AGENT_DESKTOP_STATE_UNAVAILABLE")?;
+        let (actual, current) = self.actual_desktops()?;
+        let leases: Vec<_> = self.leases.lock().map_err(|_| "AGENT_DESKTOP_STATE_UNAVAILABLE")?
+            .values().map(|record| record.lease.clone()).collect();
+        for lease in leases {
+            if actual.contains(&lease.desktop) { let _ = self.verify(&lease.id); }
+            else { let _ = self.stop(&lease.id); }
+        }
+        let mut records = self.leases.lock().map_err(|_| "AGENT_DESKTOP_STATE_UNAVAILABLE")?;
+        self.client.retain_current(&mut records)?;
         let mut available = Vec::new(); let mut desktops = Vec::new();
         for binding in &self.config.desktops {
             let status = if !actual.contains(binding) { "unavailable" }
@@ -206,7 +228,7 @@ impl DesktopRuntime {
         let mut result = json!({"configured":!self.config.desktops.is_empty(),"desktops":desktops,"available_desktops":available});
         if let Some(record) = own.and_then(|id| records.get(id)) {
             result["control"] = json!({"lease_id":record.lease.id,"desktop_number":record.lease.desktop.desktop_number,
-                "hud_ready":true,"hud_visible":self.client.current_desktop()? == record.lease.desktop.desktop_id});
+                "hud_ready":true,"hud_visible":current == record.lease.desktop.desktop_id});
         }
         Ok(result)
     }
@@ -219,8 +241,8 @@ impl DesktopRuntime {
             Some("status") => self.status(args.get("lease_id").and_then(Value::as_str)),
             Some("stop") => {
                 let id = args.get("lease_id").and_then(Value::as_str).ok_or("AGENT_DESKTOP_LEASE_REQUIRED")?;
-                self.verify(id)?; self.remove_authority(id);
-                self.client.call("stop_lease", json!({"lease_id":id}), Duration::from_secs(2))?;
+                self.verify(id)?;
+                self.stop(id)?;
                 let mut value = self.status(None)?; value["stopped"] = json!(true); Ok(value)
             }
             Some("start") => {
@@ -231,7 +253,7 @@ impl DesktopRuntime {
                     (Some(task), Some(handle)) if !task.is_empty() && !handle.is_empty() => { (self.validator)(task, handle)?; Some((task.to_owned(), handle.to_owned())) },
                     _ => return Err("AGENT_DESKTOP_TASK_BINDING_REQUIRED".into()),
                 };
-                if !self.actual_desktops()?.contains(&binding) { return Err("AGENT_DESKTOP_BINDING_CHANGED".into()); }
+                if !self.actual_desktops()?.0.contains(&binding) { return Err("AGENT_DESKTOP_BINDING_CHANGED".into()); }
                 if !self.client.fresh() { self.client.qualify()?; }
                 let previous: Vec<_> = self.leases.lock().map_err(|_| "AGENT_DESKTOP_STATE_UNAVAILABLE")?.values()
                     .filter(|record| record.lease.desktop == binding).map(|record|record.lease.id.clone()).collect();
@@ -246,16 +268,18 @@ impl DesktopRuntime {
                 self.leases.lock().map_err(|_| "AGENT_DESKTOP_STATE_UNAVAILABLE")?.insert(lease.id.clone(), LeaseRecord { lease: lease.clone(), ready: false, task });
                 let ready = self.client.call("start_lease", json!({"lease_id":lease.id,"generation":lease.generation,
                     "desktop_id":lease.desktop.desktop_id,"desktop_number":lease.desktop.desktop_number,"task_label":label}), Duration::from_millis(3500));
-                let valid = ready.as_ref().is_ok_and(|value| value["active"] == true && value["hud_ready"] == true
-                    && value["lease_id"] == lease.id && value["generation"] == lease.generation
-                    && value["desktop_id"] == lease.desktop.desktop_id && value["desktop_number"] == lease.desktop.desktop_number)
-                    && lease.connection == self.client.epoch() && self.client.fresh();
-                if !valid {
-                    self.remove_authority(&lease.id); let _ = self.client.call("stop_lease", json!({"lease_id":lease.id}), Duration::from_secs(2));
-                    return Err("AGENT_DESKTOP_HUD_NOT_READY".into());
-                }
-                if let Some(record) = self.leases.lock().map_err(|_| "AGENT_DESKTOP_STATE_UNAVAILABLE")?.get_mut(&lease.id) { record.ready = true; }
-                self.verify(&lease.id)?; self.status(Some(&lease.id))
+                let result = (|| {
+                    if !ready.is_ok_and(|reply| lease.matches(&reply)) || lease.connection != self.client.epoch() || !self.client.fresh() {
+                        return Err("AGENT_DESKTOP_HUD_NOT_READY".into());
+                    }
+                    self.leases.lock().map_err(|_| "AGENT_DESKTOP_STATE_UNAVAILABLE")?.get_mut(&lease.id)
+                        .ok_or("AGENT_DESKTOP_LEASE_EXPIRED")?.ready = true;
+                    let state = self.status(Some(&lease.id))?;
+                    if state["control"]["lease_id"] != lease.id { return Err("AGENT_DESKTOP_LEASE_EXPIRED".into()); }
+                    Ok(state)
+                })();
+                if result.is_err() { let _ = self.stop(&lease.id); }
+                result
             }
             _ => Err("AGENT_DESKTOP_ACTION_INVALID".into()),
         }
