@@ -4,7 +4,6 @@ use super::*;
 use crate::capability_manifest::{catalogue_digest, ManifestContext, QualifiedManifest, COMPLETE_TOOL_NAMES};
 use crate::provider_owner::ProviderOwner;
 use std::collections::BTreeSet;
-use std::io::{Read as _, Write as _};
 
 struct Fixture { root: PathBuf }
 impl Drop for Fixture {
@@ -479,45 +478,6 @@ fn integration_every_46_tool_has_an_observed_real_effect_os_user_scope() {
     exercise_every_tool(true);
 }
 
-/// Serves one synthetic page on loopback for the owned headless browser.
-struct Page { base: String, stop: Arc<std::sync::atomic::AtomicBool>, thread: Option<std::thread::JoinHandle<()>> }
-impl Page {
-    fn start() -> Self {
-        use std::sync::atomic::{AtomicBool, Ordering};
-        let listener=std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        listener.set_nonblocking(true).unwrap();
-        let base=format!("http://{}",listener.local_addr().unwrap());
-        let stop=Arc::new(AtomicBool::new(false)); let done=Arc::clone(&stop);
-        let thread=std::thread::spawn(move || while !done.load(Ordering::Acquire) {
-            match listener.accept() {
-                Ok((mut stream,_)) => {
-                    let _=stream.set_nonblocking(false);
-                    let _=stream.set_read_timeout(Some(std::time::Duration::from_secs(1)));
-                    let mut buffer=[0u8;8192]; let count=stream.read(&mut buffer).unwrap_or(0);
-                    let request=String::from_utf8_lossy(&buffer[..count]);
-                    let body=if request.split_whitespace().nth(1)==Some("/next") {
-                        "<title>Next witness</title><h1>Next destination</h1>"
-                    } else {
-                        "<!doctype html><title>Catalogue46 browser witness</title><button id=\"click\" \
-                         onclick=\"document.querySelector('#result').textContent='clicked46'\">Click</button><p id=\"result\">ready</p>"
-                    };
-                    let _=stream.write_all(format!("HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\n\
-                        Content-Length: {}\r\nConnection: close\r\n\r\n{body}",body.len()).as_bytes());
-                }
-                Err(error) if error.kind()==std::io::ErrorKind::WouldBlock => std::thread::sleep(std::time::Duration::from_millis(2)),
-                Err(_) => break,
-            }
-        });
-        Self {base,stop,thread:Some(thread)}
-    }
-}
-impl Drop for Page {
-    fn drop(&mut self) {
-        self.stop.store(true,std::sync::atomic::Ordering::Release);
-        if let Some(thread)=self.thread.take() { let _=thread.join(); }
-    }
-}
-
 /// Records which tools returned a successful result through the real router.
 struct Exercise<'a> { runtime: &'a WorkstationRuntime, observed: BTreeSet<String> }
 impl Exercise<'_> {
@@ -786,8 +746,8 @@ version: 0.2.0
     assert!(searched.to_string().contains("modelcontextprotocol.io"),"{searched}");
 
     // Owned headless browser on a loopback page.
-    let page=Page::start();
-    let browser=run.ok("desktop_browser_session",json!({"action":"start","url":page.base,"headless":true,
+    let page=crate::browser_owned::tests::Fixture::start();
+    let browser=run.ok("desktop_browser_session",json!({"action":"start","url":format!("{}/catalogue",page.base),"headless":true,
         "viewport":{"width":800,"height":600}}));
     let bid=browser["session_id"].as_str().expect("browser session").to_owned();
     let view=run.ok("desktop_browser_snapshot",json!({"session_id":bid,"screenshot":false}));

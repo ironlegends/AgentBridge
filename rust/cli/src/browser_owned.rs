@@ -9,7 +9,7 @@ mod wire;
 #[cfg(any(windows, test))]
 mod worker;
 #[cfg(all(test, windows, feature = "qualification"))]
-mod tests;
+pub(crate) mod tests;
 
 #[cfg(windows)]
 use agent_bridge_desktop::DesktopProfile;

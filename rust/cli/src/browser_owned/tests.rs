@@ -5,7 +5,7 @@ use serde_json::json;
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 use std::fs;
-use std::io::{Read, Write};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
@@ -50,7 +50,7 @@ fn act(gateway: &Gateway, id: &str, action: Value) -> Value {
     ok(call(gateway,"desktop_browser_act",json!({"session_id":id,"browser_observation_id":view["browser_observation_id"],"actions":[action],"screenshot":false})))
 }
 
-struct Fixture { base:String, stop:Arc<AtomicBool>, thread:Option<thread::JoinHandle<()>> }
+pub(crate) struct Fixture { pub(crate) base:String, stop:Arc<AtomicBool>, thread:Option<thread::JoinHandle<()>> }
 const PAGE: &str = r#"<!doctype html><title>MCP browser witness</title>
 <label>Name<input id="name"></label><label>Secret<input type="password" value="hidden-password"></label>
 <label>Consent<input id="check" type="checkbox"></label><label>Pick<select id="pick"><option value="a">Alpha</option><option value="b">Beta</option></select></label>
@@ -62,22 +62,28 @@ const PAGE: &str = r#"<!doctype html><title>MCP browser witness</title>
 <button id="dialog" onclick="alert('synthetic dialog')">Open dialog</button><button id="popup" onclick="window.open('/next')">Open popup</button>
 <iframe title="Frame witness" src="/frame"></iframe><p>École école</p><div style="height:1600px">Tall witness</div>"#;
 impl Fixture {
-    fn start() -> Self {
+    pub(crate) fn start() -> Self {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         listener.set_nonblocking(true).unwrap();
         let base = format!("http://{}",listener.local_addr().unwrap());
         let stop = Arc::new(AtomicBool::new(false)); let done = Arc::clone(&stop);
         let thread = thread::spawn(move || {
-            while !done.load(Ordering::Acquire) {
+            'accept: while !done.load(Ordering::Acquire) {
                 match listener.accept() {
                     Ok((mut stream,_)) => {
-                        let _ = stream.set_read_timeout(Some(Duration::from_secs(1)));
+                        stream.set_nonblocking(false).unwrap();
+                        stream.set_read_timeout(Some(Duration::from_secs(1))).unwrap();
                         let _ = stream.set_write_timeout(Some(Duration::from_secs(1)));
-                        let mut buffer=[0u8;8192]; let count=stream.read(&mut buffer).unwrap_or(0);
-                        let request=String::from_utf8_lossy(&buffer[..count]);
+                        let mut input = BufReader::new((&stream).take(8192));
+                        let mut request = String::new();
+                        while !request.ends_with("\r\n\r\n") {
+                            if !matches!(input.read_line(&mut request), Ok(1..)) { continue 'accept; }
+                        }
                         let route=request.split_whitespace().nth(1).unwrap_or("/");
                         if route == "/abort" { continue; }
                         let (body,extra)=match route {
+                            "/catalogue" => ("<!doctype html><title>Catalogue46 browser witness</title><button id=\"click\" \
+                                onclick=\"document.querySelector('#result').textContent='clicked46'\">Click</button><p id=\"result\">ready</p>",""),
                             "/frame" => ("<button onclick=\"this.textContent='Frame clicked'\">Frame button</button>",""),
                             "/download-observe-failure" => ("<a id=\"download\" href=\"/download\" onclick=\"document.body.style.height='100000px'\">Download and exceed image budget</a>",""),
                             "/next" => ("<title>Next witness</title><h1>Next destination</h1>",""),
@@ -104,6 +110,16 @@ impl Drop for Fixture {
         let _ = TcpStream::connect(self.base.trim_start_matches("http://"));
         if let Some(thread)=self.thread.take() { let _=thread.join(); }
     }
+}
+
+#[test]
+fn browser_fixture_ignores_incomplete_headers() {
+    let fixture = Fixture::start();
+    let mut peer = TcpStream::connect(fixture.base.trim_start_matches("http://")).unwrap();
+    peer.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+    peer.write_all(b"GET /cookie HTTP/1.1\r\n").unwrap();
+    peer.shutdown(std::net::Shutdown::Write).unwrap();
+    assert_eq!(peer.read(&mut [0]).unwrap(), 0);
 }
 
 fn transfers(root: &Path) -> BrowserTransferCallbacks {
