@@ -10,10 +10,9 @@
 //! metadata is never an authenticated identity or an authorization input;
 //! transports keep their own authentication in front of this router.
 //!
-//! Only `server/discover`, `tools/list` and `tools/call` are served, plus
-//! `events/list` and `events/poll` when the host configures event types. Tasks,
-//! Multi Round-Trip Requests, subscriptions, resources and prompts are not
-//! advertised, and their continuation fields are refused before dispatch.
+//! Every modern router supports discovery and tools. Optional event and
+//! resource methods depend on the capabilities of the published view.
+//! Unsupported continuations are refused before dispatch.
 
 use super::{parse_request_id, JsonRpcError, JsonRpcId, JsonRpcResponse, McpGateway, ToolContent,
     ToolDefinition, ToolDispatchError, ToolHandler};
@@ -41,7 +40,7 @@ pub const MISSING_REQUIRED_CLIENT_CAPABILITY: i64 = -32021;
 /// The requested protocol revision is not served.
 pub const UNSUPPORTED_PROTOCOL_VERSION: i64 = -32022;
 
-/// Poll-only Events extension (SEP-3415).
+/// Events extension (SEP-3415).
 pub const EVENTS_EXTENSION: &str = "io.modelcontextprotocol/events";
 /// The event type or subscription does not exist.
 pub const EVENT_NOT_FOUND: i64 = -32023;
@@ -51,6 +50,7 @@ pub const EVENT_FORBIDDEN: i64 = -32024;
 pub const EVENT_UNSUPPORTED: i64 = -32026;
 /// Suggested delay between polls.
 const NEXT_POLL_MS: u64 = 5_000;
+const MAX_REPLAY_AGE_MS: u64 = 315_360_000_000;
 
 /// A poll source uses the same [`ToolHandler`] without becoming a listed tool.
 /// It receives the event arguments plus `cursor`, `max_age_ms` and `max_events`,
@@ -64,13 +64,13 @@ pub struct EventDefinition {
     pub handler: String,
     /// Handler of `events/subscribe` and `events/unsubscribe` in webhook mode,
     /// or `None` for a poll-only event. It receives `op`, `arguments`, `url`,
-    /// and for a subscription `secret`, `cursor` and `ttl_ms`, and returns a
+    /// and for a subscription `secret`, `cursor`, `max_age_ms` and `ttl_ms`, and returns a
     /// JSON result as text.
     pub webhook: Option<String>,
 }
 
 /// Callback verification or delivery failed (`data.reason` classifies it).
-pub const CALLBACK_ENDPOINT_ERROR: i64 = -32015;
+pub const CALLBACK_ENDPOINT_ERROR: i64 = -32027;
 
 /// Continuation and task fields belong to extensions this server does not
 /// advertise. They are refused so that a forged state never reaches a tool.
@@ -172,7 +172,10 @@ impl<H: ToolHandler> McpGateway<H> {
             "server/discover" => &["_meta"],
             "tools/list" => &["_meta", "cursor"],
             "tools/call" => &["_meta", "name", "arguments"],
-            _ => self.event_keys(method),
+            "events/list" | "events/subscribe" | "events/unsubscribe" => self.event_keys(method),
+            "events/poll" if !self.config.events.is_empty() =>
+                &["_meta", "name", "arguments", "cursor", "maxAgeMs", "maxEvents"],
+            _ => &[],
         };
         if !allowed.is_empty() && params.keys().any(|key| !allowed.contains(&key.as_str())) {
             return Some(JsonRpcResponse::error(
@@ -189,7 +192,7 @@ impl<H: ToolHandler> McpGateway<H> {
                 if !self.config.events.is_empty() {
                     result["capabilities"]["extensions"] = json!({EVENTS_EXTENSION: {}});
                 }
-                // ChatGPT lit `capabilities.events` pour proposer le mode webhook.
+                // Some webhook clients also look for the legacy capability.
                 if self.config.webhooks() { result["capabilities"]["events"] = json!({}); }
                 if let Some(instructions) = &self.config.instructions {
                     result["instructions"] = json!(instructions);
@@ -238,18 +241,6 @@ impl<H: ToolHandler> McpGateway<H> {
         Some(response)
     }
 
-    /// Paramètres admis par une méthode d'événements servie ; vide sinon.
-    pub(crate) fn event_keys(&self, method: &str) -> &'static [&'static str] {
-        match method {
-            "events/list" if !self.config.events.is_empty() => &["_meta", "cursor"],
-            "events/poll" if !self.config.events.is_empty() =>
-                &["_meta", "name", "arguments", "cursor", "maxAgeMs", "maxEvents"],
-            "events/subscribe" if self.config.webhooks() => &["_meta", "name", "arguments", "delivery", "cursor", "ttlMs"],
-            "events/unsubscribe" if self.config.webhooks() => &["_meta", "name", "arguments", "delivery"],
-            _ => &[],
-        }
-    }
-
     /// Resolve the event name before distinguishing unavailable delivery modes.
     /// A legacy session has no `events/poll`, so its list offers webhooks only.
     pub(crate) fn dispatch_event(&self, method: &str, params: &Map<String, Value>, legacy: bool) -> Result<Value, JsonRpcError> {
@@ -257,7 +248,7 @@ impl<H: ToolHandler> McpGateway<H> {
             if params.get("cursor").is_some_and(|v| !v.is_null()) {
                 return Err(JsonRpcError::invalid_params("unknown events cursor"));
             }
-            let events: Vec<Value> = self.config.events.iter().map(|e| json!({
+            let events: Vec<Value> = self.config.events.iter().filter(|e| !legacy || e.webhook.is_some()).map(|e| json!({
                 "name": e.name, "description": e.description,
                 "delivery": match (legacy, e.webhook.is_some()) {
                     (true, _) => json!(["webhook"]), (false, true) => json!(["poll", "webhook"]), _ => json!(["poll"]),
@@ -269,7 +260,7 @@ impl<H: ToolHandler> McpGateway<H> {
         let Some(Value::String(name)) = params.get("name") else {
             return Err(JsonRpcError::invalid_params("event name must be a string"));
         };
-        let event = self.config.events.iter().find(|e| &e.name == name).ok_or_else(|| {
+        let event = self.config.events.iter().find(|e| &e.name == name && (!legacy || e.webhook.is_some())).ok_or_else(|| {
             JsonRpcError::new(EVENT_NOT_FOUND, "NotFound", Some(json!({"kind": "event"})))
         })?;
         if let (Some(handler), "events/subscribe" | "events/unsubscribe") = (&event.webhook, method) {
@@ -304,7 +295,7 @@ impl<H: ToolHandler> McpGateway<H> {
         }
         // Fresh polls start at the current watermark. Only replay has an age limit.
         let replay = arguments.contains_key("cursor");
-        let max_age = if replay { 315_360_000_000 } else { u64::MAX };
+        let max_age = if replay { MAX_REPLAY_AGE_MS } else { u64::MAX };
         if let Some(age) = number("maxAgeMs", 0..=max_age)?.filter(|_| replay) {
             arguments.insert("max_age_ms".into(), json!(age));
         }
@@ -319,6 +310,18 @@ impl<H: ToolHandler> McpGateway<H> {
         Ok(page)
     }
 
+    /// Let the listener decide whether to capture a grant handle before it
+    /// locks OAuth state. Dispatch still validates the complete request.
+    pub fn needs_webhook_principal(&self, frame: &[u8]) -> bool {
+        #[derive(serde::Deserialize)]
+        struct Envelope<'a> {
+            #[serde(borrow)]
+            method: std::borrow::Cow<'a, str>,
+        }
+        self.config.webhooks() && serde_json::from_slice::<Envelope<'_>>(frame)
+            .is_ok_and(|request| matches!(request.method.as_ref(), "events/subscribe" | "events/unsubscribe"))
+    }
+
     /// Validates a webhook delivery and forwards it. The handler checks the
     /// principal, the callback and the subscription limits.
     fn webhook_event(&self, handler: &str, subscribe: bool, params: &Map<String, Value>) -> Result<Value, JsonRpcError> {
@@ -326,12 +329,13 @@ impl<H: ToolHandler> McpGateway<H> {
             .ok_or_else(|| JsonRpcError::invalid_params("delivery must be an object"))?;
         match delivery.get("mode").and_then(Value::as_str) {
             Some("webhook") => {}
+            None if !subscribe && !delivery.contains_key("mode") => {}
             Some(mode @ ("poll" | "push")) => return Err(JsonRpcError::new(EVENT_UNSUPPORTED, "Unsupported",
                 Some(json!({"feature":"deliveryMode","value":mode})))),
             _ => return Err(JsonRpcError::invalid_params("invalid delivery mode")),
         }
-        // Le client peut renvoyer le secret au désabonnement : il est ignoré.
-        let fields: &[&str] = if subscribe { &["mode", "url", "secret"] } else { &["mode", "url"] };
+        // Unsubscribe only requires the URL. Never forward a repeated secret.
+        let fields: &[&str] = if subscribe { &["mode", "url", "secret"] } else { &["url"] };
         if delivery.keys().any(|key| !["mode", "url", "secret"].contains(&key.as_str()))
             || delivery.values().any(|value| !value.is_string())
             || fields.iter().any(|key| !delivery.contains_key(*key)) {
@@ -352,7 +356,14 @@ impl<H: ToolHandler> McpGateway<H> {
                 None | Some(Value::Null | Value::String(_)) => forwarded.insert("cursor".into(), params.get("cursor").cloned().unwrap_or_default()),
                 Some(_) => return Err(JsonRpcError::invalid_params("invalid cursor")),
             };
-            // Absent, `null` (sans expiration demandée) ou un entier positif.
+            if let Some(age) = params.get("maxAgeMs").filter(|v| !v.is_null()) {
+                let age = age.as_u64().ok_or_else(|| JsonRpcError::invalid_params("invalid maxAgeMs"))?;
+                if forwarded["cursor"].is_string() {
+                    if age > MAX_REPLAY_AGE_MS { return Err(JsonRpcError::invalid_params("invalid maxAgeMs")); }
+                    forwarded.insert("max_age_ms".into(), json!(age));
+                }
+            }
+            // An explicit null requests no expiry. This host grants a finite TTL.
             match params.get("ttlMs") {
                 None | Some(Value::Null) => None,
                 Some(ttl) if ttl.as_u64().is_some() => forwarded.insert("ttl_ms".into(), ttl.clone()),
@@ -360,6 +371,16 @@ impl<H: ToolHandler> McpGateway<H> {
             };
         }
         self.event_source(handler, forwarded)
+    }
+
+    /// Parameters shared by modern and legacy event routes.
+    pub(crate) fn event_keys(&self, method: &str) -> &'static [&'static str] {
+        match method {
+            "events/list" if !self.config.events.is_empty() => &["_meta", "cursor"],
+            "events/subscribe" if self.config.webhooks() => &["_meta", "name", "arguments", "delivery", "cursor", "maxAgeMs", "ttlMs"],
+            "events/unsubscribe" if self.config.webhooks() => &["_meta", "name", "arguments", "delivery"],
+            _ => &[],
+        }
     }
 
     /// Calls an event handler and reads its JSON object. A tool error maps to `Forbidden`.

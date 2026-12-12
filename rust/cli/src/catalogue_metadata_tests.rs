@@ -343,7 +343,7 @@ fn stdio_read_only_assembled_catalogue_has_exact_22_tools_output_schemas_and_ann
         #[cfg(any(windows, unix))]
         None,
         CatalogueSelection::Unified,
-        true,
+        super::MissionTransport::Foreground,
         &mut supervisors,
     )
     .unwrap();
@@ -440,7 +440,7 @@ fn stdio_workspace_write_assembled_catalogue_adds_exact_five_tool_delta() {
         #[cfg(any(windows, unix))]
         None,
         CatalogueSelection::Unified,
-        true,
+        super::MissionTransport::Foreground,
         &mut supervisors,
     )
     .unwrap();
@@ -458,7 +458,7 @@ fn stdio_workspace_write_assembled_catalogue_adds_exact_five_tool_delta() {
         #[cfg(any(windows, unix))]
         None,
         CatalogueSelection::Unified,
-        true,
+        super::MissionTransport::Foreground,
         &mut supervisors,
     )
     .unwrap();
