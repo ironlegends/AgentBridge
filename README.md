@@ -33,10 +33,10 @@ No separate model API key is required for these web connections. Agent Bridge do
 | Files | Browse, search, create, edit, and share checksum-verified workspace files |
 | Browser | Navigate and automate websites in isolated sessions |
 | Desktop | Interact with supported windows and applications (experimental) |
-| Missions and multi-agent | Share missions, subtasks, checkpoints, and Task Rooms in SQLite, with cancellation, optional Mission Focus (10 initial tools for one selected mission), and signed actor identities that survive restarts and support key recovery |
+| Missions and multi-agent | Share missions, subtasks, checkpoints, and Task Rooms in SQLite, with cancellation, optional Mission Focus (10 initial tools for one selected mission), and signed actor identities that survive restarts and support key recovery. Compatible hosts can show [attached missions in a read-only table](docs/MCP-MODERNIZATION.md#mcp-apps-missions-view-132). |
 | Scheduled missions & approved reviews | Schedule recurring missions and run operator-approved, read-only source reviews. Each selected Codex review requires an [operator-pinned, OpenAI-signed Windows executable and compatible read-only handshake](docs/SCHEDULES-AND-REVIEWS.md); the optional CLI is not required for gateway startup. Local emergency stop is durable, and unresolved review intents are retained instead of automatically replayed. Recurring runs keep the last three resume markers. |
 | Git changes and checkpoints | Review redacted diffs, save private-ref checkpoints, restore confirmed files, and run profile-gated stage, commit, fast-forward push, and `gh` PR actions ([Desktop Application](docs/UNIFIED-DESKTOP.md#git-changes-and-checkpoints)) |
-| Skills and extensions | Add documentary skills and locally approved external HTTP or `stdio` MCP servers |
+| Skills and extensions | Add documentary skills and locally approved external HTTP or `stdio` MCP servers. Compatible clients can [discover and read active skills](docs/MCP-MODERNIZATION.md#skills-over-mcp-129) with file sizes and SHA-256 digests. |
 
 ## How a message reaches your workstation
 
@@ -58,6 +58,8 @@ Dynamic Client Registration remains the default. An [isolated ChatGPT CIMD pilot
 Since v2.7.0, foreground workspace `stdio` supports mission-owner cancellation on Windows, macOS, and Linux, even when project files are read-only. See [mission tools](docs/TOOLS.md#1-missions--shared-subtasks-16-tools).
 
 In this source tree, a client attached to a mission can [poll its journal](docs/MCP-MODERNIZATION.md#mission-journal-polling) when `server/discover` advertises Events. On Windows, Linux and macOS, the operator can also enable [signed mission webhooks](docs/MCP-MODERNIZATION.md#signed-mission-webhooks) with `gemini serve ... --mission-webhooks` on the OAuth Missions listener. The unified Workstation catalog stays unchanged.
+
+Clients can supply a [W3C trace context](docs/MCP-MODERNIZATION.md#trace-context-sep-414) to correlate an audited MCP request with its extension call. The trace ID is visible to the operator and the extension, including public documentation servers. Keep secrets out of trace metadata.
 
 An active MCP client can coordinate a mission or pick up assigned work. Web connectors, Codex CLI, Claude Code, Cursor, Antigravity, and custom clients use the same mission tools when connected to the same gateway with mission access. A worker can discover its own invitations when the gateway advertises the invitation view. An idle conversation needs a host that can notify it; Codex also supports an opt-in two-stage receipt-gated dispatch across ChatGPT Web and Gemini Web (`iab` or explicit claimed `chrome`), and Gemini two-stage reporting separately records the requested model (`neon_high` default or opt-in `hydrogen_high`), turn-scoped UI substitution evidence (fixed normalized attributes only), and durable workstation subtask receipts. For the bounded Gemini `two_stage` failure where Stage 1 timed out (`timed_out_waiting_in_progress`) and the worker later moved the subtask to `in_progress`, an opt-in `recoverWorkStage: true` path resumes Stage 2 (`work`) once after verifying the SHA-256-bound original thread and START marker (without storing raw URLs or tab IDs in server checkpoints) and reserving `work` with compare-and-swap on the subtask's immutable `mission_revision`, while normal replays remain poll-only. See [worker handoff and client qualifications](docs/WEB-DISPATCH.md#handoff-from-any-active-mcp-client).
 
@@ -81,6 +83,8 @@ See the [Quick Start Guide](docs/QUICKSTART.md) for the portable release setup, 
 | Fully Unlocked | Direct commands when explicitly enabled, with your OS account permissions |
 
 Permissions are controlled locally and cannot be escalated through MCP. Fully Unlocked processes can access resources permitted by your OS account; choose this mode only for trusted work. Lowering the live desktop profile leaves listed tool names unchanged but restricts their execution according to current permissions ([catalog cache hints](docs/MCP-MODERNIZATION.md#catalog-cache-hints-and-progressive-discovery-128)).
+
+If a call to an [MCP extension](docs/TOOLS.md#7-mcp-extensions-over-streamable-http-and-stdio-4-tools) loses its response stream, Agent Bridge leaves the outcome unconfirmed. Check the result with the extension before retrying.
 
 ## Platform support
 
@@ -119,7 +123,7 @@ Git checkpoints and confirmed workspace restore are available in the desktop **C
 - [Architecture](docs/ARCHITECTURE.md)
 - [CI budget and native qualification diagnostics](docs/CI-BUDGET.md#full-native-qualification)
 - [Unix Platform Parity](docs/UNIX-PARITY.md)
-- [MCP Modernization](docs/MCP-MODERNIZATION.md)
+- [MCP Modernization](docs/MCP-MODERNIZATION.md), including [durable mission tasks and confirmations](docs/MCP-MODERNIZATION.md#mission-tasks-and-confirmations) and [outbound tasks](docs/MCP-MODERNIZATION.md#outbound-tasks)
 - [Public Release Scope](docs/PUBLIC-RELEASE-SCOPE.md)
 - [Release Notes (v2.7.0)](docs/RELEASE-v2.7.0.md)
 - [Release Notes (v2.6.0)](docs/RELEASE-v2.6.0.md)

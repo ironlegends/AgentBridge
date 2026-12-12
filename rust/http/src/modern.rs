@@ -93,6 +93,7 @@ fn validate(headers: &HeaderMap, message: &Value) -> Result<(), Value> {
         Some("tools/call" | "prompts/get" | "events/poll" | "events/stream"
             | "events/subscribe" | "events/unsubscribe") => Some(message.pointer("/params/name")),
         Some("resources/read") => Some(message.pointer("/params/uri")),
+        Some("tasks/get" | "tasks/update" | "tasks/cancel") => Some(message.pointer("/params/taskId")),
         _ => None,
     };
     let name = single(headers, NAME_HEADER).map_err(|_| mismatch("ambiguous name header"))?;
@@ -222,6 +223,18 @@ mod tests {
     fn routing_headers_require_exact_agreement_and_uniqueness() {
         let (h, b) = fixture("echo");
         assert!(validate(&h, &b).is_ok());
+        for method in ["tasks/get", "tasks/update", "tasks/cancel"] {
+            let (mut headers, mut body) = fixture("echo");
+            headers.insert(METHOD_HEADER, HeaderValue::from_static(method));
+            body["method"] = json!(method);
+            body["params"].as_object_mut().unwrap().remove("name");
+            body["params"]["taskId"] = json!("echo");
+            assert!(validate(&headers, &body).is_ok());
+            body["params"]["taskId"] = json!("other");
+            assert_eq!(validate(&headers, &body).unwrap_err()["error"]["code"], -32020);
+            headers.remove(NAME_HEADER);
+            assert!(validate(&headers, &body).is_err());
+        }
         for field in [VERSION_HEADER, METHOD_HEADER, NAME_HEADER] {
             let mut missing = h.clone();
             missing.remove(field);
@@ -346,7 +359,7 @@ mod tests {
 
     #[test]
     fn removed_methods_reach_the_router_as_unknown_methods() {
-        for method in ["resources/subscribe", "resources/unsubscribe", "tasks/get"] {
+        for method in ["resources/subscribe", "resources/unsubscribe", "tasks/result"] {
             let body = json!({"jsonrpc":"2.0","id":5,"method":method,"params":{"uri":"x",
                 "_meta":{(VERSION_KEY):"2026-07-28","io.modelcontextprotocol/clientCapabilities":{}}}});
             let mut h = HeaderMap::new();

@@ -211,10 +211,11 @@ pub(crate) fn unified_router(
         }
     }
     Ok(WorkstationRuntime {
-        router:McpGateway::new(selected.configure(
+        router: with_tasks(McpGateway::new(selected.configure(
             GatewayConfig::new("agent-bridge-workstation",env!("CARGO_PKG_VERSION"))
-                .with_catalog_ttl_ms(CATALOG_TTL_MS),&partition),
+                .with_catalog_ttl_ms(CATALOG_TTL_MS).with_skills(SKILL_SOURCE).with_app(MISSIONS_VIEW),&partition),
             catalogue,handlers),
+            &database, Some(profile)),
         database:Some(database),
         extension_scope: Some(unified_scope),
     })
@@ -260,7 +261,7 @@ fn guard_common(
             let action=arguments.get("action").and_then(Value::as_str);
             let read=match name.as_str() {
                 "desktop_task_manage"=>matches!(action,Some("get"|"list"|"context_discover")),
-                "desktop_skill_manage"=>matches!(action,Some("list"|"get"|"read"|"validate")),
+                "desktop_skill_manage"=>matches!(action,Some("list"|"get"|"read"|"validate"|"mcp")),
                 "desktop_mcp_manage"=>matches!(action,Some("list"|"inspect")),
                 "desktop_mcp_tool_inspect"|"desktop_mcp_tool_search"|"desktop_policy_status"=>true,
                 _=>WORKSTATION_READ_TOOLS.contains(&name.as_str()),

@@ -435,14 +435,22 @@ fn attach_desktop_surface(
             Some(Box::new(CliRemoteSkillProvider)),
         )?;
         let writable = work.write_files;
-        catalog.push(ToolDefinition::new("desktop_skill_manage",
+        catalog.push(ToolDefinition::new(SKILL_SOURCE,
             Some("Manage locally selected versioned documentary skills.".into()),
             agent_bridge_desktop::skills::input_schema()));
-        handlers.register("desktop_skill_manage", move |args| {
-            if !writable && !matches!(
-                args.get("action").and_then(Value::as_str),
-                Some("list" | "get" | "read" | "validate")
-            ) {
+        handlers.register(SKILL_SOURCE, move |args| {
+            // Only the modern router may issue the internal read-only action.
+            let text = |key| args.get(key).and_then(Value::as_str);
+            if text("action") == Some("mcp") {
+                use agent_bridge_desktop::skills::SkillErrorCode::{InvalidInput, NotFound};
+                return match manager.mcp(text("method").unwrap_or_default(), text("uri"), text("cursor")) {
+                    Ok(value) => Ok(ToolCallResult::structured("", value)),
+                    Err(error) if matches!(error.code, NotFound | InvalidInput) =>
+                        Err(ToolDispatchError::invalid_params(error.message)),
+                    Err(_) => Err(ToolDispatchError::internal("Skill store unavailable")),
+                };
+            }
+            if !writable && !matches!(text("action"), Some("list" | "get" | "read" | "validate")) {
                 return Ok(ToolCallResult::tool_error(
                     "WRITE_ACCESS_REQUIRED: this skill action changes the private store",
                 ));
@@ -721,7 +729,7 @@ pub(crate) fn workstation_router(
     )?;
     Ok(WorkstationRuntime {
         router: McpGateway::new(GatewayConfig::new("agent-bridge-workstation",
-            env!("CARGO_PKG_VERSION")).with_catalog_ttl_ms(CATALOG_TTL_MS),catalog,handlers),
+            env!("CARGO_PKG_VERSION")).with_catalog_ttl_ms(CATALOG_TTL_MS).with_skills(SKILL_SOURCE),catalog,handlers),
         database,
         extension_scope: ext_scope,
     })
@@ -732,6 +740,18 @@ pub(crate) fn workstation_router(
 /// catalogue digest changes, so a stale cached listing can never authorize a
 /// call. Five minutes bounds how long a client may show a retired tool.
 pub(crate) const CATALOG_TTL_MS: u64 = 300_000;
+
+pub(crate) const SKILL_SOURCE: &str = agent_bridge_desktop::skills::TOOL_NAME;
+
+/// Vue MCP Apps en lecture seule du résultat de `agent_bridge_mission_list`.
+/// Le routeur ne l'annonce que là où cet outil est publié.
+pub(crate) const MISSIONS_VIEW: agent_bridge_gateway::apps::AppView = agent_bridge_gateway::apps::AppView {
+    uri: "ui://agent-bridge/missions.html",
+    name: "Agent Bridge missions",
+    description: "Table of the missions returned by agent_bridge_mission_list.",
+    html: include_str!("missions_view.html"),
+    tool: "agent_bridge_mission_list",
+};
 
 const WORKSTATION_READ_TOOLS: &[&str] = &[
     "desktop_get_file_info", "desktop_list_directory", "desktop_read_file", "desktop_search",
@@ -762,7 +782,7 @@ fn live_tool_allowed(profile: DesktopProfile, name: &str, arguments: &serde_json
     {
         return profile.permits_processes();
     }
-    if name == "desktop_skill_manage" && arguments.contains_key("source_url") {
+    if name == SKILL_SOURCE && arguments.contains_key("source_url") {
         return rank(profile) >= rank(DesktopProfile::FullControl);
     }
     true
@@ -995,7 +1015,8 @@ fn open_qualified(
         }
         Ok(ToolCallResult::text(result.to_string()))
     });
-    let mut config=GatewayConfig::new("agent-bridge", version).with_catalog_ttl_ms(CATALOG_TTL_MS);
+    let mut config=GatewayConfig::new("agent-bridge", version).with_catalog_ttl_ms(CATALOG_TTL_MS)
+        .with_skills(SKILL_SOURCE).with_app(MISSIONS_VIEW);
     if events {
         config = config.with_events(vec![agent_bridge_gateway::modern::EventDefinition {
             name: "mission.event".into(),
@@ -1031,7 +1052,44 @@ fn open_qualified(
         None=>config,
     };
     let router = McpGateway::new(config,catalog, handlers);
-    Ok((router, database))
+    Ok((with_tasks(router, &database, None), database))
+}
+
+pub(crate) fn with_tasks(router: Router, database: &SharedCoreDatabase, profile: Option<ProfileControl>) -> Router {
+    use agent_bridge_gateway::{modern::{CAPABILITIES_KEY, TASKS_EXTENSION}, JsonRpcError};
+    use agent_bridge_missions::tasks;
+    let cancel = router.published_tools().into_iter().any(|tool|
+        tool.name == "agent_bridge_mission_subtask_update" && tool.input_schema["properties"]["status"]["enum"]
+            .as_array().is_some_and(|states| states.iter().any(|s| s == "cancelled")));
+    let database = Arc::clone(database);
+    router.with_tasks(tasks::TOOL, move |subject, method, params| {
+        let active = profile.as_ref().map(ProfileControl::read).transpose()
+            .map_err(|_| JsonRpcError::internal_error("Profile unavailable"))?;
+        if active.as_deref() == Some(&DesktopProfile::ReadOnly) {
+            return Err(JsonRpcError::invalid_params("Mission writes require an active write profile."));
+        }
+        let capabilities = &params["_meta"][CAPABILITIES_KEY];
+        let mut db = database.lock().map_err(|_| JsonRpcError::internal_error("Core unavailable"))?;
+        let dispatch = |db: &mut CoreDatabase, args: &Value, signer| {
+            let access = tasks::Access { subject, cancel, signer,
+                tasks: capabilities["extensions"][TASKS_EXTENSION].is_object(),
+                form: capabilities["elicitation"]["form"].is_object() };
+            tasks::dispatch(db.connection_mut(), access, method, params, args, crate::client_sessions::link_activity)
+        };
+        let args = params.get("arguments").unwrap_or(&Value::Null);
+        // A continuation can only consume the exact prompt bound to the original proof.
+        #[cfg(windows)]
+        let result = if method == "tools/call" && !params.contains_key("requestState") {
+            crate::actor_proof::run_with(&mut db, tasks::TOOL, args.as_object().cloned().unwrap_or_default(),
+                |db, _, args, signer| dispatch(db, &args, signer))
+        } else { dispatch(&mut db, args, None) };
+        #[cfg(not(windows))]
+        let result = dispatch(&mut db, args, None);
+        result.map_err(|err| match err.code {
+            "DATABASE_BUSY" | "INTERNAL_ERROR" => JsonRpcError::internal_error("Task storage unavailable"),
+            _ => JsonRpcError::invalid_params(err.message),
+        })
+    })
 }
 
 pub fn serve_stdio(
@@ -1290,6 +1348,15 @@ async fn serve_http_mcp(
 mod session_transport_tests {
     use super::*;
     use crate::request_audit::RequestAudit;
+
+    #[test]
+    fn web_workstation_downgrade_blocks_skill_reads_through_both_routes() {
+        for action in ["read", "mcp"] {
+            let args = serde_json::Map::from_iter([("action".into(), json!(action))]);
+            assert!(live_tool_allowed(DesktopProfile::WorkspaceWrite, SKILL_SOURCE, &args, false));
+            assert!(!live_tool_allowed(DesktopProfile::ReadOnly, SKILL_SOURCE, &args, false));
+        }
+    }
 
     #[test]
     fn specialized_stdio_uses_only_existing_locally_selected_providers() {
@@ -1790,6 +1857,26 @@ mod session_transport_tests {
                 assert_eq!(subscribe(url), -32602, "{url}");
             }
         }
+    }
+
+    #[test]
+    fn missions_view_exposes_the_list_tool_result_and_resource() {
+        let (_fixture, router) = mission_fixture();
+        let call = |method: &str, params: Value| router.handle_value(
+            json!({"jsonrpc":"2.0","id":1,"method":method,"params":params})).unwrap().result.unwrap();
+        let tool = |name: &str, arguments: Value| -> Value { serde_json::from_str(
+            call("tools/call", json!({"name":name,"arguments":arguments}))["content"][0]["text"].as_str().unwrap()).unwrap() };
+        let listed = call("tools/list", json!({}))["tools"].as_array().unwrap().iter()
+            .find(|t| t["name"] == "agent_bridge_mission_list").unwrap()["_meta"].clone();
+        assert_eq!(listed["ui"]["resourceUri"], "ui://agent-bridge/missions.html");
+        let resource = call("resources/read", json!({"uri":listed["ui"]["resourceUri"]}));
+        assert_eq!(resource["contents"][0]["mimeType"], agent_bridge_gateway::apps::UI_MIME_TYPE);
+        let owner = tool("agent_bridge_context_create", json!({}));
+        tool("agent_bridge_mission_create", json!({"actor_context_handle":owner["context_handle"],"goal":"Show","idempotency_key":"show"}));
+        // La vue accepte le tableau du résultat texte et le champ structuré `missions`.
+        let result = tool("agent_bridge_mission_list", json!({"actor_context_handle":owner["context_handle"]}));
+        let rows = result.as_array().or_else(|| result["missions"].as_array()).unwrap();
+        assert_eq!((rows.len(), rows[0]["goal"].as_str(), rows[0]["mission_id"].is_string()), (1, Some("Show"), true), "{result}");
     }
 
     const INIT: &str = r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26"}}"#;

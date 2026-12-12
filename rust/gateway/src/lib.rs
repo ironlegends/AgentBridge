@@ -20,8 +20,10 @@
 //! Requests with MCP 2026-07-28 per-request metadata, and `server/discover`,
 //! are served by [`modern`] instead of the legacy `initialize` era.
 
+pub mod trace;
 pub mod stdio;
 pub mod modern;
+pub mod apps;
 
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Number, Value};
@@ -189,6 +191,10 @@ pub struct GatewayConfig {
     pub strict_version_negotiation: bool,
     /// Modern poll sources. An empty list leaves the Events extension unadvertised.
     pub events: Vec<modern::EventDefinition>,
+    /// Published tool backing the Skills extension through a private read-only action.
+    pub skills: Option<String>,
+    /// Vue MCP Apps ; annoncée seulement si son outil est publié dans la vue.
+    pub app: Option<apps::AppView>,
 }
 
 impl GatewayConfig {
@@ -204,6 +210,8 @@ impl GatewayConfig {
             catalog_partition: None,
             strict_version_negotiation: false,
             events: Vec::new(),
+            skills: None,
+            app: None,
         }
     }
 
@@ -233,6 +241,16 @@ impl GatewayConfig {
 
     pub fn with_catalog_partition(mut self, partition: impl Into<String>) -> Self {
         self.catalog_partition = Some(partition.into());
+        self
+    }
+
+    pub fn with_skills(mut self, tool: impl Into<String>) -> Self {
+        self.skills = Some(tool.into());
+        self
+    }
+
+    pub fn with_app(mut self, app: apps::AppView) -> Self {
+        self.app = Some(app);
         self
     }
 
@@ -491,6 +509,10 @@ struct ServerCapabilities {
     #[serde(skip_serializing_if = "Option::is_none")]
     events: Option<Map<String, Value>>,
     tools: ToolsCapability,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    resources: Option<Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    extensions: Option<Value>,
 }
 
 #[derive(Debug, Serialize)]
@@ -510,6 +532,7 @@ pub struct McpGateway<H: ToolHandler> {
     /// authorization view) holds its own listing.
     modern_catalog: modern::Catalog,
     handler: H,
+    tasks: Option<modern::Tasks>,
 }
 
 impl<H: ToolHandler> McpGateway<H> {
@@ -547,7 +570,10 @@ impl<H: ToolHandler> McpGateway<H> {
             }
         }
 
-        let modern_catalog = modern::Catalog::new(&filtered_catalog, config.catalog_partition.as_deref());
+        // La vue s'ajoute à la seule liste publiée : les définitions, et donc les
+        // sceaux de catalogue calculés dessus, restent inchangées.
+        let app = config.app.as_ref().filter(|app| published_names.contains(app.tool));
+        let modern_catalog = modern::Catalog::new(&filtered_catalog, config.catalog_partition.as_deref(), app);
         Self {
             config,
             supported_versions,
@@ -555,6 +581,7 @@ impl<H: ToolHandler> McpGateway<H> {
             published_names,
             modern_catalog,
             handler,
+            tasks: None,
         }
     }
 
@@ -586,8 +613,13 @@ impl<H: ToolHandler> McpGateway<H> {
     /// JSON-RPC notifications (no response must be sent) and `Some(json)` for
     /// requests or protocol errors.
     pub fn handle_str(&self, raw_json: &str) -> Option<String> {
+        self.handle_authenticated(raw_json, None)
+    }
+
+    /// Only the transport can supply a stable authenticated subject.
+    pub fn handle_authenticated(&self, raw_json: &str, subject: Option<&str>) -> Option<String> {
         let response = match modern::classify(raw_json) {
-            Ok((value, true)) => self.handle_modern(value)?,
+            Ok((value, true)) => self.handle_modern_for(value, subject)?,
             Ok((value, false)) => self.handle_value(value)?,
             Err(_) if serde_json::from_str::<Value>(raw_json).is_ok() => modern::ambiguous_json(),
             Err(err) => JsonRpcResponse::error(
@@ -665,6 +697,7 @@ impl<H: ToolHandler> McpGateway<H> {
             }
             "tools/list" => self.handle_tools_list(id, params),
             "tools/call" => self.handle_tools_call(id, params),
+            "resources/list" | "resources/read" if self.app().is_some() => self.handle_app(id, &method, params),
             _ => JsonRpcResponse::error(
                 id,
                 JsonRpcError::method_not_found(format!("method not found: {method}")),
@@ -747,12 +780,33 @@ impl<H: ToolHandler> McpGateway<H> {
                 tools: ToolsCapability {
                     list_changed: false,
                 },
+                resources: self.app().map(|_| json!({})),
+                extensions: self.app().map(|_| json!({apps::UI_EXTENSION: {}})),
             },
             server_info: self.config.server_info.clone(),
             instructions: self.config.instructions.clone(),
         };
 
         serialize_success(id, result)
+    }
+
+    /// La vue MCP Apps, seulement si son outil est publié dans cette vue.
+    pub(crate) fn app(&self) -> Option<&apps::AppView> {
+        self.config.app.as_ref().filter(|app| self.has_published_tool(app.tool))
+    }
+
+    /// `resources/list` et `resources/read` de l'ère `initialize` : la vue seule.
+    fn handle_app(&self, id: JsonRpcId, method: &str, params: Option<Value>) -> JsonRpcResponse {
+        let params = match params {
+            None | Some(Value::Null) => Map::new(),
+            Some(Value::Object(map)) => map,
+            Some(_) => return JsonRpcResponse::error(id, JsonRpcError::invalid_params("params must be an object")),
+        };
+        let allowed = if method == "resources/list" { "cursor" } else { "uri" };
+        if params.keys().any(|key| key != "_meta" && key != allowed) {
+            return JsonRpcResponse::error(id, JsonRpcError::invalid_params(format!("unexpected {method} parameter")));
+        }
+        self.handle_resource(id, method, &params, false)
     }
 
     fn handle_ping(&self, id: JsonRpcId, params: Option<Value>) -> JsonRpcResponse {
@@ -789,11 +843,18 @@ impl<H: ToolHandler> McpGateway<H> {
             }
         }
 
-        let tools = self.published_tools();
-        JsonRpcResponse::success(id, json!({ "tools": tools }))
+        let mut result = json!({ "tools": self.published_tools() });
+        if let Some(app) = self.app() { app.annotate(&mut result["tools"]); }
+        JsonRpcResponse::success(id, result)
     }
 
     fn handle_tools_call(&self, id: JsonRpcId, params: Option<Value>) -> JsonRpcResponse {
+        // Each synchronous tool call gets its own scope, including untraced calls.
+        let trace = trace::TraceContext::from_meta(params.as_ref().and_then(|p| p.get("_meta")));
+        trace::in_scope(trace, || self.dispatch_tool(id, params))
+    }
+
+    fn dispatch_tool(&self, id: JsonRpcId, params: Option<Value>) -> JsonRpcResponse {
         let mut map = match params {
             Some(Value::Object(map)) => map,
             _ => {
@@ -804,6 +865,9 @@ impl<H: ToolHandler> McpGateway<H> {
             }
         };
 
+        if modern::CONTINUATIONS.iter().any(|key| map.contains_key(*key)) {
+            return JsonRpcResponse::error(id, JsonRpcError::invalid_params("Unexpected tool continuation"));
+        }
         let name = match map.remove("name") {
             Some(Value::String(name)) if !name.trim().is_empty() => name,
             _ => {
@@ -834,6 +898,14 @@ impl<H: ToolHandler> McpGateway<H> {
                 id,
                 JsonRpcError::invalid_params(format!("unknown or unavailable tool: {name}")),
             );
+        }
+
+        // The extension shares the tool's authorization checks, but its
+        // internal action is outside the public tool schema in both eras.
+        if self.config.skills.as_deref() == Some(name.as_str())
+            && arguments.get("action").and_then(Value::as_str) == Some("mcp")
+        {
+            return JsonRpcResponse::error(id, JsonRpcError::invalid_params("unknown skill action"));
         }
 
         match self.handler.call(&name, arguments) {

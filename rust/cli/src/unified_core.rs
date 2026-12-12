@@ -190,7 +190,8 @@ mod tests {
                 profile.clone(),allow_import,false,&mut catalogue,&mut handlers)
                 .expect("real Core handlers must be composed over the shared owner");
             assert_eq!(catalogue.len(),17);
-            Self {router:McpGateway::new(GatewayConfig::new("core-fixture","1"),catalogue,handlers),
+            let router = McpGateway::new(GatewayConfig::new("core-fixture","1"),catalogue,handlers);
+            Self {router:crate::runtime::with_tasks(router, &database, Some(profile.clone())),
                 database,profile,binding,root}
         }
         fn call(&self,name:&str,args:Value)->Value {
@@ -236,12 +237,25 @@ mod tests {
         assert!(denied(&fixture.call("agent_bridge_mission_checkpoint",json!({
             "actor_context_handle":first["context_handle"],"mission_id":created["mission_id"],
             "if_revision":999,"summary":"stale"}))));
+        let task = |method: &str, mut params: Value| -> Value {
+            params["_meta"] = json!({"io.modelcontextprotocol/protocolVersion":"2026-07-28",
+                "io.modelcontextprotocol/clientCapabilities":{"extensions":{"io.modelcontextprotocol/tasks":{}},"elicitation":{"form":{}}}});
+            let frame = json!({"jsonrpc":"2.0","id":1,"method":method,"params":params});
+            serde_json::from_str(&fixture.router.handle_authenticated(&frame.to_string(), Some("owner")).unwrap()).unwrap()
+        };
+        let seed = task("tools/call", json!({"name":agent_bridge_missions::tasks::TOOL, "arguments":{
+            "actor_context_handle":first["context_handle"],"mission_id":created["mission_id"],"goal":"Verify","idempotency_key":"verify"}}));
+        assert_eq!(seed["result"]["status"], "input_required");
         fixture.profile.set(DesktopProfile::ReadOnly).unwrap();
+        let update = json!({"taskId":seed["result"]["taskId"],"inputResponses":{"confirm":{"action":"accept","content":{"confirm":true}}}});
+        assert_eq!(task("tasks/update", update.clone())["error"]["code"], -32602);
         assert_eq!(fixture.success("agent_bridge_mission_get",own)["mission_id"],created["mission_id"]);
         assert!(denied(&fixture.call("agent_bridge_context_create",json!({}))));
         assert!(denied(&fixture.call("agent_bridge_mission_checkpoint",json!({
             "actor_context_handle":first["context_handle"],"mission_id":created["mission_id"],
             "if_revision":created["revision"],"summary":"must not mutate"}))));
+        fixture.profile.set(DesktopProfile::FullyUnlocked).unwrap();
+        assert_eq!(task("tasks/get", json!({"taskId":update["taskId"]}))["result"]["status"], "input_required");
     }
 
     #[test]
