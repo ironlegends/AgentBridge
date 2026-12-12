@@ -4,6 +4,10 @@ User-visible changes are grouped by version and dated using the UTC publication 
 
 ## [Unreleased]
 
+### Fixed
+
+- Outgoing MCP calls keep their trace ID across confirmation rounds and task requests. Each request gets a fresh span. [#111](https://github.com/ironlegends/AgentBridge/issues/111)
+
 ## [2.8.0] - 2026-12-12
 
 See the [release notes](docs/RELEASE-v2.8.0.md) for the three desktop packages, Windows CLI and safe rollback.
