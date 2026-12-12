@@ -241,6 +241,8 @@ async fn handle_request(app: Gateway, request: Request, is_mcp: bool, audit: &Re
             return refuse(audit, StatusCode::SERVICE_UNAVAILABLE, "workstation_stopping", "workstation is stopping");
         };
         if is_mcp { audit.observe_frame(&bytes); }
+        let needs_webhook = is_mcp && app.audience == Audience::Missions
+            && app.router.needs_webhook_principal(&bytes);
         let (Ok(auth),Ok(origin),Ok(content_type)) = (header(&parts.headers,"authorization"),
             header(&parts.headers,"origin"),header(&parts.headers,"content-type")) else {
             return refuse(audit, StatusCode::BAD_REQUEST, "invalid_http_headers", "invalid HTTP headers");
@@ -356,6 +358,15 @@ async fn handle_request(app: Gateway, request: Request, is_mcp: bool, audit: &Re
                     && unified.as_ref().is_some_and(|route| crate::actor_proof::is_advertised(&route.router)) {
                     Some(crate::actor_proof::Audience::OAuthGrant(subject.clone()))
                 } else { None };
+                // Keep no bearer or strong OAuth owner in a subscription.
+                let webhook_caller = needs_webhook.then(|| oauth.webhook_subject(auth, &first).ok()).flatten()
+                    .map(|held| {
+                        let owner = Arc::downgrade(&app.oauth);
+                        let effects = app.effects.clone();
+                        crate::webhooks::Principal { subject: held.fingerprint(), active: Arc::new(move ||
+                            owner.upgrade().is_some_and(|owner|
+                                owner.lock().is_ok_and(|owner| owner.webhook_subject_active(&held))) && effects.is_open()) }
+                    });
                 drop(oauth);
                 let (router, extension_guard, response_limit, response_permit) =
                     if let Some(selected) = unified.as_ref() {
@@ -404,6 +415,7 @@ async fn handle_request(app: Gateway, request: Request, is_mcp: bool, audit: &Re
                 let (routed, admission) = app.request_audit.sessions.prepare_dispatch(client.clone(), router, frame, response_limit, || {
                     #[cfg(windows)]
                     let _actor_admission = crate::actor_proof::enter(actor_audience);
+                    let _webhook_caller = crate::webhooks::enter(webhook_caller);
                     let routed = crate::extensions::with_authenticated_cache(cache_request, || {
                         if let Some(selected) = unified.as_ref().filter(|_| is_read_batch) {
                             let selected = Arc::clone(selected);
@@ -507,14 +519,14 @@ async fn handle_request(app: Gateway, request: Request, is_mcp: bool, audit: &Re
     response
 }
 
-pub fn serve(database: &Path, state: &Path, origin: &str, port: u16) -> Result<(),RuntimeError> {
+pub fn serve(database: &Path, state: &Path, origin: &str, port: u16, webhooks: bool) -> Result<(),RuntimeError> {
     runtime::check_port(port)?;
     let public_host = origin.parse::<Uri>()?.authority().ok_or("public origin needs an authority")?.as_str().to_owned();
     let event_loop = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build()?;
     event_loop.block_on(async move {
         let listener = agent_bridge_http::bind_loopback(port).await?;
         let oauth = OAuthServer::open(OAuthConfig {state_dir:state.to_owned(),public_origin:origin.to_owned(),audience:Audience::Missions})?;
-        let missions = runtime::missions(database)?;
+        let missions = if webhooks { runtime::missions_with_webhooks(database)? } else { runtime::missions(database)? };
         // This listener's audit ring is reserved for local diagnostics in issue #160.
         let request_audit = Arc::new(RequestAudit::open_with_optional_history_dir(
             Some(&crate::audit_history::default_history_dir(state)),
@@ -526,8 +538,12 @@ pub fn serve(database: &Path, state: &Path, origin: &str, port: u16) -> Result<(
             public_host,loopback_host:format!("127.0.0.1:{port}"),requests:Arc::new(Semaphore::new(32)),
             effects:OperationAdmission::default(),
             extension_guard:None, unified:None };
+        let effects = app.effects.clone();
         let router = axum::Router::new().fallback(handle).with_state(app);
-        axum::serve(listener,router).with_graceful_shutdown(async { let _ = tokio::signal::ctrl_c().await; }).await?;
+        axum::serve(listener,router).with_graceful_shutdown(async move {
+            let _ = tokio::signal::ctrl_c().await;
+            effects.close();
+        }).await?;
         request_audit.flush_history(Duration::from_secs(2));
         Ok(())
     })

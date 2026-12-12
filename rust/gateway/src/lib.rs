@@ -259,6 +259,9 @@ impl GatewayConfig {
         self
     }
 
+    /// At least one event offers webhook delivery, also on legacy sessions.
+    pub(crate) fn webhooks(&self) -> bool { self.events.iter().any(|event| event.webhook.is_some()) }
+
     pub fn with_strict_version_negotiation(mut self, strict: bool) -> Self {
         self.strict_version_negotiation = strict;
         self
@@ -503,6 +506,8 @@ struct InitializeResult {
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct ServerCapabilities {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    events: Option<Map<String, Value>>,
     tools: ToolsCapability,
     #[serde(skip_serializing_if = "Option::is_none")]
     resources: Option<Value>,
@@ -681,6 +686,15 @@ impl<H: ToolHandler> McpGateway<H> {
         let response = match method.as_str() {
             "initialize" => self.handle_initialize(id, params),
             "ping" => self.handle_ping(id, params),
+            // Legacy sessions can subscribe by webhook but cannot poll.
+            "events/list" | "events/subscribe" | "events/unsubscribe" if self.config.webhooks() => {
+                let params = match params { None | Some(Value::Null) => Map::new(), Some(Value::Object(map)) => map,
+                    Some(_) => return Some(JsonRpcResponse::error(id, JsonRpcError::invalid_params("params must be an object"))) };
+                match self.dispatch_event(&method, &params, true) {
+                    Ok(result) => JsonRpcResponse::success(id, result),
+                    Err(error) => JsonRpcResponse::error(id, error),
+                }
+            }
             "tools/list" => self.handle_tools_list(id, params),
             "tools/call" => self.handle_tools_call(id, params),
             "resources/list" | "resources/read" if self.app().is_some() => self.handle_app(id, &method, params),
@@ -762,6 +776,7 @@ impl<H: ToolHandler> McpGateway<H> {
         let result = InitializeResult {
             protocol_version: negotiated_version,
             capabilities: ServerCapabilities {
+                events: self.config.webhooks().then(Map::new),
                 tools: ToolsCapability {
                     list_changed: false,
                 },

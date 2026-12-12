@@ -387,9 +387,20 @@ pub(crate) mod tests {
 
         // Sign the poll handler's normalized replay arguments, not the wire envelope.
         drop(db);
-        let router = crate::runtime::recovery_fixture_router(&path).unwrap();
         let proof = sign(&replacement, id, 5, "agent_bridge_mission_events",
             json!({"mission_id":mid,"cursor":"0","max_events":100}));
+        // A subscription cannot consume the poll proof or turn it into a reusable handle.
+        {
+            let _grant = crate::webhooks::enter(Some(crate::webhooks::Principal {
+                subject: "fixture".into(), active: std::sync::Arc::new(|| true) }));
+            let events = crate::runtime::missions_with_webhooks(&path).unwrap();
+            let denied = events.handle_value(json!({"jsonrpc":"2.0","id":1,"method":"events/subscribe","params":{
+                "name":"mission.event","arguments":{"mission_id":mid,"actor_context_handle":proof["actor_context_handle"]},
+                "delivery":{"mode":"webhook","url":"https://hook.fixture/events","secret":crate::webhooks::test_secret(false)}
+            }})).unwrap();
+            assert_eq!(denied.error.unwrap().code, agent_bridge_gateway::modern::EVENT_FORBIDDEN);
+        }
+        let router = crate::runtime::recovery_fixture_router(&path).unwrap();
         let response = router.handle_modern(json!({"jsonrpc":"2.0","id":1,"method":"events/poll","params":{
             "_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{}},
             "name":"mission.event","arguments":{"mission_id":mid,"actor_context_handle":proof["actor_context_handle"]},

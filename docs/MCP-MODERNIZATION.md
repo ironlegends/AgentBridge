@@ -228,13 +228,31 @@ The reverted modern-only commit is `b01a592`; its refusal tests are replaced by 
 
 ## Mission journal polling
 
-On the mission-only HTTP router and foreground stdio views that allow `agent_bridge_mission_get`, MCP 2026-07-28 clients can discover `io.modelcontextprotocol/events` and list `mission.event` with `events/list`. The separate unified workstation Web router and legacy clients do not gain this extension. No tool is added.
+On the mission-only HTTP router and foreground stdio views that allow `agent_bridge_mission_get`, MCP 2026-07-28 clients can discover `io.modelcontextprotocol/events` and list `mission.event` with `events/list`. The unified Workstation Web router has no event surface. No tool is added.
 
-Call `events/poll` with `name: "mission.event"` and the attached member's `mission_id` and private `actor_context_handle` in `arguments`. Omit `cursor` or send null to start at the current position without history. Save each returned cursor, scoped to the same mission. Replay accepts `maxAgeMs` up to ten years, marks skipped entries with `truncated` and caps `maxEvents` at 100. Drain pages while `hasMore` is true, then wait `nextPollMs`. Entries identify the event type; use the mission tools for details.
+Call `events/poll` with `name: "mission.event"` and the attached member's `mission_id` and private `actor_context_handle` in `arguments`. Omit `cursor` or send null to start at the current position without history. Save each returned cursor, scoped to the same mission. Replay accepts `maxAgeMs` up to ten years, marks skipped entries with `truncated` and caps `maxEvents` at 100. Drain pages while `hasMore` is true, then wait `nextPollMs`. Entries identify the event type. Use the mission tools for details.
 
 Windows local stdio also accepts a one-use actor proof. Sign `agent_bridge_mission_events` and the normalized arguments: `mission_id`, the replay `cursor` and `max_age_ms` when applicable, and `max_events` after capping if supplied. Mission-only HTTP uses the private handle, not this proof.
 
-Under [SEP-3415](https://modelcontextprotocol.io/seps/3415-events-extension), HTTP requires `Mcp-Name` matching `params.name` for `events/poll`, `events/stream`, `events/subscribe` and `events/unsubscribe`, but not on `events/list`. A missing or mismatched required header returns HTTP 400 (`-32020`). Push and webhook delivery return `Unsupported` (`-32026`) for the listed event; there are no webhook subscriptions to remove (`-32023`).
+Under [SEP-3415](https://modelcontextprotocol.io/seps/3415-events-extension), modern HTTP requires `Mcp-Name` matching `params.name` for `events/poll`, `events/stream`, `events/subscribe` and `events/unsubscribe`. Omit that header on `events/list`. A missing or mismatched required header returns HTTP 400 (`-32020`). Streaming push via `events/stream` returns `Unsupported` (`-32026`). Webhooks require the opt-in listener below.
+
+### Signed mission webhooks
+
+On Windows, Linux and macOS, only the OAuth Missions listener can send HTTPS webhooks. Use the private context handle of an attached member. A one-use Windows actor proof cannot authorize a subscription.
+
+```sh
+agent-bridge gemini serve <database> <private-state> <https-origin> <loopback-port> --mission-webhooks
+```
+
+Omit the flag to keep webhooks off. Stdio, unauthenticated loopback HTTP and Workstation do not offer webhooks. When enabled, `events/list` offers `poll` and `webhook` on 2026-07-28. Legacy `initialize` clients discover `capabilities.events` and see only `webhook` in the list.
+
+1. Call `events/subscribe` with the poll name and arguments, plus `delivery: {mode: "webhook", url, secret}`. Prefix the base64 encoding of 24 to 64 random bytes with `whsec_`. Provide an optional replay `cursor`, `maxAgeMs` and suggested `ttlMs`. An omitted or null TTL grants one hour. Finite suggestions are clamped to one minute through one hour.
+2. Use a public HTTPS DNS name on port 443. Each attempt resolves the name, rejects mixed or non-public answers, pins the addresses and disables redirects, proxies and automatic retries. The first subscription for a grant and URL requires a signed verification POST. Verify the signature, then echo the challenge as `{"challenge":"<nonce>"}` in a 2xx JSON response of at most 64 KiB. Verification failure returns `CallbackEndpointError` (`-32027`) with a categorical `data.reason`.
+3. Store the returned `id`, `cursor` and `refreshBefore`. Check `truncated` for age-limited replay. The listener fixes the time cutoff and the last journal position at subscription time. It evaluates each replayed entry against that cutoff in journal order, even if timestamps go backwards. Later entries are live and bypass the age filter. Refresh with the same grant, URL, name and arguments before expiry. A live refresh replaces the signing key and retains the original replay bounds and delivery watermark. After expiry or a restart, supply the last saved cursor for replay.
+4. Verify the Standard Webhooks signature over the exact bytes of `webhook-id.webhook-timestamp.body`. Check freshness and deduplicate retries by `webhook-id`. Each delivery carries `X-MCP-Subscription-Id` and an independent message ID. The body contains the journal `eventId`, name, timestamp, cursor and only the mission ID and event type in `data`. Treat the payload as untrusted. Persist it before acknowledging with 2xx.
+5. To unsubscribe, repeat the name, arguments and `delivery: {url}` under the same grant. A repeated secret is ignored. A missing subscription returns `NotFound` (`-32023`).
+
+The listener holds at most 16 subscriptions per grant and 64 total in memory. Delivery checks the grant and actor membership without recording actor activity. Attempts have a ten-second network budget, including DNS. HTTP 410 and 413 discard only that event. Three failures retire the current lease. A renewal during the last attempt keeps the new lease and the same `webhook-id`. Rotating back to a previous key never revalidates a pending signature. Revocation, expiration, detachment and shutdown prevent further attempts. A request already sent cannot be recalled.
 
 ## Skills over MCP (#129)
 

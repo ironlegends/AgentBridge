@@ -57,7 +57,7 @@ Dynamic Client Registration remains the default. An [isolated ChatGPT CIMD pilot
 
 Since v2.7.0, foreground workspace `stdio` supports mission-owner cancellation on Windows, macOS, and Linux, even when project files are read-only. See [mission tools](docs/TOOLS.md#1-missions--shared-subtasks-16-tools).
 
-In this source tree, a client attached to a mission can [poll its journal](docs/MCP-MODERNIZATION.md#mission-journal-polling) when `server/discover` advertises Events. This does not add a tool to the unified workstation or wake an idle client.
+In this source tree, a client attached to a mission can [poll its journal](docs/MCP-MODERNIZATION.md#mission-journal-polling) when `server/discover` advertises Events. On Windows, Linux and macOS, the operator can also enable [signed mission webhooks](docs/MCP-MODERNIZATION.md#signed-mission-webhooks) with `gemini serve ... --mission-webhooks` on the OAuth Missions listener. The unified Workstation catalog stays unchanged.
 
 Clients can supply a [W3C trace context](docs/MCP-MODERNIZATION.md#trace-context-sep-414) to correlate an audited MCP request with its extension call. The trace ID is visible to the operator and the extension, including public documentation servers. Keep secrets out of trace metadata.
 

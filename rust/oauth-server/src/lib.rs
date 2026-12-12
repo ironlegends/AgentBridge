@@ -90,6 +90,20 @@ impl std::fmt::Debug for AuthorizedIdentity{
     }
 }
 
+/// Opaque, in-memory grant reference. No bearer, serializable grant ID or debug output.
+pub struct WebhookSubject {
+    grant: String,
+    identity: AuthorizedIdentity,
+}
+
+impl WebhookSubject {
+    pub fn fingerprint(&self) -> String {
+        use sha2::{Digest, Sha256};
+        hex::encode(Sha256::digest(json!(["agent-bridge.webhook.subject.v1", self.grant,
+            self.identity.client_id, self.identity.resource]).to_string()))
+    }
+}
+
 #[derive(Clone)]
 pub(crate) enum AuthorizationFlow{
     PendingLocalApproval(String),
@@ -233,6 +247,10 @@ impl OAuthServer {
         {return Err(OAuthError::bad("invalid_token",401));}
         let grant_id=access.get("grant").and_then(Value::as_str)
             .ok_or(OAuthError::bad("invalid_token",401))?;
+        self.authorize_grant_at(grant_id, now)
+    }
+
+    fn authorize_grant_at(&self, grant_id: &str, now: i64) -> Result<AuthorizedIdentity> {
         let grant=collection(&self.data,"grants")?.get(grant_id)
             .ok_or(OAuthError::bad("invalid_token",401))?;
         if model::revoked_extension(grant)
@@ -284,6 +302,25 @@ impl OAuthServer {
         let material=serde_json::to_vec(&json!(["agent-bridge.documentary-task.subject.v1",
             grant,expected.client_id,expected.resource,expected.capability]))?;
         Ok(hex::encode(Sha256::digest(material)))
+    }
+
+    /// Only the dedicated Missions audience may authorize a callback.
+    pub fn webhook_subject(&self, authorization: Option<&str>, expected: &AuthorizedIdentity) -> Result<WebhookSubject> {
+        if expected.audience != Audience::Missions || !expected.capability.is_legacy()
+            || self.authorize_mcp(authorization)? != *expected {
+            return Err(OAuthError::bad("invalid_token",401));
+        }
+        let bearer=authorization.and_then(|s|s.strip_prefix("Bearer ")).ok_or(OAuthError::bad("invalid_token",401))?;
+        let access=collection(&self.data,"access")?.get(&digest(bearer)).ok_or(OAuthError::bad("invalid_token",401))?;
+        let grant=access.get("grant").and_then(Value::as_str).ok_or(OAuthError::bad("invalid_token",401))?;
+        Ok(WebhookSubject { grant: grant.to_owned(), identity: expected.clone() })
+    }
+
+    /// Reuse the bearer path's grant checks across token refreshes. Only the
+    /// original grant may keep a subscription alive.
+    pub fn webhook_subject_active(&self, subject: &WebhookSubject) -> bool {
+        self.ensure_healthy().is_ok() && now_ms().and_then(|now| self.authorize_grant_at(&subject.grant, now))
+            .is_ok_and(|identity| identity == subject.identity)
     }
 
     pub(crate) fn persisted_client(&self,id:&str)->Option<Client>{

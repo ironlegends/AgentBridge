@@ -153,21 +153,35 @@ pub fn inspect_revision(project: &Path, database: &Path, settings: &Path) -> Res
 
 /// Internal poll handler and signing name, never a published tool.
 const MISSION_EVENTS: &str = "agent_bridge_mission_events";
+/// Internal webhook subscription handler, never a published tool.
+const MISSION_WEBHOOKS: &str = "agent_bridge_mission_webhooks";
+
+#[derive(Default)]
+enum MissionTransport {
+    #[default]
+    Local,
+    Foreground,
+    OAuthWebhooks,
+}
 
 pub fn missions(database_path: &Path) -> Result<Router, RuntimeError> {
-    mission_transport(database_path, false).map(|(router, _)| router)
+    mission_transport(database_path, MissionTransport::default()).map(|(router, _)| router)
+}
+
+pub(crate) fn missions_with_webhooks(database_path: &Path) -> Result<Router, RuntimeError> {
+    mission_transport(database_path, MissionTransport::OAuthWebhooks).map(|(router, _)| router)
 }
 
 #[cfg(all(test, windows))]
 pub(crate) fn recovery_fixture_router(database_path: &Path) -> Result<Router, RuntimeError> {
-    mission_transport(database_path, true).map(|(router, _)| router)
+    mission_transport(database_path, MissionTransport::Foreground).map(|(router, _)| router)
 }
 
-fn mission_transport(database_path: &Path, recoverable_actors: bool) -> Result<(Router, SharedCoreDatabase), RuntimeError> {
+fn mission_transport(database_path: &Path, transport: MissionTransport) -> Result<(Router, SharedCoreDatabase), RuntimeError> {
     // Mission-only HTTP has no workstation sessions or watchdog to keep.
     let mut supervisors = Vec::new();
     open_qualified(database_path, None, None, None, None, None,
-        #[cfg(any(windows, unix))] None, CatalogueSelection::Unified,recoverable_actors,&mut supervisors)
+        #[cfg(any(windows, unix))] None, CatalogueSelection::Unified,transport,&mut supervisors)
 }
 
 /// Standalone Web MCP file-READ router. Unlike the mission/stdio gateway this
@@ -845,7 +859,7 @@ fn open_qualified(
     learn_approval: Option<crate::browser_docs::learn::LocalLearnApproval>,
     #[cfg(any(windows, unix))] native_chrome_approval: Option<crate::browser_docs::interactive::LocalInteractiveApproval>,
     selected: CatalogueSelection,
-    _recoverable_actors: bool,
+    transport: MissionTransport,
     // Owned by serve_stdio. Drop is a safe fallback on early failures.
     supervisors: &mut Vec<crate::terminal::SessionSupervisor>,
 ) -> Result<(Router, SharedCoreDatabase), RuntimeError> {
@@ -872,9 +886,10 @@ fn open_qualified(
     // Keep the historical mission-only and HTTP contracts. Foreground workspace
     // stdio uses the portable Core cancellation operations on every supported OS.
     catalog.retain(|tool| tool.name != "agent_bridge_mission_handoff");
-    let cancellation = _recoverable_actors && (cfg!(windows) || workspace.is_some());
+    let recoverable_actors = matches!(transport, MissionTransport::Foreground);
+    let cancellation = recoverable_actors && (cfg!(windows) || workspace.is_some());
     #[cfg(windows)]
-    if _recoverable_actors {
+    if recoverable_actors {
         crate::actor_proof::advertise(&mut catalog);
         if workspace.is_none() {
             tool_docs::advertise_cancellation(&mut catalog);
@@ -913,6 +928,12 @@ fn open_qualified(
                 Err(error) => Ok(ToolCallResult::tool_error(format!("CORE_{}: {}", error.code, error.message))),
             }
         });
+    }
+    // Only Core context handles can authorize background delivery. Never redeem a one-use actor proof here.
+    let webhooks = events && matches!(transport, MissionTransport::OAuthWebhooks);
+    if webhooks {
+        let registry = crate::webhooks::Registry::new(Arc::clone(&database));
+        handlers.register(MISSION_WEBHOOKS, move |args| registry.handle(args));
     }
     let mission_count = catalog.len();
     let ext_scope = if let Some(work) = &workspace {
@@ -1002,13 +1023,14 @@ fn open_qualified(
             description: "A new entry in the journal of a mission the actor is attached to. Read the details with the mission tools.".into(),
             input_schema: json!({"type":"object","required":["actor_context_handle","mission_id"],
                 "additionalProperties":false,"properties":{
-                "actor_context_handle":{"type":"string","description":if cfg!(windows) && _recoverable_actors {
+                "actor_context_handle":{"type":"string","description":if cfg!(windows) && recoverable_actors {
                     "Private context handle or one-use proof for agent_bridge_mission_events."
                 } else { "Private context handle." }},
                 "mission_id":{"type":"string","pattern":"^mis_[0-9a-f]{32}$"}}}),
             payload_schema: json!({"type":"object","required":["mission_id","event_type"],"properties":{
                 "mission_id":{"type":"string"},"event_type":{"type":"string"}}}),
             handler: MISSION_EVENTS.into(),
+            webhook: webhooks.then(|| MISSION_WEBHOOKS.into()),
         }]);
     }
     if selected.is_unified() {
@@ -1172,7 +1194,7 @@ pub fn serve_stdio(
         database_path, qualified, settings, window_approval, docs_approval,
         learn_approval,
         #[cfg(any(windows, unix))] native_chrome_approval,
-        selected,true,&mut supervisors,
+        selected,MissionTransport::Foreground,&mut supervisors,
     )?;
     let history_dir = settings.map(crate::audit_history::default_history_dir);
     let audit = Arc::new(crate::request_audit::RequestAudit::open_with_optional_history_dir(
@@ -1282,7 +1304,7 @@ pub fn check_port(port: u16) -> Result<(), RuntimeError> {
 pub fn serve_http(database: &Path, port: u16, ui: Option<(u16, &Path)>) -> Result<(), RuntimeError> {
     check_port(port)?;
     if let Some((port, _)) = ui { check_port(port)?; }
-    let (router, database) = mission_transport(database, false)?;
+    let (router, database) = mission_transport(database, MissionTransport::Local)?;
     let audit = Arc::new(crate::request_audit::RequestAudit::new()?);
     let runtime = tokio::runtime::Builder::new_multi_thread().enable_all().build()?;
     runtime.block_on(async move {
@@ -1352,7 +1374,7 @@ mod session_transport_tests {
         drop(CoreDatabase::initialize_new(&db).unwrap());
         let mut supervisors=Vec::new();
         let (router,owner)=open_qualified(&db,None,None,None,None,None,
-            #[cfg(any(windows,unix))] None,CatalogueSelection::Core,true,&mut supervisors).unwrap();
+            #[cfg(any(windows,unix))] None,CatalogueSelection::Core,MissionTransport::Foreground,&mut supervisors).unwrap();
         let mut out=Vec::new();
         let frames=[
             json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26"}}),
@@ -1377,7 +1399,7 @@ mod session_transport_tests {
         drop(router);drop(owner);
         assert!(supervisors.is_empty());
         let refused=open_qualified(&db,None,None,None,None,None,
-            #[cfg(any(windows,unix))] None,CatalogueSelection::Extensions,true,&mut supervisors);
+            #[cfg(any(windows,unix))] None,CatalogueSelection::Extensions,MissionTransport::Foreground,&mut supervisors);
         assert!(refused.err().unwrap().to_string().contains("CATALOGUE_SELECTION_UNAVAILABLE"));
     }
 
@@ -1442,7 +1464,7 @@ mod session_transport_tests {
             None, None, None, None,
             #[cfg(any(windows, unix))] None,
             CatalogueSelection::Unified,
-            true,
+            MissionTransport::Foreground,
             &mut supervisors,
         ).unwrap();
         let legacy = run_stdio(&ro_router, &legacy_frames);
@@ -1678,7 +1700,7 @@ mod session_transport_tests {
             None, None, None, None,
             #[cfg(any(windows, unix))] None,
             CatalogueSelection::Unified,
-            true,
+            MissionTransport::Foreground,
             &mut supervisors,
         ).unwrap();
         let rw_legacy = run_stdio(&rw_router, &legacy_frames);
@@ -1718,7 +1740,7 @@ mod session_transport_tests {
             None, None, None, None,
             #[cfg(any(windows, unix))] None,
             CatalogueSelection::Core,
-            true,
+            MissionTransport::Foreground,
             &mut supervisors,
         ).unwrap();
         let narrow_legacy = run_stdio(&narrow_router, &legacy_frames);
@@ -1803,6 +1825,9 @@ mod session_transport_tests {
             serde_json::from_str(call("tools/call", json!({"name":name,"arguments":arguments}))["result"]["content"][0]["text"].as_str().unwrap()).unwrap()
         };
         assert!(call("server/discover", json!({}))["result"]["capabilities"]["extensions"]["io.modelcontextprotocol/events"].is_object());
+        assert_eq!(call("events/list", json!({}))["result"]["events"][0]["delivery"], json!(["poll"]));
+        assert!(router.handle_value(json!({"jsonrpc":"2.0","method":"initialize","id":1,
+            "params":{"protocolVersion":"2025-06-18"}})).unwrap().result.unwrap()["capabilities"].get("events").is_none());
         let (owner, stranger) = (tool("agent_bridge_context_create", json!({})), tool("agent_bridge_context_create", json!({})));
         let mission = tool("agent_bridge_mission_create", json!({"actor_context_handle":owner["context_handle"],
             "goal":"Watch","idempotency_key":"watch"}));
@@ -1816,6 +1841,22 @@ mod session_transport_tests {
         assert_eq!(poll(&stranger, Value::Null)["error"]["code"], -32024);
         assert_eq!(poll(&owner, json!("x"))["error"]["code"], -32602);
         assert_eq!(call("tools/call", json!({"name":MISSION_EVENTS,"arguments":{}}))["error"]["code"], -32602);
+        {
+            let params = |url: &str| json!({"name":"mission.event",
+                "arguments":{"actor_context_handle":owner["context_handle"],"mission_id":mission["mission_id"]},
+                "delivery":{"mode":"webhook","url":url,"secret":crate::webhooks::test_secret(false)}});
+            assert_eq!(call("events/subscribe",params("https://hook.fixture/x"))["error"]["code"], -32026);
+            drop(router);
+            let enabled = missions_with_webhooks(&_fixture.0.join("core.sqlite")).unwrap();
+            let subscribe = |url: &str| enabled.handle_value(json!({"jsonrpc":"2.0","id":1,
+                "method":"events/subscribe","params":params(url)})).unwrap().error.unwrap().code;
+            assert_eq!(subscribe("https://hook.fixture/x"), -32024);
+            let _caller = crate::webhooks::enter(Some(crate::webhooks::Principal {
+                subject: "fixture".into(), active: Arc::new(|| true) }));
+            for url in ["http://hook.fixture/x", "https://127.0.0.1/x", "https://hooks.local/x"] {
+                assert_eq!(subscribe(url), -32602, "{url}");
+            }
+        }
     }
 
     #[test]
