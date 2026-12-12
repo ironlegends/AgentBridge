@@ -1,0 +1,114 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<title>Agent Bridge missions</title>
+<style>
+  :root { color-scheme: light dark; font: 13px/1.4 system-ui, sans-serif; }
+  body { margin: 0; padding: 12px; overflow-wrap: anywhere; }
+  table { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; }
+  th, td { text-align: left; vertical-align: top; padding: 6px; border-bottom: 1px solid color-mix(in srgb, currentColor 15%, transparent); }
+  th { font-weight: 600; }
+  td:last-child { font-family: ui-monospace, monospace; opacity: .8; }
+  p { margin: 4px 0 8px; font-weight: 500; }
+  @media (min-width: 541px) {
+    th:nth-child(2) { min-width: 7em; }
+    th:nth-child(3) { min-width: 12em; }
+    td:first-child { max-width: 36ch; }
+  }
+  @media (max-width: 540px) {
+    thead { position: absolute; clip-path: inset(50%); }
+    table:not([hidden]), tbody, tr { display: block; }
+    tr { padding-block: 8px; border-top: 1px solid color-mix(in srgb, currentColor 20%, transparent); }
+    tbody td { display: block; border: none; padding: 2px 0; }
+    td:first-child { font-weight: 600; }
+    td:nth-child(2)::before { content: "Status · "; }
+    td:nth-child(3)::before { content: "Updated · "; }
+  }
+</style>
+</head>
+<body>
+<p id="state" role="status">Waiting for the mission list.</p>
+<table hidden aria-label="Attached missions"><thead><tr><th>Goal</th><th>Status</th><th>Updated</th><th>Mission</th></tr></thead><tbody></tbody></table>
+<script>
+// Read-only view: it only renders the tool result the host sends and calls no tool.
+(() => {
+  const host = window.parent;
+  if (host === window) return;
+  const version = "2026-01-26";
+  let origin;
+  const send = message => host.postMessage({ jsonrpc: "2.0", ...message },
+    origin && origin !== "null" ? origin : "*");
+  const state = document.getElementById("state");
+  const resize = new ResizeObserver(() => send({ method: "ui/notifications/size-changed",
+    params: { width: document.body.scrollWidth, height: document.body.scrollHeight } }));
+  // Only attached missions: the list itself, or its `missions` field. Invitations are not shown.
+  function rows(result) {
+    if (result?.isError) return [];
+    let data = result?.structuredContent;
+    if (data == null && Array.isArray(result?.content)) {
+      const text = result.content.find(c => c?.type === "text")?.text;
+      try { data = JSON.parse(text); } catch { return []; }
+    }
+    const list = Array.isArray(data) ? data : data?.missions;
+    return Array.isArray(list) && list.length <= 100
+      ? list.filter(m => typeof m?.mission_id === "string") : [];
+  }
+  const table = document.querySelector("table");
+  function render(result, status) {
+    const missions = rows(result);
+    table.tBodies[0].replaceChildren(...missions.map(m => {
+      const tr = document.createElement("tr");
+      for (const key of ["goal", "status", "updated_at", "mission_id"]) {
+        tr.insertCell().textContent = typeof m[key] === "string" ? m[key] : "";
+      }
+      return tr;
+    }));
+    table.hidden = missions.length === 0;
+    state.textContent = status ?? (result?.isError ? "The mission list could not be read."
+      : missions.length ? `${missions.length} attached mission${missions.length === 1 ? "" : "s"}` : "No attached missions to show.");
+  }
+  function receive(event) {
+    if (event.source !== host || event.data?.jsonrpc !== "2.0") return;
+    const { id, method, params, result, error } = event.data;
+    if (origin === undefined) {
+      if (id !== 1 || method !== undefined) return;
+      if (error || result?.protocolVersion !== version
+          || typeof result.hostInfo?.name !== "string" || typeof result.hostInfo?.version !== "string"
+          || !result.hostCapabilities || typeof result.hostCapabilities !== "object"
+          || Array.isArray(result.hostCapabilities)) {
+        state.textContent = "The host did not open the view.";
+        window.removeEventListener("message", receive);
+        return;
+      }
+      origin = event.origin;
+      send({ method: "ui/notifications/initialized", params: {} });
+      resize.observe(document.body);
+      return;
+    }
+    if (event.origin !== origin) return;
+    // Teardown and ping get an empty answer. Unknown host requests are refused.
+    if (method && id !== undefined) {
+      if (method === "ui/resource-teardown") {
+        resize.disconnect();
+        window.removeEventListener("message", receive);
+        render(null);
+      } else if (method !== "ping") return send({ id, error: { code: -32601, message: "Method not found" } });
+      send({ id, result: {} });
+    } else if (method === "ui/notifications/tool-input" || method === "ui/notifications/tool-input-partial") {
+      render(null, "Waiting for the mission list.");
+    } else if (method === "ui/notifications/tool-result") {
+      render(params);
+    } else if (method === "ui/notifications/tool-cancelled") {
+      render(null, "Mission listing cancelled.");
+    }
+  }
+  window.addEventListener("message", receive);
+  send({ id: 1, method: "ui/initialize", params: { protocolVersion: version,
+    appInfo: { name: "agent-bridge-missions", version: "1" }, appCapabilities: {} } });
+})();
+</script>
+</body>
+</html>

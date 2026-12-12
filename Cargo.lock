@@ -57,6 +57,7 @@ dependencies = [
 name = "agent-bridge-desktop"
 version = "0.2.0"
 dependencies = [
+ "base64",
  "cap-fs-ext",
  "cap-std",
  "libc",

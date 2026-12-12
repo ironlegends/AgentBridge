@@ -25,6 +25,7 @@ use uuid::Uuid;
 
 mod zip_import;
 mod operator_import;
+mod mcp;
 
 pub const TOOL_NAME: &str = "desktop_skill_manage";
 const REGISTRY_SCHEMA_VERSION: u64 = 1;
@@ -1356,10 +1357,10 @@ impl SkillManager {
                     ),
                 ));
             }
-            digest_inputs.push((disk.relative_path.as_str(), disk.bytes.len() as u64, actual_sha));
+            digest_inputs.push((disk.relative_path.as_str(), disk.bytes.len() as u64, expected.sha256.as_str()));
         }
 
-        let recomputed_hex = compute_canonical_package_digest(&digest_inputs);
+        let recomputed_hex = compute_canonical_package_digest(digest_inputs);
         let expected_hex = strip_sha256_prefix(canonical_version).unwrap_or("");
         if !ct_eq(recomputed_hex.as_bytes(), expected_hex.as_bytes()) {
             return Err(SkillError::new(
@@ -2117,11 +2118,8 @@ fn assemble_and_validate_package(
         ));
     }
 
-    let digest_inputs: Vec<(&str, u64, String)> = normalized_files
-        .iter()
-        .map(|f| (f.path.as_str(), f.bytes.len() as u64, f.sha256.clone()))
-        .collect();
-    let digest_hex = compute_canonical_package_digest(&digest_inputs);
+    let digest_hex = compute_canonical_package_digest(normalized_files.iter()
+        .map(|f| (f.path.as_str(), f.bytes.len() as u64, f.sha256.as_str())));
     let version = format!("sha256:{}", digest_hex);
 
     Ok(LoadedPackage {
@@ -2788,7 +2786,7 @@ fn parse_port(raw: &str) -> Result<u16, SkillError> {
     Ok(port)
 }
 
-fn compute_canonical_package_digest(entries: &[(&str, u64, String)]) -> String {
+fn compute_canonical_package_digest<'a>(entries: impl IntoIterator<Item = (&'a str, u64, &'a str)>) -> String {
     let mut hasher = Sha256::new();
     hasher.update(b"agent-bridge-skill-v1\n");
     for (path, len, file_sha) in entries {
