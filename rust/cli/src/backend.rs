@@ -147,6 +147,7 @@ pub struct WorkstationConfig {
     ui_port: Option<u16>,
     ui_open: bool,
     unified_v1: bool,
+    cimd_separate_from: Option<String>,
 }
 impl WorkstationConfig {
     pub fn from_cli_args(args: &[String]) -> Result<Self, BackendError> {
@@ -163,10 +164,12 @@ impl WorkstationConfig {
             &self.missions_state, &self.settings_dir, &self.lifecycle_dir] {
             if !path.is_absolute() { return Err("Workstation configuration requires absolute paths".into()); }
         }
-        if gemini::canonical_web_origin(&self.workstation_origin)?
-            == gemini::canonical_web_origin(&self.missions_origin)? {
+        let workstation_origin=gemini::canonical_web_origin(&self.workstation_origin)?;
+        if workstation_origin==gemini::canonical_web_origin(&self.missions_origin)? {
             return Err("Missions and Workstation require separate HTTPS OAuth resources".into());
         }
+        gemini::validate_cimd_issuer(self.cimd_separate_from.as_deref(),&workstation_origin,
+            self.permitted.profile,self.unified_v1)?;
         if self.permitted.profile == DesktopProfile::ReadOnly
             && (self.permitted.task_rooms || self.permitted.settings_tools || self.permitted.processes) {
             return Err("Read-only Web cannot grant settings, Task Rooms or process execution".into());
@@ -200,6 +203,7 @@ impl WorkstationConfig {
             ui_port: self.ui_port,
             ui_open: self.ui_open,
             unified_v1: self.unified_v1,
+            cimd_separate_from: self.cimd_separate_from.as_deref(),
         }
     }
 }
@@ -908,6 +912,7 @@ pub(crate) fn parse_cli(args: &[OsString]) -> Result<WorkstationConfig, BackendE
             let mut ui_port=None;
             let mut ui_open=false;
             let mut unified_v1=false;
+            let mut cimd_separate_from=None;
             let mut local_window=None;
             let mut local_doc_pages:Vec<String>=Vec::new();
             let mut local_learn_url:Option<String>=None;
@@ -920,6 +925,9 @@ pub(crate) fn parse_cli(args: &[OsString]) -> Result<WorkstationConfig, BackendE
                     Some("--enable-settings-tools") if !settings_tools=>settings_tools=true,
                     Some("--enable-processes") if !processes=>processes=true,
                     Some("--unified-v1") if !unified_v1=>unified_v1=true,
+                    Some("--cimd-separate-from") if cimd_separate_from.is_none()=>{
+                        cimd_separate_from=Some(rest.next().and_then(|v|v.to_str()).ok_or(USAGE)?.to_owned());
+                    }
                     Some("--ui-port") if ui_port.is_none()=>{
                         ui_port=Some(rest.next().and_then(|value|value.to_str())
                             .ok_or(USAGE)?.parse::<u16>()?);
@@ -988,6 +996,7 @@ pub(crate) fn parse_cli(args: &[OsString]) -> Result<WorkstationConfig, BackendE
                 ui_port,
                 ui_open,
                 unified_v1,
+                cimd_separate_from,
             })
         }
         _ => Err(USAGE.into()),
