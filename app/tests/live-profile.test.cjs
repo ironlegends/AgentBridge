@@ -2361,10 +2361,9 @@ test("Approvals distinguish simultaneous requests for the same CIMD client", asy
   const cards = ui.el("approvalsBody").innerHTML.split('<div class="request-block">').slice(1);
   assert.equal(cards.length, ids.length);
   cards.forEach((card, i) => {
-    const visible = card.replace(/<[^>]+>/g, "");
-    assert.ok(visible.includes(ids[i]) && !visible.includes(ids[1 - i]));
-    assert.match(visible, /&lt;Example&gt; review/);
-    assert.ok(visible.includes(pending[i].redirectUri));
+    assert.ok(card.includes('<code>' + ids[i] + '</code>') && !card.includes(ids[1 - i]));
+    assert.match(card, /&lt;Example&gt; review/);
+    assert.ok(card.includes('<code>' + pending[i].redirectUri + '</code>'));
   });
 });
 
