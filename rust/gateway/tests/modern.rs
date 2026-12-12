@@ -15,7 +15,8 @@ fn gateway() -> (McpGateway<ToolMapHandler>, Arc<AtomicUsize>) {
     let mut handlers = ToolMapHandler::new();
     handlers.register("echo", move |_| {
         observed.fetch_add(1, Ordering::SeqCst);
-        Ok(ToolCallResult::text("synthetic"))
+        let trace = agent_bridge_gateway::trace::current();
+        Ok(ToolCallResult::text(trace.as_ref().map_or("synthetic", |c| c.trace_id())))
     });
     let catalog = vec![ToolDefinition::new("echo", None, json!({"type":"object"}))];
     (McpGateway::new(GatewayConfig::new("fixture", "1").with_instructions("test"), catalog, handlers), count)
@@ -292,24 +293,17 @@ fn parameter_header_annotations_are_not_republished_to_modern_clients() {
 
 #[test]
 fn trace_context_is_scoped_to_the_tool_call_in_both_eras() {
-    let mut handlers = ToolMapHandler::new();
-    handlers.register("echo", |_| {
-        let seen = agent_bridge_gateway::trace::current().map(|c| c.trace_id().to_owned());
-        Ok(ToolCallResult::text(seen.unwrap_or_default()))
-    });
-    let catalog = vec![ToolDefinition::new("echo", None, json!({"type":"object"}))];
-    let gw = McpGateway::new(GatewayConfig::new("fixture", "1"), catalog, handlers);
+    let (gw, _) = gateway();
     let id = "4bf92f3577b34da6a3ce929d0e0e4736";
     let parent = format!("00-{id}-00f067aa0ba902b7-01");
-    for (parent, expected) in [(parent.as_str(), id), ("00-bad", "")] {
-        let mut modern = req("tools/call", json!({"name":"echo"}));
-        modern["params"]["_meta"]["traceparent"] = json!(parent);
-        let legacy = json!({"jsonrpc":"2.0","id":1,"method":"tools/call",
-            "params":{"name":"echo","_meta":{"traceparent":parent}}});
-        let answers = [gw.handle_modern(modern).unwrap().result.unwrap(),
-            serde_json::to_value(gw.handle_value(legacy).unwrap()).unwrap()["result"].clone()];
-        for answer in answers {
-            assert_eq!(answer["content"][0]["text"], expected, "{parent}");
+    for (parent, expected) in [(parent.as_str(), id), ("00-bad", "synthetic")] {
+        let mut call = req("tools/call", json!({"name":"echo"}));
+        call["params"]["_meta"]["traceparent"] = json!(parent);
+        let modern = gw.handle_modern(call.clone()).unwrap();
+        call["params"]["_meta"] = json!({"traceparent":parent});
+        let legacy = gw.handle_value(call).unwrap();
+        for answer in [modern.result, legacy.result] {
+            assert_eq!(answer.unwrap()["content"][0]["text"], expected, "{parent}");
         }
         assert!(agent_bridge_gateway::trace::current().is_none());
     }

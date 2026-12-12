@@ -20,22 +20,20 @@ fn lower_hex(text: &str, len: usize) -> bool {
     text.len() == len && text.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
 }
 
-fn nonzero_hex(text: &str, len: usize) -> bool {
-    lower_hex(text, len) && text.bytes().any(|b| b != b'0')
-}
-
-fn keychar(b: u8) -> bool {
-    b.is_ascii_lowercase() || b.is_ascii_digit() || b"_-*/".contains(&b)
+/// Shared by inbound requests and the persisted audit reader.
+pub fn valid_trace_id(id: &str) -> bool {
+    lower_hex(id, 32) && id.bytes().any(|b| b != b'0')
 }
 
 /// W3C Trace Context 1.0 permits a simple key or `tenant-id@system-id`.
 fn key(key: &str) -> bool {
-    let rest_ok = |part: &str| part.bytes().skip(1).all(keychar);
+    let part = |s: &str, max: usize, tenant: bool| {
+        s.len() <= max && s.starts_with(|c: char| c.is_ascii_lowercase() || (tenant && c.is_ascii_digit()))
+            && s.bytes().skip(1).all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b"_-*/".contains(&b))
+    };
     match key.split_once('@') {
-        None => (1..=256).contains(&key.len()) && key.starts_with(|c: char| c.is_ascii_lowercase()) && rest_ok(key),
-        Some((tenant, system)) => (1..=241).contains(&tenant.len()) && (1..=14).contains(&system.len())
-            && tenant.starts_with(|c: char| c.is_ascii_lowercase() || c.is_ascii_digit())
-            && system.starts_with(|c: char| c.is_ascii_lowercase()) && rest_ok(tenant) && rest_ok(system),
+        None => part(key, 256, false),
+        Some((tenant, system)) => part(tenant, 241, true) && part(system, 14, false),
     }
 }
 
@@ -49,27 +47,17 @@ fn member_key(item: &str) -> Option<&str> {
 /// Invalid state never invalidates its parent. Empty entries count towards
 /// the W3C list limit even though they are omitted on output.
 fn tracestate(raw: &str) -> Option<String> {
-    if raw.len() > TRACESTATE_MAX {
-        return None;
-    }
-    let mut keys = Vec::new();
+    if raw.len() > TRACESTATE_MAX { return None; }
+    let mut keys = [""; TRACESTATE_MEMBERS];
     let mut state = String::with_capacity(raw.len());
     for (index, entry) in raw.split(',').enumerate() {
-        if index >= TRACESTATE_MEMBERS {
-            return None;
-        }
+        if index >= TRACESTATE_MEMBERS { return None; }
         let item = entry.trim_matches([' ', '\t']);
-        if item.is_empty() {
-            continue;
-        }
+        if item.is_empty() { continue; }
         let name = member_key(item)?;
-        if keys.contains(&name) {
-            return None;
-        }
-        keys.push(name);
-        if !state.is_empty() {
-            state.push(',');
-        }
+        if keys[..index].contains(&name) { return None; }
+        keys[index] = name;
+        if !state.is_empty() { state.push(','); }
         state.push_str(item);
     }
     (!state.is_empty()).then_some(state)
@@ -78,22 +66,20 @@ fn tracestate(raw: &str) -> Option<String> {
 impl TraceContext {
     /// Decode the known 55-byte prefix of future versions, excluding `ff`.
     pub fn parse(traceparent: &str, tracestate_raw: Option<&str>) -> Option<Self> {
-        let head = traceparent.get(..55).filter(|head| head.is_ascii())?;
-        let version = &head[..2];
+        let (head, tail) = traceparent.split_at_checked(55)?;
+        let mut fields = head.split('-');
+        let (version, trace_id, parent, flags) = (fields.next()?, fields.next()?, fields.next()?, fields.next()?);
         if !lower_hex(version, 2) || version == "ff"
-            || (version == "00" && traceparent.len() != 55)
-            || (traceparent.len() > 55 && traceparent.as_bytes()[55] != b'-')
+            || (!tail.is_empty() && (version == "00" || !tail.starts_with('-')))
+            || !valid_trace_id(trace_id) || !lower_hex(parent, 16) || !lower_hex(flags, 2)
         {
             return None;
         }
-        let mut fields = head.split('-');
-        let (_, trace_id, parent_id, flags) = (fields.next()?, fields.next()?, fields.next()?, fields.next()?);
-        if fields.next().is_some() || !nonzero_hex(trace_id, 32) || !nonzero_hex(parent_id, 16) || !lower_hex(flags, 2) {
-            return None;
-        }
+        let parent_id = u64::from_str_radix(parent, 16).ok()?;
+        if parent_id == 0 { return None; }
         Some(Self {
             trace_id: trace_id.to_owned(),
-            parent_id: u64::from_str_radix(parent_id, 16).ok()?,
+            parent_id,
             flags: u8::from_str_radix(flags, 16).ok()? & 0x03,
             tracestate: tracestate_raw.and_then(tracestate),
         })
@@ -106,13 +92,9 @@ impl TraceContext {
         Self::parse(parent, meta.get("tracestate").and_then(Value::as_str))
     }
 
-    pub fn trace_id(&self) -> &str {
-        &self.trace_id
-    }
+    pub fn trace_id(&self) -> &str { &self.trace_id }
 
-    pub fn tracestate(&self) -> Option<&str> {
-        self.tracestate.as_deref()
-    }
+    pub fn tracestate(&self) -> Option<&str> { self.tracestate.as_deref() }
 
     /// Emit a distinct, nonzero span ID and only the sampled and random flags.
     pub fn child(&self, span: [u8; 8]) -> String {
@@ -132,17 +114,15 @@ thread_local! {
 pub fn in_scope<T>(context: Option<TraceContext>, f: impl FnOnce() -> T) -> T {
     struct Restore(Option<TraceContext>);
     impl Drop for Restore {
-        fn drop(&mut self) {
-            CURRENT.with(|slot| slot.replace(self.0.take()));
-        }
+        fn drop(&mut self) { CURRENT.set(self.0.take()); }
     }
-    let _restore = Restore(CURRENT.with(|slot| slot.replace(context)));
+    let _restore = Restore(CURRENT.replace(context));
     f()
 }
 
 /// Current synchronous `tools/call` context on this thread.
 pub fn current() -> Option<TraceContext> {
-    CURRENT.with(|slot| slot.borrow().clone())
+    CURRENT.with_borrow(Clone::clone)
 }
 
 #[cfg(test)]
@@ -154,62 +134,40 @@ mod tests {
 
     #[test]
     fn traceparent_follows_the_w3c_format() {
-        let cases = [
-            (format!("00-{ID}-00f067aa0ba902b7-01"), true),
-            (format!("01-{ID}-00f067aa0ba902b7-01-extra"), true),
-            (format!("01-{ID}-00f067aa0ba902b7-01"), true),
-            (format!("00-{ID}-00f067aa0ba902b7-01-"), false),
-            (format!("01-{ID}-00f067aa0ba902b7-01x"), false),
-            (format!("ff-{ID}-00f067aa0ba902b7-01"), false),
-            (format!("00-{}-00f067aa0ba902b7-01", ID.to_uppercase()), false),
-            ("00-00000000000000000000000000000000-00f067aa0ba902b7-01".into(), false),
-            (format!("00-{ID}-0000000000000000-01"), false),
-            (format!("00-{ID}-00f067aa0ba902b7-1"), false),
-            (format!("0g-{ID}-00f067aa0ba902b7-01"), false),
-            (format!("00_{ID}-00f067aa0ba902b7-01"), false),
-            (format!("0é-{ID}-00f067aa0ba902b7-01"), false),
-            (String::new(), false),
-        ];
-        for (raw, ok) in cases {
-            assert_eq!(TraceContext::parse(&raw, None).is_some(), ok, "{raw}");
+        let body = format!("{ID}-00f067aa0ba902b7-01");
+        for raw in [format!("00-{body}"), format!("01-{body}"), format!("01-{body}-extra")] {
+            assert!(TraceContext::parse(&raw, None).is_some(), "{raw}");
+        }
+        for raw in [
+            format!("00-{body}-"), format!("01-{body}x"), format!("ff-{body}"),
+            format!("00-{}-00f067aa0ba902b7-01", ID.to_uppercase()), format!("00-{ID}-0000000000000000-01"),
+            "00-00000000000000000000000000000000-00f067aa0ba902b7-01".into(),
+            format!("00-{ID}-00f067aa0ba902b7-1"), format!("0g-{body}"),
+            format!("00_{body}"), format!("0é-{body}"), String::new(),
+        ] {
+            assert!(TraceContext::parse(&raw, None).is_none(), "{raw}");
         }
     }
 
     #[test]
     fn tracestate_is_kept_only_when_valid() {
         let parent = format!("00-{ID}-00f067aa0ba902b7-01");
-        let long = format!("k={}", "v".repeat(TRACESTATE_MAX));
-        let many = (0..33).map(|i| format!("k{i}=v")).collect::<Vec<_>>().join(",");
-        let tenant = format!("{}@x=v", "a".repeat(242));
         let at_limit = format!("{}k=v", ",".repeat(31));
-        let over_limit = format!(",{at_limit}");
         let max_bytes = format!("a={},b={}", "x".repeat(256), "y".repeat(251));
-        let too_long = format!("{max_bytes}z");
-        let cases = [
-            (&at_limit[..], true),
-            (&over_limit[..], false),
-            (&max_bytes[..], true),
-            (&too_long[..], false),
-            ("congo=t61rcWkgMzE, rojo=00f067aa0ba902b7", true),
-            ("tenant@sys=x", true),
-            ("1t@sys=x", true),
-            ("1abc=x", false),
-            ("a@=x", false),
-            ("a@1x=x", false),
-            ("t@ssssssssssssss=x", true),
-            ("t@sssssssssssssss=x", false),
-            (tenant.as_str(), false),
-            ("a=1,a=2", false),
-            ("Upper=1", false),
-            ("k=v,=w", false),
-            ("k=", false),
-            ("k=a\u{7f}", false),
-            (long.as_str(), false),
-            (many.as_str(), false),
-        ];
-        for (raw, ok) in cases {
-            let context = TraceContext::parse(&parent, Some(raw)).expect("valid parent");
-            assert_eq!(context.tracestate().is_some(), ok, "{raw}");
+        let valid = |raw: &str| TraceContext::parse(&parent, Some(raw)).expect("valid parent").tracestate().is_some();
+        for raw in [
+            &at_limit[..], &max_bytes[..], "congo=t61rcWkgMzE, rojo=00f067aa0ba902b7",
+            "tenant@sys=x", "1t@sys=x", "t@ssssssssssssss=x",
+        ] {
+            assert!(valid(raw), "{raw}");
+        }
+        let many = (0..33).map(|i| format!("k{i}=v")).collect::<Vec<_>>().join(",");
+        for raw in [
+            "1abc=x", "a@=x", "a@1x=x", "t@sssssssssssssss=x", "a=1,a=2", "Upper=1",
+            "k=v,=w", "k=", "k=a\u{7f}", &many, &format!(",{at_limit}"), &format!("{max_bytes}z"),
+            &format!("{}@x=v", "a".repeat(242)), &format!("k={}", "v".repeat(TRACESTATE_MAX)),
+        ] {
+            assert!(!valid(raw), "{raw}");
         }
         let context = TraceContext::parse(&parent, Some("\t, a=1 ,,b=2\t")).unwrap();
         assert_eq!(context.tracestate(), Some("a=1,b=2"));

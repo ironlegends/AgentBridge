@@ -257,10 +257,6 @@ impl From<LifecycleError> for AuditHistoryError {
     }
 }
 
-fn valid_trace_id(id: &str) -> bool {
-    is_opaque_hex_id(id, 32) && id.bytes().any(|byte| byte != b'0')
-}
-
 pub(crate) fn is_opaque_hex_id(value: &str, expected_len: usize) -> bool {
     value.len() == expected_len
         && value
@@ -448,9 +444,12 @@ impl PersistedAuditRecord {
     }
 
     /// Only MCP requests can carry a W3C trace ID.
+    fn accepts_trace_id(&self, id: &str) -> bool {
+        self.event_kind == AuditEventKind::McpRequest && agent_bridge_gateway::trace::valid_trace_id(id)
+    }
+
     pub(crate) fn with_trace_id(mut self, trace_id: Option<&str>) -> Self {
-        self.trace_id = trace_id.filter(|id| self.event_kind == AuditEventKind::McpRequest && valid_trace_id(id))
-            .map(str::to_owned);
+        self.trace_id = trace_id.filter(|id| self.accepts_trace_id(id)).map(str::to_owned);
         self
     }
 
@@ -490,7 +489,7 @@ impl PersistedAuditRecord {
                 || (usage.replayed.is_some() && (self.method != "tools/call" || self.outcome != "success"))
             { return false; }
         }
-        if self.trace_id.as_deref().is_some_and(|id| self.event_kind != AuditEventKind::McpRequest || !valid_trace_id(id)) {
+        if self.trace_id.as_deref().is_some_and(|id| !self.accepts_trace_id(id)) {
             return false;
         }
         if self.schema_version != SCHEMA_VERSION || !is_opaque_hex_id(&self.boot_id, 32) {

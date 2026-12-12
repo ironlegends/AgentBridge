@@ -459,9 +459,9 @@ thread_local! {
 pub fn with_outbound_trace<T>(trace: Option<(String, Option<String>)>, f: impl FnOnce() -> T) -> T {
     struct Restore(Option<(String, Option<String>)>);
     impl Drop for Restore {
-        fn drop(&mut self) { OUTBOUND_TRACE.with(|slot| slot.replace(self.0.take())); }
+        fn drop(&mut self) { OUTBOUND_TRACE.set(self.0.take()); }
     }
-    let _restore = Restore(OUTBOUND_TRACE.with(|slot| slot.replace(trace)));
+    let _restore = Restore(OUTBOUND_TRACE.replace(trace));
     f()
 }
 

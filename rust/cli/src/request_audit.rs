@@ -474,15 +474,13 @@ struct Frame<'a> {
 }
 
 #[derive(Deserialize)]
-struct CallFrame<'a> {
-    #[serde(borrow)]
-    params: Option<JsonObject<CallParams<'a>>>,
+struct ParamsFrame<T> {
+    params: Option<JsonObject<T>>,
 }
 
-#[derive(Deserialize)]
-struct TraceFrame<'a> {
-    #[serde(borrow)]
-    params: Option<JsonObject<TraceParams<'a>>>,
+fn frame_params<'a, T: Deserialize<'a>>(bytes: &'a [u8]) -> Option<T> {
+    let JsonObject(frame) = serde_json::from_slice::<JsonObject<ParamsFrame<T>>>(bytes).ok()?;
+    frame.params.map(|JsonObject(params)| params)
 }
 
 #[derive(Deserialize)]
@@ -504,8 +502,7 @@ struct CallParams<'a> {
 }
 
 pub(crate) fn requested_tool(frame: &str) -> Option<String> {
-    let JsonObject(call) = serde_json::from_str::<JsonObject<CallFrame<'_>>>(frame).ok()?;
-    call.params?.0.name.map(Cow::into_owned)
+    frame_params::<CallParams<'_>>(frame.as_bytes())?.name.map(Cow::into_owned)
 }
 
 fn allowlisted(value: Option<&str>, names: &[&'static str]) -> &'static str {
@@ -620,16 +617,12 @@ impl RequestDetails {
         if let Ok(JsonObject(frame)) = serde_json::from_slice::<JsonObject<Frame<'_>>>(bytes) {
             let method = allowlisted(frame.method.as_deref(), METHODS);
             let tool_name = (method == "tools/call").then(|| {
-                let params = serde_json::from_slice::<JsonObject<CallFrame<'_>>>(bytes)
-                    .ok()
-                    .and_then(|JsonObject(call)| call.params);
-                let name = params.as_ref().and_then(|JsonObject(params)| params.name.as_deref());
-                audit_tool_name(name)
+                let params = frame_params::<CallParams<'_>>(bytes);
+                audit_tool_name(params.as_ref().and_then(|params| params.name.as_deref()))
             });
             // Parse independently so malformed metadata cannot hide the method or tool.
-            let trace_id = serde_json::from_slice::<JsonObject<TraceFrame<'_>>>(bytes).ok()
-                .and_then(|JsonObject(frame)| frame.params)
-                .and_then(|JsonObject(params)| params.meta)
+            let trace_id = frame_params::<TraceParams<'_>>(bytes)
+                .and_then(|params| params.meta)
                 .and_then(|JsonObject(meta)| meta.traceparent)
                 .and_then(|parent| TraceContext::parse(&parent, None))
                 .map(|context| context.trace_id().to_owned());
@@ -837,24 +830,26 @@ mod tests {
 
     #[test]
     fn request_audit_keeps_only_a_valid_trace_id() {
+        use serde_json::json;
         let audit = Arc::new(RequestAudit::new().unwrap());
         let id = "4bf92f3577b34da6a3ce929d0e0e4736";
         for (meta, expected) in [
-            (serde_json::json!({"traceparent": format!("00-{id}-00f067aa0ba902b7-01"), "baggage": "role=admin"}), Some(id)),
-            (serde_json::json!({"traceparent": format!("00-{}-00f067aa0ba902b7-01", id.to_uppercase())}), None),
-            (serde_json::json!({"traceparent": "00-00000000000000000000000000000000-00f067aa0ba902b7-01"}), None),
-            (serde_json::json!({"traceparent": 1}), None),
-            (serde_json::json!("x"), None),
+            (json!({"traceparent": format!("00-{id}-00f067aa0ba902b7-01"), "baggage": "role=admin"}), Some(id)),
+            (json!({"traceparent": format!("00-{}-00f067aa0ba902b7-01", id.to_uppercase())}), None),
+            (json!({"traceparent": "00-00000000000000000000000000000000-00f067aa0ba902b7-01"}), None),
+            (json!({"traceparent": 1}), None),
+            (json!("x"), None),
         ] {
             let observation = RequestObservation::new(Some(audit.clone()));
-            let frame = serde_json::json!({"method":"tools/list","params":{"_meta":meta}});
+            let frame = json!({"method":"tools/list","params":{"_meta":meta}});
             observation.details().observe_frame(frame.to_string().as_bytes());
             observation.complete(StatusCode::OK);
-            let snapshot = serde_json::to_value(audit.snapshot()).unwrap();
-            let record = snapshot["records"].as_array().unwrap().last().unwrap().clone();
-            assert_eq!(record.get("trace_id").and_then(|v| v.as_str()), expected, "{meta}");
-            assert!(!snapshot.to_string().contains("role=admin"));
-            let persisted = to_persisted_record(&audit.snapshot().records.last().unwrap().clone());
+            let snapshot = audit.snapshot();
+            let record = snapshot.records.last().unwrap();
+            let serialized = serde_json::to_value(record).unwrap();
+            assert_eq!(serialized.get("trace_id").and_then(|v| v.as_str()), expected, "{meta}");
+            assert!(!serde_json::to_string(&snapshot).unwrap().contains("role=admin"));
+            let persisted = to_persisted_record(record);
             assert_eq!(persisted.trace_id.as_deref(), expected);
             assert!(persisted.validate_persisted_record());
         }
