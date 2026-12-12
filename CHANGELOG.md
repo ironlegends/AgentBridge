@@ -14,6 +14,7 @@ User-visible changes are grouped by version and dated using the UTC publication 
 
 ### Fixed
 
+- The Windows browser provider supplies the system drive to Chromium when a stripped launcher environment omits it. This prevents transfers from creating cache files inside the verified bundle. [#57](https://github.com/ironlegends/AgentBridge/issues/57)
 - Legacy HTTP handshakes accept matching method headers. Resource-capable views return an empty template list. [Back up audit history](docs/MCP-MODERNIZATION.md#trace-context-sep-414) before returning to 2.8.0. [#10](https://github.com/ironlegends/AgentBridge/issues/10)
 - One-shot Windows project commands now enforce the same pre-launch refusal as interactive sessions. Restricted execution remains unavailable. [#4](https://github.com/ironlegends/AgentBridge/issues/4)
 - Windows desktop leases now reject mismatched HUD replies and unconfirmed stops. A failed start withdraws local control and requests cleanup. [#3](https://github.com/ironlegends/AgentBridge/issues/3)

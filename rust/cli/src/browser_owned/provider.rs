@@ -130,14 +130,27 @@ fn optional_text(arguments: &Map<String, Value>, name: &str) -> Option<String> {
 #[cfg(windows)]
 fn timeout(arguments: &Map<String, Value>) -> u64 { arguments.get("timeout_ms").and_then(Value::as_u64).unwrap_or(15_000) }
 #[cfg(windows)]
-fn child_environment() -> BTreeMap<OsString, Option<OsString>> {
+fn browser_drive(drive: &str, root: &str) -> Result<OsString, RuntimeError> {
+    match (drive.as_bytes(), root.as_bytes()) {
+        ([d, b':'], _) if d.is_ascii_alphabetic() => Ok(drive.into()),
+        ([], [d, b':', b'\\', ..]) if d.is_ascii_alphabetic() => Ok(root[..2].into()),
+        _ => Err("BROWSER_SYSTEM_DRIVE_UNAVAILABLE".into()),
+    }
+}
+
+#[cfg(windows)]
+fn child_environment() -> Result<BTreeMap<OsString, Option<OsString>>, RuntimeError> {
     let mut env = BTreeMap::new();
     for name in ["NODE_OPTIONS", "NODE_PATH", "NODE_EXTRA_CA_CERTS", "NODE_DEBUG", "NODE_DEBUG_NATIVE", "NODE_REPL_HISTORY", "NODE_REDIRECT_WARNINGS", "NODE_V8_COVERAGE", "NODE_ICU_DATA", "NODE_TLS_REJECT_UNAUTHORIZED", "OPENSSL_CONF", "OPENSSL_MODULES", "DEBUG", "PWDEBUG", "PW_TEST_DEBUG", "PLAYWRIGHT_BROWSERS_PATH", "PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH", "CHROME_LOG_FILE", "SSLKEYLOGFILE", "ELECTRON_RUN_AS_NODE"] {
         env.insert(name.into(), None);
     }
     env.insert("PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD".into(), Some("1".into()));
     env.insert("NODE_ENV".into(), Some("production".into()));
-    env
+    // A missing drive can leave a literal %SystemDrive% cache beside the pinned Chromium image.
+    let drive = browser_drive(&std::env::var("SystemDrive").unwrap_or_default(),
+        &std::env::var("SystemRoot").unwrap_or_default())?;
+    env.insert("SystemDrive".into(), Some(drive));
+    Ok(env)
 }
 
 #[cfg(windows)]
@@ -379,11 +392,12 @@ impl Provider {
         if let Some(lease) = &lease_id { self.desktops.verify_lease(lease)?; }
         let headless = arguments.get("headless").and_then(Value::as_bool).unwrap_or(true);
         if headless && lease_id.is_some() { return Err("INVALID_ARGUMENT: a desktop lease requires an explicitly visible browser".into()); }
+        let env_overrides = child_environment()?;
         let id = opaque_id()?;
         let paths = state.profiles.as_ref().ok_or("BROWSER_PROVIDER_CLOSED")?.prepare(&id, persistent.as_deref())?;
         let resources = state.resources.as_ref().ok_or("BROWSER_PROVIDER_CLOSED")?;
         let spec = ChildSpec { executable:resources.node.clone(), arguments:vec![node_path(&resources.worker)?.into_os_string()],
-            cwd:resources.root.clone(), env_overrides:child_environment() };
+            cwd:resources.root.clone(), env_overrides };
         let limit = timeout(&arguments);
         let mut init = json!({"session_id":id,"executable_path":node_path(&resources.chromium)?,"session_dir":node_path(&paths.session)?,
             "profile_dir":node_path(&paths.profile)?,"headless":headless,"timeout_ms":limit});
@@ -619,6 +633,15 @@ fn public_result(mut value: Value) -> Result<ToolCallResult, RuntimeError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(windows)]
+    #[test]
+    fn browser_cache_needs_an_absolute_system_drive() {
+        assert_eq!(browser_drive("", r"D:\Windows").unwrap(), "D:");
+        assert_eq!(browser_drive("E:", "").unwrap(), "E:");
+        for (drive, root) in [("", ""), ("", r"D:relative"), ("", r"\\host\share"), ("%SystemDrive%", r"D:\Windows")] {
+            assert!(browser_drive(drive, root).is_err());
+        }
+    }
     #[test]
     fn batch_deadline_allows_real_waits_and_is_not_an_arbitrary_short_rpc_timeout() {
         let args = json!({"timeout_ms":1000,"actions":[{"type":"wait","duration_ms":30000},{"type":"wait_text","timeout_ms":60000}]});
@@ -764,7 +787,7 @@ for await(const req of readFrames(process.stdin)) {
 }
 process.stdin.destroy();
 "#.replace("__CONFIG__",&config.to_string())).unwrap();
-            let spec=ChildSpec { executable:node.clone(),arguments:vec![node_path(&script).unwrap().into_os_string()],cwd:paths.session.clone(),env_overrides:child_environment() };
+            let spec=ChildSpec { executable:node.clone(),arguments:vec![node_path(&script).unwrap().into_os_string()],cwd:paths.session.clone(),env_overrides:child_environment().unwrap() };
             let mut worker=Worker::spawn(&spec,&paths.session,Arc::clone(&provider.cancel)).unwrap();
             worker.rpc("init",json!({"session_id":id}),Duration::from_secs(5)).unwrap();
             provider.state.lock().unwrap().sessions.insert(id.clone(),Session { id:id.clone(),cleanup_error:None,worker,paths,profile_id:None,lease_id:None,headless:true,timeout_ms:1000 });

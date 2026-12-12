@@ -224,6 +224,7 @@ fn real_mcp_all_browser_actions_sessions_images_transfers_and_profile_revoke() {
     assert_eq!(ok(call(&gateway,"desktop_browser_session",json!({"action":"list"})))["count"],0);
     ok(call(&gateway,"desktop_browser_session",json!({"action":"delete_profile","profile_id":"mcp-parity"})));
     owner.shutdown().unwrap();
+    validate_bundle(&configuration(&root.0)).expect("transfers must leave the sealed browser bundle reusable");
     assert_eq!(call(&gateway,"desktop_browser_session",json!({"action":"start"}))["isError"],true);
 }
 
