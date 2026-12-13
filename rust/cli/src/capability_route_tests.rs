@@ -1012,11 +1012,16 @@ async fn tasks_are_negotiated_per_request_and_bound_to_the_grant() {
     assert_eq!(task_wire(app, access, "tools/call", create.clone(), caps.clone()).await["result"]["taskId"],
         task["taskId"]);
     let get = async |token: &str, capabilities: Value| task_wire(app, token, "tasks/get", task.clone(), capabilities).await;
-    assert_eq!(get(access, json!({})).await["error"]["code"], -32021);
+    let missing = get(access, json!({})).await;
+    assert_eq!(missing["error"]["code"], -32021);
+    assert_eq!(missing["error"]["data"], json!({"requiredCapabilities":{"extensions":{(TASKS):{}}}}));
     // A second OAuth registration must respect the admission window.
     tokio::time::sleep(std::time::Duration::from_millis(1001)).await;
     let other = issue_access(&mut app.oauth.lock().unwrap(), &fixture._root.0, "other").0;
     assert!(get(&other, caps.clone()).await["error"].is_object());
+    let formless = get(access, json!({"extensions":{(TASKS):{}}})).await;
+    assert_eq!((formless["error"]["code"].clone(), formless["error"]["data"].clone()),
+        (json!(-32021), json!({"requiredCapabilities":{"elicitation":{"form":{}}}})));
     let pending = get(access, caps.clone()).await;
     assert_eq!(pending["result"]["status"], "input_required");
     assert_eq!(pending["result"]["inputRequests"]["confirm"]["method"], "elicitation/create");

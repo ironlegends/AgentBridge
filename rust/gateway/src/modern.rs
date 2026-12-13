@@ -230,8 +230,8 @@ impl<H: ToolHandler> McpGateway<H> {
         let task = provider.filter(|(t, _)| task_method || (method == "tools/call"
             && params.get("name").and_then(Value::as_str) == Some(t.tool) && (negotiated || form.is_some())));
         if task_method && task.is_some() && !negotiated {
-            return Some(JsonRpcResponse::error(id, JsonRpcError::new(
-                MISSING_REQUIRED_CLIENT_CAPABILITY, "Tasks capability required", None)));
+            return Some(JsonRpcResponse::error(id, JsonRpcError::new(MISSING_REQUIRED_CLIENT_CAPABILITY,
+                "Tasks capability required", Some(json!({"requiredCapabilities":{"extensions":{TASKS_EXTENSION:{}}}})))));
         }
         if task.is_none() && CONTINUATIONS.iter().any(|key| params.contains_key(*key)) {
             return Some(JsonRpcResponse::error(
