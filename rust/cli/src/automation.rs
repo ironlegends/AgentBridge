@@ -1844,6 +1844,17 @@ mod tests {
             owner.shutdown().unwrap();
         }
 
+        fn fresh_manager(h: &MaintHarness) -> (ProfileControl, ProviderOwner) {
+            let workspace = h._fixture.root.join("project");
+            let manager = LocalAgentManager::load(&h.settings, &workspace).unwrap().unwrap();
+            let profile = ProfileControl::new(DesktopProfile::FullyUnlocked);
+            let owner = profile.attach_local_agents(manager).unwrap();
+            let seal = LocalAgentManager::catalogue_seal(&h.settings).unwrap();
+            profile.enable_local_maintenance(&seal, Arc::clone(&h.db),
+                Arc::new(RequestAudit::new().unwrap()), OperationAdmission::default()).unwrap();
+            (profile, owner)
+        }
+
         #[test]
         fn native_stop_and_receipt_survive_manager_replacement() {
             let mut h = MaintHarness::new("native-durable-stop");
@@ -1869,13 +1880,7 @@ mod tests {
             // Fresh manager/profile: do not restore private actor handles or
             // infer cleanup from a missing child. The exact prior receipt and
             // SQLite stop survive independently of the in-memory generation.
-            let workspace = h._fixture.root.join("project");
-            let manager = LocalAgentManager::load(&h.settings, &workspace).unwrap().unwrap();
-            let profile = ProfileControl::new(DesktopProfile::FullyUnlocked);
-            let mut manager_owner = profile.attach_local_agents(manager.clone()).unwrap();
-            let seal = LocalAgentManager::catalogue_seal(&h.settings).unwrap();
-            profile.enable_local_maintenance(&seal, Arc::clone(&h.db),
-                Arc::new(RequestAudit::new().unwrap()), OperationAdmission::default()).unwrap();
+            let (profile, mut manager_owner) = fresh_manager(&h);
             let status = profile.local_agent_command(json!({ "action": "status" })).unwrap();
             assert_eq!(status["launch_available"], false);
             assert_eq!(status["maintenance"]["emergency_stop"], true);
@@ -1940,8 +1945,7 @@ mod tests {
             assert_eq!(h.subtask_status(0).status, "blocked");
         }
 
-        #[tokio::test]
-        async fn scheduler_restart_catches_up_once_with_the_current_invitation() {
+        fn catchup_fixture() -> MaintHarness {
             let h = MaintHarness::new("review-catchup");
             h.prepare_attach_and_assign("review", 0);
             h.profile.set(DesktopProfile::FullControl).unwrap();
@@ -1951,6 +1955,53 @@ mod tests {
             let mut config: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
             config["schedules"][0]["missed_policy"] = json!("run_once_on_start");
             crate::write_private(path, serde_json::to_vec(&config).unwrap());
+            h
+        }
+
+        #[test]
+        fn scheduler_restart_without_private_context_preserves_checkpoint_and_consumes_slot() {
+            let mut h = catchup_fixture();
+            let clock = Arc::new(ManualClock::new(1_700_000_000));
+            let restart = |profile: &ProfileControl| RuntimeAutomation::with_clock_and_executor_at(
+                &h.settings, h.db.clone(), profile.clone(), clock.clone(),
+                Arc::new(MaintenanceReviewExecutor::new(profile.clone())),
+                false, TICK_INTERVAL, true,
+            ).unwrap();
+            let checkpoint = || mission::recent_checkpoints(
+                h.db.lock().unwrap().connection(), &h.owner_handle, &h.mission_id, 1,
+            ).unwrap().remove(0).checkpoint_id;
+            let before = checkpoint();
+            let assignment = h.subtask_status(0);
+            let (_, mut owner, _) = restart(&h.profile);
+            owner.shutdown().unwrap();
+            clock.advance(3 * 1800);
+
+            h.manager_owner.shutdown().unwrap();
+            let (profile, mut manager_owner) = fresh_manager(&h);
+            profile.set(DesktopProfile::FullControl).unwrap();
+            let (runtime, mut owner, _) = restart(&profile);
+            assert_eq!(runtime.tick_due(), 1);
+            let snap = runtime.snapshot_json();
+            assert_eq!(snap["recent_loops"][0]["stop_reason"], "approval_required");
+            let result = &snap["schedules"][0]["last_result"];
+            assert_eq!(result["reason"], "AGENT_PREPARATION_REQUIRED");
+            assert_eq!(result["mission_id"], h.mission_id);
+            assert_eq!(result["iterations"], 1);
+            owner.shutdown().unwrap();
+
+            let (restored, mut owner, _) = restart(&profile);
+            assert_eq!(restored.tick_due(), 0);
+            assert_eq!(restored.snapshot_json()["schedules"][0]["last_result"], *result);
+            assert_eq!(checkpoint(), before);
+            assert_eq!(h.subtask_status(0).revision, assignment.revision);
+            assert!(storage::ReviewReceipts::load(&h.settings).unwrap().records.is_empty());
+            owner.shutdown().unwrap();
+            manager_owner.shutdown().unwrap();
+        }
+
+        #[tokio::test]
+        async fn scheduler_restart_catches_up_once_with_the_current_invitation() {
+            let h = catchup_fixture();
             let clock = Arc::new(ManualClock::new(1_700_000_000));
             let restart = || RuntimeAutomation::with_clock_and_executor_at(
                 &h.settings, h.db.clone(), h.profile.clone(), clock.clone(),
