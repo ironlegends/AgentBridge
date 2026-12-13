@@ -674,10 +674,14 @@ impl OAuthServer {
         let client_id=required("client_id");
         let redirect=required("redirect_uri");
         // Shared client IDs always require local enrollment and fresh metadata.
-        let metadata=self.policy.cimd.as_ref().is_some_and(|pin|pin.id()==client_id);
-        let client=if metadata{
+        let pinned=self.policy.cimd.as_ref().filter(|pin|pin.id()==client_id);
+        let metadata=pinned.is_some();
+        let client=if let Some(pin)=pinned{
             if !self.store.enabled_enrollment(now)?{
                 return Err(OAuthError::bad("local_enrollment_required",403));
+            }
+            if redirect!=pin.callback(){
+                return Err(OAuthError::bad("invalid_client_or_redirect",400));
             }
             fetched.or_else(||self.cached_metadata.as_ref()
                 .filter(|(_,until)|*until>Instant::now()).map(|(client,_)|client.clone()))

@@ -1791,7 +1791,10 @@ fn exercise_cimd(id:&str,callback_uri:&str,provider:ConnectorClient,name:&str) {
         method: "GET", target: &bad_target, origin: None, authorization: None, content_type: None, body: b"",
     }).unwrap_or_else(|reply| panic!("admission returned {}", reply.status));
     assert_eq!(server.client_metadata_to_fetch(&mut bad_cb), None, "invalid callback skips fetch");
-    assert_eq!(finish(&mut server, bad_cb).status, 503);
+    let rejected = finish(&mut server, bad_cb);
+    assert_eq!(rejected.status, 400, "the pinned callback is known even with an empty cache");
+    assert!(header_value(&rejected, "location").is_none());
+    assert!(owner.pending_requests().unwrap().is_empty());
     assert_eq!(register_client(&mut server,json!({"redirect_uris":[callback_uri]})).status,404);
     assert_eq!(server.admit_http_request(request(Some("https://other.example.test"))).err().unwrap().status, 403);
     server.uncertain = true;
