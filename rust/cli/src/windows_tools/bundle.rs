@@ -20,7 +20,7 @@ pub(crate) struct Resources {
     pub root: PathBuf,
     pub native: PathBuf,
     pub winapp: PathBuf,
-    winapp_sha256: String,
+    exact_passive: bool,
     _pins: Vec<File>,
 }
 
@@ -118,14 +118,23 @@ fn digest(file: &mut File, maximum: u64) -> Result<(u64, String), RuntimeError> 
     }
     Ok((bytes, hash.finalize().iter().map(|b| format!("{b:02x}")).collect()))
 }
-// No exact-passive NativeAOT image has yet been independently packaged,
-// reviewed and pinned. Never infer support from command-line parsing or a
-// mutable manifest field. Keep the previously pinned bundle usable only for
-// the other native operations.
-const EXACT_PASSIVE_WINAPP_SHA256: Option<&str> = None;
+const STABLE_WINAPP_SHA256: &str = "2251c7a7a476b6cc527982bc5846e2433f524ff88796b6e9d16362918bdc3cc3";
+const EXACT_WINAPP_SHA256: &str = "3c4405c5c57e717236ce09e1e715b3aa3231b2dcfd169a99b65d9b70d73f94ba";
+const EXACT_MANIFEST_SHA256: &str = "10fae9e8c70937daceb6f41199576f5f07e738164cc3869f5d9a8d0302e99f6e";
+
+// The exact manifest also binds the helper, provenance and runtime notices.
+// Only construct Resources after checking every physical file against it.
+fn winapp_profile(version: &str, manifest: &str, image: &str) -> Result<bool, RuntimeError> {
+    match (version, manifest, image) {
+        ("0.5.0-agentbridge.2", _, STABLE_WINAPP_SHA256) => Ok(false),
+        ("0.5.0-agentbridge.3", EXACT_MANIFEST_SHA256, EXACT_WINAPP_SHA256) => Ok(true),
+        _ => Err("NATIVE_DEPENDENCY_PIN_MISMATCH".into()),
+    }
+}
+
 impl Resources {
-    pub(super) fn exact_passive_capture_qualified(&self)->bool{
-        EXACT_PASSIVE_WINAPP_SHA256.is_some_and(|pin|pin==self.winapp_sha256)
+    pub(super) fn exact_passive_capture_qualified(&self) -> bool {
+        self.exact_passive
     }
     pub(crate) fn verify(root: &Path, seal: &str) -> Result<Self, RuntimeError> {
         if seal.len() != 64 || !seal.bytes().all(|c| c.is_ascii_hexdigit()) { return Err("NATIVE_MANIFEST_PIN_REQUIRED".into()); }
@@ -135,16 +144,19 @@ impl Resources {
         let mut manifest_file = pin(&manifest_path, false)?;
         if manifest_file.metadata()?.len() > 65536 { return Err("NATIVE_MANIFEST_LIMIT".into()); }
         let mut bytes = Vec::new(); manifest_file.read_to_end(&mut bytes)?;
-        if Sha256::digest(&bytes).iter().map(|b| format!("{b:02x}")).collect::<String>() != seal.to_ascii_lowercase() { return Err("NATIVE_MANIFEST_CHANGED".into()); }
+        let manifest_hash = Sha256::digest(&bytes).iter().map(|b| format!("{b:02x}")).collect::<String>();
+        if manifest_hash != seal.to_ascii_lowercase() { return Err("NATIVE_MANIFEST_CHANGED".into()); }
         let manifest: Manifest = serde_json::from_slice(&bytes)?;
         if manifest.schema != 1 || manifest.platform != "windows-x64" || manifest.protocol != 1
-            || manifest.winapp_version != "0.5.0-agentbridge.2" || manifest.vda_commit != "8172097993b1194e3d5e2ff38421ebb06f867b6c" {
+            || manifest.vda_commit != "8172097993b1194e3d5e2ff38421ebb06f867b6c" {
             return Err("NATIVE_DEPENDENCY_PIN_MISMATCH".into());
         }
         if manifest.files.len() != 4 || manifest.notices.is_empty() || manifest.notices.len() > 64 { return Err("NATIVE_MANIFEST_ENTRIES_INVALID".into()); }
+        let winapp = manifest.files.get("winapp").ok_or("NATIVE_RESOURCE_MISSING")?;
+        let exact_passive = winapp_profile(&manifest.winapp_version, &manifest_hash, &winapp.sha256)?;
         for (key, path, pin) in [
             ("native", "agent-bridge-native.exe", None),
-            ("winapp", "winapp/winapp.exe", Some("2251c7a7a476b6cc527982bc5846e2433f524ff88796b6e9d16362918bdc3cc3")),
+            ("winapp", "winapp/winapp.exe", None),
             ("skia", "winapp/libSkiaSharp.dll", Some("9a0d95e8caaa852c70d085af6a40a744242172ad9ea3fd6bc7599875a8a1dbcd")),
             ("vda", "VirtualDesktopAccessor.dll", Some("716c4ed3a38eaf3f318ae670949799f74d8030c7f79a117e903bcb73b14354b4")),
         ] {
@@ -179,9 +191,8 @@ impl Resources {
         }
         if seen.len() != expected.len() { return Err("NATIVE_RESOURCE_MISSING".into()); }
         pins.push(manifest_file);
-        let winapp_sha256=manifest.files.get("winapp").ok_or("NATIVE_RESOURCE_MISSING")?.sha256.clone();
         Ok(Self { native: root.join("agent-bridge-native.exe"), winapp: root.join("winapp/winapp.exe"),
-            winapp_sha256, root, _pins: pins })
+            exact_passive, root, _pins: pins })
     }
 }
 
@@ -199,6 +210,18 @@ pub(crate) fn valid_uuid(value: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn exact_passive_requires_the_pinned_manifest_and_image() {
+        let stable = "0.5.0-agentbridge.2";
+        let exact = "0.5.0-agentbridge.3";
+        assert!(!winapp_profile(stable, "legacy", STABLE_WINAPP_SHA256).unwrap());
+        assert!(winapp_profile(exact, EXACT_MANIFEST_SHA256, EXACT_WINAPP_SHA256).unwrap());
+        assert!(winapp_profile(exact, "changed", EXACT_WINAPP_SHA256).is_err());
+        assert!(winapp_profile(exact, EXACT_MANIFEST_SHA256, STABLE_WINAPP_SHA256).is_err());
+        assert!(winapp_profile(stable, EXACT_MANIFEST_SHA256, EXACT_WINAPP_SHA256).is_err());
+    }
+
     #[cfg(windows)]
     #[test]
     fn private_directory_pins_allow_sibling_mutation_but_prevent_replacement() {

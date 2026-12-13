@@ -183,6 +183,14 @@ Field rules:
 - Bundle roots must not overlap the workspace or any protected root. Point them at the extracted, read-only release directory.
 - Leave `agent_desktop.desktops` empty to disable the experimental Windows pool. The local operator can select up to 16 existing desktops. Each entry pairs a unique nonzero Windows GUID with its current number from 2 through 128, for example `{"desktop_id":"<desktop GUID>","desktop_number":2}`. Desktop 1 is reserved.
 
+#### Opt in to exact window capture on Windows x64
+
+The release ZIP uses WinApp `0.5.0-agentbridge.2`. Keep it intact. Exact capture requires a separate, locally qualified `.3` bundle and a CLI that recognizes it.
+
+1. Build the offline derivative with `scripts/rust/build-winapp-passive.py --profile exact-passive`. Supply the pinned source archive, SDK, toolchain and package caches listed by `--help`. Run the interactive contracts on an isolated test desktop.
+2. Package it in a new directory with `scripts/rust/package-native-tools.py --exact-passive`. Use the verified 2.8.0 Windows x64 native helper, VDA and their original licenses. Packaging rejects a different build, provenance or manifest. A local rebuild can produce different bytes. Keep the stable bundle if verification fails.
+3. Stop active leases. Back up the selection and private state. Set the same read-only `bundle_root` and printed `manifest_sha256` for `windows` and `agent_desktop`. Run `manifest check`, qualify the selection and obtain fresh OAuth authorization. Repeat this step with the original paths and hashes to revert.
+
 #### Change the Windows desktop pool
 
 End active leases first. Save the prior settings and private state for rollback. Edit the pool locally in `unified-v1.json`, run `manifest check` below and qualify the new selection. A pool change alters the authority seal even when the tool catalogue stays identical. Obtain fresh OAuth authorization for that selection. A client cannot edit the pool through MCP.

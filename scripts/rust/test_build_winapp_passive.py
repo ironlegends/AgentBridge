@@ -124,13 +124,18 @@ def synthesize_upstream_files() -> dict[str, str]:
 
 class WinAppProvenanceInputTests(unittest.TestCase):
     def test_committed_provenance_matches_the_tracked_build_inputs(self):
-        # Each pinned input of the committed WinApp build must have the same
-        # bytes in every checkout and in the source archive.
-        provenance = json.loads((REPO_ROOT / "native/agent-bridge-native/notices/WINAPP-BUILD-PROVENANCE.json")
-                                .read_text(encoding="utf-8"))
+        # Stable records the historical builder. Keep that complete record immutable.
+        stable = REPO_ROOT / "native/agent-bridge-native/notices/WINAPP-BUILD-PROVENANCE.json"
+        self.assertEqual(sha256_bytes(stable.read_bytes()),
+                         "13408bcc2d802b5b3f1fc91ff969a1918ba975340b230b9bc6f5f9494548fa76")
+        provenance = json.loads(stable.read_bytes())
+        self.assertEqual(provenance["derivative_version"], BUILD.PROFILES["stable"]["version"])
+        # The current builder is pinned by the exact-passive provenance.
+        self.assertEqual(sha256_bytes(SCRIPT.read_bytes()),
+                         "5af2054f61ddf3aae41be442f671d96ccd648bbcf76581073782f23a48b555fe")
         tests = PATCHES_DIR / "tests"
         sources = {"Program.cs": "PassiveCaptureContract.cs"}
-        inputs = {"build_script": (provenance["build_script"], SCRIPT)}
+        inputs = {"build_package_inventory": (provenance["build_package_inventory"], PATCHES_DIR / "build-package-pins.json")}
         inputs.update({"patches/" + name: (record, PATCHES_DIR / name) for name, record in provenance["patches"].items()})
         inputs.update({"contract_sources/" + name: (record, tests / sources.get(name, name))
                        for name, record in provenance["contract_sources"].items()})
@@ -368,6 +373,9 @@ class WinAppExactPassiveBuildTests(unittest.TestCase):
                     return emit(exact_red_override, 1)
                 return emit("RESULT failures=0\n" if ok else "RESULT failures=2\n", 0 if ok else 1)
             if cmd[-1].endswith("publish-hidden.cmd"):
+                assert env is not None
+                self.assertNotIn("inherited-test-sdk", env["PATH"])
+                self.assertNotIn("LIBPATH", env)
                 publish = work / "publish"
                 publish.mkdir(parents=True, exist_ok=True)
                 (publish / "winapp.exe").write_bytes(b"synthetic-winapp-aot-3")
@@ -407,6 +415,7 @@ class WinAppExactPassiveBuildTests(unittest.TestCase):
             "--profile", profile,
         ]
         with (
+            mock.patch.dict(os.environ, {"PATH":"inherited-test-sdk","LIBPATH":"unrelated-tools"}),
             mock.patch.object(BUILD, "__file__", str(fake_script)),
             mock.patch.object(BUILD, "ARCHIVE_SHA256", archive_sha),
             mock.patch.object(BUILD, "SKIA_SHA256", skia_sha),
@@ -436,6 +445,8 @@ class WinAppExactPassiveBuildTests(unittest.TestCase):
 
         provenance = json.loads((output / "WINAPP-BUILD-PROVENANCE.json").read_text(encoding="utf-8"))
         self.assertEqual(provenance["derivative_version"], "0.5.0-agentbridge.3")
+        self.assertEqual(provenance["build_profile"], "exact-passive")
+        self.assertIn("background message, UIA auto-focus and exact-passive window fixes", provenance["product"])
         self.assertEqual(provenance["patches"]["0004-exact-passive-window.patch"]["sha256"], PATCH_0004_SHA256)
         self.assertEqual(provenance["contract_sources"]["ExactPassiveContract.cs"]["sha256"], EXACT_CONTRACT_SHA256)
         self.assertEqual(provenance["tests"]["exact_passive_red_failures"], 2)
@@ -451,6 +462,9 @@ class WinAppExactPassiveBuildTests(unittest.TestCase):
         self.assertEqual(provenance["patched_sources"][BUILD.TARGET]["before"]["sha256"], pre_0001_sha)
         self.assertEqual(provenance["patched_sources"][BUILD.TARGET]["after"]["sha256"], post_0004_sha)
         self.assertIn("-p:Version=0.5.0-agentbridge.3", provenance["build_flags"])
+        self.assertIn("-p:PathMap=<work>=/_/", provenance["build_flags"])
+        self.assertNotIn(str(work), " ".join(provenance["build_flags"]))
+        self.assertIn("/Brepro", (work / "pin-core-runtime.targets").read_text(encoding="utf-8"))
         self.assertIn("-p:NativeDebugSymbols=false", provenance["build_flags"])
 
     @unittest.skipUnless(os.name == "nt", "Windows NativeAOT build pipeline fixture")
@@ -463,10 +477,12 @@ class WinAppExactPassiveBuildTests(unittest.TestCase):
         provenance = json.loads((output / "WINAPP-BUILD-PROVENANCE.json").read_text(encoding="utf-8"))
         self.assertEqual(provenance["derivative_version"], "0.5.0-agentbridge.2")
         self.assertEqual(provenance["build_profile"], "stable")
+        self.assertIn("background message and UIA auto-focus fixes", provenance["product"])
         self.assertEqual(set(provenance["patches"]), set(BUILD.STABLE_PATCHES))
         self.assertNotIn("exact_passive_red_failures", provenance["tests"])
         self.assertNotIn("ExactPassiveContract.cs", provenance["contract_sources"])
         self.assertIn("-p:Version=0.5.0-agentbridge.2", provenance["build_flags"])
+        self.assertNotIn("/Brepro", (work / "pin-core-runtime.targets").read_text(encoding="utf-8"))
         self.assertIn("-p:NativeDebugSymbols=false", provenance["build_flags"])
         publish_batch = (work / "publish-hidden.cmd").read_text(encoding="utf-8")
         self.assertIn("-p:NativeDebugSymbols=false", publish_batch)
