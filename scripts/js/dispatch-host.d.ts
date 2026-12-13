@@ -45,7 +45,6 @@ declare namespace WebDispatch {
     sendErr: unknown | null;
     deliveryStatus: DeliveryStatus;
     failureError: string | null;
-    errorTransport: JsonObject | null;
   };
   type Stage = {
     marker: string;
@@ -70,7 +69,6 @@ declare namespace WebDispatch {
     startStage: Stage;
     workStage?: Stage | null;
     error?: string | null;
-    classifyTransport?: unknown;
   };
   type Dispatch = (input: Input | null | undefined, tools: Tools | undefined) => Promise<Result>;
 }

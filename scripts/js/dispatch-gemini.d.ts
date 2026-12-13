@@ -1,6 +1,6 @@
 declare namespace DispatchGemini {
   type Awaitable<T> = T | Promise<T>;
-  type Role = "button" | "menuitem" | "menuitemradio" | "alert" | "status";
+  type Role = "textbox" | "button" | "menuitem" | "menuitemradio" | "alert" | "status";
   /** Avis de quota du tour marqué ; « unknown » si rien n'a pu être lu. */
   type QuotaNotice = boolean | "unknown";
   type PickerMode =
@@ -32,6 +32,8 @@ declare namespace DispatchGemini {
 
   /** Sous-ensemble du DOM `Element` lu dans la page. */
   interface PageElement {
+    tagName?: string;
+    value?: string;
     innerText?: string;
     textContent?: string | null;
     closest?: (selector: string) => unknown;
