@@ -100,13 +100,13 @@ On the mission-only HTTP router and foreground stdio views that allow `agent_bri
 
 Call `events/poll` with `name: "mission.event"` and the attached member's `mission_id` and private `actor_context_handle` in `arguments`. Omit `cursor` or send null to start at the current position without history. Save each returned cursor, scoped to the same mission. Replay accepts `maxAgeMs` up to ten years, marks skipped entries with `truncated` and caps `maxEvents` at 100. Drain pages while `hasMore` is true, then wait `nextPollMs`. Entries identify the event type. Use the mission tools for details.
 
-Windows local stdio also accepts a one-use actor proof. Sign `agent_bridge_mission_events` and the normalized arguments: `mission_id`, the replay `cursor` and `max_age_ms` when applicable, and `max_events` after capping if supplied. Mission-only HTTP uses the private handle, not this proof.
+Local stdio accepts a one-use actor proof on Windows and [by explicit selection on Unix](UNIX-PARITY.md#signed-actors-over-stdio). Sign `agent_bridge_mission_events` and the normalized arguments: `mission_id`, the replay `cursor` and `max_age_ms` when applicable, and `max_events` after capping if supplied. Mission-only HTTP uses the private handle, not this proof.
 
 Under [SEP-3415](https://modelcontextprotocol.io/seps/3415-events-extension), modern HTTP requires `Mcp-Name` matching `params.name` for `events/poll`, `events/stream`, `events/subscribe` and `events/unsubscribe`. Omit that header on `events/list`. A missing or mismatched required header returns HTTP 400 (`-32020`). Streaming push via `events/stream` returns `Unsupported` (`-32026`). Webhooks require the opt-in listener below.
 
 ### Signed mission webhooks
 
-On Windows, Linux and macOS, only the OAuth Missions listener can send HTTPS webhooks. Use the private context handle of an attached member. A one-use Windows actor proof cannot authorize a subscription.
+On Windows, Linux and macOS, only the OAuth Missions listener can send HTTPS webhooks. Use the private context handle of an attached member. A one-use actor proof cannot authorize a subscription.
 
 ```sh
 agent-bridge gemini serve <database> <private-state> <https-origin> <loopback-port> --mission-webhooks

@@ -31,9 +31,10 @@ _SPEC.loader.exec_module(DOC_FACTS)
 
 REAL_REPO = _SCRIPTS_DIR.parent.parent
 PORTABLE_CLI_TEST = (
-    "cargo test --locked -p agent-bridge --lib -- runtime::catalogue_metadata_tests"
+    "cargo test --locked -p agent-bridge --lib --test cli_and_gaps_regression -- runtime::catalogue_metadata_tests"
     " catalogue_selection::tests manifest_cli::tests client_sessions::tests"
-    " session_profile::tests runtime::stdio_output::tests"
+    " session_profile::tests runtime::stdio_output::tests actor_proof::"
+    " unix_stdio_actor_requires_a_separate_inherited_key_on_restart"
 )
 
 _INPUT_FILES: tuple[str, ...] = (
@@ -340,6 +341,8 @@ class CheckDocFactsTests(unittest.TestCase):
             cargo_orig.replace(" -- ", " -- --exact "),
             cargo_orig.replace(" -- ", " -- --skip client_sessions::tests "),
             cargo_orig.replace(" runtime::stdio_output::tests", ""),
+            cargo_orig.replace(" --test cli_and_gaps_regression", ""),
+            cargo_orig.replace(" actor_proof::", ""),
             cargo_orig + " client_sessions::tests",
         ):
             with self.subTest(cargo_bad=cargo_bad), tempfile.TemporaryDirectory() as tmp:

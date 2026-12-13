@@ -37,6 +37,7 @@ dependencies = [
  "url",
  "windows-sys 0.101.0",
  "x11rb",
+ "zeroize",
 ]
 
 [[package]]

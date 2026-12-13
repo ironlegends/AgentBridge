@@ -68,8 +68,9 @@ jobs:
         run: cargo test --no-run --locked --workspace
       - name: Run portable workspace crates (locked, CLI native tests reserved for full qualification)
         run: cargo test --locked --workspace --exclude agent-bridge
-      - name: Run explicitly selected portable CLI library tests (locked)
-        run: cargo test --locked -p agent-bridge --lib -- runtime::catalogue_metadata_tests catalogue_selection::tests manifest_cli::tests client_sessions::tests session_profile::tests runtime::stdio_output::tests
+      - name: Run portable CLI and actor restart tests (locked)
+        run: |
+          cargo test --locked -p agent-bridge --lib --test cli_and_gaps_regression -- runtime::catalogue_metadata_tests catalogue_selection::tests manifest_cli::tests client_sessions::tests session_profile::tests runtime::stdio_output::tests actor_proof:: unix_stdio_actor_requires_a_separate_inherited_key_on_restart
       - name: Build CLI binary for portable dispatch contract checks (locked)
         run: cargo build --locked -p agent-bridge --bin agent-bridge
       - name: Verify portable dispatch contract against real stdio server

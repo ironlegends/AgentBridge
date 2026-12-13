@@ -55,13 +55,12 @@ treat every warning as an error.
 
 `npm --prefix scripts/js run typecheck` checks three projects. The desktop UI uses DOM and Tauri types. The browser worker uses Node 26 types. The dispatch project checks `portable.mjs`, `dispatch.js`, and `gemini.mjs` with the host APIs they consume. Run `npm --prefix scripts/js run typecheck:dispatch` to check just those three modules and their compile-only contract. The development tooling stays in `scripts/js/` and is excluded from release archives. Changes to these projects select the Ubuntu `quick-rust` lane on ready PRs.
 
-Run the explicitly selected portable CLI library suites (catalogue metadata
-and selection, manifest CLI, client sessions, profiles, and bounded stdio
-output). Run the separate real `stdio` dispatch contract after building
-`agent-bridge`:
+The selected CLI tests cover catalogues, manifests, client sessions,
+profiles, bounded stdio output, actor proofs and signed Unix restarts.
+Build `agent-bridge` for the separate stdio dispatch contract.
 
 ```sh
-cargo test --locked -p agent-bridge --lib -- runtime::catalogue_metadata_tests catalogue_selection::tests manifest_cli::tests client_sessions::tests session_profile::tests runtime::stdio_output::tests
+cargo test --locked -p agent-bridge --lib --test cli_and_gaps_regression -- runtime::catalogue_metadata_tests catalogue_selection::tests manifest_cli::tests client_sessions::tests session_profile::tests runtime::stdio_output::tests actor_proof:: unix_stdio_actor_requires_a_separate_inherited_key_on_restart
 cargo build --locked -p agent-bridge --bin agent-bridge
 AGENT_BRIDGE_BIN=target/debug/agent-bridge node --test skills/agent-bridge-web-dispatch/portable-contract.test.mjs
 ```

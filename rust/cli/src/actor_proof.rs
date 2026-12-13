@@ -1,5 +1,9 @@
-//! Durable mission actor proofs on Windows. The native capability is
-//! encrypted for the workstation user. Core retains mission authorization.
+//! Durable mission actor proofs. Core retains mission authorization.
+#[cfg(unix)]
+pub(crate) mod unix_key;
+#[cfg(unix)]
+use unix_key::{protect_mission_handle, unprotect_mission_handle};
+#[cfg(windows)]
 use agent_bridge_extensions::oauth::{protect_mission_handle, unprotect_mission_handle};
 use agent_bridge_gateway::ToolDefinition;
 use agent_bridge_missions::{signed_actors as store, BridgeError, Result};
@@ -15,12 +19,14 @@ const MAX_SIGNATURE_SECONDS: u64 = 300;
 #[derive(Clone)]
 pub(crate) enum Audience {
     LocalStdio,
+    #[cfg(windows)]
     OAuthGrant(String),
 }
 impl Audience {
     fn storage_key(&self) -> &str {
         match self {
             Self::LocalStdio => "local-stdio",
+            #[cfg(windows)]
             Self::OAuthGrant(grant) => grant,
         }
     }
@@ -82,6 +88,7 @@ pub(crate) fn is_challenge(name: &str, args: &Map<String, Value>) -> bool {
     name == REGISTER && args.len() == 1 && args.get("challenge_context_id").is_some_and(Value::is_string)
 }
 
+#[cfg(any(test, windows))]
 pub(crate) fn is_advertised(gateway: &crate::runtime::Router) -> bool {
     gateway.published_tools().into_iter().any(|tool| {
         tool.name == REGISTER && tool.input_schema.pointer("/properties/recovery_key").is_some()
@@ -207,6 +214,8 @@ pub(crate) fn run_with(
             .filter(|_| is_challenge(name, &args))
         {
             let current = store::credential(conn, id, audience)?;
+            #[cfg(unix)]
+            unprotect_mission_handle(&format!("{audience}:{id}"), &current.sealed_handle)?;
             return Ok(json!({"context_id":id,"next_sequence":current.next_sequence}));
         }
         if args.len() != 2 {
@@ -223,6 +232,9 @@ pub(crate) fn run_with(
                 .map_err(|_| denied())
         })?;
         let current = store::credential(conn, &id, audience)?;
+        // A restart with a different launch key cannot restore this actor.
+        #[cfg(unix)]
+        unprotect_mission_handle(&format!("{audience}:{id}"), &current.sealed_handle)?;
         return Ok(
             json!({"context_id":id,"next_sequence":current.next_sequence,"proof_version":1}),
         );
@@ -242,6 +254,8 @@ pub(crate) fn run_with(
             return Err(denied());
         }
         proof.verify(name, &args, &current.recovery_key)?;
+        #[cfg(unix)]
+        unprotect_mission_handle(&format!("{audience}:{}", proof.id), &current.sealed_handle)?;
         let next = store::consume(conn, proof.id, audience, proof.sequence, Some(&replacement))?;
         return Ok(json!({"context_id":proof.id,"next_sequence":next,"recovered":true}));
     }
@@ -311,6 +325,8 @@ pub(crate) mod tests {
         std::fs::create_dir(&root.0).unwrap();
         let path = root.0.join("missions.sqlite");
         let mut db = agent_bridge_core::CoreDatabase::initialize_new(&path).unwrap();
+        #[cfg(unix)]
+        let _key = unix_key::test_key();
         let _scope = enter(Some(Audience::LocalStdio));
         let active = Ed25519KeyPair::from_seed_unchecked(&[4; 32]).unwrap();
         let recovery = Ed25519KeyPair::from_seed_unchecked(&[5; 32]).unwrap();

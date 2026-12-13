@@ -143,6 +143,10 @@ impl StdioMcp {
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(if image == bin().as_path() { Stdio::piped() } else { Stdio::inherit() });
+        Self::connect(cmd)
+    }
+
+    fn connect(mut cmd: Command) -> Self {
         let mut child = cmd.spawn().expect("spawn agent-bridge stdio");
         let stdin = child.stdin.take().expect("stdin");
         let stdout = child.stdout.take().expect("stdout");
@@ -247,6 +251,66 @@ impl Drop for StdioMcp {
         let _ = self.child.kill();
         let _ = self.child.wait();
     }
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[test]
+fn unix_stdio_actor_requires_a_separate_inherited_key_on_restart() {
+    use std::os::unix::{io::AsRawFd, net::UnixStream, process::CommandExt};
+    let sandbox = TempSandbox::new("signed-actor");
+    let (workspace, db, _) = init_env(&sandbox);
+    let launch = |byte: u8| {
+        let (mut parent, child) = UnixStream::pair().unwrap();
+        parent.write_all(&[byte; 32]).unwrap();
+        parent.shutdown(std::net::Shutdown::Write).unwrap();
+        let fd = child.as_raw_fd();
+        let mut command = Command::new(bin());
+        command.current_dir(&workspace).arg("stdio").arg(&db)
+            .arg("--actor-key-fd").arg(fd.to_string())
+            .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
+        // SAFETY: fcntl is async-signal-safe. Inherit this descriptor in this child only.
+        unsafe {
+            command.pre_exec(move || {
+                if libc::fcntl(fd, libc::F_SETFD, 0) == -1 { return Err(std::io::Error::last_os_error()); }
+                Ok(())
+            });
+        }
+        (command, parent, child)
+    };
+    let (mut mixed, _writer, reader) = launch(3);
+    let alias = std::os::fd::OwnedFd::from(reader.try_clone().unwrap());
+    let refused = mixed.stdin(Stdio::from(alias)).output().unwrap();
+    assert!(!refused.status.success() && String::from_utf8_lossy(&refused.stderr).contains("Invalid private actor key channel"));
+    let start = |byte| {
+        let (command, _writer, _reader) = launch(byte);
+        StdioMcp::connect(command)
+    };
+    use ring::signature::{Ed25519KeyPair, KeyPair};
+    let signer = Ed25519KeyPair::from_seed_unchecked(&[5; 32]).unwrap();
+    let enroll = json!({"verification_key":hex::encode(signer.public_key()), "recovery_key":"34".repeat(32)});
+    let register = "agent_bridge_context_create";
+    let mut first = start(1);
+    let (failed, actor) = first.call_tool(register, enroll.clone());
+    assert!(!failed && actor["proof_version"] == 1 && actor.get("context_handle").is_none());
+    assert_eq!(first.close(), 0);
+    let mut wrong = start(2);
+    assert!(wrong.call_tool(register, enroll.clone()).0);
+    assert_eq!(wrong.close(), 0);
+    let mut restored = start(1);
+    assert_eq!(restored.call_tool(register, enroll), (false, actor.clone()));
+    let id = actor["context_id"].as_str().unwrap();
+    let expires = std::time::UNIX_EPOCH.elapsed().unwrap().as_secs() + 120;
+    let create = "agent_bridge_mission_create";
+    let mut args = json!({"goal":"Signed over stdio", "idempotency_key":"test-signature"});
+    let payload = json!(["AgentBridge/mission-proof/v1", id, 0, expires, create, args]).to_string();
+    let signature = hex::encode(signer.sign(payload.as_bytes()));
+    args["actor_context_handle"] = json!(format!("abp1:{id}:0:{expires}:{signature}"));
+    let (failed, mission) = restored.call_tool(create, args.clone());
+    assert!(!failed && mission["mission_id"].is_string() && mission["revision"] == 1);
+    assert!(restored.call_tool(create, args).0, "replay must fail");
+    let (_, next) = restored.call_tool(register, json!({"challenge_context_id":id}));
+    assert_eq!(next["next_sequence"], 1);
+    assert_eq!(restored.close(), 0);
 }
 
 #[test]
