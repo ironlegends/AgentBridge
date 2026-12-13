@@ -596,6 +596,7 @@ declare namespace AgentBridgeUI {
     local_agents?: {
       generation: number;
       launch_available: boolean;
+      launch_reason?: string | null;
       cleanup_pending?: boolean;
       maintenance?: { definitions?: LocalReview[] };
     };

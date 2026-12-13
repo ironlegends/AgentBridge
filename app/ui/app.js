@@ -902,6 +902,10 @@
 
   function renderLocalReviews() {
     const agents = nativeReviews();
+    if (agents?.launch_available === false && agents.launch_reason === "AGENT_PLATFORM_UNQUALIFIED") {
+      return '<div class="set-card"><div class="set-title">Local Codex reviews require Windows</div>' +
+        '<div class="item-meta">AGENT_PLATFORM_UNQUALIFIED</div></div>';
+    }
     return listOf(agents?.maintenance?.definitions).map((row) => {
       const command = reviewAction(row);
       const tokens = row.receipt?.review?.provider_tokens;
