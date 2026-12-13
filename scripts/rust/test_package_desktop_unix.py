@@ -353,7 +353,7 @@ class PackagingTests(unittest.TestCase):
             self.assertEqual([call.args[0][0] for call in launch.call_args_list], [str(cli)])
 
     def test_reviewed_closures_use_tracked_exact_defaults(self):
-        targets = {"aarch64-apple-darwin": (17, 12), "x86_64-unknown-linux-gnu": (25, 14)}
+        targets = {"aarch64-apple-darwin": (17, 12), "x86_64-unknown-linux-gnu": (24, 14)}
         for target, counts in targets.items():
             for package, count in zip((pkg.APP, pkg.CLI), counts):
                 with self.subTest(target=target, package=package):
@@ -371,7 +371,7 @@ class PackagingTests(unittest.TestCase):
         ring = next(r for r in common if r["package"] == "ring@0.17.14")
         sqlite = next(r for r in common if r["package"] == "libsqlite3-sys@0.40.0")
         llvm = next(r for r in common if r["package"] == "rustix@1.1.6")
-        glib = {"code": "non_registry_source", "package": "glib@0.18.5"}
+        gtk = next(r for r in self.matrix_records(linux, pkg.APP) if r["package"] == "gtk-sys@0.19.0")
         objc = {"code": "native_links_check", "package": "objc2-exception-helper@0.1.1",
                 "links": "objc2_exception_helper_0_1"}
         cases = (
@@ -383,9 +383,9 @@ class PackagingTests(unittest.TestCase):
             (mac, pkg.CLI, [dict(sqlite, bundled_hint=False)]),
             (mac, pkg.CLI, [dict(sqlite, bundled_hint=1)]),
             (mac, pkg.CLI, [{"code": ring["code"], "package": ring["package"]}]),
-            (linux, pkg.APP, [dict(glib, source="changed")]),
-            (linux, pkg.CLI, [glib]),
-            (mac, pkg.APP, [glib]),
+            (linux, pkg.APP, [dict(gtk, source="changed")]),
+            (linux, pkg.CLI, [gtk]),
+            (mac, pkg.APP, [gtk]),
             (linux, pkg.APP, [objc]),
             (mac, pkg.CLI, [objc]),
             (linux, pkg.CLI, [{"code": "native_links_check", "package": "new@1.0.0", "links": "new"}]),

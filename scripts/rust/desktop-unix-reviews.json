@@ -34,7 +34,6 @@
       "app": [
         {"code": "native_links_check", "links": "atk-1.0", "package": "atk-sys@0.19.0"},
         {"code": "native_links_check", "links": "gdk-3", "package": "gdk-sys@0.19.0"},
-        {"code": "non_registry_source", "package": "glib@0.18.5"},
         {"code": "native_links_check", "links": "gtk-3", "package": "gtk-sys@0.19.0"},
         {"code": "native_links_check", "links": "dbus", "package": "libdbus-sys@0.2.7"},
         {"code": "license_exception_present", "license": "Apache-2.0 WITH LLVM-exception", "package": "target-lexicon@0.13.5"},
