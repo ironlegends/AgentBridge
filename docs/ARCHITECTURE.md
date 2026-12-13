@@ -101,6 +101,10 @@ Unix Chrome starts with `posix_spawn`, private process-group ownership and CDP d
 
 The Unix fixed project diagnostic receives a clone of the actual workspace directory handle over a private Unix socket using `SCM_RIGHTS`. The child validates the descriptor's type, read-only access, device/inode identity and close-on-exec state. The path remains an identity witness, not a replacement authority. This does not introduce arbitrary program execution into the restricted provider.
 
+### Extension admission
+
+MCP requests can read the same private extension approval journal concurrently. Each admission rechecks the journal under a shared file lock and reconciles its own registry before dispatch. Binding, reload and operator decisions take the exclusive lock. A busy writer, an invalid journal or a failed authority check still blocks admission. Admitted MCP calls release the lock before contacting an upstream server.
+
 ### Contained outbound `stdio` MCP extensions
 
 Locally approved `stdio` MCP extension servers run one contained child per session under an operator-pinned native executable SHA-256, exact argument vector, and `AGENT_BRIDGE_EXTENSION_*` environment variable references (never literal secrets in `extensions.json` or `.extensions-admin.json`, and never queued from Web MCP). Windows launches children through `OwnedChild` with a restricted handle inheritance list, `CREATE_NO_WINDOW`, a `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE` Job object, authenticated pipes, and an exact environment block built from an OS safe set plus resolved extension references. Unix launches children in a dedicated process group (`process_group(0)`) with non-blocking pipes, `waitid(..., WNOWAIT)` leader retention before group `SIGKILL`, and the same non-inherited safe environment policy. The per-server `inherit_path` opt-in appends the bridge's `PATH` after the fixed directories. Approve pending additions from one import together with `extensions approve <dir> <id> <id>...`.

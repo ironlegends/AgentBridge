@@ -644,11 +644,18 @@ fn save_with<B: ExtBackend>(backend: &B, settings: &Path, state: &Journal) -> io
     result
 }
 
-struct OperatorLock {
-    _guard: admin_platform::OsLock,
+pub(super) enum JournalAccess { Admission, Exclusive }
+
+struct OperatorLock(File);
+impl Drop for OperatorLock {
+    fn drop(&mut self) { let _ = self.0.unlock(); }
 }
 impl OperatorLock {
     fn acquire(settings: &Path) -> io::Result<Self> {
+        Self::for_access(settings, JournalAccess::Exclusive)
+    }
+
+    fn for_access(settings: &Path, access: JournalAccess) -> io::Result<Self> {
         let path = settings.join(LOCK);
         let mut options = OpenOptions::new();
         options.read(true).write(true).create(true);
@@ -656,7 +663,12 @@ impl OperatorLock {
         // A persistent private lock inode/file cannot be stolen during a
         // decision; the kernel releases the actual file lock at process exit.
         let file = options.open(&path)?;
-        Ok(Self { _guard: admin_platform::OsLock::acquire(file)? })
+        admin_platform::check(&file)?;
+        match access {
+            JournalAccess::Admission => file.try_lock_shared(),
+            JournalAccess::Exclusive => file.try_lock(),
+        }.map_err(|_| denied("Private operator journal lock unavailable"))?;
+        Ok(Self(file))
     }
 }
 
@@ -677,16 +689,17 @@ pub(super) fn journal_stamp(journal: &Journal) -> io::Result<(u64, String)> {
     Ok((journal.revision, state_hash(journal)?))
 }
 
-/// The same OS lock as local decisions. Check the private settings boundary
+/// Admissions may share the journal lock. Binding, reload and local decisions
+/// require exclusive access. Check the private settings boundary
 /// before creating/opening the lock. Parsing the base is deliberately left
 /// to the caller so an invalid candidate cannot hide a valid revocation.
 pub(super) fn with_current<T>(
-    settings: &Path, f: impl FnOnce(&[u8], &Journal) -> io::Result<T>,
+    settings: &Path, access: JournalAccess, f: impl FnOnce(&[u8], &Journal) -> io::Result<T>,
 ) -> io::Result<T> {
     let read = || agent_bridge_lifecycle::read_operator_setting(settings, "extensions.json")
         .map_err(|_| denied("Qualified private operator settings required"));
     let _ = read().map_err(|err| { super::journal_unavailable(settings); err })?;
-    let _lock = OperatorLock::acquire(settings)?;
+    let _lock = OperatorLock::for_access(settings, access)?;
     let bytes = read().map_err(|err| { super::journal_unavailable(settings); err })?;
     let journal = load(settings).map_err(|err| { super::journal_unavailable(settings); err })?;
     f(&bytes, &journal)
@@ -2062,6 +2075,29 @@ mod stdio_admin_tests {
         fn drop(&mut self) {
             let _ = fs::remove_dir_all(&self.0);
         }
+    }
+
+    #[test]
+    fn parallel_registry_admissions_exclude_operator_changes() {
+        use crate::extensions::ExtensionScope;
+        let dir = TestDir::new("admission");
+        let settings = dir.settings();
+        let first = ExtensionScope::data_only();
+        let second = ExtensionScope::data_only();
+        first.bind_live(&settings).unwrap();
+        second.bind_live(&settings).unwrap();
+
+        first.with_live(&settings, |_| {
+            second.current_registry(&settings).expect("a second reader can verify its authority");
+            assert!(OperatorLock::acquire(&settings).is_err());
+            assert!(second.reload_from_disk(&settings).is_err());
+            Ok(())
+        }).unwrap();
+        let writer = OperatorLock::acquire(&settings).unwrap();
+        assert!(first.current_registry(&settings).is_err());
+        assert!(OperatorLock::acquire(&settings).is_err());
+        drop(writer);
+        first.current_registry(&settings).unwrap();
     }
 
     /// Writes an inert native binary header (never spawned) so hash and native

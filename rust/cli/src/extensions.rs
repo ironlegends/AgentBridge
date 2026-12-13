@@ -255,7 +255,7 @@ impl ExtensionScope {
 
     pub(crate) fn bind_live(&self, settings: &Path) -> Result<Arc<LiveExtensionRegistry>, RuntimeError> {
         let identity = std::fs::canonicalize(settings)?;
-        admin::with_current(settings, |bytes, journal| {
+        admin::with_current(settings, admin::JournalAccess::Exclusive, |bytes, journal| {
             let mut slot = self.live.lock().map_err(|_| io::Error::other("Extension owner unavailable"))?;
             if let Some(entry) = slot.as_ref() {
                 if entry.identity != identity { return Err(io::Error::other("Extension owner path changed")); }
@@ -303,12 +303,11 @@ impl ExtensionScope {
     /// never a reason to fall back to an earlier approval.
     fn with_live<T>(&self, settings: &Path, f: impl FnOnce(&Attached) -> io::Result<T>) -> io::Result<T> {
         let entry = self.get_binding(settings).ok_or_else(|| io::Error::other("Extension owner unavailable"))?;
-        let result = admin::with_current(settings, |_, journal| {
+        admin::with_current(settings, admin::JournalAccess::Admission, |_, journal| {
             let mut base = entry.base.lock().map_err(|_| io::Error::other("Extension owner unavailable"))?;
             entry.reconcile(&mut base, journal)?;
             f(&entry)
-        });
-        result
+        })
     }
 
     pub(crate) fn current_registry(&self, settings: &Path) -> Result<Arc<Registry>, RuntimeError> {
@@ -410,7 +409,7 @@ impl ExtensionScope {
             value["applied"] = json!(false);
             return Ok(value);
         };
-        let snapshot = admin::with_current(settings, |bytes, journal| {
+        let snapshot = admin::with_current(settings, admin::JournalAccess::Exclusive, |bytes, journal| {
             let mut base = entry.base.lock().map_err(|_| io::Error::other("Extension owner unavailable"))?;
             entry.reconcile(&mut base, journal)?;
             Ok((bytes.to_vec(), admin::journal_stamp(journal)?, journal_registry(bytes, journal)?))
@@ -420,7 +419,7 @@ impl ExtensionScope {
             Err(error) => { entry.live.record_failure(&error); return Err(error.into()); }
         };
         let prepared = entry.live.prepare_reload(Ok(candidate.clone()), ReloadMode::OperatorApproved)?;
-        let committed = admin::with_current(settings, |current, journal| {
+        let committed = admin::with_current(settings, admin::JournalAccess::Exclusive, |current, journal| {
             let mut base = entry.base.lock().map_err(|_| io::Error::other("Extension owner unavailable"))?;
             entry.reconcile(&mut base, journal)?;
             if current != bytes.as_slice() || admin::journal_stamp(journal)? != stamp {
