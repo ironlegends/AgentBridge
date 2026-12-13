@@ -207,3 +207,15 @@ fn x11_foreign_child_fixture() {
     println!("X11_FOREIGN_READY");std::io::stdout().flush().unwrap();
     let _=std::io::stdin().read(&mut [0u8;1]);
 }
+
+#[test]
+fn refuse_real_xwayland_before_reading_the_focused_window() {
+    let Ok(value) = std::env::var("AGENT_BRIDGE_TEST_XWAYLAND") else { return };
+    let number = value.parse::<u16>().unwrap();
+    assert_eq!(std::env::var("DISPLAY").unwrap(), format!(":{number}"));
+    if std::env::var_os("WAYLAND_DISPLAY").is_some_and(|v| !v.is_empty()) {
+        assert!(session_display(&selected(&value)).unwrap_err().to_string().starts_with("WINDOW_WAYLAND_UNSUPPORTED"));
+    }
+    let (connection, _) = x11rb::connect(Some(&format!(":{number}"))).unwrap();
+    assert!(require_native_x11(&connection).unwrap_err().to_string().starts_with("WINDOW_WAYLAND_UNSUPPORTED"));
+}

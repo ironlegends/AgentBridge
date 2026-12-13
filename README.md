@@ -94,6 +94,8 @@ If a call to an [MCP extension](docs/TOOLS.md#7-mcp-extensions-over-streamable-h
 | macOS Apple Silicon (ARM64) | Desktop ZIP | Ad-hoc signed, unnotarized (no Apple notarization), and covered by `SHA256SUMS.sig`. Check the signed GitHub release for native qualification receipts. |
 | Linux x64 (Ubuntu 24.04) | Debian `.deb` package (Glama also publishes a read-only `stdio` image) | Covered by `SHA256SUMS.sig`. Check the signed GitHub release for native qualification receipts. |
 
+Unix development builds also test [standalone CLI archives](scripts/rust/package-desktop-unix.md). For version 2.8.0, use the CLI included in the desktop package.
+
 The [Unix panel checks](docs/UNIX-PARITY.md#capability-matrix) cover mode changes, Quit and recovery. Managed activation and Codex review integration remain Windows-only. See the [release scope](docs/PUBLIC-RELEASE-SCOPE.md).
 
 The default Windows unified catalogue exposes 46 MCP tools. Other choices include five specialized views, the 22-tool foreground `stdio` catalogue and the 10-tool Mission Focus catalogue. The Rust CLI and Tauri desktop app run without a separate Node.js, Python or Electron installation. See the [2.8.0 release notes](docs/RELEASE-v2.8.0.md) for bundled versions and upgrade steps.

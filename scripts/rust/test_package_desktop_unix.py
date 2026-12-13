@@ -8,6 +8,7 @@ import plistlib
 import shutil
 import struct
 import sys
+import tarfile
 import tempfile
 import unittest
 from contextlib import ExitStack, redirect_stderr, redirect_stdout
@@ -59,6 +60,8 @@ class PackagingTests(unittest.TestCase):
     def test_release_channel_choices(self):
         args = ["--repo", ".", "--out-dir", str(self.root)]
         self.assertEqual(pkg.parse_args(args).release_channel, "development")
+        self.assertFalse(pkg.parse_args(args).standalone_cli)
+        self.assertTrue(pkg.parse_args(args + ["--standalone-cli"]).standalone_cli)
         for channel in pkg.COMMON.RELEASE_CHANNELS:
             self.assertEqual(pkg.parse_args(args + ["--release-channel", channel]).release_channel, channel)
         with redirect_stderr(StringIO()), self.assertRaises(SystemExit) as refused:
@@ -67,6 +70,51 @@ class PackagingTests(unittest.TestCase):
         for flag in ("--ack-review", "--ack-inspector-review"):
             with redirect_stderr(StringIO()), self.assertRaises(SystemExit):
                 pkg.parse_args(args + [flag, "native_links_check:fixture@1.0.0"])
+
+    def test_standalone_cli_uses_final_bytes_and_only_its_notices(self):
+        docs, binary = self.root / "docs", self.root / pkg.CLI
+        pkg.put(binary, b"signed", 0o755)
+        notice = pkg.DESKTOP.INSPECTOR_NOTICE_ROOT + "/notices/dep/LICENSE"
+        pkg.put(docs / notice, b"dependency")
+        pkg.put(docs / "notices/gui/LICENSE", b"desktop only")
+        index = {"binary": {"cargo_sha256": "before signing"}, "packages": [{"notices": [
+            {"packaged": notice, "sha256": pkg.COMMON.sha256_bytes(b"dependency")}]}]}
+        files = {"LICENSE": b"license", "NOTICE": b"notice", "README.md": b"usage",
+                 pkg.COMMON.RUST_STDLIB_NOTICE_ARCNAME: b"rust"}
+        sha = pkg.COMMON.sha256_file(binary)
+        args = (binary, sha, docs, files, index, [self.root])
+        result = pkg.standalone_cli(self.root / "cli.tar.gz", *args)
+        archive = self.root / result["archive"]
+        self.assertEqual(result["sha256"], pkg.COMMON.sha256_file(archive))
+        with tarfile.open(archive) as tar:
+            expected = {**files, pkg.CLI: b"signed", notice: b"dependency"}
+            self.assertCountEqual(tar.getnames(), ["cli/" + f for f in [*expected, "notices/index.json"]])
+            for name, data in expected.items():
+                stream = tar.extractfile("cli/" + name)
+                assert stream is not None
+                self.assertEqual(stream.read(), data)
+            self.assertEqual(tar.getmember("cli/" + pkg.CLI).mode, 0o755)
+            index_file = tar.extractfile("cli/notices/index.json")
+            assert index_file is not None
+            self.assertEqual(json.load(index_file)["binary"]["sha256"], sha)
+        writer = pkg.COMMON.write_targz_archive
+        with patch.object(pkg.COMMON, "write_targz_archive", lambda p, entries: writer(p, entries[:-1])):
+            with self.assertRaisesRegex(ValueError, "round-trip"):
+                pkg.standalone_cli(self.root / "bad.tar.gz", *args)
+        def truncated(path, entries):
+            writer(path, entries)
+            path.write_bytes(path.read_bytes()[:-4])
+        with patch.object(pkg.COMMON, "write_targz_archive", truncated), self.assertRaises(EOFError):
+            pkg.standalone_cli(self.root / "truncated.tar.gz", *args)
+        with self.assertRaisesRegex(ValueError, "private build path"):
+            pkg.standalone_cli(self.root / "private.tar.gz", binary, sha, docs,
+                               {**files, "README.md": os.fsencode(self.root)}, index, [self.root])
+        with patch.dict(index["packages"][0]["notices"][0], packaged="../outside"):
+            with self.assertRaisesRegex(ValueError, "unsafe resource path"):
+                pkg.standalone_cli(self.root / "unsafe.tar.gz", *args)
+        binary.write_bytes(b"changed")
+        with self.assertRaisesRegex(ValueError, "companion"):
+            pkg.standalone_cli(self.root / "changed.tar.gz", *args)
 
     @unittest.skipUnless(shutil.which("dpkg-deb"), "dpkg-deb is not installed")
     def test_channel_reaches_both_builds_and_receipts(self):
@@ -134,7 +182,7 @@ class PackagingTests(unittest.TestCase):
                 stdout = stack.enter_context(redirect_stdout(StringIO()))
                 args = ["--repo", str(repo), "--out-dir", str(output)]
                 if channel != "development":
-                    args += ["--release-channel", channel]
+                    args += ["--release-channel", channel, "--standalone-cli"]
                 self.assertEqual(pkg.main(args), 0)
                 self.assertEqual([(c.args[7], c.kwargs["release_channel"]) for c in build.call_args_list],
                                  [(pkg.APP, channel), (pkg.CLI, channel)])
@@ -148,6 +196,14 @@ class PackagingTests(unittest.TestCase):
                 name = canonical + ("-development-candidate" if channel == "development" else "")
                 self.assertEqual(release.name, name)
                 self.assertEqual(receipt["archive"], name + ".deb")
+                if channel == "development":
+                    self.assertNotIn("standalone_cli", receipt)
+                    self.assertCountEqual([f.name for f in release.iterdir()], ["receipt.json", name + ".deb"])
+                else:
+                    cli_receipt = receipt["standalone_cli"]
+                    self.assertEqual(cli_receipt["archive"], f"agent-bridge-2.5.0-{target}-bbbbbbbbbbbb.tar.gz")
+                    self.assertEqual(cli_receipt["binary_sha256"], receipt["binaries"][pkg.CLI]["packaged_sha256"])
+                    self.assertEqual(cli_receipt["sha256"], pkg.COMMON.sha256_file(release / cli_receipt["archive"]))
                 temp, gui, cli, version, mac = qualify.call_args.args
                 self.assertEqual(gui, temp.parent / "unpacked" / pkg.LINUX_BIN / pkg.APP)
                 self.assertEqual(cli, temp.parent / "unpacked" / pkg.LINUX_BIN / pkg.CLI)
@@ -393,6 +449,7 @@ class PackagingTests(unittest.TestCase):
     def test_deb_round_trip(self):
         stage = self.root / "stage"
         pkg.put(stage / "DEBIAN/control", b"Package: agent-bridge-desktop\nVersion: 2.4.1~rc.1\nArchitecture: amd64\nMaintainer: Agent Bridge contributors\nDescription: packaging fixture\n")
+        (stage / "DEBIAN").chmod(0o755)  # Required by dpkg-deb even with a private user umask.
         pkg.put(stage / pkg.LINUX_BIN / pkg.APP, b"fixture", 0o755)
         records = pkg.snapshot(stage)
         archive = self.root / "fixture.deb"

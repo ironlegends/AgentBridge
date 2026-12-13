@@ -85,13 +85,15 @@ agent-bridge stdio /path/to/private/missions.sqlite \
   --local-window-read x11:0 /physical/path/to/app WMClassExact "Exact title"
 ```
 
-The backend display must match `DISPLAY`; `x11:0.1` selects screen 1 of display 0. Only a local Unix-domain X11 connection is accepted. A Wayland session, remote X server, missing graphical session or mismatched display is refused before consent. The adapter requires XRes 1.2 to obtain server-verified client PID ownership, then checks the process incarnation and executable through `/proc`. It does not trust a client-written `_NET_WM_PID` property.
+The backend display must match `DISPLAY`; `x11:0.1` selects screen 1 of display 0. Only a local Unix-domain X11 connection is accepted. A Wayland session, remote X server, missing graphical session or mismatched display is refused before consent. The adapter rejects Wayland session markers and checks the server for the `XWAYLAND` extension before reading focus. Older servers may omit that extension, so use a known native X11 session. There is no portal or compositor fallback. The adapter requires XRes 1.2 to obtain server-verified client PID ownership, then checks the process incarnation and executable through `/proc`. It does not trust a client-written `_NET_WM_PID` property.
 
 The snapshot is an X11 child-window hierarchy, not a general accessibility tree. A child belonging to another process is refused. Capture requires an already composited, window-owned XComposite pixmap with a supported TrueColor pixel format. Agent Bridge does not redirect the window or read root-window pixels; absent capture support is reported as absent.
 
 Supported actions are `wait`, a centered left `click` on the selected control window, and `send_keys` for Enter, Escape, Tab and the four arrows. These are targeted XSendEvent messages. Receipts state `dispatched: true` and `effect_verified: false`: applications may ignore synthetic events. XTest and global input are not used.
 
 Critical X operations use a bounded server grab. An independent deadline watchdog closes the owned connection if the operation cannot finish, releasing the grab and permanently revoking that connection. CPU-heavy image conversion happens after the grab is released.
+
+For a local Xwayland test display such as `:0`, run `AGENT_BRIDGE_TEST_XWAYLAND=0 cargo test -p agent-bridge --lib refuse_real_xwayland`. This opt-in check queries the server extension without inspecting windows or sending input.
 
 Common refusals include `WINDOW_WAYLAND_UNSUPPORTED`, `WINDOW_GRAPHICAL_SESSION_REQUIRED`, `WINDOW_LOCAL_X11_REQUIRED`, `WINDOW_DISPLAY_MISMATCH`, `WINDOW_FOREGROUND_REQUIRED`, `WINDOW_IDENTITY_CHANGED` and `WINDOW_FOREIGN_CHILD_REFUSED`.
 
