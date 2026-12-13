@@ -15,6 +15,7 @@ This guide covers the CLI's Unix browser transport, workspace handles and scoped
 | Scoped desktop inspection | Existing Win32 backend | Accessibility (AX) backend | Local X11 backend |
 | Window-only screenshot | Existing WM_PRINT capture | Unavailable | Existing XComposite window pixmap, with supported TrueColor format |
 | Dedicated Agent Desktop for scoped automation | Existing Win32 desktop capability | Unavailable | Unavailable |
+| [App-managed tunnel](UNIFIED-DESKTOP.md#optional-managed-tunnel) | Pinned executable and current-user DPAPI credential | Unavailable. Manage the tunnel separately. | Same as macOS |
 | Authenticated Workstation operator API | IPv4 loopback with cooperative Stop | Same API when enabled | Same API when enabled |
 | Mission attempts (opt-in) | Local Git HEAD check (`attempt_maintenance`) and worker conversations (`remote_attempts`) | [Local stdio HEAD checks](TOOLS.md#restricted-git-revision-on-macos-and-linux) for detached HEAD or a loose branch. Remote coordination is available in the Rust API. Unified Web still requires the Windows SQLite handle check. | Same as macOS, requires `openat2` for local checks |
 | Signed mission actors | Foreground stdio and selected OAuth catalogues | [Opt-in foreground stdio](#signed-actors-over-stdio) | Same as macOS |
