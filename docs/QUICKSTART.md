@@ -468,7 +468,7 @@ agent-bridge stdio /path/to/private/database/missions.sqlite \
   --local-doc-page README.md
 ```
 
-Interactive Chrome uses private inherited handles on Windows and descriptors 3/4 on Unix. The separate documentary reader uses a bounded native document-rendering path. A qualified Chrome installation is required. On Unix, browser file upload and download are refused until project-handle transfer parity is implemented. See [UNIX-PARITY.md](UNIX-PARITY.md) for installation requirements and the supported surface.
+Interactive Chrome uses private inherited handles on Windows and descriptors 3/4 on Unix. The separate documentary reader uses a bounded native document-rendering path. Ordinary browsing grants no file transfers. Only the [locally approved walkthrough](TOOLS.md#native-chrome-cli) permits the selected witness and a new download. See [Unix requirements](UNIX-PARITY.md#native-chrome) for browser and project checks.
 
 ### Dedicated Work-Window Inspection (Windows)
 

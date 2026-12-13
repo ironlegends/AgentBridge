@@ -175,6 +175,12 @@ impl NativeChrome {
             download: None,
         };
         browser.command(None, "Browser.getVersion", json!({}))?;
+        // A generic click or key press must not use Chrome's default
+        // download directory. Only download_one can open a private window.
+        #[cfg(unix)]
+        browser.command(None, "Browser.setDownloadBehavior", json!({
+            "behavior":"deny", "eventsEnabled":false
+        }))?;
         Ok(browser)
     }
 
@@ -579,6 +585,11 @@ impl NativeChrome {
         Ok(())
     }
 
+    #[cfg(unix)]
+    pub(in crate::browser_docs) fn upload_root(&self) -> io::Result<native::DirectoryPin> {
+        self.profile.native.as_ref().ok_or_else(fail)?.upload_root()
+    }
+
     /// Select one exact locally admitted and physically pinned file through
     /// Chrome DOM.setFileInputFiles. Nothing is uploaded: the caller permits
     /// this ONLY on the owner-selected local page.
@@ -807,9 +818,19 @@ fn fields_sensitive(attrs: &BTreeMap<String,String>, tag: &str) -> bool {
 }
 
 
-#[cfg(all(test, unix))]
-mod unix_chrome_tests {
+#[cfg(test)]
+mod native_chrome_tests {
     use super::*;
+
+    #[cfg(unix)]
+    fn native_installation(case: &str) -> (std::sync::MutexGuard<'static, ()>, Option<super::super::test_fixture::Guard>) {
+        // Keep simultaneous cold starts out of the native renderer's time budget.
+        static BROWSER: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        let slot = BROWSER.lock().unwrap_or_else(|poison| poison.into_inner());
+        let fixture = super::super::test_fixture::Guard::from_env(case)
+            .expect("requested native Chrome fixture must qualify without fallback");
+        (slot, fixture)
+    }
 
     /// Ubuntu/macOS CI sets this variable so a missing installed binary is a
     /// failing gate. Local transport-only suites may run without Chrome.
@@ -827,9 +848,94 @@ mod unix_chrome_tests {
     }
 
     #[test]
+    fn native_chrome_project_transfers_verify_local_witness_and_artifact() {
+        use crate::browser_docs::interactive::{
+            approve_local_with_transfers, LocalInteractiveSelection, LocalTransferSelection, NativeProvider,
+        };
+        use sha2::{Digest, Sha256};
+        #[cfg(unix)]
+        let _installation = native_installation("_TRANSFER");
+        if !chrome_available() { return; }
+        // Keep the workspace separate from the browser's private profile.
+        struct Workspace(PathBuf);
+        impl Drop for Workspace {
+            fn drop(&mut self) { let _ = fs::remove_dir_all(&self.0); }
+        }
+        let base = std::env::temp_dir();
+        #[cfg(unix)]
+        let base = fs::canonicalize(base).unwrap();
+        let directory = base.join(format!("agent-bridge-fixture-{}", random_id().unwrap()));
+        fs::create_dir(&directory).unwrap();
+        let workspace = Workspace(directory);
+        let project = workspace.0.join("project");
+        let fixture = "rust/cli/src/browser_docs/interaction_fixture.html";
+        let page = project.join(fixture);
+        let source = project.join("witness.txt");
+        fs::create_dir_all(page.parent().unwrap()).unwrap();
+        fs::create_dir(project.join("out")).unwrap();
+        fs::write(&source, b"local witness").unwrap();
+        let approve = || approve_local_with_transfers(LocalInteractiveSelection {
+            workspace: project.clone(), pages: vec![fixture.into()], allowed_origins: vec![],
+        }, LocalTransferSelection {
+            upload_files: vec!["witness.txt".into()], output_dir: "out".into(),
+        });
+        fs::write(&page, "<html>modified</html>").unwrap();
+        assert!(approve().is_err());
+        fs::write(&page, include_bytes!("interaction_fixture.html")).unwrap();
+        let mut browser = NativeProvider::new(approve().unwrap());
+        let session = browser.dispatch("desktop_browser_session", json!({"action":"start"}).as_object().unwrap().clone()).unwrap();
+        let id = &session["session_id"];
+        let mut act = |label: &str, mut action: Value| {
+            let snapshot = browser.dispatch("desktop_browser_snapshot",
+                json!({"session_id":id}).as_object().unwrap().clone()).unwrap();
+            let element = snapshot["interactive_elements"].as_array().unwrap().iter()
+                .find(|item| item["name"] == label).unwrap();
+            action["ref"] = element["ref"].clone();
+            browser.dispatch("desktop_browser_act", json!({
+                "session_id":id, "browser_observation_id":snapshot["browser_observation_id"],
+                "actions":[action]
+            }).as_object().unwrap().clone())
+        };
+        let upload = json!({"type":"set_files","files":["witness.txt"]});
+        let selected = act("Witness upload", upload.clone()).unwrap();
+        assert_eq!(selected["transfer"]["sha256"], hex::encode(Sha256::digest(b"local witness")));
+        assert!(selected["text"].as_str().unwrap().contains("Upload: witness.txt (13 bytes)"));
+        assert!(!selected.to_string().contains(&project.to_string_lossy().to_string()));
+        #[cfg(unix)]
+        {
+            let moved = project.with_extension("moved");
+            fs::rename(&project, &moved).unwrap();
+            fs::create_dir(&project).unwrap();
+            fs::write(&source, b"local witness").unwrap();
+            assert!(act("Witness upload", upload.clone()).is_err());
+            assert!(act("Download witness", json!({"type":"download"})).is_err());
+            fs::remove_file(&source).unwrap();
+            fs::remove_dir(&project).unwrap();
+            fs::rename(&moved, &project).unwrap();
+            fs::rename(&source, project.join("renamed.txt")).unwrap();
+            std::os::unix::fs::symlink("renamed.txt", &source).unwrap();
+            assert!(act("Witness upload", upload).is_err());
+        }
+        let saved = act("Download witness", json!({"type":"download"})).unwrap();
+        let expected = b"Agent Bridge local project download\nNo third-party upload\n";
+        let output = saved["transfer"]["relative_output_path"].as_str().unwrap();
+        assert!(output.starts_with("out/agent-bridge-download-") && output.ends_with(".txt"));
+        assert_eq!(fs::read(project.join(output)).unwrap(), expected);
+        assert_eq!(saved["transfer"]["sha256"], hex::encode(Sha256::digest(expected)));
+        assert!(act("Download witness", json!({"type":"download"})).is_err());
+        assert_eq!(fs::read_dir(project.join("out")).unwrap().count(), 1);
+        let closed = browser.dispatch("desktop_browser_session",
+            json!({"action":"close","session_id":id}).as_object().unwrap().clone()).unwrap();
+        assert_eq!(closed["temporary_profile_removed"], true);
+        drop(browser);
+        drop(workspace);
+        assert!(!project.parent().unwrap().exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn unix_native_chrome_uses_private_pipes_and_cleans_its_profile() {
-        let _installation = super::super::test_fixture::Guard::from_env()
-            .expect("requested native Chrome fixture must qualify without fallback");
+        let _installation = native_installation("");
         if !chrome_available() { return; }
         let html = "<!doctype html><title>Owned Unix fixture</title><button id='go' onclick=\"document.getElementById('result').textContent='clicked-é'\">Go</button><p id='result'>ready</p>";
         let mut chrome = NativeChrome::start(&[("owned.html".into(), html.into())], vec![]).unwrap();
@@ -854,10 +960,10 @@ mod unix_chrome_tests {
         assert!(!scratch.exists(), "owned scratch/profile was not removed after group exit");
     }
 
+    #[cfg(unix)]
     #[test]
     fn unix_inert_render_preserves_the_exact_selected_document() {
-        let _installation = super::super::test_fixture::Guard::from_env()
-            .expect("requested native Chrome fixture must qualify without fallback");
+        let _installation = native_installation("_RENDER");
         if !chrome_available() { return; }
         let executable = installed_chrome().unwrap();
         let mut profile = PrivateProfile::create().unwrap();

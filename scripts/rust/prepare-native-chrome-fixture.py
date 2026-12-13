@@ -160,14 +160,16 @@ def prepare_fixture(source_root, relative_executable, output_parent):
         raise FixtureError(f"native browser fixture copy failed: {type(issue).__name__}") from issue
 
 
-def append_github_env(fixture, path):
+def append_github_env(fixture, path, suffix=""):
+    if suffix not in ("", "_TRANSFER", "_RENDER"):
+        raise FixtureError("unknown test fixture name")
     values = [
         ("AGENT_BRIDGE_TEST_PRIVATE_CHROME", str(fixture.executable)),
         ("AGENT_BRIDGE_TEST_CHROME_FIXTURE_ROOT", str(fixture.root)),
     ]
     if any("\n" in value or "\r" in value or "\0" in value or len(value) > 4096 for _, value in values):
         raise FixtureError("fixture path cannot be represented in a GitHub environment record")
-    payload = "".join(f"{name}={value}\n" for name, value in values)
+    payload = "".join(f"{name}{suffix}={value}\n" for name, value in values)
     descriptor = os.open(path, os.O_WRONLY | os.O_APPEND | os.O_CREAT | os.O_CLOEXEC | os.O_NOFOLLOW, 0o600)
     with os.fdopen(descriptor, "w", encoding="utf-8", closefd=True) as output:
         metadata = os.fstat(output.fileno())
@@ -196,6 +198,14 @@ def system_source():
     raise FixtureError("no supported system Chrome installation to copy")
 
 
+def prepare_test_browsers(source, executable, parent, environment, mac):
+    # Chrome's macOS code-signing clone can keep a hard link after the browser exits.
+    for suffix in (("", "_TRANSFER", "_RENDER") if mac else ("",)):
+        fixture = prepare_fixture(source, executable, parent)
+        append_github_env(fixture, environment, suffix)
+        print(json.dumps(asdict(fixture), default=str, sort_keys=True))
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--output-parent", type=Path, required=True)
@@ -203,11 +213,10 @@ def main():
     args = parser.parse_args()
     try:
         source_root, relative_executable = system_source()
-        fixture = prepare_fixture(source_root, relative_executable, args.output_parent)
-        append_github_env(fixture, args.github_env)
+        prepare_test_browsers(source_root, relative_executable, args.output_parent, args.github_env,
+                              sys.platform == "darwin")
     except FixtureError as issue:
         parser.exit(1, f"native browser fixture refused: {issue}\n")
-    print(json.dumps(asdict(fixture), default=str, sort_keys=True))
 
 
 if __name__ == "__main__":

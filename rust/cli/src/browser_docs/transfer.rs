@@ -5,7 +5,7 @@
 #![cfg(windows)]
 
 use agent_bridge_lifecycle::workspace_access::PinnedProjectDirectory;
-use sha2::{Digest, Sha256};
+pub(super) use super::transfer_rules::*;
 use std::ffi::c_void;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Seek, SeekFrom, Write};
@@ -17,9 +17,6 @@ const REPARSE: u32 = 0x400;
 const DIRECTORY: u32 = 0x10;
 const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
 const FILE_SHARE_READ: u32 = 0x1;
-pub(super) const MAX_INPUT_BYTES: usize = 256 * 1024;
-pub(super) const MAX_DOWNLOAD_BYTES: usize = 1024 * 1024;
-
 #[repr(C)]
 #[derive(Default)]
 struct FileTime { low: u32, high: u32 }
@@ -73,22 +70,6 @@ fn checked_filename(file: &File, expected: &Path) -> io::Result<HandleInfo>{
     let resolved=resolved.strip_prefix(r"\\?\").unwrap_or(&resolved);
     if !resolved.eq_ignore_ascii_case(&disk_path(expected)?) {return Err(refuse());}
     Ok(metadata)
-}
-pub(super) fn safe_relative_file(input:&str)->bool{
-    !input.is_empty()&&input.len()<=300&&input.is_ascii()
-        && !input.contains('\\')&&!input.contains(':')&&!input.contains('~')
-        && !input.starts_with('/')&&!input.ends_with('/')
-        && input.split('/').all(|part|!part.is_empty()&&!part.starts_with('.')
-            && !part.ends_with('.')&&!part.ends_with(' ')
-            && part.bytes().all(|b|b.is_ascii_alphanumeric()
-                || matches!(b,b'.'|b'_'|b'-')))
-}
-pub(super) fn safe_relative_dir(input:&str)->bool{
-    safe_relative_file(&format!("{input}/file.txt"))
-        && !input.is_empty() && input.split('/').all(|p|p!="."&&p!="..")
-}
-pub(super) fn sha(bytes:&[u8])->String {
-    Sha256::digest(bytes).iter().map(|b| format!("{b:02x}")).collect()
 }
 fn bounded_read(mut file:&File, cap:usize)->io::Result<Vec<u8>>{
     let mut bytes=Vec::new();
@@ -163,13 +144,7 @@ impl ProjectOutputPin{
         Ok(Self{_dir:dir,folder,relative:relative.into()})
     }
     pub(super) fn write_new(&self,filename:&str,bytes:&[u8])->io::Result<(String,u64,String)>{
-        if bytes.is_empty()||bytes.len()>MAX_DOWNLOAD_BYTES
-            || filename.is_empty()||filename.len()>120
-            || !filename.starts_with("agent-bridge-download-")
-            || !filename.ends_with(".txt")
-            || !filename.bytes().all(|b|b.is_ascii_alphanumeric()
-                || matches!(b,b'.'|b'-'))
-        {return Err(refuse());}
+        if !valid_download(filename, bytes) { return Err(refuse()); }
         let path=self.folder.join(filename);
         if fs::symlink_metadata(&path).is_ok(){return Err(refuse());}
         let mut opt=OpenOptions::new();

@@ -26,6 +26,30 @@ pub mod learn;
 #[path = "browser_docs/interactive.rs"]
 pub mod interactive;
 
+#[cfg(any(windows, unix))]
+mod transfer_rules {
+    use sha2::{Digest, Sha256};
+    pub(super) const MAX_INPUT_BYTES: usize = 256 * 1024;
+    pub(super) const MAX_DOWNLOAD_BYTES: usize = 1024 * 1024;
+
+    pub(super) fn safe_relative_file(path: &str) -> bool {
+        path.len() <= 300 && path.split('/').all(|part| {
+            !part.is_empty() && !part.starts_with('.') && !part.ends_with('.')
+                && part.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+        })
+    }
+    pub(super) fn safe_relative_dir(path: &str) -> bool {
+        safe_relative_file(&format!("{path}/file.txt"))
+    }
+    pub(super) fn sha(bytes: &[u8]) -> String { hex::encode(Sha256::digest(bytes)) }
+
+    pub(super) fn valid_download(filename: &str, bytes: &[u8]) -> bool {
+        !bytes.is_empty() && bytes.len() <= MAX_DOWNLOAD_BYTES && filename.len() <= 120
+            && filename.starts_with("agent-bridge-download-") && filename.ends_with(".txt")
+            && filename.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-'))
+    }
+}
+
 #[cfg(windows)]
 #[path = "browser_docs/transfer.rs"]
 mod transfer;

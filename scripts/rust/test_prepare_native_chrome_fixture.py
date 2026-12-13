@@ -135,6 +135,17 @@ class FixtureTests(unittest.TestCase):
             f"AGENT_BRIDGE_TEST_PRIVATE_CHROME={fixture.executable}",
             f"AGENT_BRIDGE_TEST_CHROME_FIXTURE_ROOT={fixture.root}",
         ])
+        # A macOS Chrome launch can add a hard link to its executable.
+        environment.unlink()
+        MODULE.prepare_test_browsers(self.source, Path("chrome"), self.output, environment, mac=True)
+        values = dict(row.split("=", 1) for row in environment.read_text().splitlines())
+        executables = [Path(values["AGENT_BRIDGE_TEST_PRIVATE_CHROME" + suffix])
+                       for suffix in ("", "_TRANSFER", "_RENDER")]
+        self.assertEqual(len({path.stat().st_ino for path in executables}), 3)
+        for suffix, path in zip(("", "_TRANSFER", "_RENDER"), executables):
+            self.assertTrue(path.is_relative_to(values["AGENT_BRIDGE_TEST_CHROME_FIXTURE_ROOT" + suffix]))
+        os.link(executables[0], self.base / "chrome-running")
+        self.assertEqual([path.stat().st_nlink for path in executables], [2, 1, 1])
         invalid = MODULE.Fixture(Path("/tmp/invalid\nINJECTED=yes"), fixture.executable, 0, 0, 0)
         before = environment.read_bytes()
         with self.assertRaises(MODULE.FixtureError):

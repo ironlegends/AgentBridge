@@ -108,7 +108,6 @@ fn remove_tree_no_symlinks(dir: &std::path::Path, depth: usize) -> io::Result<()
     chrome::native::remove_private_tree(dir)
 }
 
-#[cfg(windows)]
 pub struct LocalTransferSelection {
     /// Exact project-relative, UTF-8 witness names selected by operator argv.
     /// Web can choose only among these names, never arbitrary host paths.
@@ -176,12 +175,18 @@ pub fn approve_local(selection: LocalInteractiveSelection) -> io::Result<LocalIn
 /// Additional local approval for the two file-transfer actions. Separate from
 /// the read-only project page approval, so existing sessions retain NO file
 /// rights. Use only after the operator has selected a writable project profile.
-#[cfg(windows)]
 pub fn approve_local_with_transfers(
     selection:LocalInteractiveSelection,
     files:LocalTransferSelection,
 )->io::Result<LocalInteractiveApproval>{
+    #[cfg(unix)]
+    let project = &chrome::native::DirectoryPin::open(&selection.workspace)
+        .map_err(|_| transfer::unavailable())?;
+    #[cfg(unix)]
+    project.require_project().map_err(|_| transfer::unavailable())?;
     let mut approval=approve_local(selection)?;
+    #[cfg(windows)]
+    let project = &approval.project;
     // A file input can expose selected bytes to the page's JavaScript.
     // Transfer grants are valid ONLY on the exact source-controlled, inert-
     // network demo fixture, never on arbitrary project or public pages.
@@ -201,8 +206,12 @@ pub fn approve_local_with_transfers(
         || files.upload_files.iter().collect::<BTreeSet<_>>().len()!=files.upload_files.len()
         || !transfer::safe_relative_dir(&files.output_dir)
     {return Err(chrome::operator_error("transfer.selection_limits",denied()));}
+    #[cfg(windows)]
+    let workspace = project.as_path();
+    #[cfg(unix)]
+    let workspace = project.path();
     let facade=DesktopFiles::open(
-        DesktopConfig::new(&approval.project).with_web_project_read_policy()
+        DesktopConfig::new(workspace).with_web_project_read_policy()
     ).map_err(|_|chrome::operator_error("transfer.desktop_facade",denied()))?;
     let mut inputs=BTreeMap::new();
     for path in files.upload_files {
@@ -217,7 +226,7 @@ pub fn approve_local_with_transfers(
         let body=read_payload(&facade,"desktop_read_file",&path)?;
         if body["truncated"]!=false {return Err(chrome::operator_error("transfer.bounded_read",denied()));}
         let expected=body["sha256"].as_str().ok_or_else(denied)?;
-        let mut pin=transfer::ProjectInputPin::open(&approval.project,&path)
+        let mut pin=transfer::ProjectInputPin::open(project,&path)
             .map_err(|e|chrome::operator_error("transfer.input_pin_open",e))?;
         pin.verify().map_err(|e|chrome::operator_error("transfer.input_pin_verify",e))?;
         if pin.sha256!=expected || pin.size!=meta["bytes"].as_u64().ok_or_else(denied)?{
@@ -225,7 +234,7 @@ pub fn approve_local_with_transfers(
         }
         inputs.insert(path,pin);
     }
-    let output=transfer::ProjectOutputPin::open(&approval.project,&files.output_dir)
+    let output=transfer::ProjectOutputPin::open(project,&files.output_dir)
         .map_err(|e|chrome::operator_error("transfer.output_pin_open",e))?;
     approval.transfers=Some(ApprovedTransfers{inputs,output});
     Ok(approval)
@@ -744,21 +753,26 @@ impl NativeProvider {
                     return Err(denied());
                 }
                 self.check_live_element(&cdp,element)?;
-                let (path,basename,expected_size,digest)={
-                    let input=self.approval.transfers.as_mut()
-                        .and_then(|t|t.inputs.get_mut(selected)).ok_or_else(denied)?;
-                    let path=input.verify()?;
-                    (path,input.basename.clone(),input.size,input.sha256.clone())
-                };
-                self.session.as_mut().ok_or_else(denied)?.chrome.set_files(
-                    &cdp,element.node_id,&path
-                )?;
-                let observed=self.session.as_mut().ok_or_else(denied)?.chrome.file_selection(
-                    &cdp,element.node_id
-                )?;
-                self.approval.transfers.as_mut().and_then(|t|t.inputs.get_mut(selected))
-                    .ok_or_else(denied)?.verify()?;
-                if observed.0!=basename || observed.1!=expected_size {
+                let input=self.approval.transfers.as_mut()
+                    .and_then(|t|t.inputs.get_mut(selected)).ok_or_else(denied)?;
+                let browser=&mut self.session.as_mut().ok_or_else(denied)?.chrome;
+                #[cfg(windows)]
+                let path=input.verify()?;
+                #[cfg(unix)]
+                let root=browser.upload_root()?;
+                #[cfg(unix)]
+                let mut stage=input.stage(&root)?;
+                #[cfg(unix)]
+                let path=stage.verify_upload(&input.sha256)?;
+                browser.set_files(&cdp,element.node_id,&path)?;
+                let observed=browser.file_selection(&cdp,element.node_id)?;
+                #[cfg(unix)]
+                {
+                    stage.verify_upload(&input.sha256)?;
+                    stage.discard()?;
+                }
+                input.verify()?;
+                if observed.0!=input.basename || observed.1!=input.size {
                     return Err(denied());
                 }
                 transfer_receipt=Some(json!({
@@ -766,7 +780,7 @@ impl NativeProvider {
                     "relative_path":selected,
                     "name":observed.0,
                     "size_bytes":observed.1,
-                    "sha256":digest,
+                    "sha256":input.sha256,
                     "physical_identity_verified":true,
                     "chrome_dom_file_verified":true,
                     "network_upload":false
@@ -781,6 +795,8 @@ impl NativeProvider {
                     return Err(denied());
                 }
                 self.check_live_element(&cdp,element)?;
+                #[cfg(unix)]
+                self.approval.transfers.as_ref().ok_or_else(denied)?.output.verify()?;
                 {
                     let session=self.session.as_mut().ok_or_else(denied)?;
                     if session.downloads_attempted>=1{return Err(denied());}
@@ -791,8 +807,21 @@ impl NativeProvider {
                 )?;
                 let frame_id=frame["frameTree"]["frame"]["id"]
                     .as_str().ok_or_else(denied)?.to_owned();
-                let bytes=self.session.as_mut().ok_or_else(denied)?
-                    .chrome.download_one(&cdp,element.node_id,&frame_id)?;
+                let attempt=self.session.as_mut().ok_or_else(denied)?
+                    .chrome.download_one(&cdp,element.node_id,&frame_id);
+                #[cfg(unix)]
+                if attempt.is_err() {
+                    // A failed or cancelled download can still have a partial
+                    // file in use. Stop our browser before removing its tree.
+                    self.session.take().ok_or_else(denied)?.chrome.close()?;
+                }
+                let bytes=attempt?;
+                #[cfg(unix)]
+                let mut result = {
+                    // Complete all fallible browser work before publication.
+                    let snapshot = self.fresh_snapshot(&page,max,None)?;
+                    self.with_screenshot(&page,snapshot,screenshot)?
+                };
                 let filename=format!("agent-bridge-download-{}.txt",chrome::random_id()?);
                 let (relative,size,digest)=self.approval.transfers.as_ref()
                     .ok_or_else(denied)?.output.write_new(&filename,&bytes)?;
@@ -805,6 +834,11 @@ impl NativeProvider {
                     "new_file_only":true,
                     "readback_sha256_verified":true
                 }));
+                #[cfg(unix)]
+                {
+                    result["transfer"]=transfer_receipt.ok_or_else(denied)?;
+                    return Ok(result);
+                }
             }
             "goto"=>{
                 object_keys(action,&["type","url"])?;
