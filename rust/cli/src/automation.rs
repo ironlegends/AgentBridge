@@ -1454,6 +1454,59 @@ mod tests {
         assert_eq!(runtime.tick_due(), 0);
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn native_codex_platform_refusal_reaches_schedule_without_changing_the_mission() {
+        use agent_bridge_missions::{dispatch_tool, subtask};
+        let env = Fixture::new("unix-review");
+        write_valid_configs(&env.settings);
+        let (handle, task) = {
+            let mut db = env.db.lock().unwrap();
+            let conn = db.connection_mut();
+            let owner = agent_bridge_missions::create_context(conn).unwrap();
+            let created = dispatch_tool(conn, "agent_bridge_mission_create", &json!({
+                "actor_context_handle": owner.context_handle, "goal": "Review fixture",
+                "idempotency_key": "unix-review-mission",
+            })).unwrap();
+            let task = subtask::create_subtask(conn, &owner.context_handle, subtask::CreateSubtaskRequest {
+                mission_id: created["mission_id"].as_str().unwrap().to_owned(),
+                goal: "Review fixture".into(), idempotency_key: "unix-review-task".into(),
+                assignee_context_id: None,
+            }).unwrap().subtask;
+            (owner.context_handle, task)
+        };
+        let target = json!({"mission_id": task.mission_id, "subtask_id": task.subtask_id});
+        let path = env.settings.join("schedules.json");
+        let mut config: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        let entry = &mut config["schedules"][0];
+        entry.as_object_mut().unwrap().remove("mission_template");
+        entry["existing_mission"] = target.clone();
+        entry["profile"] = json!("full-control");
+        crate::write_private(&path, config.to_string());
+        let path = env.settings.join("agents.json");
+        let mut agents: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        let def = &mut agents["definitions"][0];
+        def["arguments"] = json!(["app-server", "--stdio"]);
+        def["maintenance"] = target;
+        def["maintenance"]["source_review"] = json!({
+            "files": [{"path": "src/lib.rs", "sha256": "a".repeat(64)}]
+        });
+        crate::write_private(&path, agents.to_string());
+
+        let profile = ProfileControl::new(DesktopProfile::FullControl);
+        let manager = crate::local_agents::LocalAgentManager::load(&env.settings, &env.root).unwrap().unwrap();
+        let _manager_owner = profile.attach_local_agents(manager).unwrap();
+        let (runtime, mut owner, _) = RuntimeAutomation::start(&env.settings, env.db.clone(), profile).unwrap();
+        let revision = || agent_bridge_missions::mission::get_mission(
+            env.db.lock().unwrap().connection(), &handle, &task.mission_id,
+        ).unwrap().revision;
+        let before = (revision(), core_counts(&env.db));
+        runtime.try_execute_schedule("repo-hygiene", None, true).unwrap();
+        assert_eq!(runtime.snapshot_json()["schedules"][0]["last_result"]["reason"], "AGENT_PLATFORM_UNQUALIFIED");
+        assert_eq!((revision(), core_counts(&env.db)), before);
+        owner.shutdown().unwrap();
+    }
+
     #[cfg(windows)]
     #[test]
     fn completed_qualified_target_requires_no_unresolved_durable_review_receipt() {

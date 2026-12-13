@@ -1195,13 +1195,24 @@ pub fn get_sessions(runtime: &AppRuntime) -> Result<Value, String> {
 
 fn automation_view(runtime: &AppRuntime, mut snap: Value) -> Value {
     snap["available"] = json!(true);
-    if cfg!(windows) && runtime.native_config.is_configured() {
+    if runtime.native_config.is_configured() {
         let view = runtime.native_runtime.snapshot();
         // Optional supervision must never hide the scheduler's emergency stop.
         if let (Some(descriptor), Ok(mut agents)) = (&view.descriptor,
             view.write(OperatorWrite::LocalAgents, json!({"action":"status"}))) {
-            agents["generation"] = json!(descriptor.generation);
-            snap["local_agents"] = agents;
+            if cfg!(windows) {
+                agents["generation"] = json!(descriptor.generation);
+                snap["local_agents"] = agents;
+            } else if agents["available"] == true && agents["cleanup_pending"] == false
+                && agents["launch_available"] == false && agents["launch_reason"] == "AGENT_PLATFORM_UNQUALIFIED"
+            {
+                // Unix has no review engine. Forward only the fixed refusal for this generation.
+                snap["local_agents"] = json!({
+                    "generation": descriptor.generation,
+                    "launch_available": false,
+                    "launch_reason": "AGENT_PLATFORM_UNQUALIFIED",
+                });
+            }
         }
     }
     snap

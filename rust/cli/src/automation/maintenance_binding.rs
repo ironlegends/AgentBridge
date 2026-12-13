@@ -329,6 +329,10 @@ pub(crate) fn classify_manager_status(
     }
 
     let Some(maintenance) = status.get("maintenance").filter(|m| m.is_object()) else {
+        // An unqualified platform has a Codex catalogue but no maintenance engine.
+        if status["launch_available"] == false && status["launch_reason"] == "AGENT_PLATFORM_UNQUALIFIED" {
+            return ManagerPreflight::Unavailable("AGENT_PLATFORM_UNQUALIFIED");
+        }
         return ManagerPreflight::Unavailable("AGENT_MISSION_STDIO_ADAPTER_UNQUALIFIED");
     };
     if maintenance.get("cleanup_pending").and_then(Value::as_bool) == Some(true) {
@@ -407,9 +411,9 @@ pub(crate) fn classify_manager_status(
 
 fn static_launch_reason(raw: Option<&str>) -> &'static str {
     match raw {
+        Some("AGENT_PLATFORM_UNQUALIFIED") => "AGENT_PLATFORM_UNQUALIFIED",
         Some("AGENT_ANTIGRAVITY_ACP_UNQUALIFIED") => "AGENT_ANTIGRAVITY_ACP_UNQUALIFIED",
         Some("AGENT_MISSION_STDIO_ADAPTER_UNQUALIFIED") => "AGENT_MISSION_STDIO_ADAPTER_UNQUALIFIED",
-        Some("AGENT_LIVE_ADMISSION_REFUSED") => "AGENT_LIVE_ADMISSION_REFUSED",
         _ => "AGENT_LIVE_ADMISSION_REFUSED",
     }
 }
@@ -441,9 +445,8 @@ fn map_start_error(raw: &str) -> IterationOutcome {
                 reason_code: "AGENT_LIVE_ADMISSION_REFUSED",
             }
         }
-        "AGENT_ANTIGRAVITY_ACP_UNQUALIFIED" => IterationOutcome::Unavailable {
-            reason_code: "AGENT_ANTIGRAVITY_ACP_UNQUALIFIED",
-        },
+        "AGENT_PLATFORM_UNQUALIFIED" | "AGENT_ANTIGRAVITY_ACP_UNQUALIFIED" =>
+            IterationOutcome::Unavailable { reason_code: static_launch_reason(Some(raw)) },
         "AGENT_DEFINITION_UNKNOWN"
         | "AGENT_ADAPTER_UNQUALIFIED"
         | "AGENT_MISSION_STDIO_ADAPTER_UNQUALIFIED" => IterationOutcome::Unavailable {
@@ -616,6 +619,31 @@ mod tests {
         assert_eq!(
             classify_manager_status(&ready, &sample_request(Some(&sub), AutomationProfile::WorkspaceWrite)),
             ManagerPreflight::Unavailable("AGENT_PROFILE_REFUSED")
+        );
+
+        let request = sample_request(Some(&sub), AutomationProfile::FullControl);
+        let mut unavailable = ready.clone();
+        unavailable["launch_available"] = json!(false);
+        unavailable["launch_reason"] = json!("AGENT_PLATFORM_UNQUALIFIED");
+        assert_eq!(
+            classify_manager_status(&unavailable, &request),
+            ManagerPreflight::Unavailable("AGENT_PLATFORM_UNQUALIFIED")
+        );
+        unavailable.as_object_mut().unwrap().remove("maintenance");
+        assert_eq!(
+            classify_manager_status(&unavailable, &request),
+            ManagerPreflight::Unavailable("AGENT_PLATFORM_UNQUALIFIED")
+        );
+        unavailable["cleanup_pending"] = json!(true);
+        assert_eq!(
+            classify_manager_status(&unavailable, &request),
+            ManagerPreflight::AmbiguousEffect("AGENT_CLEANUP_PENDING")
+        );
+        unavailable["cleanup_pending"] = json!(false);
+        unavailable["launch_reason"] = json!("unknown");
+        assert_eq!(
+            classify_manager_status(&unavailable, &request),
+            ManagerPreflight::Unavailable("AGENT_MISSION_STDIO_ADAPTER_UNQUALIFIED")
         );
 
         let mut changed = ready.clone();

@@ -1810,6 +1810,21 @@ test("local reviews bind preparation and stop to the displayed native generation
   assert.equal(ui.calls.filter(c => c.command === "local_agent_action").length, 4);
 });
 
+test("native platform refusal is generation-bound and leaves emergency stop available", async () => {
+  for (const generation of [8, 9]) {
+    const ui = await ready(nativePanel("full-control", 8));
+    await ui.el("missionsNavBtn").fire("click");
+    await ui.settle(ui.pending("get_automation_snapshot"), {
+      available: true, emergency_stop: false,
+      local_agents: { generation, launch_available: false, launch_reason: "AGENT_PLATFORM_UNQUALIFIED" },
+    });
+    const body = ui.el("automationBody");
+    assert.equal(body.innerHTML.includes("AGENT_PLATFORM_UNQUALIFIED"), generation === 8);
+    assert.equal(body.querySelector("[data-local-review]"), null);
+    assert.equal(body.querySelector("[data-automation-emergency]").disabled, false);
+  }
+});
+
 test("Schedules panel renders escaped schedules, bounded loop events, and actions", async () => {
   const ui = await ready(panel("workspace-write"));
   const initialSnap = {
