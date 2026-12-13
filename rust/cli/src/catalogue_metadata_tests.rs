@@ -3,6 +3,8 @@ use super::*;
 use crate::capability_manifest::{
     catalogue_digest, selected_tool_names, DOCUMENTED_CATALOGUE_SHA256,
     INVITATIONS_CATALOGUE_SHA256, ORIGINAL_CATALOGUE_SHA256,
+    RESTRICTED_DOCUMENTED_CATALOGUE_SHA256, RESTRICTED_INVITATIONS_CATALOGUE_SHA256,
+    RESTRICTED_ORIGINAL_CATALOGUE_SHA256,
 };
 use crate::catalogue_selection::CatalogueSelection;
 use agent_bridge_core::CoreDatabase;
@@ -203,9 +205,9 @@ fn validate_doc_overlay_against_real_schemas(
     Ok(())
 }
 
-fn build_portable_workstation_46_baseline(fix: &TempFixture) -> Vec<ToolDefinition> {
+fn build_portable_workstation_46_baseline(fix: &TempFixture, startup: DesktopProfile) -> Vec<ToolDefinition> {
     let db = Arc::new(Mutex::new(CoreDatabase::open_existing(&fix.db).unwrap()));
-    let live = ProfileControl::new(DesktopProfile::FullyUnlocked);
+    let live = ProfileControl::new(startup);
     let commands = Arc::new(
         crate::command_catalogue::CommandCatalogueSnapshot::load(&fix.settings).unwrap(),
     );
@@ -289,7 +291,7 @@ fn build_portable_workstation_46_baseline(fix: &TempFixture) -> Vec<ToolDefiniti
         )
         .unwrap(),
     );
-    let mut supervisor = crate::terminal::attach_unified(
+    let supervisor = crate::terminal::attach_unified(
         &fix.settings,
         &fix.project,
         &fix.db,
@@ -302,9 +304,9 @@ fn build_portable_workstation_46_baseline(fix: &TempFixture) -> Vec<ToolDefiniti
         &fix.private_root,
         commands,
     )
-    .unwrap()
     .unwrap();
-    let _ = supervisor.shutdown();
+    assert_eq!(supervisor.is_some(), startup.permits_processes());
+    if let Some(mut supervisor) = supervisor { supervisor.shutdown().unwrap(); }
 
     let browser_defs: Vec<ToolDefinition> = serde_json::from_str(include_str!(
         "../../../contracts/browser-tools-v1.json"
@@ -577,9 +579,35 @@ fn stdio_workspace_write_assembled_catalogue_adds_exact_five_tool_delta() {
 }
 
 #[test]
+fn restricted_workstation_editions_preserve_the_process_boundary() {
+    for startup in [DesktopProfile::WorkspaceWrite, DesktopProfile::ReadOnly, DesktopProfile::FullControl] {
+        let fix = TempFixture::new("workstation-restricted");
+        let baseline = build_portable_workstation_46_baseline(&fix, startup);
+        assert_eq!(baseline.len(), 46);
+        assert_eq!(catalogue_digest(&baseline).unwrap(), RESTRICTED_ORIGINAL_CATALOGUE_SHA256);
+        for seal in [RESTRICTED_DOCUMENTED_CATALOGUE_SHA256, RESTRICTED_INVITATIONS_CATALOGUE_SHA256] {
+            let mut tools = baseline.clone();
+            super::tool_docs::select_workstation_docs(&mut tools, seal).unwrap();
+            assert_eq!(catalogue_digest(&tools).unwrap(), seal);
+            let fields = |name: &str| &tools.iter().find(|t| t.name == name).unwrap().input_schema["properties"];
+            let start = fields("desktop_start_process");
+            assert!(start["executable"]["description"].is_string());
+            assert!(start["arguments"]["description"].is_string());
+            assert!(start.get("program").is_none() && start.get("args").is_none());
+            assert!(fields("desktop_interact_process").get("eof").is_none());
+            assert_eq!(fields("agent_bridge_mission_list").get("view").is_some(),
+                seal == RESTRICTED_INVITATIONS_CATALOGUE_SHA256);
+        }
+        let mut wrong_profile = baseline;
+        super::tool_docs::select_workstation_docs(&mut wrong_profile, INVITATIONS_CATALOGUE_SHA256).unwrap();
+        assert_eq!(catalogue_digest(&wrong_profile).unwrap(), RESTRICTED_ORIGINAL_CATALOGUE_SHA256);
+    }
+}
+
+#[test]
 fn workstation_editions_portable_overlays_verify_digests_content_and_isolation() {
     let fix = TempFixture::new("workstation-46");
-    let baseline = build_portable_workstation_46_baseline(&fix);
+    let baseline = build_portable_workstation_46_baseline(&fix, DesktopProfile::FullyUnlocked);
     let expected_names: BTreeSet<&str> = selected_tool_names(false).collect();
     let actual_names: BTreeSet<&str> = baseline.iter().map(|t| t.name.as_str()).collect();
     assert_eq!(baseline.len(), 46);
@@ -731,14 +759,17 @@ fn workstation_editions_portable_overlays_verify_digests_content_and_isolation()
     super::tool_docs::select_workstation_docs(&mut cand_unknown, &"0".repeat(64)).unwrap();
     assert_eq!(catalogue_digest(&cand_unknown).unwrap(), original_digest);
 
-    // Production sealed workstation digests remain 3 distinct 64-char lowercase hex seals.
+    // Every startup family and edition needs its own 64-character lowercase hex seal.
     let sealed = [
         ORIGINAL_CATALOGUE_SHA256,
         DOCUMENTED_CATALOGUE_SHA256,
         INVITATIONS_CATALOGUE_SHA256,
+        RESTRICTED_ORIGINAL_CATALOGUE_SHA256,
+        RESTRICTED_DOCUMENTED_CATALOGUE_SHA256,
+        RESTRICTED_INVITATIONS_CATALOGUE_SHA256,
     ];
     let sealed_set: BTreeSet<&str> = sealed.into_iter().collect();
-    assert_eq!(sealed_set.len(), 3);
+    assert_eq!(sealed_set.len(), 6);
     for digest in sealed {
         assert!(crate::capability_manifest::strict_hash(digest));
     }

@@ -1,12 +1,15 @@
 # MCP Tool Reference (46 Tools)
 
-The Windows OAuth workstation supports three sealed editions of the same 46 tools:
+The Windows OAuth workstation has three editions of the same 46 tools for each startup family. Use the `restricted-` variants with `read-only`, `workspace-write` or `full-control`. The original names require `fully-unlocked` at startup. The active profile still controls each call.
 
 | Edition | Catalogue SHA-256 | Summary |
 | --- | --- | --- |
 | `original` | `7603bc547b696a3c45e4cd3f5b0b98bbf0f51c9cad66bc31f5a75ae5259c349c` | Initial 46-tool definitions without documented overlay parameters or annotations |
 | `documented` | `6e3900f3fc7d8bf58aa1cf207bbb9139978c3aa002a6aef2927d2835d54a4f81` | Adds documented parameters and MCP annotations |
 | `invitations` | `29006b360dc887521c61073e4612c7a76338181c44875b06d31d3dbbed57c4f1` | Documented 46 tools plus `view: "invitations"` and `cursor` on `agent_bridge_mission_list` |
+| `restricted-original` | `35388f7da4988dab264d255d0946192d0e2dd2ba088c60d07f6ad8fef323ee24` | Restricted process schemas without the documentation overlay |
+| `restricted-documented` | `4dcbb36c82654f713441b35eea2fe3cb7e595cc88e8f780f524283b61df421f8` | Restricted schemas with parameter descriptions and MCP annotations |
+| `restricted-invitations` | `77eb45100fb212236b7613fc27f21eb96445fb1b78062fad25c09fcc0acf02aa` | Restricted documented schemas with the mission invitation view |
 
 Select the desired digest in the operator-owned manifest (or pass `--edition` to `agent-bridge manifest generate`) and authorize the resulting capability on the client.
 Existing manifests continue to serve their original definitions. All editions enforce the same access checks.
@@ -29,7 +32,7 @@ Setting `read_batches: true` optionally adds `desktop_read_batch` (disabled by d
 
 Agent Bridge exposes **16 Mission & Subtask tools**, **27 Workstation tools**, **1 pinned project command** and **2 historical utilities** over MCP `2026-07-28` and the legacy `initialize` versions `2024-11-05` through `2025-11-25`. The unified 2.x workstation publishes all 46 under one sealed catalogue digest. Modern discovery and catalog listings include `ttlMs: 300000`, `cacheScope: "private"`, and the `io.github.ironlegends/catalogRevision` metadata key.
 
-Only the tools enabled by your local startup profile and explicit CLI flags are published in `tools/list`. The embedded workstation console changes handler admission within that immutable startup catalog; lowering the active profile does not change OAuth authority or tool schemas. `fully-unlocked` retains file-tool confinement and adds direct processes only when explicitly enabled at startup.
+The legacy workstation builds `tools/list` from the startup profile and CLI flags. Unified Workstation publishes the tools selected by its sealed catalogue. The console changes which calls the active profile admits. Lowering that profile preserves OAuth authority and tool schemas.
 
 ---
 
@@ -186,7 +189,7 @@ Calls reuse idle sessions for the same server configuration for up to 120 second
 
 ## 8. Owned Process Sessions (4 Tools)
 
-A workstation requires `--enable-processes` plus startup `full-control` or `fully-unlocked`. `stdio` retains its existing restricted provider. Provider selection is fixed at startup, so one tool name always has one matching schema and handler.
+The legacy workstation requires `--enable-processes` and startup `full-control` or `fully-unlocked`. The unified 46-tool catalogue always lists process tools. `read-only` and `workspace-write` reject their use. `full-control` permits restricted diagnostics subject to local policy even without the legacy flag. `stdio` retains its existing restricted provider. Provider selection is fixed at startup, so one tool name always has one matching schema and handler.
 
 ### Restricted provider
 
@@ -201,7 +204,7 @@ Used by full-control workstations and the existing `stdio` path:
 
 ### Direct provider
 
-Used only by a workstation started with `--profile fully-unlocked --enable-processes`. `desktop_start_process` accepts either `command` with an explicit shell (`pwsh`, `powershell`, `cmd`, `sh`, `bash`) or `program` with literal `args`. It runs at the current account's OS permissions. The other three tools address only opaque sessions owned by this gateway. All four reject requests whenever the active mode is below fully-unlocked; lowering the mode revokes the owned sessions synchronously.
+The direct provider requires `--profile fully-unlocked` at startup. Legacy Workstation also requires `--enable-processes`. `desktop_start_process` accepts either `command` with an explicit shell (`pwsh`, `powershell`, `cmd`, `sh`, `bash`) or `program` with literal `args`. It runs at the current account's OS permissions. The other three tools address only opaque sessions owned by this gateway. All four reject requests whenever the active mode is below fully-unlocked; lowering the mode revokes the owned sessions synchronously.
 
 This provider does not turn into the restricted provider during a live downgrade. The separate pinned project diagnostic remains governed by full-control. A shell/program response timeout bounds the response wait, not the program lifetime. See [WORKSTATION-MODES.md](WORKSTATION-MODES.md) for complete examples, stdin acknowledgement semantics, cleanup and bounded-output limits.
 

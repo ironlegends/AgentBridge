@@ -272,6 +272,18 @@
       "args": "Ordered literal arguments for the selected program.",
       "timeout_ms": "Maximum time to wait for the startup receipt, in milliseconds.",
       "elevation": "Requested privilege mode, subject to the local operator's admission policy."
+    },
+    "restricted_parameters": {
+      "command": "Fixed diagnostic or restricted project entry. The startup and active profiles must both permit processes.",
+      "executable": "Exact project executable for project-program, subject to local policy and restricted launch qualification.",
+      "arguments": "Literal argument array for the approved project executable.",
+      "cwd": "Project working directory, subject to local policy.",
+      "timeout_ms": "Bounded startup wait in milliseconds.",
+      "shell": "Omit this field. Restricted sessions refuse shell interpreters.",
+      "elevation": "Only standard is accepted. Restricted sessions never elevate.",
+      "window_mode": "Only hidden is accepted.",
+      "temp_mode": "Omit this field. The diagnostic environment is fixed.",
+      "agent_desktop_lease_id": "Omit this field. Restricted sessions refuse desktop placement."
     }
   },
   "desktop_read_process": {
@@ -301,6 +313,12 @@
       "eof": "Whether to close the session's input stream after sending the input.",
       "timeout_ms": "Maximum waiting interval for this operation, in milliseconds.",
       "wait_for_prompt": "Whether to wait for new output to settle before returning the receipt."
+    },
+    "restricted_parameters": {
+      "session_id": "Opaque identifier of the gateway-owned restricted session.",
+      "input": "Bounded typed JSON request for the selected diagnostic or approved echo protocol.",
+      "timeout_ms": "Response deadline in milliseconds. Metadata requests require a positive value.",
+      "wait_for_prompt": "Wait for project output. Metadata requests always wait for a single JSON reply."
     }
   },
   "desktop_terminate_process": {

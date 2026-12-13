@@ -12,6 +12,7 @@ struct ToolDocs {
     annotations: Value,
     #[serde(default)]
     parameters: BTreeMap<String, String>,
+    restricted_parameters: Option<BTreeMap<String, String>>,
 }
 
 type CatalogueDocs = BTreeMap<String, ToolDocs>;
@@ -303,8 +304,16 @@ pub(super) fn select_workstation_docs(
 
     let mut docs = stdio_docs()?;
     docs.retain(|name, _| name.starts_with("agent_bridge_mission_") || name == "agent_bridge_context_create");
-    let workstation: CatalogueDocs =
+    let mut workstation: CatalogueDocs =
         serde_json::from_str(include_str!("../../../contracts/workstation-tool-docs.json"))?;
+    if tools.iter().any(|t| t.name == "desktop_start_process"
+        && t.input_schema.pointer("/properties/executable").is_some()) {
+        for entry in workstation.values_mut() {
+            if let Some(parameters) = entry.restricted_parameters.take() {
+                entry.parameters = parameters;
+            }
+        }
+    }
     docs.extend(workstation);
     let mut documented = tools.clone();
     apply(&mut documented, &docs)?;

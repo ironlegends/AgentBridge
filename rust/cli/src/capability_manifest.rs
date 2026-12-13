@@ -84,6 +84,10 @@ pub(crate) const ORIGINAL_CATALOGUE_SHA256: &str = "7603bc547b696a3c45e4cd3f5b0b
 pub(crate) const DOCUMENTED_CATALOGUE_SHA256: &str = "6e3900f3fc7d8bf58aa1cf207bbb9139978c3aa002a6aef2927d2835d54a4f81";
 pub(crate) const INVITATIONS_CATALOGUE_SHA256: &str = "29006b360dc887521c61073e4612c7a76338181c44875b06d31d3dbbed57c4f1";
 
+pub(crate) const RESTRICTED_ORIGINAL_CATALOGUE_SHA256: &str = "35388f7da4988dab264d255d0946192d0e2dd2ba088c60d07f6ad8fef323ee24";
+pub(crate) const RESTRICTED_DOCUMENTED_CATALOGUE_SHA256: &str = "4dcbb36c82654f713441b35eea2fe3cb7e595cc88e8f780f524283b61df421f8";
+pub(crate) const RESTRICTED_INVITATIONS_CATALOGUE_SHA256: &str = "77eb45100fb212236b7613fc27f21eb96445fb1b78062fad25c09fcc0acf02aa";
+
 impl UnifiedSelection {
     pub(crate) fn is_standard_unified_46(&self) -> bool {
         self.catalogue.is_unified()
