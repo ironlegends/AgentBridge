@@ -102,9 +102,9 @@ The source-only NSIS recipe repeats the check at build time. Supply absolute pat
 
 ### Run a unified native Workstation
 
-Prepare the private state directories below, then create a versioned `workstation-app.json` with the existing workstation arguments. Launch the desktop executable with `--config <absolute-path>`. It owns the embedded Rust runtime and optional tunnel; the interface uses native IPC and requires no separate operator HTTP listener.
+Prepare the private state directories below, then create a versioned `workstation-app.json` with the existing workstation arguments. Launch the desktop executable with `--config <absolute-path>`. The app owns the embedded Rust runtime and uses native IPC for operator controls. Only Windows manages an optional tunnel. On macOS and Linux, keep `"tunnel": null` and see [Unix service controls](UNIX-PARITY.md#capability-matrix).
 
-Use one current-user login task with `--background` and a foreground shortcut to the same executable and config. Close hides the window; explicit Quit stops the managed stack. Existing installations need a controlled handoff from the prior owner before this app starts. Follow [the native configuration and migration guide](UNIFIED-DESKTOP.md).
+On Windows, use one current-user login task with `--background` and a foreground shortcut to the same executable and config. Close hides the window; explicit Quit stops the managed stack. Existing installations need a controlled handoff from the prior owner before this app starts. Follow [the native configuration and migration guide](UNIFIED-DESKTOP.md).
 
 ### Attach to a Workstation
 

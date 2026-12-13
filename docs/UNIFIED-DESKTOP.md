@@ -1,6 +1,6 @@
 # Unified native desktop workstation
 
-The configured Agent Bridge desktop application owns the workstation runtime and its optional secure tunnel. The Tauri interface calls the operator controls in process. It does not need an operator HTTP listener.
+The configured desktop app owns the Workstation runtime. Its operator controls run in process. Windows also supports a managed tunnel. See [Unix service controls](UNIX-PARITY.md#capability-matrix) for macOS and Linux.
 
 The MCP/OAuth listener remains on the configured loopback port (18856 in the example below). The native interface has no separate TCP port. WebView processes and the optional tunnel client are managed components of the application; they do not represent additional independently configured Agent Bridge services.
 
@@ -142,7 +142,9 @@ Native mode does not open the operator listener, including when a migrated argum
 
 ## Optional managed tunnel
 
-For an existing secure tunnel, replace `null` with the validated local connection details:
+On macOS and Linux, keep `"tunnel": null`. In the attached panel, Start and Restart control an existing Workstation service. Manage any external tunnel separately and verify connectivity from the client.
+
+On Windows, replace `null` with the validated details of an existing secure tunnel.
 
 ```json
 {

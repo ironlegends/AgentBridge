@@ -34,13 +34,14 @@ The Extensions view refused startup without an approved provider. This matrix us
 
 ### Local host limits
 
-| Windows client | Observed behavior |
+| Isolated client | Observed behavior |
 | --- | --- |
-| Codex app server 0.177.1 over stdio | MCP `2026-07-28`. The client read the Missions HTML and the active Skill resource. It used the management tool for Skill changes. Rendering and native Skills negotiation remain unverified. |
-| Codex app server 0.177.1 over HTTP | MCP `2025-06-18`. Subtask creation completed synchronously. In Mission Focus, Codex requested both resource lists without an advertised resource capability. Each returned `-32601`. Signed tool calls still worked. |
-| Claude Code 2.1.341 over HTTP | MCP `2026-07-28`. A local model fixture exercised direct form continuations. Accepting created one subtask. Declining created none. This session did not advertise the Tasks extension. |
+| Codex app server 0.177.1 on Windows over stdio | MCP `2026-07-28`. The client read the Missions HTML and the active Skill resource. It used the management tool for Skill changes. Rendering and native Skills negotiation remain unverified. |
+| Codex app server 0.177.1 on Windows over HTTP | MCP `2025-06-18`. Subtask creation completed synchronously. In Mission Focus, Codex requested both resource lists without an advertised resource capability. Each returned `-32601`. Signed tool calls still worked. |
+| Claude Code 2.1.341 on Windows over HTTP | MCP `2026-07-28`. A local model fixture exercised direct form continuations. Accepting created one subtask. Declining created none. This session did not advertise the Tasks extension. |
+| Antigravity CLI 1.5.30 on Linux under WSL | MCP `2026-07-28` over stdio. The client requested Unified, Core and Code listings in separate runs. Session creation required sign-in. No model ran. See [issuer discovery](https://github.com/ironlegends/AgentBridge/issues/105). |
 
-Both HTTP clients could still show 46 tool names after a test grant was revoked. The server rejected that grant and continued serving the other grant. Treat a cached listing as a discovery aid only. Unified Workstation reserves two concurrent response slots. A burst can still return HTTP 503. Retry discovery with a bound and reconcile uncertain writes before acting again.
+Codex and Claude Code could still show 46 tool names after a test grant was revoked. The server rejected that grant and continued serving the other grant. Treat a cached listing as a discovery aid only. Unified Workstation reserves two concurrent response slots. A burst can still return HTTP 503. Retry discovery with a bound and reconcile uncertain writes before acting again.
 
 The relay managed both grants. Hosted sign-in, UI rendering and attributable model costs need separate checks in [#10](https://github.com/ironlegends/AgentBridge/issues/10) and [#54](https://github.com/ironlegends/AgentBridge/issues/54).
 

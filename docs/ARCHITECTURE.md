@@ -67,7 +67,7 @@ Only the isolated read-only Workstation issuer advertises Client ID Metadata Doc
 | --- | --- | --- |
 | [ChatGPT](https://developers.openai.com/plugins/build/auth) | ChatGPT, stable pair with issuer identification | The supported list includes `none` even though the legacy preference is `private_key_jwt`. |
 | [Claude](https://claude.ai/oauth/mcp-oauth-client-metadata) | Generic, exact Claude pair | The document specifies `none`. |
-| [Antigravity local](https://antigravity.google/oauth/client-metadata.json) | Generic, same-origin HTTPS | The document specifies `none`. |
+| [Antigravity local](https://antigravity.google/oauth/client-metadata.json) | Generic, same-origin HTTPS | The document specifies `none`. Antigravity CLI 1.5.30 also requested `none` on the separate DCR route. Registration succeeded during local enrollment. Hosted sign-in remains unverified. |
 | Gemini Web | Gemini, document on `gemini.google.com` and a production Google redirect | Synthetic `none` fixture only. [Google assigns app-specific callbacks](https://developers.google.com/connected-apps/gpc/perform-the-steps). |
 | Other clients | Generic, same-origin HTTPS or exact HTTP loopback including port | Require explicit support for `none`. |
 
