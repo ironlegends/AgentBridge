@@ -90,6 +90,8 @@ dependencies = [
  "agent-bridge-oauth-server",
  "glob",
  "hex",
+ "libc",
+ "plist",
  "serde",
  "serde_json",
  "sha2",
