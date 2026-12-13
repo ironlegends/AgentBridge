@@ -133,10 +133,18 @@ fn launchd_requires_matching_gui_domain_loaded_agent_and_manual_policy() {
 }
 
 type Events = Rc<RefCell<Vec<&'static str>>>;
-struct FakeOwner { events: Events, remaining: usize, runs: usize, reject_run: bool }
+struct FakeOwner {
+    events: Events, remaining: usize, runs: usize, reject_run: bool,
+    after_auth: Option<Box<dyn Fn() -> Result<TaskState, String>>>,
+}
 impl TaskOwner for FakeOwner {
     fn state(&mut self) -> Result<TaskState, String> {
-        if self.runs > 0 { return Ok(TaskState::Running); }
+        if self.runs > 0 {
+            if let Some(state) = &self.after_auth {
+                if self.events.borrow().last() == Some(&"authenticate") { return state(); }
+            }
+            return Ok(TaskState::Running);
+        }
         if self.remaining > 0 {
             self.remaining -= 1;
             self.events.borrow_mut().push("owner-running");
@@ -202,7 +210,7 @@ impl Clock for FakeClock {
 }
 fn fixture() -> (Events, FakeOwner, FakeWorkstation) {
     let events = Rc::new(RefCell::new(Vec::new()));
-    let owner = FakeOwner { events: events.clone(), remaining: 1, runs: 0, reject_run: false };
+    let owner = FakeOwner { events: events.clone(), remaining: 1, runs: 0, reject_run: false, after_auth: None };
     let workstation = FakeWorkstation {
         events: events.clone(),
         sessions: [Ok(SessionMarker::new("old".into())), Ok(SessionMarker::new("new".into()))].into(),
@@ -333,6 +341,28 @@ fn stale_start_never_shuts_down_or_runs_an_active_owner() {
     assert!(execute(Action::Start, &mut workstation, Some(&mut owner), &mut FakeClock::default(), limits()).is_err());
     assert!(!events.borrow().contains(&"shutdown"));
     assert_eq!(owner.runs, 0);
+}
+
+#[test]
+fn readiness_requires_a_live_supervisor_before_the_deadline() {
+    for action in [Action::Start, Action::Restart] {
+        for (final_state, cost) in [
+            (Ok(TaskState::Ready), 0), (Ok(TaskState::Queued), 0),
+            (Err("status unavailable".into()), 0), (Ok(TaskState::Running), 4),
+        ] {
+            let (_, mut owner, mut workstation) = fixture();
+            let mut clock = FakeClock::default();
+            if action == Action::Start { owner.remaining = 0; }
+            workstation.closed = [true].into();
+            let elapsed = clock.elapsed.clone();
+            owner.after_auth = Some(Box::new(move || {
+                elapsed.set(elapsed.get() + cost);
+                final_state.clone()
+            }));
+            assert!(execute(action, &mut workstation, Some(&mut owner), &mut clock, limits()).is_err());
+            assert_eq!(owner.runs, 1);
+        }
+    }
 }
 
 #[test]

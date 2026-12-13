@@ -77,7 +77,7 @@ Use a literal name up to 255 ASCII bytes. Each dot-separated part starts with a 
 | Authenticated session without cooperative shutdown | Use the external owner |
 | A lifecycle action is pending | Wait for confirmation or an error. Other lifecycle, mode and settings changes are disabled. |
 
-Stop uses the authenticated operator API and waits for both configured ports to close after the service acknowledges the request. Restart also waits for the supervisor to become Ready before requesting a start. Unix starts use `systemctl --user start` or `launchctl kickstart` without a forced restart. The panel never signals the service. Start and Restart finish when the supervisor reports Running and the panel has authenticated to the new operator session.
+Stop uses the authenticated operator API and waits for both configured ports to close after the service acknowledges the request. Restart also waits for the supervisor to become Ready before requesting a start. Unix starts use `systemctl --user start` or `launchctl kickstart` without a forced restart. The panel never signals the service. Start and Restart confirm success only if the supervisor reports Running both before and after the panel authenticates the new session and checks the MCP endpoint. A late or failed check cannot trigger another launch.
 
 The panel displays **Starting**, **Stopping** or **Restarting** as soon as an action begins. It reconciles the result against the current backend state, refreshes on failure and suppresses stale responses. A timeout reports the unresolved operation so the operator can check the service or startup owner.
 
