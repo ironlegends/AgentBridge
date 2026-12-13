@@ -7,6 +7,8 @@
 //! A returned OID is syntactically valid; object existence is not attested.
 //! Refstorage reftable, uncertain Git layouts and concurrent changes refuse.
 
+use crate::git_head_format::{invalid, unsupported, valid_segment, valid_ref, parse_oid,
+    text, single_line, object_width, HEAD_MAX, CONFIG_MAX};
 use super::{
     assert_access, assert_private_denied, identity, normal_local, overlap,
     private_witness, refused, verify_private_same, GitRevisionError,
@@ -33,11 +35,8 @@ use windows_sys::Win32::{
     },
 };
 
-const HEAD_MAX: usize = 512;
 const POINTER_MAX: usize = 4096;
-const CONFIG_MAX: usize = 64 * 1024;
 const PACKED_MAX: usize = 1_048_576;
-const MAX_REF: usize = 256;
 const MAX_PATH: usize = 4096;
 const MAX_FILES: usize = 12;
 const MAX_PRIVATE: usize = 32;
@@ -129,18 +128,6 @@ impl PreparedNativeRevision {
     }
 }
 
-fn invalid(s:&'static str)->io::Error{io::Error::new(io::ErrorKind::InvalidData,s)}
-fn unsupported(s:&'static str)->io::Error{io::Error::new(io::ErrorKind::Unsupported,s)}
-
-fn valid_segment(s:&str)->bool{
-    if s.is_empty() || s=="." || s==".." || s.ends_with('.') || s.ends_with(' ')
-        || s.len()>255 || s.chars().any(|c|c.is_control()||"<>:\"/\\|?*".contains(c))
-    {return false;}
-    let stem=s.split('.').next().unwrap_or("").to_ascii_uppercase();
-    if matches!(stem.as_str(),"CON"|"PRN"|"AUX"|"NUL"|"CONIN$"|"CONOUT$"){return false;}
-    !(stem.len()==4 && (stem.starts_with("COM")||stem.starts_with("LPT"))
-      && matches!(stem.as_bytes()[3],b'1'..=b'9'))
-}
 fn local_absolute(p:&Path)->io::Result<()>{
     let text=p.to_str().ok_or_else(||invalid("non-Unicode Git path"))?;
     if !p.is_absolute() || text.len()>MAX_PATH{return Err(invalid("Git path must be absolute and bounded"));}
@@ -202,43 +189,6 @@ fn resolved_pointer(base:&Path,raw:&str)->io::Result<PathBuf>{
     local_absolute(&output)?;
     Ok(output)
 }
-fn valid_ref(r:&str)->io::Result<()>{
-    let Some(rest)=r.strip_prefix("refs/heads/") else{
-        return Err(invalid("HEAD ref outside supported refs/heads namespace"));
-    };
-    if r.len()>MAX_REF || rest.is_empty() || r.contains("..")||r.contains("@{")
-        || rest.ends_with('/') || rest.split('/').count()>16 {
-        return Err(invalid("invalid Git reference structure"));
-    }
-    for seg in rest.split('/'){
-        if !valid_segment(seg)||seg.starts_with('.')||seg.ends_with(".lock")
-            || !seg.bytes().all(|c|c.is_ascii_alphanumeric()||
-                matches!(c,b'-'|b'_'|b'.'|b'+')){
-            return Err(invalid("unsupported Git reference name"));
-        }
-    }
-    Ok(())
-}
-fn parse_oid(raw:&str,digits:usize)->io::Result<String>{
-    if raw.len()!=digits || !raw.bytes().all(|b|b.is_ascii_hexdigit())
-        || raw.bytes().all(|b|b==b'0'){
-        return Err(invalid("invalid Git object ID"));
-    }
-    Ok(raw.to_ascii_lowercase())
-}
-fn text(bytes:&[u8],maximum:usize)->io::Result<&str>{
-    if bytes.len()>maximum || bytes.contains(&0){
-        return Err(invalid("Git metadata size/encoding invalid"));
-    }
-    std::str::from_utf8(bytes).map_err(|_|invalid("Git metadata must be UTF-8"))
-}
-fn single_line(bytes:&[u8],limit:usize)->io::Result<&str>{
-    let line=text(bytes,limit)?;
-    let line=line.strip_suffix("\r\n").or_else(||line.strip_suffix('\n')).unwrap_or(line);
-    if line.is_empty()||line.contains('\r')||line.contains('\n'){return Err(invalid("invalid Git line"));}
-    Ok(line)
-}
-
 // Every metadata inspection is performed on the restricted-token worker.
 // Pins are owned by Reader and outlive its final recheck, not just one read.
 // Keep a read handle for each present Git metadata file as well; its sharing
@@ -455,57 +405,6 @@ fn entry_kind(
     };
     let id=checked_stamp(path,&file)?;
     Ok(Some(EntryImage{id,_pin:file}))
-}
-// Only standard Git config required for reference-format recognition. Unrelated
-// sections, including quoted remote/branch sections, are ignored; include
-// directives and unknown ref-format extensions are rejected.
-fn object_width(bytes:&[u8])->io::Result<usize>{
-    let config=text(bytes,CONFIG_MAX)?;
-    let mut section=String::new();
-    let mut version=None;
-    let mut object="sha1";
-    let mut storage="files";
-    for line in config.lines(){
-        let line=line.trim();
-        if line.is_empty()||line.starts_with('#')||line.starts_with(';'){continue;}
-        if line.starts_with('['){
-            if !line.ends_with(']'){return Err(unsupported("unsupported Git config section syntax"));}
-            let inside=line[1..line.len()-1].trim();
-            section=inside.split_whitespace().next().unwrap_or("").to_ascii_lowercase();
-            if section.is_empty()||section=="include"||section=="includeif"{
-                return Err(unsupported("Git include or unknown section not supported"));
-            }
-            if (section=="extensions"||section=="core")&&inside.contains('"'){
-                return Err(unsupported("subsection altering Git format unsupported"));
-            }
-            continue;
-        }
-        let (key,value)=line.split_once('=')
-            .ok_or_else(||unsupported("implicit Git config values unsupported"))?;
-        let key=key.trim().to_ascii_lowercase();
-        let val=value.trim();
-        if section=="extensions"{
-            if val.contains('"')||val.contains('\\')||val.contains(';')||val.contains('#'){
-                return Err(unsupported("complex Git extension configuration"));
-            }
-            match key.as_str(){
-                "refstorage"=>storage=val,
-                "objectformat"=>object=val,
-                "worktreeconfig"|"relativeworktrees"|"partialclone"|"preciousobjects"=>{},
-                _=>return Err(unsupported("unknown Git extension")),
-            }
-        }else if section=="core"&&key=="repositoryformatversion"{
-            version=Some(val.parse::<u32>().map_err(|_|unsupported("invalid repository version"))?);
-        }else if key=="refstorage"||key=="objectformat"{
-            return Err(unsupported("ref format value outside extensions section"));
-        }
-    }
-    if version.is_none()||version.unwrap()>1||!storage.eq_ignore_ascii_case("files"){
-        return Err(unsupported("unsupported or reftable Git ref storage"));
-    }
-    if object.eq_ignore_ascii_case("sha1"){Ok(40)}
-    else if object.eq_ignore_ascii_case("sha256")&&version==Some(1){Ok(64)}
-    else{Err(unsupported("unknown Git object format"))}
 }
 fn packed_oid(bytes:&[u8],name:&str,width:usize)->io::Result<String>{
     let src=text(bytes,PACKED_MAX)?;

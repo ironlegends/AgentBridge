@@ -231,6 +231,7 @@ fn build_portable_workstation_46_baseline(fix: &TempFixture) -> Vec<ToolDefiniti
         &fix.db,
         Some(&fix.settings),
         super::DesktopSurface {
+            local_attempt: None,
             web_read_only: false,
             task_rooms: true,
             settings_tools: true,
@@ -323,6 +324,38 @@ fn build_portable_workstation_46_baseline(fix: &TempFixture) -> Vec<ToolDefiniti
     ));
 
     catalogue
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[test]
+fn local_attempt_refuses_inputs_replaced_during_consent() {
+    let fix = TempFixture::new("attempt");
+    let db = fix.private_root.join("attempt.sqlite");
+    drop(CoreDatabase::initialize_new(&db).unwrap());
+    let target = crate::capability_manifest::AttemptSelection {
+        mission_id: format!("mis_{}", "1".repeat(32)),
+        subtask_id: format!("sub_{}", "2".repeat(32)),
+        base_commit: "a".repeat(40),
+    };
+    crate::terminal::unix_local_revision::approve(&fix.settings);
+    for expected in ["ATTEMPT_WORKTREE_CHANGED", "ATTEMPT_APPROVAL_CHANGED"] {
+        let transport = MissionTransport::LocalAttempt(LocalAttempt {
+            target: target.clone(),
+            directory: pin_attempt_directory(&fix.project).unwrap(),
+            commands: Arc::new(crate::command_catalogue::CommandCatalogueSnapshot::load(&fix.settings).unwrap()),
+        });
+        let mut work = qualified_workspace(&db, Some((&fix.project, false)), Some(&fix.settings)).unwrap().unwrap();
+        work.profile = DesktopProfile::FullControl;
+        if expected == "ATTEMPT_WORKTREE_CHANGED" {
+            std::fs::rename(&fix.project, fix.root.join("original")).unwrap();
+            std::fs::create_dir(&fix.project).unwrap();
+        } else {
+            std::fs::write(fix.settings.join("commands.json"), "{}").unwrap();
+        }
+        let result = open_qualified(&db, Some(work), Some(&fix.settings), None, None, None, None,
+            CatalogueSelection::Unified, transport, &mut Vec::new());
+        assert_eq!(result.err().expect("accepted changed inputs").to_string(), expected);
+    }
 }
 
 #[test]

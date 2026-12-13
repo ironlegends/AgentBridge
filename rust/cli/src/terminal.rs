@@ -214,9 +214,48 @@ pub(super) fn inspect_revision(settings: &Path, root: &Path, database: &Path) ->
     Ok(json!({"workspace":root, "image":entry.executable, "access_check":"passed", "process_started":false}))
 }
 
+/// The same directory capability used by the terminal and file tools, with
+/// the unified router's operator-only exclusions when applicable.
+#[derive(Clone)]
+pub(crate) struct RevisionWorkspace {
+    pub(crate) files: std::sync::Arc<agent_bridge_desktop::DesktopFiles>,
+    pub(crate) protected: Vec<PathBuf>,
+}
+
+impl From<std::sync::Arc<agent_bridge_desktop::DesktopFiles>> for RevisionWorkspace {
+    fn from(files: std::sync::Arc<agent_bridge_desktop::DesktopFiles>) -> Self {
+        Self { files, protected: Vec::new() }
+    }
+}
+
+impl RevisionWorkspace {
+    pub(crate) fn binding(&self, root: &Path) -> Result<String, RuntimeError> {
+        let binding = crate::runtime::task_room_workspace_binding(root)?;
+        #[cfg(unix)]
+        {
+            let pin = self.files.clone_workspace_root_handle().map_err(|_| "ATTEMPT_WORKTREE_UNAVAILABLE")?;
+            if binding != crate::runtime::unix_workspace_binding(root, &pin.metadata()?) {
+                return Err("ATTEMPT_WORKTREE_CHANGED".into());
+            }
+        }
+        Ok(binding)
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    fn resolve(&self, root: &Path, settings: &Path, database: &Path) -> Result<String, RuntimeError> {
+        let pin = self.files.clone_workspace_root_handle().map_err(|_| "WORKSPACE_ROOT_CHANGED")?;
+        let mut private: Vec<&Path> = self.protected.iter().map(PathBuf::as_path).collect();
+        private.push(settings);
+        private.push(database.parent().ok_or("Missing database directory")?);
+        let oid = agent_bridge_lifecycle::unix_git_revision::resolve(&pin, root, &private)?;
+        self.files.verify_workspace_root_identity().map_err(|_| "WORKSPACE_ROOT_CHANGED")?;
+        Ok(oid)
+    }
+}
+
 /// Reuse the existing fixed diagnostic approval, without reading repository
 /// metadata or starting any process during attempt registration.
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux", target_os = "macos"))]
 pub(crate) fn qualify_attempt_revision(settings:&Path,root:&Path,
     commands:&CommandCatalogueSnapshot)->Result<(),RuntimeError>{
     let _ = configured_command_with_snapshot(settings,root,"git-revision","git",true,Some(commands))?;
@@ -225,12 +264,14 @@ pub(crate) fn qualify_attempt_revision(settings:&Path,root:&Path,
 
 /// Only the restricted native HEAD resolver is admitted for #123. In
 /// particular the Fully Unlocked profile cannot select a subprocess fallback.
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux", target_os = "macos"))]
 pub(crate) fn verify_attempt_revision(settings:&Path,root:&Path,database:&Path,
-    commands:&CommandCatalogueSnapshot)->Result<String,RuntimeError>{
-    let current=CommandCatalogueSnapshot::load(settings)?;
-    if current.digest()!=commands.digest(){return Err("ATTEMPT_APPROVAL_CHANGED".into());}
-    let result=run_with_snapshot(settings,root,database,"git-revision",Some(commands),false)?;
+    commands:&CommandCatalogueSnapshot,workspace:&RevisionWorkspace)->Result<String,RuntimeError>{
+    #[cfg(windows)]
+    if CommandCatalogueSnapshot::load(settings)?.digest()!=commands.digest(){
+        return Err("ATTEMPT_APPROVAL_CHANGED".into());
+    }
+    let result=run_with_snapshot(settings,root,database,"git-revision",Some(commands),false,workspace)?;
     if result["exit_code"]!=0 || result["git_process_started"]!=false
         || result["stdout_truncated"]!=false {
         return Err("ATTEMPT_NATIVE_RECEIPT_REQUIRED".into());
@@ -242,7 +283,8 @@ pub(crate) fn verify_attempt_revision(settings:&Path,root:&Path,database:&Path,
 /// These project commands have a fixed argument vector and bounded output.
 /// A configurable command string can never be substituted for their argv.
 fn run_with_snapshot(settings:&Path,root:&Path,database:&Path,action:&str,
-    commands:Option<&CommandCatalogueSnapshot>, fully_unlocked:bool)->Result<Value,RuntimeError> {
+    commands:Option<&CommandCatalogueSnapshot>, fully_unlocked:bool,
+    workspace:&RevisionWorkspace)->Result<Value,RuntimeError> {
     let (image, args): (&str, &[&str]) = match action {
         "git-version" => ("git", &["--version"]),
         "rust-version" => ("rustc", &["--version"]),
@@ -251,6 +293,18 @@ fn run_with_snapshot(settings:&Path,root:&Path,database:&Path,action:&str,
         "git-root" => ("git", &["--no-pager", "rev-parse", "--show-toplevel"]),
         _ => return Err("the general workspace execution host is not enabled in this build".into()),
     };
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    let current = if action == "git-revision" && !fully_unlocked {
+        let latest = CommandCatalogueSnapshot::load(settings)?;
+        if commands.is_some_and(|approved| approved.digest() != latest.digest()) {
+            return Err("COMMAND_APPROVAL_CHANGED".into());
+        }
+        Some(latest)
+    } else { None };
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    let commands = commands.or(current.as_ref());
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    let _ = workspace;
     let entry = configured_command_with_snapshot(settings, root, action, image, true,commands)?;
     #[cfg(windows)]
     let native_revision = if action == "git-revision" && !fully_unlocked {
@@ -258,8 +312,10 @@ fn run_with_snapshot(settings:&Path,root:&Path,database:&Path,action:&str,
         // A failed restricted launch must never fall back to the OS user.
         Some(prepare_native_head(settings, root, database)?)
     } else { None };
-    #[cfg(not(windows))]
-    let _ = (database, fully_unlocked);
+    #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
+    if action == "git-revision" && !fully_unlocked {
+        return Err("Restricted revision unsupported on this platform".into());
+    }
     let verifier = FsEnvironmentVerifier;
     let canonical_root = root.canonicalize()?;
     let args: Vec<String> = args.iter().map(|v| v.to_string()).collect();
@@ -280,6 +336,36 @@ fn run_with_snapshot(settings:&Path,root:&Path,database:&Path,action:&str,
     };
     let permit = execution.consume(&id)?;
     let verified = permit.command();
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    if let Some(approved) = current {
+        let resolved = (|| -> Result<String, RuntimeError> {
+            if verified.cwd != root || canonical_root != root {
+                return Err("WORKSPACE_ROOT_CHANGED".into());
+            }
+            if CommandCatalogueSnapshot::load(settings)?.digest() != approved.digest() {
+                return Err("COMMAND_APPROVAL_CHANGED".into());
+            }
+            let oid = workspace.resolve(root, settings, database)?;
+            if CommandCatalogueSnapshot::load(settings)?.digest() != approved.digest() {
+                return Err("COMMAND_APPROVAL_CHANGED".into());
+            }
+            Ok(oid)
+        })();
+        return match resolved {
+            Ok(oid) => {
+                execution.finish(permit, ExecutionOutcome::Completed { exit_code: 0, summary: None })?;
+                Ok(json!({"exit_code":0, "stdout":format!("{oid}\n"), "stderr":"",
+                    "stdout_truncated":false, "stderr_truncated":false,
+                    "provenance":"native-git-head-unix-loose-v1", "git_process_started":false}))
+            }
+            Err(error) => {
+                execution.finish(permit, ExecutionOutcome::FailedBeforeStart {
+                    reason_code:"native_revision_refused".into(),
+                })?;
+                Err(error)
+            }
+        };
+    }
     // Keep the pinned Windows image open without write or delete sharing
     // until the owned child has exited. Confirm the image after taking that
     // handle; a replacement that raced the authorization must not start.
@@ -411,20 +497,11 @@ pub(crate) fn attach_with_workspace(
     process_enabled: bool,
     workspace: std::sync::Arc<agent_bridge_desktop::DesktopFiles>,
 ) -> Result<Option<SessionSupervisor>, RuntimeError> {
-    attach_inner(settings, root, database, catalog, handlers, process_enabled, Some(workspace))
-}
-
-fn attach_inner(
-    settings: &Path, root: &Path, database: &Path,
-    catalog: &mut Vec<ToolDefinition>, handlers: &mut ToolMapHandler,
-    process_enabled: bool,
-    workspace: Option<std::sync::Arc<agent_bridge_desktop::DesktopFiles>>,
-) -> Result<Option<SessionSupervisor>, RuntimeError> {
     // The stdio caller receives ownership of the joinable session supervisor.
     // A failed watchdog creation fails the attachment before any child starts.
-    let supervisor = sessions::attach(settings, root, database, catalog, handlers, process_enabled, workspace)?
+    let supervisor = sessions::attach(settings, root, database, catalog, handlers, process_enabled, Some(workspace.clone()))?
         .map(SessionSupervisor::Restricted);
-    attach_project_command(settings, root, database, catalog, handlers, process_enabled);
+    attach_project_command_with_snapshot(settings,root,database,catalog,handlers,process_enabled,None,None,workspace.into());
     Ok(supervisor)
 }
 
@@ -438,10 +515,11 @@ pub(crate) fn attach_unrestricted(
     catalog: &mut Vec<ToolDefinition>,
     handlers: &mut ToolMapHandler,
     live_profile: std::sync::Arc<std::sync::RwLock<agent_bridge_desktop::DesktopProfile>>,
+    workspace: std::sync::Arc<agent_bridge_desktop::DesktopFiles>,
 ) -> Result<SessionSupervisor, RuntimeError> {
     let supervisor = unrestricted::attach(root, catalog, handlers, std::sync::Arc::clone(&live_profile))?;
     // All direct-profile diagnostics self-gate, including after a downgrade.
-    attach_project_command_with_snapshot(settings,root,database,catalog,handlers,true,None,Some(live_profile));
+    attach_project_command_with_snapshot(settings,root,database,catalog,handlers,true,None,Some(live_profile),workspace.into());
     Ok(SessionSupervisor::Unrestricted(supervisor))
 }
 
@@ -452,13 +530,15 @@ pub(crate) fn attach_unified(
     catalog: &mut Vec<ToolDefinition>,
     handlers: &mut ToolMapHandler,
     process_enabled: bool,
-    workspace: std::sync::Arc<agent_bridge_desktop::DesktopFiles>,
+    workspace: impl Into<RevisionWorkspace>,
     live_profile: std::sync::Arc<std::sync::RwLock<agent_bridge_desktop::DesktopProfile>>,
     desktops: crate::agent_desktop::AgentDesktopHandle,
     private_root: &Path,
     commands: std::sync::Arc<CommandCatalogueSnapshot>,
 ) -> Result<Option<SessionSupervisor>, RuntimeError> {
     use agent_bridge_desktop::DesktopProfile;
+    let mut workspace = workspace.into();
+    workspace.protected.push(private_root.to_owned());
     let startup = *live_profile.read().map_err(|_| "PROFILE_STATE_UNAVAILABLE")?;
     let mut restricted = ToolMapHandler::new();
     let direct = process_enabled && startup == DesktopProfile::FullyUnlocked;
@@ -467,15 +547,15 @@ pub(crate) fn attach_unified(
             root, catalog, handlers, std::sync::Arc::clone(&live_profile), desktops, private_root,
         )?;
         attach_project_command_with_snapshot(settings, root, database, catalog, &mut restricted, true,
-            Some(std::sync::Arc::clone(&commands)),Some(std::sync::Arc::clone(&live_profile)));
+            Some(std::sync::Arc::clone(&commands)),Some(std::sync::Arc::clone(&live_profile)),workspace);
         Some(SessionSupervisor::Unrestricted(supervisor))
     } else {
         let enabled=process_enabled && startup.permits_processes();
         let supervisor=sessions::attach_with_snapshot(settings,root,database,catalog,&mut restricted,
-            enabled,Some(workspace),Some(std::sync::Arc::clone(&commands)))?
+            enabled,Some(workspace.files.clone()),Some(std::sync::Arc::clone(&commands)))?
             .map(SessionSupervisor::Restricted);
         attach_project_command_with_snapshot(settings,root,database,catalog,&mut restricted,enabled,
-            Some(std::sync::Arc::clone(&commands)),Some(std::sync::Arc::clone(&live_profile)));
+            Some(std::sync::Arc::clone(&commands)),Some(std::sync::Arc::clone(&live_profile)),workspace);
         supervisor
     };
     let names: &[&str] = if direct { &["agent_bridge_project_command"] } else {
@@ -504,18 +584,11 @@ pub(crate) fn attach_unified(
     Ok(supervisor)
 }
 
-fn attach_project_command(
-    settings: &Path, root: &Path, database: &Path,
-    catalog: &mut Vec<ToolDefinition>, handlers: &mut ToolMapHandler,
-    process_enabled: bool,
-) {
-    attach_project_command_with_snapshot(settings,root,database,catalog,handlers,process_enabled,None,None)
-}
-
 fn attach_project_command_with_snapshot(
     settings:&Path,root:&Path,database:&Path,catalog:&mut Vec<ToolDefinition>,handlers:&mut ToolMapHandler,
     process_enabled:bool,commands:Option<std::sync::Arc<CommandCatalogueSnapshot>>,
     live_profile:Option<std::sync::Arc<std::sync::RwLock<agent_bridge_desktop::DesktopProfile>>>,
+    workspace:RevisionWorkspace,
 ) {
     let (settings, root, database) = (settings.to_owned(), root.to_owned(), database.to_owned());
     handlers.register("agent_bridge_project_command", move |arguments| {
@@ -539,7 +612,7 @@ fn attach_project_command_with_snapshot(
         let Some(action) = arguments.get("command").and_then(Value::as_str).filter(|_|arguments.len()==1) else {
             return Ok(ToolCallResult::tool_error("Choose a configured project command"));
         };
-        Ok(match run_with_snapshot(&settings, &root, &database, action,commands.as_deref(),fully_unlocked) {
+        Ok(match run_with_snapshot(&settings, &root, &database, action,commands.as_deref(),fully_unlocked,&workspace) {
             Ok(output) => ToolCallResult::text(output.to_string()),
             Err(err) => ToolCallResult::tool_error(err.to_string()),
         })
@@ -592,7 +665,8 @@ mod capability_fix_tests {
                     &root.join("private"),Arc::new(CommandCatalogueSnapshot::load(&settings).unwrap()))
                     .unwrap().unwrap()
             } else {
-                attach_unrestricted(&settings,&project,&database,&mut catalogue,&mut handlers,profile.shared()).unwrap()
+                attach_unrestricted(&settings,&project,&database,&mut catalogue,&mut handlers,profile.shared(),
+                    Arc::new(DesktopFiles::open(DesktopConfig::new(&project)).unwrap())).unwrap()
             };
             let call=|| serde_json::to_value(handlers.call("agent_bridge_project_command",
                 json!({"command":"git-revision"}).as_object().unwrap().clone()).unwrap()).unwrap();
@@ -664,5 +738,119 @@ mod capability_fix_tests {
             assert_eq!(reply["isError"],true,"{reply}");
             assert!(reply["content"][0]["text"].as_str().unwrap().contains(code),"{reply}");
         }
+    }
+}
+
+#[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
+pub(crate) mod unix_local_revision {
+    use super::*;
+    use agent_bridge_desktop::{DesktopConfig, DesktopFiles, DesktopProfile};
+    use std::{fs, os::unix::fs::{symlink, PermissionsExt}, sync::Arc};
+
+    struct Fixture(PathBuf);
+    impl Drop for Fixture {
+        fn drop(&mut self) { let _ = fs::remove_dir_all(&self.0); }
+    }
+
+    pub(crate) fn approve(settings: &Path) -> String {
+        let image = settings.canonicalize().unwrap().parent().unwrap().join("git");
+        fs::write(&image, "#!/bin/sh\necho launched >git-ran\n").unwrap();
+        fs::set_permissions(&image, fs::Permissions::from_mode(0o700)).unwrap();
+        let pin = FsEnvironmentVerifier.verify_executable(&image).unwrap();
+        let catalogue = json!({"version":1,"programs":{"git-revision":{
+            "executable":image,"sha256":pin.sha256,"preapproved":true
+        }}}).to_string();
+        crate::write_private(&settings.join("commands.json"), &catalogue);
+        catalogue
+    }
+
+    #[test]
+    fn restricted_head_requires_the_original_workspace_and_approval_without_running_git() {
+        let base = Fixture(crate::test_state_base().canonicalize().unwrap()
+            .join(format!("unix-revision-{}", std::process::id())));
+        let root = base.0.join("project");
+        let git_dir = root.join(".git");
+        let settings = base.0.join("settings");
+        let database = base.0.join("db/core.sqlite");
+        fs::create_dir_all(git_dir.join("refs/heads")).unwrap();
+        agent_bridge_lifecycle::initialize_operator_settings(&settings).unwrap();
+        agent_bridge_lifecycle::initialize_operator_settings(database.parent().unwrap()).unwrap();
+        agent_bridge_core::CoreDatabase::initialize_new(&database).unwrap();
+        let catalogue_path = settings.join("commands.json");
+        let catalogue = approve(&settings);
+        let commands = Arc::new(CommandCatalogueSnapshot::load(&settings).unwrap());
+        let oid = "a".repeat(40);
+        let head = git_dir.join("HEAD");
+        let branch = git_dir.join("refs/heads/main");
+        fs::write(git_dir.join("config"), "[core]\nrepositoryformatversion = 0\n").unwrap();
+        fs::write(&head, "ref: refs/heads/main\n").unwrap();
+        fs::write(&branch, format!("{oid}\n")).unwrap();
+        let profile = crate::session_profile::ProfileControl::new(DesktopProfile::FullControl);
+        let files = Arc::new(DesktopFiles::open(DesktopConfig::new(&root)).unwrap());
+        let mut tools = Vec::new();
+        let mut handlers = ToolMapHandler::new();
+        fs::create_dir(base.0.join("private")).unwrap();
+        let mut owner = attach_unified(&settings,&root,&database,&mut tools,&mut handlers,true,
+            files.clone(),profile.shared(),crate::agent_desktop::AgentDesktopHandle::disabled(),
+            &base.0.join("private"),commands.clone()).unwrap().unwrap();
+        let call = || serde_json::to_value(handlers.call("agent_bridge_project_command",
+            json!({"command":"git-revision"}).as_object().unwrap().clone()).unwrap()).unwrap();
+        let output = call();
+        owner.shutdown().unwrap();
+        assert!(!root.join("git-ran").exists());
+        let response:Value = serde_json::from_str(output["content"][0]["text"].as_str().unwrap()).unwrap();
+        assert_eq!(response["stdout"], format!("{oid}\n"));
+        assert_eq!(response["git_process_started"], false);
+        let revision = RevisionWorkspace::from(files);
+        let verify = || verify_attempt_revision(&settings,&root,&database,&commands,&revision);
+        assert_eq!(verify().unwrap(), oid);
+        let overlap = RevisionWorkspace { files: revision.files.clone(), protected: vec![git_dir.clone()] };
+        assert!(verify_attempt_revision(&settings,&root,&database,&commands,&overlap).is_err());
+        fs::rename(git_dir.join("refs"),git_dir.join("old")).unwrap();
+        symlink("old",git_dir.join("refs")).unwrap();
+        assert!(verify().is_err());
+        fs::remove_file(git_dir.join("refs")).unwrap();
+        fs::rename(git_dir.join("old"),git_dir.join("refs")).unwrap();
+        fs::hard_link(&branch,settings.join("private-ref")).unwrap();
+        assert!(verify().is_err());
+        fs::remove_file(settings.join("private-ref")).unwrap();
+        fs::write(git_dir.join("commondir"),".\n").unwrap();
+        assert!(verify().is_err());
+        fs::remove_file(git_dir.join("commondir")).unwrap();
+        for invalid in ["ref: refs/heads/../main", "ref: refs/tags/main", &"0".repeat(40),
+            &"a".repeat(513), &format!("{oid}\n{oid}")] {
+            fs::write(&head,invalid).unwrap();
+            assert!(verify().is_err());
+        }
+        fs::write(&head, "ref: refs/heads/main\n").unwrap();
+        fs::remove_file(&branch).unwrap();
+        symlink(&catalogue_path,&branch).unwrap();
+        assert_eq!(call()["isError"], true);
+        fs::write(&head,&oid).unwrap();
+        assert_ne!(call()["isError"], true);
+        let config = git_dir.join("config");
+        for invalid in ["[include]\npath = other", "[extensions]\nrefstorage = reftable",
+            "[core]\nrepositoryformatversion = 1", "[core]\nbare = true", "[core]\nworktree = ..",
+            "[extensions]\nrefstorage = reftable\nrefstorage = files"] {
+            fs::write(&config,format!("[core]\nrepositoryformatversion = 0\n{invalid}\n")).unwrap();
+            assert!(verify().is_err(), "accepted ambiguous config {invalid}");
+        }
+        fs::write(&config, "[core]\nrepositoryformatversion = 1\n[extensions]\nobjectformat = sha256\n").unwrap();
+        assert!(verify().is_err());
+        fs::write(&head,"b".repeat(64)).unwrap();
+        assert_eq!(verify().unwrap(), "b".repeat(64));
+        crate::write_private(&catalogue_path, format!("{catalogue}\n"));
+        assert!(verify().is_err());
+        assert_eq!(call()["isError"], true);
+        crate::write_private(&catalogue_path,&catalogue);
+        profile.set(DesktopProfile::WorkspaceWrite).unwrap();
+        assert_eq!(call()["isError"], true);
+        profile.set(DesktopProfile::FullControl).unwrap();
+        fs::rename(&root,base.0.join("old")).unwrap();
+        fs::create_dir_all(&git_dir).unwrap();
+        fs::write(&head,&oid).unwrap();
+        fs::write(git_dir.join("config"), "[core]\nrepositoryformatversion = 0\n").unwrap();
+        assert_eq!(call()["isError"], true);
+        assert!(!root.join("git-ran").exists());
     }
 }

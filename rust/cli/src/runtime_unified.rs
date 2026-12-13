@@ -24,7 +24,7 @@ pub(crate) fn unified_router(
     // live policy is wrapped below. File handlers are replaced as a whole.
     let ext_scope = attach_desktop_surface(&Workspace {root:root.clone(),write_files:true,profile:DesktopProfile::FullyUnlocked},
         Some(&database),database_path,Some(settings),
-        DesktopSurface {web_read_only:false,task_rooms:true,settings_tools:true,terminal_tool:false,processes:false},
+        DesktopSurface {local_attempt:None,web_read_only:false,task_rooms:true,settings_tools:true,terminal_tool:false,processes:false},
         &mut catalogue,&mut handlers,supervisors,Some(extension_authority),Some(&profile))?;
     let unified_scope = match &ext_scope {
         Some(scope) => scope.clone(),
@@ -71,8 +71,11 @@ pub(crate) fn unified_router(
     let terminal_workspace=Arc::new(DesktopFiles::open(DesktopConfig::new(root)
         .with_session_profile(DesktopProfile::FullyUnlocked).allow_workspace_write())
         .map_err(|error|io::Error::other(error.message))?);
+    let terminal_workspace = crate::terminal::RevisionWorkspace {
+        files: terminal_workspace, protected: manifest.file_config().protected_roots,
+    };
     if let Some(supervisor)=crate::terminal::attach_unified(
-        settings,root,database_path,&mut catalogue,&mut handlers,true,terminal_workspace,
+        settings,root,database_path,&mut catalogue,&mut handlers,true,terminal_workspace.clone(),
         profile.shared(),desktops.clone(),&manifest.selection.private_root,manifest.commands(),
     )? {
         let minimum=match &supervisor {
@@ -103,8 +106,13 @@ pub(crate) fn unified_router(
     providers.push(browser_owner);
 
     if let Some(selection)=&manifest.selection.attempt_maintenance {
-        crate::attempt_maintenance::attach(selection,root,settings,database_path,Arc::clone(&database),
-            manifest.commands(),profile.clone(),&mut catalogue,&mut handlers)?;
+        let mut terminal_workspace = terminal_workspace;
+        terminal_workspace.protected.push(manifest.selection.private_root.clone());
+        let project = crate::attempt_maintenance::Project {
+            root, settings, database_path, commands: manifest.commands(), workspace: terminal_workspace,
+        };
+        crate::attempt_maintenance::attach(selection,project,Arc::clone(&database),
+            profile.clone(),&mut catalogue,&mut handlers)?;
     }
     if let Some(selection)=&manifest.selection.remote_attempts {
         crate::remote_attempts::attach(selection,Arc::clone(&database),profile.clone(),&mut catalogue,&mut handlers)?;

@@ -33,6 +33,86 @@ fn audit_history_cli_checks_filters_before_opening_the_store() {
     }
 }
 
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[test]
+fn unix_stdio_local_attempt_verifies_one_preapproved_revision_without_a_process() {
+    use std::os::unix::fs::PermissionsExt;
+    let sandbox = TempSandbox::new("attempt");
+    let (workspace, database, settings) = init_env(&sandbox);
+    use agent_bridge_missions::{create_context, dispatch_tool, mission, subtask, task_room};
+    let mut db = agent_bridge_core::CoreDatabase::open_existing(&database).unwrap();
+    let conn = db.connection_mut();
+    task_room::init_schema(conn).unwrap();
+    let actor = create_context(conn).unwrap();
+    let handle = &actor.context_handle;
+    let mission = dispatch_tool(conn, "agent_bridge_mission_create", &json!({
+        "actor_context_handle":handle, "goal":"Verify HEAD", "idempotency_key":"local-check"
+    })).unwrap();
+    let mission_id = mission["mission_id"].as_str().unwrap().to_owned();
+    let task = subtask::create_subtask(conn,handle,subtask::CreateSubtaskRequest {
+        mission_id:mission_id.clone(), goal:"Verify HEAD".into(), idempotency_key:"check".into(),
+        assignee_context_id:Some(actor.context_id),
+    }).unwrap().subtask;
+    subtask::update_subtask(conn,handle,subtask::UpdateSubtaskRequest {
+        mission_id:mission_id.clone(), subtask_id:task.subtask_id.clone(), if_revision:task.revision,
+        status:"in_progress".into(), idempotency_key:"start".into(), summary:None,
+    }).unwrap();
+    let rev = mission::get_mission(conn,handle,&mission_id).unwrap().revision;
+    drop(db);
+    let oid = "a".repeat(40);
+    let git = workspace.join(".git");
+    fs::create_dir_all(git.join("refs/heads")).unwrap();
+    fs::write(git.join("config"), "[core]\nrepositoryformatversion = 0\n").unwrap();
+    fs::write(git.join("HEAD"), "ref: refs/heads/main\n").unwrap();
+    fs::write(git.join("refs/heads/main"), format!("{oid}\n")).unwrap();
+    let image = sandbox.path().join("git");
+    fs::write(&image, "#!/bin/sh\necho launched >git-ran\n").unwrap();
+    fs::set_permissions(&image, fs::Permissions::from_mode(0o700)).unwrap();
+    let path = settings.join("commands.json");
+    fs::write(&path, json!({"version":1,"programs":{"git-revision":{
+        "executable": image, "sha256": sha256_file(&image), "preapproved":true
+    }}}).to_string()).unwrap();
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+    let mut args = vec!["stdio", database.to_str().unwrap(), "--workspace", workspace.to_str().unwrap(),
+        "--settings", settings.to_str().unwrap()];
+    const TOOL: &str = "agent_bridge_mission_attempt";
+    let mut plain = StdioMcp::spawn(&args, &workspace, "full-control");
+    assert!(!plain.tools_list().iter().any(|t| t == TOOL));
+    assert_eq!(plain.close(), 0);
+    args.extend(["--local-attempt", &mission_id, &task.subtask_id, &oid]);
+    for (profile, flags) in [("workspace-write", &[][..]), ("full-control", &["--catalogue","core"][..])] {
+        let out = Command::new(bin()).args(&args).args(flags)
+            .env("AGENT_BRIDGE_DESKTOP_PROFILE", profile).output().unwrap();
+        assert!(!out.status.success() && out.stdout.is_empty());
+        assert!(String::from_utf8_lossy(&out.stderr).contains("LOCAL_ATTEMPT_SCOPE_REQUIRED"));
+    }
+    let invalid = Command::new(bin()).args(&args[..args.len()-1]).arg("0".repeat(40))
+        .env("AGENT_BRIDGE_DESKTOP_PROFILE", "full-control").output().unwrap();
+    assert!(!invalid.status.success() && String::from_utf8_lossy(&invalid.stderr).contains("ATTEMPT_MANDATE_INVALID"));
+    let mut mcp = StdioMcp::spawn(&args, &workspace, "full-control");
+    assert!(mcp.tools_list().iter().any(|t| t == TOOL));
+    assert!(mcp.call_tool(TOOL, json!({"action":"get","actor_context_handle":handle,"mission_id":mission_id})).0);
+    let mut id = Value::Null;
+    let mut revision = json!(rev);
+    for (action, state) in [("prepare","prepared"), ("claim","claimed"), ("verify","awaiting_review")] {
+        let mut args = json!({"action":action, "actor_context_handle":handle,
+            "if_revision":revision, "idempotency_key":action});
+        if !id.is_null() { args["attempt_id"] = id.clone(); }
+        let (failed, result) = mcp.call_tool(TOOL, args);
+        assert!(!failed, "{action} failed");
+        let attempt = &result["attempt"];
+        assert_eq!(attempt["state"], state);
+        id = attempt["attempt_id"].clone();
+        revision = attempt["revision"].clone();
+        if action == "verify" {
+            assert_eq!(attempt["evidence"]["observed_base"], oid);
+            assert_eq!(attempt["evidence"]["verified"], true);
+        }
+    }
+    assert_eq!(mcp.close(), 0);
+    assert!(!workspace.join("git-ran").exists());
+}
+
 struct TempSandbox {
     dir: PathBuf,
 }

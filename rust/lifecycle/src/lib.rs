@@ -34,6 +34,10 @@ pub mod rotating_log;
 pub mod workspace_access;
 #[cfg(unix)]
 pub mod unix_project_handle;
+#[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+mod git_head_format;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub mod unix_git_revision;
 #[cfg(windows)]
 pub mod git_revision_windows;
 

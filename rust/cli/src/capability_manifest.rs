@@ -69,6 +69,15 @@ pub(crate) struct AttemptSelection {
     pub base_commit: String,
 }
 
+impl AttemptSelection {
+    pub(crate) fn valid_target(&self) -> bool {
+        agent_bridge_missions::valid_id("mis", &self.mission_id)
+            && agent_bridge_missions::valid_id("sub", &self.subtask_id)
+            && matches!(self.base_commit.len(), 40 | 64)
+            && self.base_commit.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+    }
+}
+
 pub(crate) type RemoteAttemptSelection = agent_bridge_missions::attempts::remote::RemoteScope;
 
 pub(crate) const ORIGINAL_CATALOGUE_SHA256: &str = "7603bc547b696a3c45e4cd3f5b0b98bbf0f51c9cad66bc31f5a75ae5259c349c";
@@ -124,10 +133,7 @@ pub(crate) fn decode_selection(bytes: &[u8]) -> Result<UnifiedSelection, Runtime
         return Err("Attempt maintenance and remote attempts are mutually exclusive.".into());
     }
     if let Some(attempt) = &selected.attempt_maintenance {
-        if !selected.mission_handoff || !agent_bridge_missions::valid_id("mis",&attempt.mission_id)
-            || !agent_bridge_missions::valid_id("sub",&attempt.subtask_id)
-            || !matches!(attempt.base_commit.len(),40|64)
-            || !attempt.base_commit.bytes().all(|b|b.is_ascii_digit() || (b'a'..=b'f').contains(&b)) {
+        if !selected.mission_handoff || !attempt.valid_target() {
             return Err("Attempt maintenance requires explicit handoff and exact mission, subtask and base.".into());
         }
     }

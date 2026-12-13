@@ -7,7 +7,18 @@ use std::{path::Path, sync::Arc};
 
 pub(crate) const TOOL_NAME: &str = "agent_bridge_mission_attempt";
 
-#[cfg(windows)]
+pub(crate) struct Project<'a> {
+    pub root: &'a Path,
+    pub settings: &'a Path,
+    pub database_path: &'a Path,
+    pub commands: Arc<CommandCatalogueSnapshot>,
+    pub workspace: crate::terminal::RevisionWorkspace,
+}
+
+#[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+pub(crate) use platform::attach;
+
+#[cfg(any(windows, target_os = "linux", target_os = "macos"))]
 mod platform {
     use super::*;
     use agent_bridge_desktop::DesktopProfile;
@@ -82,18 +93,18 @@ mod platform {
         Ok(answer)
     }
 
-    pub(super) fn attach(
-        selection:&AttemptSelection,root:&Path,settings:&Path,database_path:&Path,
-        database:SharedCoreDatabase,commands:Arc<CommandCatalogueSnapshot>,profile:ProfileControl,
-        catalogue:&mut Vec<ToolDefinition>,handlers:&mut ToolMapHandler,
+    pub(crate) fn attach(
+        selection:&AttemptSelection,project:Project<'_>,database:SharedCoreDatabase,
+        profile:ProfileControl,catalogue:&mut Vec<ToolDefinition>,handlers:&mut ToolMapHandler,
     )->Result<(),RuntimeError>{
+        let Project {root,settings,database_path,commands,workspace}=project;
         if !profile.allows(DesktopProfile::FullControl) {
             return Err("ATTEMPT_PROFILE_CEILING_REFUSED".into());
         }
         // Fixed preapproved diagnostic is a prerequisite, not a fallback
         // grant to arbitrary Git invocations or another worktree.
         crate::terminal::qualify_attempt_revision(settings,root,&commands)?;
-        let binding=crate::runtime::task_room_workspace_binding(root)?;
+        let binding=workspace.binding(root)?;
         let plan=LocalMandate::from_qualified_workspace(selection.mission_id.clone(),
             selection.subtask_id.clone(),&binding,selection.base_commit.clone())
             .map_err(|_|"ATTEMPT_MANDATE_INVALID")?;
@@ -122,15 +133,16 @@ mod platform {
             if current!=binding {
                 return Ok(ToolCallResult::tool_error("ATTEMPT_WORKTREE_CHANGED"));
             }
+            #[cfg(windows)]
             let _pin=match agent_bridge_lifecycle::workspace_access::PinnedProjectDirectory::open(&root){
                 Ok(pin)=>pin,Err(_)=>return Ok(ToolCallResult::tool_error("ATTEMPT_WORKTREE_UNAVAILABLE")),
             };
-            if crate::runtime::task_room_workspace_binding(&root).ok().as_deref()!=Some(binding.as_str()) {
+            if workspace.binding(&root).ok().as_deref()!=Some(binding.as_str()) {
                 return Ok(ToolCallResult::tool_error("ATTEMPT_WORKTREE_CHANGED"));
             }
             let mut db=database.lock().map_err(|_|ToolDispatchError::internal("CORE_UNAVAILABLE"))?;
             let result=dispatch(&mut db,&plan,fields,||
-                crate::terminal::verify_attempt_revision(&settings,&root,&database_path,&commands)
+                crate::terminal::verify_attempt_revision(&settings,&root,&database_path,&commands,&workspace)
                     .map_err(|_|BridgeError::new("ATTEMPT_RECONCILIATION_REQUIRED","Local verification result uncertain.")));
             Ok(match result {
                 Ok(answer)=>ToolCallResult::text(answer.to_string()),
@@ -141,16 +153,10 @@ mod platform {
     }
 }
 
+#[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
 pub(crate) fn attach(
-    selection:&AttemptSelection,root:&Path,settings:&Path,database_path:&Path,
-    database:SharedCoreDatabase,commands:Arc<CommandCatalogueSnapshot>,profile:ProfileControl,
-    catalogue:&mut Vec<ToolDefinition>,handlers:&mut ToolMapHandler,
-)->Result<(),RuntimeError>{
-    #[cfg(windows)]
-    { platform::attach(selection,root,settings,database_path,database,commands,profile,catalogue,handlers) }
-    #[cfg(not(windows))]
-    {
-        let _=(selection,root,settings,database_path,database,commands,profile,catalogue,handlers);
-        Err("ATTEMPT_PLATFORM_UNQUALIFIED".into())
-    }
+    _: &AttemptSelection, _: Project<'_>, _: SharedCoreDatabase, _: ProfileControl,
+    _: &mut Vec<ToolDefinition>, _: &mut ToolMapHandler,
+) -> Result<(), RuntimeError> {
+    Err("ATTEMPT_PLATFORM_UNQUALIFIED".into())
 }

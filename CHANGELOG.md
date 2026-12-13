@@ -14,6 +14,7 @@ User-visible changes are grouped by version and dated using the UTC publication 
 - Attached panels can start and restart an existing manual service under the current user's launchd or systemd manager. [#91](https://github.com/ironlegends/AgentBridge/issues/91)
 - The native Windows Missions panel can prepare, attach, start and stop an approved local review. Codex checks now cover paginated feature lists. [#58](https://github.com/ironlegends/AgentBridge/issues/58)
 - A local Rust host can bind one supervised delivery to an approved session and a mission checkpoint. Web adapters still require provider support. [#56](https://github.com/ironlegends/AgentBridge/issues/56)
+- On macOS and Linux, a [local stdio attempt](docs/TOOLS.md#restricted-git-revision-on-macos-and-linux) can verify an approved Git revision without launching Git. [#91](https://github.com/ironlegends/AgentBridge/issues/91)
 - The isolated read-only CIMD issuer can pin an exact client document and callback, including Claude. Existing DCR and ChatGPT settings remain valid. [#105](https://github.com/ironlegends/AgentBridge/issues/105)
 
 ### Fixed
