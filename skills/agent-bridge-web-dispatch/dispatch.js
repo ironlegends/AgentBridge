@@ -128,32 +128,35 @@
   const parseChatgptSignals = (transport, extraText = "") => {
     const response = isRecord(transport) ? transport : null;
     const nestedError = response ? asRecord(response.error) : {};
-    const isObj = response !== null;
+    const flags = response ? [response.ok, response.accepted, response.sent, response.submitted].filter(v => v !== undefined) : [];
+    const threads = response ? [response.threadId, response.thread_id].filter(t => t !== undefined) : [];
+    const threadMismatch = threads.some(id => id !== chatgptCfg?.threadId);
     const texts = [
       typeof extraText === "string" ? extraText : "",
       typeof transport === "string" ? transport : "",
       ...(response ? [
         typeof response.text === "string" ? response.text : "",
         typeof response.message === "string" ? response.message : "",
-        typeof response.detail === "string" ? response.detail : "",
+        typeof response.detail === "string" ? response.detail : String(asRecord(response.detail).message ?? ""),
         typeof response.error === "string"
           ? response.error
           : (typeof nestedError.message === "string" ? nestedError.message : ""),
       ] : []),
     ].filter(Boolean);
-    const statusVals = response ? [response.status, nestedError.status] : [];
-    const codeVals = response ? [response.code, nestedError.code] : [];
-    const allCodes = [...statusVals, ...codeVals];
+    const allCodes = response ? [response.status, response.code, nestedError.status, nestedError.code] : [];
     /** @param {unknown} c */
     const isQuotaCode = (c) => c === 429 || (typeof c === "string" && /429|limit|quota/i.test(c));
-    const challenge = texts.some((s) => CHATGPT_CHALLENGE_RE.test(s));
+    const challenge = [...texts, ...allCodes].some(s => typeof s === "string" && CHATGPT_CHALLENGE_RE.test(s));
     const quota = allCodes.some(isQuotaCode) || texts.some((s) => CHATGPT_QUOTA_RE.test(s));
     const error = challenge || quota || texts.some((s) => CHATGPT_ERR_RE.test(s)) || (response !== null && (
-      response.ok === false || Boolean(response.error) || Boolean(response.detail) || response.isError === true ||
-      statusVals.some((c) => typeof c === "string" && /^(?:error|failed)$/i.test(c)) ||
-      codeVals.some((c) => typeof c === "string" && /err|fail|denied/i.test(c))
+      Boolean(response.error) || Boolean(response.detail) || (response.isError !== undefined && response.isError !== false) ||
+      threadMismatch || flags.some(v => v !== true) ||
+      allCodes.some(c => c !== undefined && ((typeof c !== "number" && typeof c !== "string") ||
+        !/^(?:ok|sent|submitted|accepted|queued|success|(?:HTTP[_ ]?)?2\d\d)$/i.test(String(c))))
     ));
-    return { isObj, error, challenge, quota };
+    const acknowledged = !error && (threads.length > 0 || flags.length > 0 ||
+      (typeof response?.status === "string" && /^(?:ok|sent|submitted|accepted|queued)$/i.test(response.status)));
+    return { acknowledged, threadMismatch, challenge, quota };
   };
   const FAILURE_OUTCOMES = new Set([
     "blocked_before_send", "send_failed_or_uncertain",
@@ -179,8 +182,8 @@
       return "provider_error";
     }
     const sig = parseChatgptSignals(transport, text);
-    if (sig.challenge) return "challenge";
-    if (sig.quota) return "quota";
+    if (text === "chatgpt_challenge" || sig.challenge) return "challenge";
+    if (text === "chatgpt_quota" || sig.quota) return "quota";
     return "provider_error";
   };
   const GEMINI_REQUESTED_MODEL_LABELS = { neon_high: "Gemini Neon High", hydrogen_high: "Gemini Hydrogen High" };
@@ -203,50 +206,37 @@
     };
   };
 
-  const MCP_ERR_PAYLOAD = Symbol("mcpErrorPayload");
-  /** @type {(value: unknown) => WebDispatch.JsonObject | null} */
-  const getMcpErrorPayload = (value) => {
-    if (!(value instanceof Error)) return null;
-    /** @type {Error & { [MCP_ERR_PAYLOAD]?: WebDispatch.JsonObject | null }} */
-    const tagged = value;
-    return tagged[MCP_ERR_PAYLOAD] ?? null;
-  };
-  /** @param {unknown} raw @returns {WebDispatch.JsonObject | null} */
-  const parseJsonObject = (raw) => {
-    if (typeof raw !== "string") return null;
-    const t = raw.trim();
-    if (!t) return null;
-    try {
-      /** @type {unknown} */
-      const p = JSON.parse(t);
-      if (isRecord(p)) return p;
-    } catch {}
-    const last = t.split(/\r?\n/).pop() || "";
-    if (last && last !== t) {
-      try {
-        /** @type {unknown} */
-        const p = JSON.parse(last);
-        if (isRecord(p)) return p;
-      } catch {}
+  /** @param {WebDispatch.JsonObject} response */
+  const chatgptReceipt = (response) => {
+    const blocks = Array.isArray(response.content) ? response.content : [];
+    const receipts = blocks.map(block => {
+      const raw = asRecord(block).text;
+      if (typeof raw !== "string") return null;
+      try { /** @type {unknown} */ const value = JSON.parse(raw); return value; }
+      catch { return raw; }
+    });
+    if (response.structuredContent != null) receipts.push(response.structuredContent);
+    const signals = receipts.map((value, i) => parseChatgptSignals(value,
+      response.isError ? String(asRecord(blocks[i]).text ?? "") : ""));
+    // Read every channel before deciding. A conflicting reply can still require
+    // a provider-wide stop. Never expose the error payload in a checkpoint.
+    if (signals.some(s => s.challenge)) throw new Error("chatgpt_challenge");
+    if (signals.some(s => s.quota)) throw new Error("chatgpt_quota");
+    if (signals.some(s => s.threadMismatch)) throw new Error("chatgpt_thread_mismatch");
+    if ((response.isError !== undefined && response.isError !== false) ||
+        blocks.length !== 1 || asRecord(blocks[0]).type !== "text" || !signals.every(s => s.acknowledged)) {
+      throw new Error("chatgpt_ambiguous_receipt");
     }
-    return null;
+    return receipts[0];
   };
   /** @param {WebDispatch.Tool} fn @param {WebDispatch.JsonObject} args @param {string} label @param {boolean} parseJson @returns {Promise<unknown>} */
   const callMcp = async (fn, args, label, parseJson) => {
     const res = await fn(args);
     const response = asRecord(res);
+    if (label === "chatgpt_send") return chatgptReceipt(response);
     const firstContent = Array.isArray(response.content) ? asRecord(response.content[0]) : {};
     const raw = typeof firstContent.text === "string" ? firstContent.text : null;
-    if (response.isError) {
-      const err = new Error(`${label}:${redact(raw || "tool_error")}`);
-      const sc = isRecord(response.structuredContent)
-        ? response.structuredContent
-        : null;
-      /** @type {Error & { [MCP_ERR_PAYLOAD]?: WebDispatch.JsonObject | null }} */
-      const taggedError = err;
-      taggedError[MCP_ERR_PAYLOAD] = parseJsonObject(raw) ?? sc;
-      throw err;
-    }
+    if (response.isError) throw new Error(`${label}:${redact(raw || "tool_error")}`);
     if (parseJson) {
       if (raw !== null) { /** @type {unknown} */ const parsed = JSON.parse(raw); return parsed; }
       if (response.structuredContent !== null && typeof response.structuredContent === "object") return response.structuredContent;
@@ -399,7 +389,7 @@
         transport = await runGeminiModuleRepl(payload, callLines, replTimeoutMs, "gemini_send", true);
       }
     } catch (err) {
-      sendErr = err;
+      sendErr = err || new Error("send_failed");
     }
 
     /** @type {WebDispatch.DeliveryStatus} */
@@ -408,32 +398,7 @@
     if (sendErr) {
       deliveryStatus = "uncertain";
       failureError = redact(errorMessage(sendErr));
-    } else if (provider === "chatgpt") {
-      const activeChatgptCfg = /** @type {WebDispatch.ChatgptConfig} */ (chatgptCfg);
-      const t = transport;
-      const sig = parseChatgptSignals(t);
-      const isObj = sig.isObj;
-      const hasErr = !isObj || sig.error || sig.challenge || sig.quota;
-      const response = asRecord(t);
-      const replyThread = isObj ? (response.threadId ?? response.thread_id) : undefined;
-      const threadMismatch = replyThread !== undefined && replyThread !== activeChatgptCfg.threadId;
-      const nativeOk = !hasErr && replyThread === activeChatgptCfg.threadId;
-      const legacyOk = !hasErr && replyThread === undefined && (
-        response.ok === true || response.accepted === true || response.sent === true || response.submitted === true ||
-        (typeof response.status === "string" && /^(?:ok|sent|submitted|accepted|queued)$/i.test(response.status))
-      );
-      if (!nativeOk && !legacyOk) {
-        deliveryStatus = "uncertain";
-        const errDetail = threadMismatch
-          ? "chatgpt_thread_mismatch"
-          : (typeof t === "string" && t.trim()) || (isObj && (
-            (typeof response.error === "string" ? response.error : asRecord(response.error).message || (response.error ? JSON.stringify(response.error) : "")) ||
-            (typeof response.detail === "string" ? response.detail : (response.detail ? JSON.stringify(response.detail) : "")) ||
-            response.message || (typeof response.text === "string" ? response.text : "") || response.status || response.code
-          )) || "unexpected_chatgpt_response";
-        failureError = redact(String(errDetail));
-      }
-    } else {
+    } else if (provider === "gemini") {
       const gRes = asRecord(asRecord(transport).result);
       const gStatus = gRes.status;
       if (gStatus !== "submitted" || gRes.ok === false) {
@@ -444,8 +409,7 @@
         failureError = redact(String(errDetail));
       }
     }
-    const errorTransport = provider === "chatgpt" ? getMcpErrorPayload(sendErr) : null;
-    return { transport, sendErr, deliveryStatus, failureError, errorTransport };
+    return { transport, sendErr, deliveryStatus, failureError };
   };
 
   /** @param {WebDispatch.JsonObject} summaryObj */
@@ -662,7 +626,7 @@
     if (delivery.deliveryStatus !== "submitted") {
       const failureOutcome = delivery.deliveryStatus === "not_sent" ? "blocked_before_send" : "send_failed_or_uncertain";
       return reply(false, failureOutcome, {
-        failureClass: classifyFailure(provider, delivery.deliveryStatus, failureOutcome, delivery.failureError, delivery.sendErr ? delivery.errorTransport : delivery.transport),
+        failureClass: classifyFailure(provider, delivery.deliveryStatus, failureOutcome, delivery.failureError, delivery.transport),
         ...(delivery.sendErr ? {} : { sent: false, transport: delivery.transport }),
         deliveryStatus: delivery.deliveryStatus, assigned: true, marker: legacyMarker,
         subtask: assigned, error: delivery.failureError, checkpointError,
@@ -694,7 +658,7 @@
     }
     return reply(ok, outcome, {
       failureClass: ok ? null : classifyFailure(provider, opts.deliveryStatus ?? null, outcome, opts.error ?? null,
-        opts.classifyTransport ?? opts.transport ?? null, (opts.stage === "work" ? workEv : startEv)?.quotaNotice),
+        opts.transport ?? null, (opts.stage === "work" ? workEv : startEv)?.quotaNotice),
       mode: "two_stage", stage: opts.stage, assigned: true, sent: opts.sent, marker: opts.marker,
       deliveryStatus: opts.deliveryStatus, terminal: Boolean(opts.terminal), timedOut: Boolean(opts.timedOut),
       ...(recoverWorkStage ? { recovered: true } : {}),
@@ -730,7 +694,6 @@
     return await finishTwoStage(false, startDelivery.deliveryStatus === "not_sent" ? "blocked_before_send" : "send_failed_or_uncertain", {
       stage: "start", sent: false, marker: startMarker, deliveryStatus: startDelivery.deliveryStatus,
       subtask: assigned, transport: startStage.transport,
-      ...(startDelivery.sendErr ? { classifyTransport: startDelivery.errorTransport } : {}),
       startStage, error: startDelivery.failureError, checkpointError: startCpErr,
     });
   }
@@ -785,7 +748,6 @@
       return await finishTwoStage(false, workDelivery.deliveryStatus === "not_sent" ? "blocked_before_work_send" : "work_send_failed_or_uncertain", {
         stage: "work", sent: !recoverWorkStage, marker: workMarker, deliveryStatus: workDelivery.deliveryStatus,
         subtask: latest, transport: workStage.transport,
-        ...(workDelivery.sendErr ? { classifyTransport: workDelivery.errorTransport } : {}),
         startStage, workStage, error: workDelivery.failureError, checkpointError: cpErr,
       });
     }

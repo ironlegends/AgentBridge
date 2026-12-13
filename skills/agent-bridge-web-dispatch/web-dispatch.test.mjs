@@ -78,6 +78,7 @@ function makeTab({ snapshotLines, stopCount = 0, url = URL, recordSent = false, 
     },
     playwright: {
       getByRole: (role, opts = {}) => {
+        if (role === "textbox") return { evaluateAll: async fn => fn([{ tagName: "DIV", value: "", innerText: value }]) };
         if (role === "menuitem") return loc(() => (menu && (!opts.name || opts.name === "Agent Bridge Workstation") ? 1 : 0));
         if (role === "button" && opts.name instanceof RegExp) {
           if (blockingButtons.some((label) => opts.name.test(label))) return loc(() => 1);
@@ -342,6 +343,7 @@ test("French stop button Interrompre la réponse waits boundedly or refuses", as
     },
     playwright: {
       getByRole: (role, opts = {}) => {
+        if (role === "textbox") return { evaluateAll: async fn => fn([{ tagName: "TEXTAREA", value: iabValue, innerText: "" }]) };
         if (role === "menuitem") return iabLoc(() => opts.name === "Agent Bridge Workstation", () => { iabValue = "Agent Bridge Workstation "; });
         if (role === "button" && opts.name instanceof RegExp) {
           if (lateIabBlockers.some((label) => opts.name.test(label))) return iabLoc(() => 1);
@@ -358,15 +360,50 @@ test("French stop button Interrompre la réponse waits boundedly or refuses", as
   assert.equal(lateIabRes.status, "not_sent");
   assert.equal(lateIabRes.reasonCode, "sign_in_required");
   assert.equal(iabEnters, 0);
+
+  lateIabBlockers.length = 0;
+  for (const pasted of [`[${marker}] Work\nextra`, "wrong", `[${marker}] truncated`, `[${marker}] Work extra`, `[${marker}] Work`]) {
+    iabValue = "";
+    lateIabTab.ax.paste = async (_idx, txt) => { if (txt !== "@") iabValue += pasted; };
+    const result = await sendGeminiAssignment({
+      tab: lateIabTab, threadUrl: URL, marker, message: `[${marker}]\nWork`, browserId: "iab", sleep: async () => {},
+    });
+    const entered = pasted === `[${marker}] Work`;
+    assert.equal(iabEnters, Number(entered), pasted);
+    assert.equal(result.reasonCode, entered ? "unconfirmed_after_enter" : "message_not_verified");
+    assert.equal(result.sendBoundaryCrossed, entered);
+  }
 });
 
 test("ChatGPT error objects, detail throttles, unknown/mismatched replies, and rate-limit plain text return uncertain and block Stage 2", async () => {
-  for (const [payload, expectedClass] of [
+  for (const [payload, expectedClass, structuredContent, more = [], isError = false] of [
+    [null, "provider_error"], [undefined, "provider_error"],
+    [{ status: "captcha" }, "challenge", { code: 429 }, [], true],
+    [{ error: { code: "captcha" } }, "challenge", null, [], true],
+    [{ detail: { message: "Too many requests" } }, "quota", null, [], true],
+    [{ threadId: "t1" }, "challenge", { status: "captcha" }],
     [{ detail: "Too many requests" }, "quota"],
     [{ error: "rate_limited" }, "quota"],
     [{ status: "rate_limited", message: "slow down" }, "quota"],
     [{ code: "HTTP_429", error: "blocked" }, "quota"],
     [{ threadId: "other" }, "provider_error"],
+    [{ threadId: "t1", thread_id: "other" }, "provider_error"],
+    [{ threadId: null, accepted: true }, "provider_error"],
+    [{ threadId: "t1", accepted: false }, "provider_error"],
+    [{ threadId: "t1", isError: "true" }, "provider_error"],
+    [{ code: 429 }, "quota", {}],
+    [{ message: "Please verify you are human" }, "challenge", { threadId: "other" }],
+    [{ code: 429 }, "challenge", { message: "Please verify you are human" }],
+    [{ ok: true, sent: false }, "provider_error"],
+    [{ thread_id: "t1", submitted: false }, "provider_error"],
+    [{ threadId: "t1", status: 503 }, "provider_error"],
+    [{ threadId: "t1", status: [200] }, "provider_error"],
+    [{ threadId: "t1", code: "HTTP_403" }, "provider_error"],
+    [{ threadId: "t1", status: "rejected" }, "provider_error"],
+    [{ threadId: "t1" }, "provider_error", { threadId: "other" }],
+    [{ threadId: "t1" }, "challenge", { code: 429 }, [{ type: "text", text: "captcha" }]],
+    [{ thread_id: "t1" }, "quota", { code: 429 }],
+    ['error\n{"threadId":"t1"}', "provider_error"],
     [{}, "provider_error"],
     ["Rate limit exceeded, try again later", "quota"],
     [{ text: "Please verify you are human", threadId: "t1" }, "challenge"],
@@ -386,7 +423,11 @@ test("ChatGPT error objects, detail throttles, unknown/mismatched replies, and r
       ...store.tools,
       mcp__codex_app__send_message_to_thread: async () => {
         sends += 1;
-        return { isError: false, content: [{ type: "text", text: typeof payload === "string" ? payload : JSON.stringify(payload) }] };
+        if (payload == null) {
+          store.mutate({ status: "in_progress" });
+          throw payload;
+        }
+        return { isError, structuredContent, content: [{ type: "text", text: typeof payload === "string" ? payload : JSON.stringify(payload) }, ...more] };
       },
     });
     assert.equal(res.ok, false);
@@ -571,6 +612,7 @@ function makeNeonPickerTab({
       },
       playwright: {
         getByRole: (role, opts = {}) => {
+          if (role === "textbox") return { evaluateAll: async fn => fn([{ tagName: "DIV", value: "", innerText: value }]) };
           const name = opts.name;
           if (role === "button" && name instanceof RegExp) {
             if (failModelRole && !name.test("Se connecter") && !name.test("Toujours autoriser") && !name.test("Interrompre la réponse")) throw new Error("role_unavailable");

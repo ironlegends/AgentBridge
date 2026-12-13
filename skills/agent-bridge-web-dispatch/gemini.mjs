@@ -13,8 +13,8 @@ const NEON_RADIO_RE = /\b4\s+Neon\b/i;
 const EFFORT_MENU_RE = /^(?:Niveau de réflexion|Thinking level|Reasoning level)$/i;
 const HIGH_EFFORT_RADIO_RE = /^(?:Élevé(?:\s+Très poussé)?|High(?:\s+.*)?)$/i;
 const RESTORE_WAIT_MS = 3000;
-const COMPOSER_RE = /text entry area \(settable\) Description: (?:Saisissez un prompt pour Gemini|Enter a prompt for Gemini|Enter a prompt here|Ask Gemini)\b/;
-const CHIP_VALUE_RE = /Value:.*Agent Bridge Workstation/;
+const COMPOSER_RE = /text entry area \(settable\) Description: (Saisissez un prompt pour Gemini|Enter a prompt for Gemini|Enter a prompt here|Ask Gemini)\b/;
+const CHIP_VALUE_RE = /^@?Agent Bridge Workstation(?:\s|$)/;
 const USER_HEADING_RE = /^\s*(?:-\s+)?['"]?heading\b.*(?:Vous avez dit|You said)/i;
 const TURN_EXIT_RE = /^\s*(?:-\s+)?['"]?(?:heading\b|textbox\b|text entry area\b|navigation\b|contentinfo\b|complementary\b)/i;
 const DIFF_MODEL_BANNER_RE = /(?:Un autre mod[eè]le a [eé]t[eé] utilis[eé] pour cette r[eé]ponse(?:\.\s*Cela n['’]a pas [eé]t[eé] comptabilis[eé] dans votre limite\.?)?|(?:A different|Another) model was used for this response(?:\.\s*(?:This|It) (?:didn['’]t|did not|was not) count(?:ed)? toward your limit\.?)?)/i;
@@ -209,10 +209,18 @@ async function readComposer(tab) {
   try {
     const ax = await tab.ax.get('state', { disableDiffing: true });
     if (typeof ax !== 'string' || !ax) return null;
-    const line = ax.split(/\r?\n/).find((v) => COMPOSER_RE.test(v)) ?? null;
-    const m = line?.match(/(?:^|\s)(\d+) text entry area/);
-    if (!m || line === null) return { ax, line, idx: null };
-    return { ax, line, idx: Number(m[1]) };
+    const lines = ax.split(/\r?\n/).filter(v => COMPOSER_RE.test(v));
+    const name = lines.length === 1 && lines[0].match(COMPOSER_RE)?.[1];
+    const idx = lines[0]?.match(/(?:^|\s)(\d+) text entry area/)?.[1];
+    if (!name || !idx) return { ax, value: '', idx: null };
+    // AX may put the rest of a multiline draft on unlabelled lines.
+    const box = tab.playwright.getByRole('textbox', { name, exact: true });
+    const value = await box.evaluateAll?.(els => {
+      if (els.length !== 1) return null;
+      const [el] = els;
+      return el.tagName === 'TEXTAREA' || el.tagName === 'INPUT' ? el.value : el.innerText;
+    }, null);
+    return typeof value === 'string' ? { ax, value: normalizeWs(value), idx: Number(idx) } : null;
   } catch { return null; }
 }
 
@@ -258,14 +266,6 @@ async function checkBlockingButtons(tab) {
   if (consent === null) return 'permission_state_unavailable';
   if (consent) return 'consent_required';
   return null;
-}
-
-/** @param {unknown} line @param {string} expectedBody @param {string} marker @returns {boolean} */
-function composerHasBodyAndMarker(line, expectedBody, marker) {
-  const m = typeof line === 'string' ? line.match(/\bValue:(.*)$/) : null;
-  const val = normalizeWs(m ? m[1] : '');
-  const normBody = normalizeWs(expectedBody);
-  return Boolean(val && normBody && val.includes(marker) && val.includes(normBody));
 }
 
 /** @param {DispatchGemini.Locator | null | undefined} loc @param {number} timeoutMs @param {(ms: number) => unknown} sleepFn @returns {Promise<DispatchGemini.Locator | null>} */
@@ -434,7 +434,7 @@ export async function sendGeminiAssignment(input) {
   }
   const sleepFn = typeof cfg.sleep === 'function' ? cfg.sleep : defaultSleep;
   const nowFn = typeof cfg.now === 'function' ? cfg.now : () => Date.now();
-  const body = cleaned.includes(marker) ? cleaned : `${marker}\n${cleaned}`;
+  const singleLineBody = normalizeWs(cleaned.includes(marker) ? cleaned : `${marker}\n${cleaned}`);
 
   const urlErr = await checkUrl(tab, threadUrl);
   if (urlErr) return outcome('not_sent', urlErr);
@@ -456,7 +456,7 @@ export async function sendGeminiAssignment(input) {
     if (blockErr) return outcome('not_sent', blockErr);
     // Quota : avant toute frappe seulement, pour ne jamais laisser le corps et le marqueur dans le composeur.
     if (await hasGlobalQuotaNotice(tab)) return outcome('not_sent', 'quota_exceeded');
-    if (initial.idx !== null && !/Value:\s*$/.test(initial.line)) return outcome('not_sent', 'draft_present');
+    if (initial.idx !== null && initial.value) return outcome('not_sent', 'draft_present');
 
     const stopActive = await hasRoleElement(tab, 'button', STOP_BTN_RE, true);
     if (stopActive === null) return outcome('not_sent', 'stop_state_unavailable');
@@ -498,7 +498,7 @@ export async function sendGeminiAssignment(input) {
     initial = await readComposer(tab);
     if (!initial) return outcome('not_sent', 'ax_unavailable');
     if (initial.idx === null) return outcome('not_sent', 'composer_missing');
-    if (!/Value:\s*$/.test(initial.line)) return outcome('not_sent', 'draft_present');
+    if (initial.value) return outcome('not_sent', 'draft_present');
     modelRestored = true;
   }
 
@@ -528,39 +528,14 @@ export async function sendGeminiAssignment(input) {
       const chipUrlErr = await checkUrl(tab, threadUrl);
       if (chipUrlErr) return { err: chipUrlErr };
       const chip = await readComposer(tab);
-      return chip && chip.idx !== null && CHIP_VALUE_RE.test(chip.line) ? { ok: true } : null;
+      return chip && chip.idx !== null && CHIP_VALUE_RE.test(chip.value) ? { ok: true } : null;
     }, 6, 250, sleepFn);
     if (!chipRes) return outcome('not_sent', 'connector_not_selected');
     if (chipRes.err) return outcome('not_sent', chipRes.err);
 
-    const singleLineBody = body.replace(/\r?\n+/g, ' ').replace(/\s+/g, ' ').trim();
     const preBodyErr = await checkPreEnter();
     if (preBodyErr) return outcome('not_sent', preBodyErr);
     try { await chromeAx.typeText(null, requestedModel === 'neon_high' ? ` ${singleLineBody}` : singleLineBody); } catch { return outcome('not_sent', 'type_failed'); }
-
-    let missingBodyReason = 'connector_not_selected';
-    const bodyRes = await pollUntil(async () => {
-      const bodyUrlErr = await checkUrl(tab, threadUrl);
-      if (bodyUrlErr) return { err: bodyUrlErr };
-      const ready = await readComposer(tab);
-      if (!ready || ready.idx === null || !CHIP_VALUE_RE.test(ready.line)) {
-        missingBodyReason = 'connector_not_selected';
-        return null;
-      }
-      missingBodyReason = 'message_not_verified';
-      return composerHasBodyAndMarker(ready.line, singleLineBody, marker) ? { ok: true } : null;
-    }, 4, 150, sleepFn);
-    if (bodyRes && 'err' in bodyRes && bodyRes.err) return outcome('not_sent', bodyRes.err);
-    if (!bodyRes) return outcome('not_sent', missingBodyReason);
-
-    const stopBeforeEnter = await hasRoleElement(tab, 'button', STOP_BTN_RE, true);
-    if (stopBeforeEnter === true) return outcome('not_sent', 'response_in_progress');
-    if (stopBeforeEnter === null) return outcome('not_sent', 'stop_state_unavailable');
-
-    const preEnterErr = await checkPreEnter();
-    if (preEnterErr) return outcome('not_sent', preEnterErr);
-
-    try { await tab.ax.pressKey(null, 'Enter'); } catch { return outcome('uncertain', 'enter_failed'); }
   } else {
     const iabAx = /** @type {DispatchGemini.IabAccessibility} */ (tab.ax);
     try { await iabAx.paste(initial.idx, '@'); } catch { return outcome('not_sent', 'mention_trigger_failed'); }
@@ -569,20 +544,36 @@ export async function sendGeminiAssignment(input) {
     const iabChipUrlErr = await checkUrl(tab, threadUrl);
     if (iabChipUrlErr) return outcome('not_sent', iabChipUrlErr);
     const chip = await readComposer(tab);
-    if (!chip || chip.idx === null || !CHIP_VALUE_RE.test(chip.line)) return outcome('not_sent', 'connector_not_selected');
+    if (!chip || chip.idx === null || !CHIP_VALUE_RE.test(chip.value)) return outcome('not_sent', 'connector_not_selected');
 
-    try { await iabAx.paste(chip.idx, body); } catch { return outcome('not_sent', 'paste_failed'); }
-
-    const iabReadyUrlErr = await checkUrl(tab, threadUrl);
-    if (iabReadyUrlErr) return outcome('not_sent', iabReadyUrlErr);
-    const ready = await readComposer(tab);
-    if (!ready || ready.idx === null || !CHIP_VALUE_RE.test(ready.line)) return outcome('not_sent', 'connector_not_selected');
-
-    const preEnterErr = await checkPreEnter();
-    if (preEnterErr) return outcome('not_sent', preEnterErr);
-
-    try { await tab.ax.pressKey(ready.idx, 'Enter'); } catch { return outcome('uncertain', 'enter_failed'); }
+    try { await iabAx.paste(chip.idx, singleLineBody); } catch { return outcome('not_sent', 'paste_failed'); }
   }
+
+  let missingBodyReason = 'connector_not_selected';
+  const bodyRes = await pollUntil(async () => {
+    const bodyUrlErr = await checkUrl(tab, threadUrl);
+    if (bodyUrlErr) return { err: bodyUrlErr };
+    const ready = await readComposer(tab);
+    if (!ready || ready.idx === null || !CHIP_VALUE_RE.test(ready.value)) {
+      missingBodyReason = 'connector_not_selected';
+      return null;
+    }
+    missingBodyReason = 'message_not_verified';
+    const text = ready.value.replace(CHIP_VALUE_RE, '');
+    return text === singleLineBody && text.includes(marker) ? { idx: ready.idx } : null;
+  }, 4, 150, sleepFn);
+  if (bodyRes && 'err' in bodyRes && bodyRes.err) return outcome('not_sent', bodyRes.err);
+  if (bodyRes?.idx === undefined) return outcome('not_sent', missingBodyReason);
+
+  const stopBeforeEnter = await hasRoleElement(tab, 'button', STOP_BTN_RE, true);
+  if (stopBeforeEnter === true) return outcome('not_sent', 'response_in_progress');
+  if (stopBeforeEnter === null) return outcome('not_sent', 'stop_state_unavailable');
+
+  const preEnterErr = await checkPreEnter();
+  if (preEnterErr) return outcome('not_sent', preEnterErr);
+
+  try { await tab.ax.pressKey(browserId === 'chrome' ? null : bodyRes.idx, 'Enter'); }
+  catch { return outcome('uncertain', 'enter_failed'); }
 
   const sentRes = await pollUntil(async () => {
     const postUrlErr = await checkUrl(tab, threadUrl);
