@@ -90,9 +90,13 @@ class PackagingTests(unittest.TestCase):
             expected = {**files, pkg.CLI: b"signed", notice: b"dependency"}
             self.assertCountEqual(tar.getnames(), ["cli/" + f for f in [*expected, "notices/index.json"]])
             for name, data in expected.items():
-                self.assertEqual(tar.extractfile("cli/" + name).read(), data)
+                stream = tar.extractfile("cli/" + name)
+                assert stream is not None
+                self.assertEqual(stream.read(), data)
             self.assertEqual(tar.getmember("cli/" + pkg.CLI).mode, 0o755)
-            self.assertEqual(json.load(tar.extractfile("cli/notices/index.json"))["binary"]["sha256"], sha)
+            index_file = tar.extractfile("cli/notices/index.json")
+            assert index_file is not None
+            self.assertEqual(json.load(index_file)["binary"]["sha256"], sha)
         writer = pkg.COMMON.write_targz_archive
         with patch.object(pkg.COMMON, "write_targz_archive", lambda p, entries: writer(p, entries[:-1])):
             with self.assertRaisesRegex(ValueError, "round-trip"):

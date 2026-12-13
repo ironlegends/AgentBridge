@@ -446,8 +446,8 @@ def standalone_cli(archive, binary, binary_sha, docs, files, index, roots):
     data = binary.read_bytes()
     if COMMON.sha256_bytes(data) != binary_sha:
         raise ValueError("qualified companion changed")
-    index = {**index, "binary": {**index["binary"], "sha256": binary_sha}}
-    payload = {**files, "notices/index.json": (json.dumps(index, indent=2) + "\n").encode()}
+    manifest = {**index, "binary": {**index["binary"], "sha256": binary_sha}}
+    payload = {**files, "notices/index.json": (json.dumps(manifest, indent=2) + "\n").encode()}
     for crate in index["packages"]:
         for notice in crate["notices"]:
             path = RES.relative_path(notice["packaged"])
@@ -467,7 +467,8 @@ def standalone_cli(archive, binary, binary_sha, docs, files, index, roots):
         for member, entry in itertools.zip_longest(tar, entries):
             if (member is None or entry is None or member.type != tarfile.REGTYPE
                     or member.name != entry.arcname or member.mode != entry.mode
-                    or member.size != len(entry.data) or tar.extractfile(member).read() != entry.data):
+                    or member.size != len(entry.data) or (stream := tar.extractfile(member)) is None
+                    or stream.read() != entry.data):
                 raise ValueError("CLI archive round-trip differs from qualified payload")
         # tar stops at the first zero block. Consume the padding and verify the gzip trailer.
         tail = tar.fileobj.read(tarfile.RECORDSIZE + 1)
