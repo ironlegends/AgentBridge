@@ -16,6 +16,7 @@ import stat
 import struct
 import subprocess
 import sys
+import tarfile
 import tempfile
 import time
 from collections import Counter
@@ -439,11 +440,49 @@ def qualify(temp: Path, binary: Path, companion: Path, version: str, mac: bool) 
             "binary_sha256": COMMON.sha256_file(binary), "os": platform.platform()}
 
 
+def standalone_cli(archive, binary, binary_sha, docs, files, index, roots):
+    """Reuse the qualified companion, including the macOS ad-hoc signature."""
+    prefix = RES.relative_path(archive.name.removesuffix(".tar.gz"))
+    data = binary.read_bytes()
+    if COMMON.sha256_bytes(data) != binary_sha:
+        raise ValueError("qualified companion changed")
+    index = {**index, "binary": {**index["binary"], "sha256": binary_sha}}
+    payload = {**files, "notices/index.json": (json.dumps(index, indent=2) + "\n").encode()}
+    for crate in index["packages"]:
+        for notice in crate["notices"]:
+            path = RES.relative_path(notice["packaged"])
+            if not path.startswith(DESKTOP.INSPECTOR_NOTICE_ROOT + "/"):
+                raise ValueError("unexpected companion notice path")
+            if path not in payload:
+                payload[path] = (docs / path).read_bytes()
+            if COMMON.sha256_bytes(payload[path]) != notice["sha256"]:
+                raise ValueError("companion notice changed")
+    entries = [COMMON.ArchiveEntry(f"{prefix}/{CLI}", data, 0o755)]
+    entries.extend(COMMON.ArchiveEntry(f"{prefix}/{path}", content, 0o644)
+                   for path, content in sorted(payload.items()))
+    COMMON.assert_no_private_content(((e.arcname, e.data) for e in entries), roots)
+    COMMON.write_targz_archive(archive, entries)
+    digest = COMMON.sha256_file(archive)
+    with tarfile.open(archive, "r:gz") as tar:
+        for member, entry in itertools.zip_longest(tar, entries):
+            if (member is None or entry is None or member.type != tarfile.REGTYPE
+                    or member.name != entry.arcname or member.mode != entry.mode
+                    or member.size != len(entry.data) or tar.extractfile(member).read() != entry.data):
+                raise ValueError("CLI archive round-trip differs from qualified payload")
+        # tar stops at the first zero block. Consume the padding and verify the gzip trailer.
+        tail = tar.fileobj.read(tarfile.RECORDSIZE + 1)
+        if not tarfile.BLOCKSIZE <= len(tail) <= tarfile.RECORDSIZE or any(tail):
+            raise ValueError("unexpected CLI archive trailer")
+    return {"archive": archive.name, "sha256": digest, "binary_sha256": binary_sha}
+
+
 def parse_args(argv: list[str]) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--repo", type=Path, required=True)
     parser.add_argument("--out-dir", type=Path, required=True)
     parser.add_argument("--rust-stdlib-notice")
+    parser.add_argument("--standalone-cli", action="store_true",
+                        help="Also package the qualified CLI companion as a standalone .tar.gz.")
     parser.add_argument("--release-channel", choices=COMMON.RELEASE_CHANNELS, default="development",
                         help="Compile both binaries for this channel; stable is a candidate, not a signed release.")
     return parser.parse_args(argv)
@@ -543,6 +582,8 @@ def main(argv: list[str]) -> int:
                                      f"{DESKTOP.INSPECTOR_NOTICE_ROOT}/index.json")
                 index_path.parent.mkdir(parents=True, exist_ok=True)
                 DESKTOP.write_json(index_path, index)
+                if package == CLI:
+                    cli_index = index
             if mac:
                 put(docs / "SYSTEM-RUNTIMES.txt", b"Apple system frameworks (including WebKit) are supplied by macOS, not redistributed.\n")
                 mac_sign(app, binaries)
@@ -587,7 +628,15 @@ def main(argv: list[str]) -> int:
                     raise ValueError("ELF artifact bytes changed during packaging")
             smoke = qualify(temp / "smoke", unpack / binary_rel / APP, unpack / binary_rel / CLI,
                             version, mac)
+            extra = {}
+            if args.standalone_cli:
+                cli_archive = publish / (name.replace(DEB_PACKAGE, CLI, 1) + ".tar.gz")
+                extra["standalone_cli"] = standalone_cli(
+                    cli_archive, unpack / binary_rel / CLI, identities[CLI]["packaged_sha256"],
+                    unpack / docs.relative_to(stage), {**root_files, COMMON.RUST_STDLIB_NOTICE_ARCNAME: stdlib},
+                    cli_index, roots)
             if (snapshot(unpack) != records or COMMON.sha256_file(archive) != archive_sha
+                    or args.standalone_cli and COMMON.sha256_file(cli_archive) != extra["standalone_cli"]["sha256"]
                     or snapshot(stage) != records or DESKTOP.git_identity(repo) != source
                     or COMMON.rustc_identity(rustc, env) != (compiler, sysroot)
                     or DESKTOP.release_core_schema(repo, source["commit"]) != core_schema
@@ -597,7 +646,7 @@ def main(argv: list[str]) -> int:
                 raise ValueError("source, compiler or qualified payload changed before publication")
             receipt = {"schema": 1, "status": "packaged", "source": source, "version": version,
                        "core_schema_version": core_schema, "build": build, "binaries": identities,
-                       "archive": archive.name, "sha256": archive_sha, "smoke": smoke,
+                       "archive": archive.name, "sha256": archive_sha, "smoke": smoke, **extra,
                        "release_status": "candidate",
                        "distribution": "ad-hoc signed, not notarized" if mac else "unsigned local Debian package",
                        "components": {"windows_automation": "not included or qualified"},
@@ -609,7 +658,7 @@ def main(argv: list[str]) -> int:
     finally:
         os.umask(old_umask)
     print(json.dumps({"status": "packaged", "archive": str(destination / archive.name),
-                      "receipt": str(destination / "receipt.json"), "sha256": archive_sha,
+                      "receipt": str(destination / "receipt.json"), "sha256": archive_sha, **extra,
                       "source": source, "version": version, "target": target,
                       "release_channel": args.release_channel, "release_status": "candidate"}, indent=2))
     return 0

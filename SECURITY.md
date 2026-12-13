@@ -2,14 +2,14 @@
 
 ## Supported Versions
 
-Security fixes are applied to the latest commit on `main` and to the latest stable release, currently `v2.7.0`. Pre-release tags (`-alpha.N`, `-beta.N`, `-rc.N`) are not supported once a later release exists.
+Security fixes are applied to the latest commit on `main` and to the [latest stable release](https://github.com/ironlegends/AgentBridge/releases/latest). Pre-release tags (`-alpha.N`, `-beta.N`, `-rc.N`) are not supported once a later release exists.
 
 | Version | Platform | Supported |
 | --- | --- | --- |
 | Latest stable | Windows 10/11 x64 (portable desktop and standalone CLI ZIPs, each covered by its release’s signed checksums) | Yes |
 | `main` (source) | Windows 10/11 x64 | Yes, on the latest commit |
 | Earlier 2.x releases | Windows 10/11 x64 | No. Upgrade to the latest stable release. |
-| Latest stable and `main` | Linux x64 and macOS ARM64 | Experimental. Graphical release packages are available and reports are welcome. |
+| Latest stable and `main` | Linux x64 and macOS ARM64 | Experimental. Graphical release packages are available and reports are welcome. The separate Unix CLI archives in development CI lack signed release checksums. |
 | < 2.0 | Any | No |
 
 ## Security Model & Scope

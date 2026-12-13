@@ -4,7 +4,7 @@ This document defines the minimum supported release boundary, not a claim that t
 
 ## Target
 
-Agent Bridge 2.8.0 targets Windows 10/11 x64, macOS Apple Silicon and Ubuntu 24.04 x64. Each desktop package requires its own native qualification. Windows also has a standalone CLI ZIP. The local Tauri app runs as a standard interactive user and can own the MCP listener and optional secure tunnel. See the [platform matrix](UNIX-PARITY.md#capability-matrix) for the operation-level limits.
+Agent Bridge 2.8.0 targets Windows 10/11 x64, macOS Apple Silicon and Ubuntu 24.04 x64. Each desktop package requires its own native qualification. Version 2.8.0 provides a standalone CLI ZIP for Windows. Development builds also produce `.tar.gz` candidates for both Unix targets. The [Unix packager](../scripts/rust/package-desktop-unix.md) reuses the exact CLI verified in the desktop package. The local Tauri app runs as a standard interactive user and can own the MCP listener and optional secure tunnel. See the [platform matrix](UNIX-PARITY.md#capability-matrix) for the operation-level limits.
 
 | Capability | Release boundary |
 | --- | --- |
@@ -43,7 +43,7 @@ The product version is set only in `rust/cli/Cargo.toml` and `app/src-tauri/Carg
 
 ## Archive privacy and provenance
 
-- `package-desktop.py` and `package-rust.py` (the CLI archive) refuse to publish when a staged file contains a private build root: the profile, checkout, output, build and Cargo directories, in every spelling (absolute, resolved, 8.3, `/c/...`, escaped, UTF-8 and UTF-16, any case).
+- `package-desktop.py`, `package-desktop-unix.py` and `package-rust.py` refuse to publish when a staged file contains a private build root: the profile, checkout, output, build and Cargo directories, in every spelling (absolute, resolved, 8.3, `/c/...`, escaped, UTF-8 and UTF-16, any case).
 - The scanned roots also include the Rust sysroot, and each spelling is matched in JSON-escaped form.
 - Zip (stored or deflated, also after a preamble) and gzip (all members, as one stream) content is opened and scanned up to three levels deep, within 2 GiB of decompressed bytes for the whole release. A deeper, larger, truncated, encrypted, otherwise compressed or CRC-mismatched member is refused.
 - Tauri compresses the frontend into the executable, so the `frontendDist` sources are scanned as well. `TAURI_CONFIG` (also from Cargo's `[env]`, refused by `build.rs` in release builds) and platform Tauri configuration files are refused, so the scanned frontend is the embedded one.

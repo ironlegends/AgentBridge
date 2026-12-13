@@ -79,10 +79,19 @@ fn display(value: &str) -> io::Result<Display> {
         || (screen.len() > 1 && screen.starts_with('0')) { return Err(invalid()); }
     Ok(Display { number: number.parse().map_err(|_|invalid())?, screen: screen.parse().map_err(|_|invalid())? })
 }
+fn wayland() -> io::Error {
+    error("WINDOW_WAYLAND_UNSUPPORTED: use a locally consented native X11 session")
+}
+fn require_native_x11(connection: &impl Connection) -> io::Result<()> {
+    if connection.query_extension(b"XWAYLAND").map_err(unavailable)?.reply().map_err(unavailable)?.present {
+        return Err(wayland());
+    }
+    Ok(())
+}
 fn session_display(selection: &DedicatedWindow) -> io::Result<Display> {
     if std::env::var_os("WAYLAND_DISPLAY").is_some_and(|value|!value.is_empty())
         || std::env::var("XDG_SESSION_TYPE").ok().is_some_and(|value|value.eq_ignore_ascii_case("wayland")) {
-        return Err(error("WINDOW_WAYLAND_UNSUPPORTED: use a locally consented native X11 session"));
+        return Err(wayland());
     }
     let wanted = display(&selection.desktop_name)?;
     let current = std::env::var("DISPLAY").map_err(|_|error("WINDOW_GRAPHICAL_SESSION_REQUIRED"))?;
@@ -322,6 +331,7 @@ impl Native {
         Self::from_connection(selection, connection, display.screen)
     }
     fn from_connection(selection: &DedicatedWindow, connection: XConnection, screen: usize) -> io::Result<Self> {
+        require_native_x11(&connection)?;
         let version = connection.res_query_version(1, 2).map_err(unavailable)?.reply().map_err(unavailable)?;
         if (version.server_major, version.server_minor) < (1, 2) { return Err(error("WINDOW_XRES_1_2_REQUIRED")); }
         let composite = connection.composite_query_version(0, 4).ok().and_then(|cookie|cookie.reply().ok())
