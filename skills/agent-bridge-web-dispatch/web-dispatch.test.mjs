@@ -119,7 +119,7 @@ function makeStore(subId = SUB) {
       mcp__codex_apps__agent_bridge_agent_bridge_mission_observe: async () => json({ mission_id: MIS, revision: missionRev }),
       mcp__codex_apps__agent_bridge_agent_bridge_mission_checkpoints: async ({ limit = 20 } = {}) => json({ checkpoints: [...rawCheckpoints].reverse().slice(0, limit) }),
       mcp__codex_apps__agent_bridge_agent_bridge_mission_checkpoint: async ({ summary, if_revision }) => {
-        if (if_revision !== missionRev) return { isError: true, content: [{ type: "text", text: "CONFLICT_REVISION" }] };
+        if (if_revision !== missionRev) return { isError: true, content: [{ type: "text", text: "CORE_CONFLICT_REVISION: Mission changed since observation." }] };
         const cp = addCp(summary);
         return json({ mission_id: MIS, revision: cp.revision });
       },
@@ -803,7 +803,7 @@ test("dispatch.js restricts restoreNeonHigh to two_stage chrome, sizes timeout_m
   assert.equal(store.checkpoints[0].stage, "start");
   assert.equal(store.checkpoints[1].stage, "work");
   assert.deepEqual(store.checkpoints[2], {
-    provider: "gemini", mode: "two_stage", phase: "final", outcome: "completed",
+    provider: "gemini", mode: "two_stage", phase: "final", stage: "work", outcome: "completed",
     model_requested: "Gemini Neon High",
     ui_model_evidence: res.uiModelEvidence,
     subtask: { subtask_id: SUB, receipt_state: "server_completed", status: "completed", revision: 4 },
@@ -1191,7 +1191,9 @@ test("recoverWorkStage enforces immutable mission_revision CAS, thread binding, 
 
   const startCp = (h) => JSON.stringify({ provider: "gemini", mode: "two_stage", stage: "start", marker: `ab-dispatch:v2:start:${SUB}:r2`, delivery_state: "submitted", ...(h ? { thread_hash: h } : {}) });
   const toCp = JSON.stringify({ provider: "gemini", mode: "two_stage", phase: "final", outcome: "timed_out_waiting_in_progress", subtask: { subtask_id: SUB, receipt_state: "pending_unacknowledged", status: "pending", revision: 2 } });
+  const workPollCp = JSON.stringify({ provider: "gemini", mode: "two_stage", phase: "final", stage: "work", outcome: "receipt_poll_failed", subtask: { subtask_id: SUB, receipt_state: "server_in_progress", status: "in_progress", revision: 3 } });
   for (const seed of [
+    (s) => { s.addCp(startCp("a".repeat(64)), 11); s.mutate({ status: "in_progress", revision: 3 }); s.addCp(workPollCp); },
     (s) => { s.addCp(startCp(), 11); s.addCp(toCp, 12); s.mutate({ status: "in_progress", revision: 3 }); },
     (s) => { s.addCp(startCp("a".repeat(64)), 11); s.mutate({ status: "in_progress", revision: 3 }); },
     (s) => { s.mutate({ status: "in_progress", revision: 3 }); s.addCp(startCp("a".repeat(64)), 20); s.addCp(toCp, 21); },
@@ -1685,7 +1687,7 @@ test("Gemini timeout is quota only when the timed-out stage's own marker turn an
   }
 });
 
-test("Gemini late pickup around the Stage 1 observation sends work exactly once", async () => {
+test("Gemini pickup races and failed readbacks never lose a send or send work twice", async () => {
   const workSends = (sent) => sent.filter((m) => m.includes(":work:")).length;
   const setup = (hooks = {}) => {
     const store = makeStore(), sent = [];
@@ -1723,15 +1725,44 @@ test("Gemini late pickup around the Stage 1 observation sends work exactly once"
   b.store.mutate({ status: "in_progress" });
   assert.deepEqual([(await recover(b.tools)).outcome, workSends(b.sent)], ["completed", 1]);
 
-  // Prise en charge juste avant l'écriture du checkpoint de timeout (2e mission_observe) : reprise une seule fois.
-  let observes = 0;
-  const c = setup({ observe: (s) => { if (++observes === 2) s.mutate({ status: "in_progress" }); return null; } });
-  const resC = await loadDispatch()(geminiBase, c.tools);
-  assert.deepEqual([resC.outcome, resC.subtask.status], ["timed_out_waiting_in_progress", "pending"]);
-  const timeoutRev = c.store.rawCheckpoints.at(-1).revision;
-  const resumed = await recover(c.tools);
-  assert.deepEqual([resumed.outcome, resumed.recovered, workSends(c.sent)], ["completed", true, 1]);
-  assert.equal(c.store.rawCheckpoints.find((cp) => cp.summary.includes("work_recovery_claim")).revision, timeoutRev + 1);
-  assert.equal((await recover(c.tools)).outcome, "refused_recovery_ineligible");
-  assert.equal(workSends(c.sent), 1);
+  // Pickup just before or just after the timeout checkpoint observes the mission (a CAS conflict): resumed once.
+  for (const late of [false, true]) {
+    let observes = 0;
+    const c = setup({ observe: async (s) => {
+      if (++observes !== 2) return null;
+      const seen = late ? await s.tools.mcp__codex_apps__agent_bridge_agent_bridge_mission_observe() : null;
+      s.mutate({ status: "in_progress" });
+      return seen;
+    } });
+    const resC = await loadDispatch()(geminiBase, c.tools);
+    assert.deepEqual([resC.outcome, resC.subtask.status, resC.checkpointError], ["timed_out_waiting_in_progress", "pending", undefined]);
+    const timeoutRev = c.store.rawCheckpoints.at(-1).revision;
+    const resumed = await recover(c.tools);
+    assert.deepEqual([resumed.outcome, resumed.recovered, workSends(c.sent)], ["completed", true, 1]);
+    assert.equal(c.store.rawCheckpoints.find((cp) => cp.summary.includes("work_recovery_claim")).revision, timeoutRev + 1);
+    assert.equal((await recover(c.tools)).outcome, "refused_recovery_ineligible");
+    assert.equal(workSends(c.sent), 1);
+  }
+
+  // A failed Stage 1 readback, after or before the pickup, sends no work and is resumed once.
+  const unavailable = { isError: true, content: [{ type: "text", text: "UPSTREAM_UNAVAILABLE" }] };
+  for (const pickedUp of [true, false]) {
+    let lists = 0;
+    const e = setup({ subtask_list: (s) => {
+      if (++lists === 2 && pickedUp) s.mutate({ status: "in_progress" });
+      return lists === (pickedUp ? 3 : 2) ? unavailable : null;
+    } });
+    const resE = await loadDispatch()(geminiBase, e.tools);
+    assert.deepEqual([resE.outcome, resE.failureClass, resE.sent, resE.receiptState, workSends(e.sent)],
+      ["receipt_poll_failed", null, true, pickedUp ? "server_in_progress" : "pending_unacknowledged", 0]);
+    if (!pickedUp) e.store.mutate({ status: "in_progress" });
+    assert.deepEqual([(await recover(e.tools)).outcome, workSends(e.sent)], ["completed", 1]);
+  }
+
+  // Single mode keeps the submitted send and the last known receipt when the readback fails.
+  let armed = false;
+  const f = setup({ observe: () => { armed = true; return null; }, subtask_list: () => (armed ? unavailable : null) });
+  const resF = await loadDispatch()({ ...geminiBase, mode: "single" }, f.tools);
+  assert.deepEqual([resF.outcome, resF.sent, resF.receiptState, f.sent.length], ["dispatched", true, "pending_unacknowledged", 1]);
+  assert.match(resF.error, /UPSTREAM_UNAVAILABLE/);
 });
