@@ -1,4 +1,4 @@
-//! Private operator journal HANDLE checks and crash-released OS file locks.
+//! Private operator journal HANDLE checks before file access and locking.
 //! The lifecycle registry read additionally qualifies the entire settings root.
 use std::fs::{File, OpenOptions};
 use std::io;
@@ -25,11 +25,9 @@ pub(super) fn options(options: &mut OpenOptions) {
 #[cfg(unix)]
 mod unix {
     use super::*;
-    use std::os::fd::AsRawFd;
     use std::os::unix::fs::MetadataExt;
 
     extern "C" {
-        fn flock(fd: i32, operation: i32) -> i32;
         fn getuid() -> u32;
         fn geteuid() -> u32;
     }
@@ -41,13 +39,6 @@ mod unix {
             || md.mode() & 0o7777 != 0o600
         { return Err(reject()); }
         Ok(())
-    }
-    pub(super) fn lock(file: &File) -> io::Result<()> {
-        if unsafe { flock(file.as_raw_fd(), 2 | 4) } != 0 { return Err(reject()); }
-        Ok(())
-    }
-    pub(super) fn unlock(file: &File) {
-        unsafe { flock(file.as_raw_fd(), 8); }
     }
 }
 
@@ -91,8 +82,6 @@ mod windows {
         fn CloseHandle(handle: Handle) -> i32;
         fn LocalFree(pointer: Handle) -> Handle;
         fn GetFileInformationByHandle(handle: Handle, info: *mut FileInfo) -> i32;
-        fn LockFile(handle: Handle, offset_lo: u32, offset_hi: u32, size_lo: u32, size_hi: u32) -> i32;
-        fn UnlockFile(handle: Handle, offset_lo: u32, offset_hi: u32, size_lo: u32, size_hi: u32) -> i32;
     }
     #[link(name = "Advapi32")]
     extern "system" {
@@ -198,15 +187,6 @@ mod windows {
         unsafe { LocalFree(string.cast()); }
         check_acl(&sddl?, &current_sid()?)
     }
-    pub(super) fn lock(file: &File) -> io::Result<()> {
-        if unsafe { LockFile(file.as_raw_handle().cast(), 0, 0, 1, 0) } == 0 {
-            return Err(reject());
-        }
-        Ok(())
-    }
-    pub(super) fn unlock(file: &File) {
-        unsafe { UnlockFile(file.as_raw_handle().cast(), 0, 0, 1, 0); }
-    }
 }
 
 pub(super) fn check(file: &File) -> io::Result<()> {
@@ -214,24 +194,4 @@ pub(super) fn check(file: &File) -> io::Result<()> {
     { windows::check(file) }
     #[cfg(unix)]
     { unix::check(file) }
-}
-
-pub(super) struct OsLock(File);
-impl OsLock {
-    pub(super) fn acquire(file: File) -> io::Result<Self> {
-        check(&file)?;
-        #[cfg(windows)]
-        windows::lock(&file)?;
-        #[cfg(unix)]
-        unix::lock(&file)?;
-        Ok(Self(file))
-    }
-}
-impl Drop for OsLock {
-    fn drop(&mut self) {
-        #[cfg(windows)]
-        windows::unlock(&self.0);
-        #[cfg(unix)]
-        unix::unlock(&self.0);
-    }
 }
