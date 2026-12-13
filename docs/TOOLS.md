@@ -249,6 +249,22 @@ Linux input receipts confirm dispatch (`dispatched: true`, `effect_verified: fal
 | `desktop_list_allowed_commands` | Lists only the sorted configured command names and whether a private catalogue exists. Executable paths, arguments and secret values are never returned. |
 | `agent_bridge_task_import` | Imports a Task Room task snapshot, identified by its exact context ID, context handle and task ID, into a mission in the same Core database. The source stays unchanged. Requires `"allow_import": true` in the private `unified-v1.json` and an active profile above `read-only`. |
 
+### Restricted Git revision on macOS and Linux
+
+To enable one local check on an existing mission and subtask, use a private stdio launcher. Supply a full lowercase base commit ID. Keep the actor handle in the MCP client.
+
+```sh
+AGENT_BRIDGE_DESKTOP_PROFILE=full-control agent-bridge stdio <database> \
+  --workspace <project> --settings <private-directory> \
+  --local-attempt <mission-id> <subtask-id> <base-commit>
+```
+
+This adds `agent_bridge_mission_attempt` to the default stdio catalogue. Omit the flag to keep it absent. The operator fixes the project, mission, subtask and base at startup. The server pins the directory and command approval before any local consent dialog. A replacement during consent blocks registration. A private member handle authorizes each operation. The existing ownership, revision, lease and independent review checks apply. Only use Full Control with a trusted client. It also enables other locally approved diagnostics. This option does not change HTTP, grant handoff to a remote agent or enable the Windows unified Workstation on Unix.
+
+At Full Control, `git-revision` checks the private catalogue, the Git executable digest, the exact arguments and the working directory. The local `attempt_maintenance` mandate always uses this restricted check, even under Fully Unlocked. The reader uses the existing workspace descriptor and returns `git_process_started: false`. It checks the syntax of the object ID without reading the object database or proving that the commit exists.
+
+Use a physical `.git` directory with a conventional files-backend configuration and either a detached HEAD or a loose `refs/heads/…` branch. The reader checks the identities and contents twice. It limits the config to 64 KiB and each HEAD or branch file to 512 bytes. Linux requires `openat2`. Linked worktrees, bare repositories, packed-only branches, reftable, config includes, links, overlapping private directories and changes detected during the check cause refusal. No Git process runs on failure.
+
 ## 11. Upstream Desktop Gateway Compatibility
 
 The 27 desktop tools keep the names of the 27 production tools of the upstream gateway they adapt (DeskMCP 0.9.17, Apache-2.0). Its development-only `desktop_ping`, `desktop_read_test` and `desktop_write_test` are not published.

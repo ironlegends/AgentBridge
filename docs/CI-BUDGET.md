@@ -14,8 +14,9 @@ by `ci_scope.py` for non-doc changes including `app/` and JS files):
 - Compile all root workspace tests and run the portable non-CLI crates. Run
   selected CLI tests from `runtime::catalogue_metadata_tests`,
   `catalogue_selection::tests`, `manifest_cli::tests`, `client_sessions::tests`,
-  `session_profile::tests`, `runtime::stdio_output::tests` and `actor_proof::`,
-  plus `unix_stdio_actor_requires_a_separate_inherited_key_on_restart`
+  `session_profile::tests`, `runtime::stdio_output::tests`, `actor_proof::` and
+  `terminal::unix_local_revision::`. Run `unix_stdio_actor_requires_a_separate_inherited_key_on_restart`
+  and `unix_stdio_local_attempt_verifies_one_preapproved_revision_without_a_process`
   against the CLI binary.
 - Build the CLI binary before verifying the real `stdio` dispatch contract
   (`portable-contract.test.mjs`).

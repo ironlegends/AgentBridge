@@ -66,6 +66,12 @@ pub(crate) struct WorkstationRuntime {
     pub(crate) extension_scope: Option<crate::extensions::ExtensionScope>,
 }
 
+#[cfg(unix)]
+pub(crate) fn unix_workspace_binding(root: &Path, identity: &std::fs::Metadata) -> String {
+    use std::os::unix::fs::MetadataExt;
+    format!("task-room.unix.dir.v1:{}:{}:{}", root.display(), identity.dev(), identity.ino())
+}
+
 // This value comes exclusively from the operator-qualified physical directory.
 // Every Task Room request rechecks it; a directory replaced after startup loses
 // access even when the SQLite database is shared between projects.
@@ -93,10 +99,7 @@ pub(crate) fn task_room_workspace_binding(root: &Path) -> Result<String, Runtime
         {
             return Err("Task Room project directory identity changed".into());
         }
-        Ok(format!(
-            "task-room.unix.dir.v1:{}:{}:{}",
-            canonical.display(), identity.dev(), identity.ino()
-        ))
+        Ok(unix_workspace_binding(&canonical, &identity))
     }
     #[cfg(not(any(unix, windows)))]
     {
@@ -157,11 +160,27 @@ const MISSION_EVENTS: &str = "agent_bridge_mission_events";
 /// Internal webhook subscription handler, never a published tool.
 const MISSION_WEBHOOKS: &str = "agent_bridge_mission_webhooks";
 
+struct LocalAttempt {
+    target: crate::capability_manifest::AttemptSelection,
+    #[cfg(unix)]
+    directory: std::fs::File,
+    commands: Arc<crate::command_catalogue::CommandCatalogueSnapshot>,
+}
+
+#[cfg(unix)]
+fn pin_attempt_directory(path: &Path) -> io::Result<std::fs::File> {
+    use std::os::unix::fs::OpenOptionsExt;
+    std::fs::File::options().read(true)
+        .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(path)
+}
+
 #[derive(Default)]
 enum MissionTransport {
     #[default]
     Local,
     Foreground,
+    LocalAttempt(LocalAttempt),
     OAuthWebhooks,
 }
 
@@ -308,7 +327,8 @@ pub(crate) fn registry_matches_authority(
 }
 
 #[derive(Clone, Copy)]
-struct DesktopSurface {
+struct DesktopSurface<'a> {
+    local_attempt: Option<&'a LocalAttempt>,
     web_read_only: bool,
     task_rooms: bool,
     settings_tools: bool,
@@ -325,7 +345,7 @@ fn attach_desktop_surface(
     database: Option<&Arc<Mutex<CoreDatabase>>>,
     database_path: &Path,
     settings: Option<&Path>,
-    selection: DesktopSurface,
+    selection: DesktopSurface<'_>,
     catalog: &mut Vec<ToolDefinition>,
     handlers: &mut ToolMapHandler,
     supervisors: &mut Vec<crate::terminal::SessionSupervisor>,
@@ -356,6 +376,14 @@ fn attach_desktop_surface(
     };
     let files = Arc::new(DesktopFiles::open(config)
         .map_err(|error| io::Error::other(error.message))?);
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    if let Some(attempt) = selection.local_attempt {
+        let selected = unix_workspace_binding(&work.root, &attempt.directory.metadata()?);
+        if selected != crate::terminal::RevisionWorkspace::from(files.clone()).binding(&work.root)? {
+            return Err("ATTEMPT_WORKTREE_CHANGED".into());
+        }
+    }
 
     if selection.task_rooms {
         let task_room_root = work.root.clone();
@@ -534,12 +562,22 @@ fn attach_desktop_surface(
     }
     if selection.terminal_tool {
         let settings = settings.ok_or("Private settings directory not selected")?;
+        if let Some(attempt) = selection.local_attempt {
+            if crate::command_catalogue::CommandCatalogueSnapshot::load(settings)?.digest() != attempt.commands.digest() {
+                return Err("ATTEMPT_APPROVAL_CHANGED".into());
+            }
+            let project = crate::attempt_maintenance::Project {
+                root: &work.root, settings, database_path, commands: attempt.commands.clone(), workspace: files.clone().into(),
+            };
+            crate::attempt_maintenance::attach(&attempt.target, project, database.ok_or("Core unavailable")?.clone(),
+                ProfileControl::new(work.profile), catalog, handlers)?;
+        }
         let direct = selection.processes && work.profile == DesktopProfile::FullyUnlocked
             && live_profile.is_some();
         let supervisor = if direct {
             Some(crate::terminal::attach_unrestricted(
                 settings, &work.root, database_path, catalog, handlers,
-                live_profile.ok_or("Live workstation profile unavailable")?.shared(),
+                live_profile.ok_or("Live workstation profile unavailable")?.shared(), Arc::clone(&files),
             )?)
         } else {
             crate::terminal::attach_with_workspace(
@@ -665,6 +703,7 @@ pub(crate) fn workstation_router(
             Some(settings_dir)
         } else { None },
         DesktopSurface {
+            local_attempt: None,
             web_read_only:is_read_only,
             task_rooms:permitted.task_rooms,
             settings_tools:permitted.settings_tools,
@@ -887,7 +926,7 @@ fn open_qualified(
     // Keep the historical mission-only and HTTP contracts. Foreground workspace
     // stdio uses the portable Core cancellation operations on every supported OS.
     catalog.retain(|tool| tool.name != "agent_bridge_mission_handoff");
-    let foreground = matches!(transport, MissionTransport::Foreground);
+    let foreground = matches!(transport, MissionTransport::Foreground | MissionTransport::LocalAttempt(_));
     let cancellation = foreground && (cfg!(windows) || workspace.is_some());
     #[cfg(unix)]
     let recoverable_actors = foreground && crate::actor_proof::unix_key::enabled();
@@ -949,6 +988,10 @@ fn open_qualified(
         let scope = attach_desktop_surface(
             work,Some(&database),database_path,settings,
             DesktopSurface {
+                local_attempt: match &transport {
+                    MissionTransport::LocalAttempt(attempt) => Some(attempt),
+                    _ => None,
+                },
                 web_read_only:false,
                 task_rooms:work.write_files,
                 settings_tools:settings.is_some(),
@@ -1106,6 +1149,7 @@ pub fn serve_stdio(
     selected: CatalogueSelection,
     workspace: Option<(&Path, bool)>,
     settings: Option<&Path>,
+    local_attempt: Option<crate::capability_manifest::AttemptSelection>,
     local_window: Option<crate::window_inspection::DedicatedWindow>,
     local_doc_pages: Vec<String>,
     local_learn_url: Option<String>,
@@ -1136,7 +1180,26 @@ pub fn serve_stdio(
     let _session_directory = workspace
         .map(|(root, _)| agent_bridge_lifecycle::workspace_access::PinnedProjectDirectory::open(root))
         .transpose()?;
+    #[cfg(unix)]
+    let attempt_directory = local_attempt.as_ref().and(workspace)
+        .map(|(root, _)| pin_attempt_directory(root)).transpose()?;
     let qualified = qualified_workspace(database_path, workspace, settings)?;
+    let transport = if let Some(target) = local_attempt {
+        const SCOPE: &str = "LOCAL_ATTEMPT_SCOPE_REQUIRED: select unified stdio, a workspace, settings and Full Control";
+        if !cfg!(any(target_os = "linux", target_os = "macos")) || !selected.is_unified()
+            || !qualified.as_ref().is_some_and(|work| work.profile.permits_processes()) {
+            return Err(SCOPE.into());
+        }
+        if !target.valid_target() || target.base_commit.bytes().all(|b| b == b'0') {
+            return Err("ATTEMPT_MANDATE_INVALID".into());
+        }
+        MissionTransport::LocalAttempt(LocalAttempt {
+            target,
+            #[cfg(unix)]
+            directory: attempt_directory.ok_or(SCOPE)?,
+            commands: Arc::new(crate::command_catalogue::CommandCatalogueSnapshot::load(settings.ok_or(SCOPE)?)?),
+        })
+    } else { MissionTransport::Foreground };
     if let (Some(work), Some(view)) = (&qualified, ui) {
         check_session_descriptor(&work.root, view.descriptor)?;
     }
@@ -1203,7 +1266,7 @@ pub fn serve_stdio(
         database_path, qualified, settings, window_approval, docs_approval,
         learn_approval,
         #[cfg(any(windows, unix))] native_chrome_approval,
-        selected,MissionTransport::Foreground,&mut supervisors,
+        selected,transport,&mut supervisors,
     )?;
     let history_dir = settings.map(crate::audit_history::default_history_dir);
     let audit = Arc::new(crate::request_audit::RequestAudit::open_with_optional_history_dir(
