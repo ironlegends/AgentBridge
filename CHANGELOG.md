@@ -21,7 +21,7 @@ User-visible changes are grouped by version and dated using the UTC publication 
 - Legacy HTTP handshakes accept matching method headers. Resource-capable views return an empty template list. [Back up audit history](docs/MCP-MODERNIZATION.md#trace-context-sep-414) before returning to 2.8.0. [#10](https://github.com/ironlegends/AgentBridge/issues/10)
 - One-shot Windows project commands now enforce the same pre-launch refusal as interactive sessions. Restricted execution remains unavailable. [#4](https://github.com/ironlegends/AgentBridge/issues/4)
 - Windows desktop leases now reject mismatched HUD replies and unconfirmed stops. A failed start withdraws local control and requests cleanup. [#3](https://github.com/ironlegends/AgentBridge/issues/3)
-- Experimental WinApp capture now checks the observed process and thread before and after capture. The stable bundle still refuses this operation. [#2](https://github.com/ironlegends/AgentBridge/issues/2)
+- Exact window capture requires the [pinned WinApp `.3` bundle](docs/WORKSTATION-MODES.md#opt-in-to-exact-window-capture-on-windows-x64) and checks the observed process and thread. The stable bundle still refuses images. [#2](https://github.com/ironlegends/AgentBridge/issues/2)
 - A pooled extension process can no longer carry browser state across OAuth callers or from HTTP into a local call. [#57](https://github.com/ironlegends/AgentBridge/issues/57)
 - Independent OAuth grants of the same app now have separate sessions and audit activity. [#54](https://github.com/ironlegends/AgentBridge/issues/54)
 - Outgoing MCP calls keep their trace ID across confirmation rounds and task requests. Each request gets a fresh span. [#111](https://github.com/ironlegends/AgentBridge/issues/111)

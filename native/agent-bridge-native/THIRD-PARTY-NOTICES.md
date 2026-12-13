@@ -35,3 +35,11 @@ license, source commit and fixed DLL pin. Desktop 1 is never leased or removed.
 The helper is a self-contained .NET 10.0.15 WPF WinExe. Its package includes the
 .NET license and third-party notices from the selected SDK. It exposes no network
 listener and requests the ordinary caller token (`asInvoker`, `uiAccess=false`).
+
+## WinApp 0.5.0-agentbridge.3
+
+The opt-in exact-passive build adds a fourth source patch,
+`0004-exact-passive-window.patch`, to the three fixes in 0.5.0-agentbridge.2.
+It restricts passive capture to the explicit HWND and its expected process
+and thread IDs, without activation, restoration or screen capture fallback.
+The build provenance records all four patches and the exact-passive contract.

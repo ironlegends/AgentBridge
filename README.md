@@ -102,7 +102,7 @@ The default Windows unified catalogue exposes 46 MCP tools. Other choices includ
 
 Verify `SHA256SUMS.sig` with the [release public key](licenses/agent-bridge-release-public.pem) before checking a download. The signed list covers three desktop packages, the Windows CLI, the Rust source archive and the MPL source companion. On Windows, restricted Low-IL project commands remain unavailable. Both one-shot and interactive requests return `PROCESS_LOW_IL_UNQUALIFIED` before creating a process.
 
-For [Windows UI automation](docs/TOOLS.md#9-scoped-desktop-ui-up-to-4-tools), use tree snapshots on the unified Workstation. The stable WinApp bundle refuses exact-passive images. Dedicated work-window inspection has a separate local approval.
+For [Windows UI automation](docs/TOOLS.md#9-scoped-desktop-ui-up-to-4-tools), use tree snapshots on the unified Workstation. The stable WinApp bundle refuses images. Only the [locally pinned `.3` bundle](docs/WORKSTATION-MODES.md#opt-in-to-exact-window-capture-on-windows-x64) can capture an exact window. Dedicated work-window inspection has a separate local approval.
 
 ### Releases
 

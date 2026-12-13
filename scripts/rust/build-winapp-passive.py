@@ -147,6 +147,9 @@ def main():
     profile = PROFILES[args.profile]
     derivative_version, exact_passive = profile["version"], profile["exact_passive"]
     if os.name != "nt": raise ValueError("the qualified build requires Windows x64")
+    args.work = args.work.absolute()
+    if exact_passive and any(c in str(args.work) for c in ",;="):
+        raise ValueError("unsupported path-map separator in build directory")
     for item in (args.source_archive, args.dotnet, args.vcvars): plain(item)
     for item in (args.dotnet, args.vcvars, args.work, args.output): safe_argument(item.absolute())
     if digest(args.source_archive).hex() != ARCHIVE_SHA256: raise ValueError("upstream source archive pin mismatch")
@@ -258,17 +261,27 @@ def main():
     run("passive-final-green", [args.dotnet, harness_dll])
     publish = args.work / "publish"
     runtime_pin = args.work / "pin-core-runtime.targets"
+    # Map compiler-generated file IDs and replace the linker timestamp for .3 only.
+    linker = '<ItemGroup><LinkerArg Include="/Brepro"/></ItemGroup>' if exact_passive else ''
     runtime_pin.write_text('<Project><Target Name="AgentBridgePinCoreRuntime" BeforeTargets="ProcessFrameworkReferences">'
         '<ItemGroup><FrameworkReference Update="Microsoft.NETCore.App" RuntimeFrameworkVersion="' + RUNTIME + '"/></ItemGroup>'
-        '</Target></Project>', encoding="utf-8")
+        '</Target>' + linker + '</Project>', encoding="utf-8")
+    reproducible = ["-p:DebugSymbols=false", "-p:DebugType=None", f"-p:PathMap={args.work}=/_/"] if exact_passive else []
     publish_flags = common + ["-r", "win-x64", "--self-contained", "true", "-p:CustomBeforeMicrosoftCommonTargets=" + str(runtime_pin),
-        "-p:Version=" + derivative_version, "-p:InformationalVersion=" + derivative_version + "+" + COMMIT, *PRIVACY_FLAGS,
+        "-p:Version=" + derivative_version, "-p:InformationalVersion=" + derivative_version + "+" + COMMIT, *PRIVACY_FLAGS, *reproducible,
         "-p:Deterministic=true", "-p:ContinuousIntegrationBuild=true", "-p:RestoreConfigFile=" + str(config), "-o", str(publish)]
     command = [str(args.dotnet), "publish", str(project), *publish_flags]
     for argument in command: safe_argument(argument)
     batch = args.work / "publish-hidden.cmd"
     batch.write_text('@echo off\ncall "' + safe_argument(args.vcvars.absolute()) + '" >nul\nif errorlevel 1 exit /b %errorlevel%\n' +
         subprocess.list2cmdline(command) + '\nexit /b %errorlevel%\n', encoding="utf-8", newline="\r\n")
+    # Let vcvars set up one toolchain. An inherited SDK or long PATH can
+    # break native linking when the compiler invokes a nested command shell.
+    system = Path(os.environ["SystemRoot"])
+    env["PATH"] = os.pathsep.join(map(str, (args.dotnet.absolute().parent, system / "System32",
+        system, system / "System32/WindowsPowerShell/v1.0")))
+    for key in ("LIB", "LIBPATH", "INCLUDE"):
+        env.pop(key, None)
     run("native-aot-publish", [os.environ.get("COMSPEC", r"C:\Windows\System32\cmd.exe"), "/d", "/s", "/c", str(batch)])
     if digest(publish / "libSkiaSharp.dll").hex() != SKIA_SHA256: raise ValueError("Skia changed during upstream build")
     assets = json.loads((project.parent / "obj/project.assets.json").read_text())
@@ -314,7 +327,8 @@ def main():
         for path, record in changes.items():
             if path in patched_sources: patched_sources[path]["after"] = record["after"]
             else: patched_sources[path] = dict(record)
-    provenance = {"schema":1, "product":"WinApp 0.5.0 + Agent Bridge passive capture, background message, UIA auto-focus" + (" and exact-passive window" if exact_passive else "") + " fixes", "upstream_commit":COMMIT,
+    fixes = "passive capture, background message" + (", UIA auto-focus and exact-passive window" if exact_passive else " and UIA auto-focus")
+    provenance = {"schema":1, "product":f"WinApp 0.5.0 + Agent Bridge {fixes} fixes", "upstream_commit":COMMIT,
         "upstream_source_archive":file_record(args.source_archive), "build_script":script_record,
         "build_package_inventory":file_record(inputs / pin_source.name),
         "patches":{name:file_record(inputs / name) for name in patch_names},
@@ -327,7 +341,7 @@ def main():
         "contract_sources":{**{name:file_record(contract/name) for name in ("Program.cs","BackgroundMessageContract.cs","BackgroundUiaContract.cs")}, **({"ExactPassiveContract.cs":file_record(exact_contract/"ExactPassiveContract.cs")} if exact_passive else {})},
         "files":{name:file_record(args.output/name) for name in ("winapp.exe","libSkiaSharp.dll","LICENSE.txt")}}
     # Local paths are recorded in private logs, not the distributable provenance.
-    provenance["build_flags"] = [str(flag).replace(str(config), "<offline-config>").replace(str(publish), "<publish>").replace(str(runtime_pin), "<runtime-pin-targets>") for flag in publish_flags]
+    provenance["build_flags"] = [str(flag).replace(str(config), "<offline-config>").replace(str(publish), "<publish>").replace(str(runtime_pin), "<runtime-pin-targets>").replace(str(args.work), "<work>") for flag in publish_flags]
     provenance["runtime_pin_targets"] = file_record(runtime_pin)
     (args.output / "WINAPP-BUILD-PROVENANCE.json").write_text(json.dumps(provenance, indent=2, sort_keys=True) + "\n", encoding="utf-8", newline="\n")
     print(json.dumps({"output":str(args.output), "files":provenance["files"], "steps":len(steps)}), flush=True)

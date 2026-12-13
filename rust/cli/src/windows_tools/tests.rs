@@ -10,7 +10,10 @@ use crate::owned_children::{ChildSpec, OwnedChild};
 
 static TEST_ID: AtomicU64 = AtomicU64::new(1);
 #[link(name="user32")]
-unsafe extern "system" {fn GetForegroundWindow()->isize;}
+unsafe extern "system" {
+    fn GetForegroundWindow()->isize;
+    fn SetForegroundWindow(hwnd:isize)->i32;
+}
 fn foreground_window()->isize {unsafe{GetForegroundWindow()}}
 
 fn config() -> WindowsToolsConfig {
@@ -158,8 +161,15 @@ fn select_fixture(rig:&Rig,fixture:&Fixture,lease:Option<&str>)->String {
     let mut args=json!({"app":"agent-bridge-native-fixture"});
     if let Some(lease)=lease {args["agent_desktop_lease_id"]=json!(lease);}
     let windows=text_value(&rig.call("desktop_ui_windows",args));
-    let expected=format!("Agent Bridge Native Fixture {}",fixture.child.root_pid());
-    windows.as_array().unwrap().iter().find(|window|window["title"]==expected).unwrap_or_else(||panic!("fixture window missing: {windows}")).get("window_id").unwrap().as_str().unwrap().to_owned()
+    let hwnd=fixture.read()["hwnd"].as_u64().unwrap();
+    let native=rig.desktops.window(hwnd).unwrap();
+    assert_eq!(native.pid,fixture.child.root_pid());
+    assert!(fixture.child.owns_process(native.pid).unwrap() && !native.is_hud && native.tid!=0);
+    assert_eq!(native.title,format!("Agent Bridge Native Fixture {}",native.pid));
+    let [window]=windows.as_array().unwrap().as_slice() else {panic!("expected only the owned fixture")};
+    assert_eq!(window["title"],native.title);
+    assert_eq!(window["class_name"],native.class_name);
+    window["window_id"].as_str().unwrap().to_owned()
 }
 fn selectors(snapshot:&Value)->std::collections::BTreeMap<String,String> {
     snapshot["elements"].as_array().unwrap().iter().filter_map(|element|Some((element["automationId"].as_str()?.to_owned(),element["selector"].as_str()?.to_owned()))).collect()
@@ -168,6 +178,17 @@ fn selectors(snapshot:&Value)->std::collections::BTreeMap<String,String> {
 #[test]
 fn all_eight_action_families_have_real_effects_and_one_use_observations() {
     let rig=Rig::new(vec![]); let mut fixture=Fixture::new(); let mut id=select_fixture(&rig,&fixture,None);
+    let hwnd=fixture.read()["hwnd"].as_u64().unwrap();
+    if foreground_window() as u64!=hwnd {
+        // Ask Windows once for the interactive fixture. Never activate a passive target.
+        assert_eq!(rig.desktops.window(hwnd).unwrap().pid,fixture.child.root_pid());
+        unsafe { SetForegroundWindow(hwnd as isize); }
+        let deadline=Instant::now()+Duration::from_secs(8);
+        while foreground_window() as u64!=hwnd {
+            assert!(Instant::now()<deadline,"activate the owned fixture before physical qualification");
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
     let screenshot=rig.snapshot(&id,None,true);
     let data = if bundle::Resources::verify(&rig.config.bundle_root, &rig.config.manifest_sha256).unwrap().exact_passive_capture_qualified() {
         let data = text_value(&screenshot);
@@ -195,6 +216,8 @@ fn all_eight_action_families_have_real_effects_and_one_use_observations() {
         json!({"action":"wait","wait_ms":120}),
     ];
     for (index,action) in actions.into_iter().enumerate(){
+        assert_eq!(foreground_window() as u64,hwnd,"lost foreground before action {index}");
+        assert_eq!(rig.desktops.window(hwnd).unwrap().pid,fixture.child.root_pid());
         let started=Instant::now(); let response=rig.act(&id,None,action.clone()); let result=text_value(&response);
         assert_eq!(result["succeeded"],true,"{action}: {response}");
         match index {
@@ -222,7 +245,51 @@ fn all_eight_action_families_have_real_effects_and_one_use_observations() {
 }
 
 struct DedicatedDesktop {handle:crate::agent_desktop::AgentDesktopHandle,binding:crate::agent_desktop::DesktopBinding,fixture:Option<Fixture>}
-impl Drop for DedicatedDesktop {fn drop(&mut self){self.fixture.take();let _=self.handle.local_remove_desktop(&self.binding);}}
+impl DedicatedDesktop {
+    fn create(handle:&agent_desktop::AgentDesktopHandle)->Self {
+        assert!(handle.local_pool_candidates().unwrap().len()<127,"no room for another test desktop");
+        Self{binding:handle.local_create_desktop().unwrap(),handle:handle.clone(),fixture:None}
+    }
+}
+impl Drop for DedicatedDesktop {
+    fn drop(&mut self){
+        self.fixture.take();
+        // Cleanup follows only our original GUID, even after desktop renumbering.
+        if let Ok(pool)=self.handle.local_pool_candidates() {
+            if let Some(owned)=pool.iter().find(|item|item.desktop_id==self.binding.desktop_id) {
+                if self.handle.current_desktop().is_ok_and(|id|id!=owned.desktop_id) {
+                    let _=self.handle.local_remove_desktop(owned);
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn disappeared_and_renumbered_desktops_require_a_new_selection() {
+    let creator=Rig::new(vec![]);
+    let before=creator.desktops.current_desktop().unwrap();
+    let pool=creator.desktops.local_pool_candidates().unwrap();
+    assert!(pool.len()<=125,"two disposable desktops required in addition to Desktop 1");
+    let first=DedicatedDesktop::create(&creator.desktops);
+    let second=DedicatedDesktop::create(&creator.desktops);
+    let stale=[first.binding.clone(),second.binding.clone()];
+    let rig=Rig::new(stale.to_vec());
+    drop(first);
+    let now=creator.desktops.local_pool_candidates().unwrap();
+    assert!(!now.iter().any(|d|d.desktop_id==stale[0].desktop_id));
+    assert!(now.iter().any(|d|d.desktop_id==stale[1].desktop_id && d.desktop_number==stale[0].desktop_number));
+    for desktop in stale {
+        let result=rig.call("desktop_agent_desktop",json!({"action":"start","desktop_number":desktop.desktop_number}));
+        assert_eq!(result["result"]["isError"],true);
+        assert!(result["result"]["content"][0]["text"].as_str().unwrap().contains("AGENT_DESKTOP_BINDING_CHANGED"));
+    }
+    rig.close();
+    drop(second);
+    assert_eq!(creator.desktops.local_pool_candidates().unwrap(),pool);
+    assert_eq!(creator.desktops.current_desktop().unwrap(),before);
+    creator.close();
+}
 
 #[test]
 fn literal_values_are_preserved_and_oversized_commands_have_no_effect() {
@@ -305,14 +372,16 @@ fn verify_passive_desktop(include_capture:bool) {
         assert!(size<=512*1024*1024);digest.update(&buf[..n]);}
     assert_eq!(digest.finalize().iter().map(|b|format!("{b:02x}")).collect::<String>(),expected_fixture);
     let creator=Rig::new(vec![]); let before=creator.desktops.current_desktop().unwrap();
-    let binding=creator.desktops.local_create_desktop().unwrap();
-    let mut dedicated=DedicatedDesktop{handle:creator.desktops.clone(),binding:binding.clone(),fixture:None};
+    let mut dedicated=DedicatedDesktop::create(&creator.desktops);
+    let binding=dedicated.binding.clone();
     let rig=Rig::new(vec![binding.clone()]);
     let invalid=rig.call("desktop_agent_desktop",json!({"action":"start","desktop_number":binding.desktop_number,"task_id":"fixture-task","context_handle":"wrong"}));
     assert_eq!(invalid["result"]["isError"],true);
     let started=text_value(&rig.call("desktop_agent_desktop",json!({"action":"start","desktop_number":binding.desktop_number,
         "task_label":"Agent Bridge isolated native qualification","task_id":"fixture-task","context_handle":"fixture-context"})));
     let lease=started["control"]["lease_id"].as_str().unwrap().to_owned(); assert_eq!(started["control"]["hud_ready"],true);
+    assert_eq!(started["control"]["hud_visible"],false);
+    assert!(binding.desktop_number>1 && binding.desktop_id!=before);
     let occupied=rig.call("desktop_agent_desktop",json!({"action":"start","desktop_number":binding.desktop_number}));assert_eq!(occupied["result"]["isError"],true);
     let prior_foreground=foreground_window();
     dedicated.fixture=Some(Fixture::passive()); let fixture=dedicated.fixture.as_ref().unwrap();
@@ -391,8 +460,14 @@ fn verify_passive_desktop(include_capture:bool) {
         assert!(denied["result"]["content"][0]["text"].as_str().unwrap().contains("requires_foreground_input"));
     }
     assert_eq!(fixture.read()["invoked"],1); assert_eq!(creator.desktops.current_desktop().unwrap(),before);
-    text_value(&rig.call("desktop_agent_desktop",json!({"action":"stop","lease_id":lease})));
-    assert!(rig.desktops.verify_lease(&lease).is_err()); assert!(fixture.child.owns_process(fixture.child.root_pid()).unwrap(),"lease stop must not kill the independent app");
+    if include_capture {
+        rig.profile.set(DesktopProfile::ReadOnly).unwrap();
+    } else {
+        text_value(&rig.call("desktop_agent_desktop",json!({"action":"stop","lease_id":lease})));
+    }
+    assert!(rig.desktops.verify_lease(&lease).is_err());
+    assert!(fixture.child.owns_process(fixture.child.root_pid()).unwrap(),"lease end must preserve the independent app");
+    assert_eq!(creator.desktops.current_desktop().unwrap(),before);
     rig.close(); drop(dedicated); assert!(!creator.desktops.local_pool_candidates().unwrap().contains(&binding)); creator.close();
     drop(fixture_pin);drop(resources);
     if include_capture {println!("UIA_PASSIVE_RECIPE_COMPLETE=true; no activation fallback");}

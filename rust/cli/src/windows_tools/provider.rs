@@ -31,6 +31,10 @@ fn string<'a>(args: &'a Map<String, Value>, key: &str) -> Result<&'a str, Runtim
 }
 fn flag(args: &Map<String, Value>, key: &str, fallback: bool) -> bool { args.get(key).and_then(Value::as_bool).unwrap_or(fallback) }
 fn number(args: &Map<String, Value>, key: &str, fallback: u64) -> u64 { args.get(key).and_then(Value::as_u64).unwrap_or(fallback) }
+fn reject_hud(window: &NativeWindow) -> Result<(), RuntimeError> {
+    if window.is_hud || window.title.starts_with("Agent Bridge Agent Desktop") || window.title.starts_with("DeskMCP Agent Desktop") { return Err("UI_SAFETY_HUD_REFUSED".into()); }
+    Ok(())
+}
 fn public_window(id: &str, record: &WindowRecord) -> Value {
     json!({"window_id":id,"app":record.app,"title":record.native.title,"class_name":record.native.class_name,
         "width":record.native.width,"height":record.native.height,"foreground":record.native.foreground})
@@ -174,7 +178,7 @@ impl Runtime {
         args.get("agent_desktop_lease_id").and_then(Value::as_str).map(|id| self.desktops.verify_lease(id).map(|lease| (id.to_owned(), lease))).transpose()
     }
     fn target_safe(&self, window: &NativeWindow, lease: Option<&(String, DesktopLease)>) -> Result<(), RuntimeError> {
-        if window.is_hud || window.title.starts_with("Agent Bridge Agent Desktop") || window.title.starts_with("DeskMCP Agent Desktop") { return Err("UI_SAFETY_HUD_REFUSED".into()); }
+        reject_hud(window)?;
         if let Some((_, lease)) = lease { self.desktops.assert_window(window, lease)?; }
         Ok(())
     }
@@ -476,6 +480,16 @@ mod tests {
     fn target()->NativeWindow {NativeWindow{hwnd:1,pid:2,tid:3,birth:4,image:"fixture.exe".to_owned(),class_name:"Fixture".to_owned(),title:"fixture".to_owned(),
         left:100,top:100,width:400,height:300,foreground:true,desktop_id:"11111111-1111-4111-8111-111111111111".to_owned(),desktop_number:2,visible:true,is_hud:false}}
     fn parse(value:Value,background:bool,profile:DesktopProfile)->Result<Action,RuntimeError>{parse_action(value.as_object().unwrap(),&target(),background,profile)}
+    #[test]
+    fn hud_flag_and_title_each_block_capture_and_input() {
+        let mut window = target();
+        reject_hud(&window).unwrap();
+        for (flag, title) in [(true, "fixture"), (false, "Agent Bridge Agent Desktop 2")] {
+            window.is_hud = flag;
+            window.title = title.into();
+            assert_eq!(reject_hud(&window).unwrap_err().to_string(), "UI_SAFETY_HUD_REFUSED");
+        }
+    }
     #[test]fn background_message_transport_explicitly_forbids_focus(){
         let value=json!({"action":"send_keys","keys":"owned-window-proof"});
         let background=parse(value.clone(),true,DesktopProfile::FullControl).unwrap().arguments.unwrap();
