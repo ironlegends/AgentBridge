@@ -59,6 +59,59 @@ impl DirectoryPin {
         Ok(())
     }
     pub(in crate::browser_docs) fn path(&self) -> &Path { &self.path }
+    pub(in crate::browser_docs) fn require_project(&self) -> io::Result<()> {
+        self.require_owned(0o022)
+    }
+    /// Keep the original grant's entire chain, even when opening a subfolder.
+    pub(in crate::browser_docs) fn project_folder(&self, relative: &Path) -> io::Result<Self> {
+        self.require_project()?;
+        let mut nodes = self.nodes.iter().map(File::try_clone).collect::<io::Result<Vec<_>>>()?;
+        for component in relative.components() {
+            let Component::Normal(part) = component else { return Err(refused()); };
+            let parent = nodes.last().ok_or_else(refused)?.as_raw_fd();
+            nodes.push(open_at(parent, part, libc::O_RDONLY | libc::O_DIRECTORY, 0)?);
+        }
+        let folder = Self { path: self.path.join(relative), nodes };
+        folder.require_project()?;
+        Ok(folder)
+    }
+
+    /// The caller arms a cleanup guard before the first fallible readback.
+    pub(in crate::browser_docs) fn create_pending(&self, child: &OsStr) -> io::Result<File> {
+        self.require_project()?;
+        open_at(self.file().as_raw_fd(), child, libc::O_RDWR | libc::O_CREAT | libc::O_EXCL, 0o600)
+    }
+
+    /// Check the entry against the held file before removing it through
+    /// the original directory, even if the directory was renamed.
+    pub(in crate::browser_docs) fn unlink_owned(&self, child: &OsStr, file: &File) -> io::Result<()> {
+        let child = name(child)?;
+        let fd = self.file().as_raw_fd();
+        let held = file.metadata()?;
+        let current = stat_child(fd, &child)?;
+        if !held.is_file() || identity(&held) != (current.st_dev as u64, current.st_ino as u64) {
+            return Err(refused());
+        }
+        if unsafe { libc::unlinkat(fd, child.as_ptr(), 0) } != 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(())
+    }
+
+    pub(in crate::browser_docs) fn publish_new(&self, from: &OsStr, to: &OsStr, file: &File) -> io::Result<()> {
+        self.require_project()?;
+        self.verify_file(from, file)?;
+        let fd = self.file().as_raw_fd();
+        let (from, to) = (name(from)?, name(to)?);
+        #[cfg(all(target_os = "linux", target_env = "gnu"))]
+        let result = unsafe { libc::renameat2(fd, from.as_ptr(), fd, to.as_ptr(), libc::RENAME_NOREPLACE) };
+        #[cfg(target_os = "macos")]
+        let result = unsafe { libc::renameatx_np(fd, from.as_ptr(), fd, to.as_ptr(), libc::RENAME_EXCL) };
+        #[cfg(not(any(all(target_os = "linux", target_env = "gnu"), target_os = "macos")))]
+        let result = -1;
+        if result != 0 { return Err(io::Error::last_os_error()); }
+        Ok(())
+    }
     fn trusted_ancestors(&self) -> io::Result<()> {
         for directory in &self.nodes {
             let metadata = directory.metadata()?;
@@ -71,10 +124,13 @@ impl DirectoryPin {
         Ok(())
     }
     pub(in crate::browser_docs) fn require_private(&self) -> io::Result<()> {
+        self.require_owned(0o077)
+    }
+    fn require_owned(&self, forbidden: u32) -> io::Result<()> {
         self.verify()?;
         self.trusted_ancestors()?;
         let metadata = self.file().metadata()?;
-        if metadata.uid() != unsafe { libc::geteuid() } || metadata.mode() & 0o077 != 0 {
+        if metadata.uid() != unsafe { libc::geteuid() } || metadata.mode() & forbidden != 0 {
             return Err(refused());
         }
         Ok(())
@@ -170,6 +226,10 @@ impl PrivateTree {
     }
     pub(super) fn read_download(&self, guid: &str, max: usize) -> io::Result<Vec<u8>> {
         super::super::transfer::read_private_download(&self.downloads, guid, max)
+    }
+    pub(super) fn upload_root(&self) -> io::Result<DirectoryPin> {
+        self.root.require_private()?;
+        self.root.project_folder(Path::new(""))
     }
     pub(super) fn html(&self, html: &str) -> io::Result<(PathBuf, File)> {
         if html.is_empty() || html.len() > 512 * 1024 { return Err(refused()); }

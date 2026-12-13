@@ -7,6 +7,7 @@ User-visible changes are grouped by version and dated using the UTC publication 
 ### Added
 
 - Unix development builds verify standalone CLI archives against the packaged desktop companion. Linux window inspection rejects servers advertising Xwayland, even without Wayland session variables. [#1](https://github.com/ironlegends/AgentBridge/issues/1)
+- The local Chrome walkthrough supports selected project transfers on Linux (glibc) and macOS. It stages uploads privately and verifies new downloads before returning their hashes. [#9](https://github.com/ironlegends/AgentBridge/issues/9)
 - The Windows installer can restore the highest retained version with `RollForward` after a rollback. The NSIS build now checks the staged files and timestamped signatures with `VerifySetup`. [#5](https://github.com/ironlegends/AgentBridge/issues/5)
 - Local and standalone listeners can expose an authenticated audit view. Usage separates clients and sessions. Completed native reviews can show provider-reported tokens. [#53](https://github.com/ironlegends/AgentBridge/issues/53)
 - Attached panels can start and restart an existing manual service under the current user's launchd or systemd manager. [#91](https://github.com/ironlegends/AgentBridge/issues/91)

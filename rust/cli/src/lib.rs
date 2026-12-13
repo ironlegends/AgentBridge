@@ -81,7 +81,7 @@ mod window_inspection;
 /// Local entry points for the separately compiled browser walkthroughs.
 #[doc(hidden)]
 pub mod walkthroughs {
-    #[cfg(windows)]
+    #[cfg(any(windows, unix))]
     pub use crate::browser_docs::interactive::{
         approve_local_with_transfers, LocalInteractiveSelection, LocalTransferSelection, NativeProvider,
     };

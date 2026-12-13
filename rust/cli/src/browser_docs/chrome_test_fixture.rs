@@ -28,22 +28,31 @@ pub(super) struct Guard {
     _same_thread: PhantomData<Rc<()>>,
 }
 
+fn fixture_paths(case: &str, mac: bool, get: impl Fn(String) -> Option<PathBuf>) -> io::Result<Option<(PathBuf, PathBuf)>> {
+    let suffixes: &[&str] = if mac { &["", "_TRANSFER", "_RENDER"] } else { &[""] };
+    let mut selected = None;
+    let mut supplied = 0;
+    for &suffix in suffixes {
+        let root = get(format!("AGENT_BRIDGE_TEST_CHROME_FIXTURE_ROOT{suffix}"));
+        let executable = get(format!("AGENT_BRIDGE_TEST_PRIVATE_CHROME{suffix}"));
+        if root.is_none() && executable.is_none() { continue; }
+        let pair = root.zip(executable).ok_or_else(refused)?;
+        supplied += 1;
+        if !mac || suffix == case { selected = Some(pair); }
+    }
+    if supplied != 0 && (supplied != suffixes.len() || selected.is_none()) { return Err(refused()); }
+    Ok(selected)
+}
+
 impl Guard {
-    pub(super) fn from_env() -> io::Result<Option<Self>> {
-        match (
-            std::env::var_os("AGENT_BRIDGE_TEST_CHROME_FIXTURE_ROOT"),
-            std::env::var_os("AGENT_BRIDGE_TEST_PRIVATE_CHROME"),
-        ) {
-            (None, None) => Ok(None),
-            (Some(root), Some(executable)) => {
-                if let Err(issue) = super::installed_system_chrome() {
-                    eprintln!("native Chrome fixture does not qualify the system installation: category={:?}, os_code={:?}",
-                        issue.kind(), issue.raw_os_error());
-                }
-                Self::enter(Path::new(&root), Path::new(&executable)).map(Some)
-            }
-            _ => Err(refused()),
+    pub(super) fn from_env(case: &str) -> io::Result<Option<Self>> {
+        let Some((root, executable)) = fixture_paths(case, cfg!(target_os = "macos"),
+            |key| std::env::var_os(key).map(PathBuf::from))? else { return Ok(None) };
+        if let Err(issue) = super::installed_system_chrome() {
+            eprintln!("native Chrome fixture does not qualify the system installation: category={:?}, os_code={:?}",
+                issue.kind(), issue.raw_os_error());
         }
+        Self::enter(&root, &executable).map(Some)
     }
 
     fn enter(root: &Path, executable: &Path) -> io::Result<Self> {
@@ -108,6 +117,13 @@ mod tests {
 
     #[test]
     fn invalid_fixture_is_refused_without_installing_any_override() {
+        for suffix in ["", "_TRANSFER", "_RENDER"] {
+            let incomplete = |name: String| (name.ends_with("_TRANSFER") || name.ends_with("_RENDER")).then(|| PathBuf::from(name));
+            assert!(fixture_paths(suffix, true, incomplete).is_err());
+        }
+        assert!(fixture_paths("", true, |_| None).unwrap().is_none());
+        let linux = fixture_paths("_TRANSFER", false, |key| Some(key.into())).unwrap().unwrap();
+        assert_eq!(linux.1, Path::new("AGENT_BRIDGE_TEST_PRIVATE_CHROME"));
         let (root, executable) = scratch();
         fs::set_permissions(&root.0, fs::Permissions::from_mode(0o777)).unwrap();
         assert!(Guard::enter(&root.0, &executable).is_err());

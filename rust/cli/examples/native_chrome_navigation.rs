@@ -1,18 +1,19 @@
 //! Single bounded, operator-selected preparation walkthrough. Never deploy.
 #![recursion_limit = "256"]
 
-#[cfg(not(windows))]
+#[cfg(not(any(windows, unix)))]
 fn main() {
-    eprintln!("native_chrome_navigation example requires Windows");
+    eprintln!("native_chrome_navigation example requires Windows, Linux or macOS");
 }
 
-#[cfg(windows)]
-mod win_demo {
+#[cfg(any(windows, unix))]
+mod demo {
     use agent_bridge::walkthroughs::{
         approve_local_with_transfers, LocalInteractiveSelection,
         LocalTransferSelection, NativeProvider,
     };
     use serde_json::{json, Value};
+    use sha2::{Digest, Sha256};
     use std::path::PathBuf;
 
     fn send(p: &mut NativeProvider, name: &str, args: Value) -> Result<Value,String> {
@@ -118,8 +119,11 @@ mod win_demo {
         let selected=snap["transfer"].clone();
         let expected_upload=format!("Upload: transfer_witness.txt ({} bytes)",
             selected["size_bytes"].as_u64().ok_or("Witness upload size missing")?);
+        let lf=include_str!("../src/browser_docs/transfer_witness.txt").replace("\r\n","\n");
+        let crlf=lf.replace('\n',"\r\n");
         if selected["action"]!="set_files"
-            || selected["size_bytes"].as_u64()!=Some(71)
+            || ![lf,crlf].iter().any(|bytes| selected["size_bytes"]==bytes.len()
+                && selected["sha256"]==hex::encode(Sha256::digest(bytes.as_bytes())))
             || !snap["text"].as_str().is_some_and(|t|t.contains(&expected_upload)) {
             return Err("Witness selection not reflected in live Chrome DOM".into());
         }
@@ -240,7 +244,7 @@ mod win_demo {
     }
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, unix))]
 fn main() -> std::process::ExitCode {
-    win_demo::main()
+    demo::main()
 }

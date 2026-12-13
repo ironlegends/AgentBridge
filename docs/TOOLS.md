@@ -150,7 +150,12 @@ Windows launchers should preserve `SystemDrive` and `SystemRoot`. When `SystemDr
 
 ### Native Chrome CLI
 
-Rust-only automation over private inherited CDP pipes (`--remote-debugging-pipe`), using Windows handles or Unix descriptors 3/4, with zero Node.js, zero Playwright, and zero exposed TCP debugging ports. The tool schemas are shared; Unix project file upload/download currently return `UNIX_PROJECT_BROWSER_TRANSFERS_UNAVAILABLE`. See [UNIX-PARITY.md](UNIX-PARITY.md) for qualified installations and native coverage.
+Rust-only automation over private inherited CDP pipes (`--remote-debugging-pipe`), using Windows handles or Unix descriptors 3/4, with zero Node.js, zero Playwright, and zero exposed TCP debugging ports. See [UNIX-PARITY.md](UNIX-PARITY.md#native-chrome) for qualified installations and Unix file restrictions.
+
+Project transfers require local `approve_local_with_transfers` approval for the exact bundled `rust/cli/src/browser_docs/interaction_fixture.html` with no public origins. A regular `--local-chrome-page` session cannot grant either action. The local `native_chrome_navigation` example takes an absolute project directory containing the fixture, its sibling `transfer_witness.txt` and an existing `output` directory beside them.
+
+- `set_files` selects one of up to four locally approved, nonempty `.txt` or `.md` files (256 KiB maximum, subject to the desktop read policy). The receipt includes the SHA-256 digest and DOM-verified basename and size. The fixture sends no data over the network.
+- `download` allows one local Blob attempt per session (1 MiB maximum). It creates `agent-bridge-download-<id>.txt` in the approved directory and returns a relative path, size and SHA-256 after readback. Existing files cannot be overwritten. On Unix a failed or cancelled Chrome download ends the owned browser session to remove partial files.
 
 | Tool | Actions / Modes | Security Boundaries |
 | --- | --- | --- |
