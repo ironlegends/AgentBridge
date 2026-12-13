@@ -53,6 +53,14 @@ The standalone Tauri app has the same rules in its own manifest. All other
 warnings remain visible; the four portable crates in the second command also
 treat every warning as an error.
 
+The quick lane also type-checks Windows code from Ubuntu. Locally, install the
+MinGW-w64 C compiler (`gcc-mingw-w64-x86-64-win32` on Ubuntu) and run:
+
+```sh
+rustup target add x86_64-pc-windows-gnu
+cargo clippy --locked --target x86_64-pc-windows-gnu --workspace --all-targets
+```
+
 `npm --prefix scripts/js run typecheck` checks three projects. The desktop UI uses DOM and Tauri types. The browser worker uses Node 26 types. The dispatch project checks `portable.mjs`, `dispatch.js`, and `gemini.mjs` with the host APIs they consume. Run `npm --prefix scripts/js run typecheck:dispatch` to check just those three modules and their compile-only contract. The development tooling stays in `scripts/js/` and is excluded from release archives. Changes to these projects select the Ubuntu `quick-rust` lane on ready PRs.
 
 The selected CLI tests cover catalogues, manifests, client sessions,

@@ -418,6 +418,7 @@ class CheckDocFactsTests(unittest.TestCase):
                 " -p agent-bridge-leases -p agent-bridge-web-launch -- -D warnings"
             ),
             "cargo clippy --locked --manifest-path app/src-tauri/Cargo.toml --all-targets",
+            "cargo clippy --locked --target x86_64-pc-windows-gnu --workspace --all-targets",
         )
         for command in commands:
             line = f"        run: {command}\n"

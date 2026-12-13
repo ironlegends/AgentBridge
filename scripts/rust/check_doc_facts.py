@@ -945,6 +945,7 @@ QUICK_CLIPPY_COMMANDS = (
         " -p agent-bridge-leases -p agent-bridge-web-launch -- -D warnings"
     ),
     "cargo clippy --locked --manifest-path app/src-tauri/Cargo.toml --all-targets",
+    "cargo clippy --locked --target x86_64-pc-windows-gnu --workspace --all-targets",
 )
 QUICK_CARGO_PREREQUISITES = (
     "cargo test --no-run --locked --workspace",
