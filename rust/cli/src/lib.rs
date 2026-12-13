@@ -1,4 +1,4 @@
-#[cfg(windows)]
+#[cfg(any(windows, unix))]
 mod actor_proof;
 #[cfg(test)]
 mod elevation_entry_tests;
@@ -329,6 +329,8 @@ pub fn run_cli(args: &[OsString]) -> Result<(), RuntimeError> {
         }
         [arg] if arg == "--help" || arg == "-h" => {
             println!("{USAGE}\n{}\n{}", audit_cli::USAGE, manifest_cli::USAGE);
+            #[cfg(unix)]
+            println!("Unix stdio only: --actor-key-fd <fd> enables signed actors using a separate inherited local socket.");
             println!("Optional for gemini serve only: --mission-webhooks enables signed HTTPS delivery on the OAuth Missions listener.");
             Ok(())
         }
@@ -447,6 +449,8 @@ pub fn run_cli(args: &[OsString]) -> Result<(), RuntimeError> {
             let mut selected = None;
             let mut workspace = None;
             let mut settings = None;
+            #[cfg(unix)]
+            let mut actor_key_fd = None;
             let mut local_window = None;
             let mut local_doc_pages: Vec<String> = Vec::new();
             let mut local_learn_url: Option<String> = None;
@@ -457,6 +461,10 @@ pub fn run_cli(args: &[OsString]) -> Result<(), RuntimeError> {
             let mut iter = options.iter();
             while let Some(flag) = iter.next() {
                 match flag.to_str() {
+                    #[cfg(unix)]
+                    Some("--actor-key-fd") if actor_key_fd.is_none() => {
+                        actor_key_fd = Some(iter.next().and_then(|v| v.to_str()?.parse::<i32>().ok()).ok_or(USAGE)?);
+                    }
                     Some("--catalogue") if selected.is_none() => {
                         selected=Some(catalogue_selection::CatalogueSelection::parse(
                             iter.next().and_then(|value|value.to_str()).ok_or(USAGE)?)?);
@@ -534,7 +542,13 @@ pub fn run_cli(args: &[OsString]) -> Result<(), RuntimeError> {
                 (None, None) => None,
                 _ => return Err("--ui-port requires one --ui-session-file or --ui-audit-file".into()),
             };
-            runtime::serve_stdio(Path::new(path), selected.unwrap_or_default(), workspace, settings,
+            let selected = selected.unwrap_or_default();
+            #[cfg(unix)]
+            let _actor_key = if let Some(fd) = actor_key_fd {
+                if !selected.allows("agent_bridge_context_create") { return Err(USAGE.into()); }
+                Some(actor_proof::unix_key::receive(fd).map_err(|_| "Invalid private actor key channel")?)
+            } else { None };
+            runtime::serve_stdio(Path::new(path), selected, workspace, settings,
                 local_window, local_doc_pages, local_learn_url,
                 local_chrome_pages, local_chrome_origins, ui)
         }

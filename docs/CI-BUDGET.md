@@ -12,14 +12,16 @@ by `ci_scope.py` for non-doc changes including `app/` and JS files):
   also uses `-D warnings` for the warning-clean subset: core, import, leases,
   and web-launch. Other warnings are reported without suppression.
 - Compile all root workspace tests and run the portable non-CLI crates. Run
-  only the following CLI library tests: `runtime::catalogue_metadata_tests`,
+  selected CLI tests from `runtime::catalogue_metadata_tests`,
   `catalogue_selection::tests`, `manifest_cli::tests`, `client_sessions::tests`,
-  `session_profile::tests`, and `runtime::stdio_output::tests`.
+  `session_profile::tests`, `runtime::stdio_output::tests` and `actor_proof::`,
+  plus `unix_stdio_actor_requires_a_separate_inherited_key_on_restart`
+  against the CLI binary.
 - Build the CLI binary before verifying the real `stdio` dispatch contract
   (`portable-contract.test.mjs`).
 
 The [Unix desktop workflow](../.github/workflows/desktop-unix.yml) runs the same
-six CLI test groups on macOS for ready PRs matching its paths and for manual
+CLI tests on macOS for ready PRs matching its paths and for manual
 qualifications. It reuses the panel test build directory. Drafts skip this
 extra check. The full lane still covers all three systems.
 

@@ -17,6 +17,7 @@ This guide covers the CLI's Unix browser transport, workspace handles and scoped
 | Dedicated Agent Desktop for scoped automation | Existing Win32 desktop capability | Unavailable | Unavailable |
 | Authenticated Workstation operator API | IPv4 loopback with cooperative Stop | Same API when enabled | Same API when enabled |
 | Mission attempts (opt-in) | Local Git HEAD check (`attempt_maintenance`) and worker conversations (`remote_attempts`) | `remote_attempts` only; `attempt_maintenance` stops startup with `ATTEMPT_PLATFORM_UNQUALIFIED` | Same as macOS |
+| Signed mission actors | Foreground stdio and selected OAuth catalogues | [Opt-in foreground stdio](#signed-actors-over-stdio) | Same as macOS |
 | Tauri operator panel | Native build and test evidence on Windows | WKWebView on Apple Silicon, native tests and panel controls exercised in CI. | WebKitGTK on Ubuntu 24.04 x64, native tests and panel controls exercised under private Xvfb and D-Bus. |
 | Attached panel Start / Restart | Requires an existing validated current-user Windows task. Authenticated Stop remains available if the supervisor is unavailable. | Explicit, validated GUI LaunchAgent with manual startup. Authenticated Stop remains independent. | Explicit, validated `systemd --user` service with manual startup. Authenticated Stop remains independent. |
 | [MCP extensions](MCP-MODERNIZATION.md) | Tasks and MRTR, Events, Skills, Apps and trace context on eligible routes. Webhooks require a reusable member handle. | Same routes and requirements | Same routes and requirements |
@@ -25,6 +26,15 @@ This guide covers the CLI's Unix browser transport, workspace handles and scoped
 The Unix panel check switches an owned workstation to read-only, quits, then relaunches against the same state. It also checks that an attached workstation stays running after Quit. Operators manage any external `launchd` agent or `systemd --user` unit. See the [panel lifecycle contract](WORKSTATION-MODES.md).
 
 The restricted process provider does not acquire arbitrary Unix shell or program execution. The fixed metadata diagnostic receives a clone of the actual workspace root handle and reconstructs only its read-only facade. Its former blanket Unix project-handle refusal is removed. Direct processes are a separate startup opt-in described in [WORKSTATION-MODES.md](WORKSTATION-MODES.md).
+
+## Signed actors over stdio
+
+A local launcher can enable actor proofs on Linux and macOS. Use a catalogue that includes `agent_bridge_context_create`. Keep the regular launch command for private handles. HTTP listeners and existing OAuth grants stay unchanged.
+
+1. Keep a dedicated random 32-byte wrapping key per database in the operator's secret store. Preserve it across restarts. The actor signing and recovery keys serve different purposes. Neither can restore a lost wrapping key.
+2. Create an unnamed Unix stream socket pair. Write exactly those 32 bytes to one end and shut down its write half **before** launching the CLI. Keep the socket open until the first response so both endpoint identities remain available. Inherit only the reader as an extra descriptor numbered 3 or higher, separate from all three standard streams. Pass its number in `agent-bridge stdio <database> --actor-key-fd <fd>`. Close the parent's reader after launch. Keep secret bytes out of arguments, environment variables, files and MCP frames.
+3. Enroll with distinct hex Ed25519 public keys in `verification_key` and `recovery_key`. Retain the returned context ID. Request the next sequence with `challenge_context_id`. Use the [proof format](../rust/cli/src/actor_proof.rs) for each supported operation. A valid proof consumes a sequence before dispatch. Check the current state before retrying.
+4. To replace the active verification key, sign the registration call and its replacement key with the recovery key. Changing the wrapping key instead leaves previously enrolled actors inaccessible. Restart with the original key to restore access.
 
 ## Native Chrome
 

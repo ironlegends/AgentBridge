@@ -173,7 +173,7 @@ pub(crate) fn missions_with_webhooks(database_path: &Path) -> Result<Router, Run
     mission_transport(database_path, MissionTransport::OAuthWebhooks).map(|(router, _)| router)
 }
 
-#[cfg(all(test, windows))]
+#[cfg(all(test, any(windows, unix)))]
 pub(crate) fn recovery_fixture_router(database_path: &Path) -> Result<Router, RuntimeError> {
     mission_transport(database_path, MissionTransport::Foreground).map(|(router, _)| router)
 }
@@ -887,12 +887,16 @@ fn open_qualified(
     // Keep the historical mission-only and HTTP contracts. Foreground workspace
     // stdio uses the portable Core cancellation operations on every supported OS.
     catalog.retain(|tool| tool.name != "agent_bridge_mission_handoff");
-    let recoverable_actors = matches!(transport, MissionTransport::Foreground);
-    let cancellation = recoverable_actors && (cfg!(windows) || workspace.is_some());
-    #[cfg(windows)]
+    let foreground = matches!(transport, MissionTransport::Foreground);
+    let cancellation = foreground && (cfg!(windows) || workspace.is_some());
+    #[cfg(unix)]
+    let recoverable_actors = foreground && crate::actor_proof::unix_key::enabled();
+    #[cfg(not(unix))]
+    let recoverable_actors = foreground && cfg!(windows);
+    #[cfg(any(windows, unix))]
     if recoverable_actors {
         crate::actor_proof::advertise(&mut catalog);
-        if workspace.is_none() {
+        if cancellation && workspace.is_none() {
             tool_docs::advertise_cancellation(&mut catalog);
         }
     }
@@ -911,9 +915,13 @@ fn open_qualified(
                 return Err(ToolDispatchError::invalid_params("Cancellation requires a catalogue that advertises it."));
             }
             let mut db = connection.lock().map_err(|_| ToolDispatchError::internal("Core unavailable"))?;
-            #[cfg(windows)]
-            let result = crate::actor_proof::run(&mut db, &name, args);
-            #[cfg(not(windows))]
+            #[cfg(any(windows, unix))]
+            let result = if cfg!(windows) || recoverable_actors {
+                crate::actor_proof::run(&mut db, &name, args)
+            } else {
+                crate::actor_proof::dispatch(&mut db, &name, Value::Object(args))
+            };
+            #[cfg(not(any(windows, unix)))]
             let result = agent_bridge_missions::dispatch_tool_activity_observed(
                 db.connection_mut(), &name, &Value::Object(args), crate::client_sessions::link_activity,
             );
@@ -1024,7 +1032,7 @@ fn open_qualified(
             description: "A new entry in the journal of a mission the actor is attached to. Read the details with the mission tools.".into(),
             input_schema: json!({"type":"object","required":["actor_context_handle","mission_id"],
                 "additionalProperties":false,"properties":{
-                "actor_context_handle":{"type":"string","description":if cfg!(windows) && recoverable_actors {
+                "actor_context_handle":{"type":"string","description":if recoverable_actors {
                     "Private context handle or one-use proof for agent_bridge_mission_events."
                 } else { "Private context handle." }},
                 "mission_id":{"type":"string","pattern":"^mis_[0-9a-f]{32}$"}}}),
@@ -1222,7 +1230,7 @@ pub fn serve_stdio(
         None
     };
     let served = {
-        #[cfg(windows)]
+        #[cfg(any(windows, unix))]
         let _actor_admission = crate::actor_proof::enter(Some(crate::actor_proof::Audience::LocalStdio));
         serve_stdio_mcp(io::stdin().lock(), io::stdout().lock(), &gateway, &audit)
     };
@@ -1742,7 +1750,7 @@ mod session_transport_tests {
 
         // 3. Non-workspace missions route and specialized catalogue views omit workspace instructions.
         let missions_router = missions(&db).unwrap();
-        #[cfg(windows)]
+        #[cfg(any(windows, unix))]
         assert!(!crate::actor_proof::is_advertised(&missions_router));
         let missions_legacy = run_stdio(&missions_router, &legacy_frames);
         let missions_modern = run_stdio(&missions_router, &modern_frames);

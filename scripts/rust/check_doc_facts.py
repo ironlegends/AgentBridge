@@ -932,6 +932,8 @@ PORTABLE_CLI_FILTERS = (
     "client_sessions::tests",
     "session_profile::tests",
     "runtime::stdio_output::tests",
+    "actor_proof::",
+    "unix_stdio_actor_requires_a_separate_inherited_key_on_restart",
 )
 
 QUICK_CLIPPY_COMMANDS = (
@@ -960,7 +962,7 @@ def _is_active_cargo_portable_cli_test(argv: list[str]) -> bool:
     test_args = rest[sep + 1 :]
     parsed_cargo = _parse_options(
         cargo_args,
-        valued_flags={"-p": "package", "--package": "package"},
+        valued_flags={"-p": "package", "--package": "package", "--test": "test"},
         bool_flags={
             "--locked": "locked",
             "--offline": "offline",
@@ -975,7 +977,7 @@ def _is_active_cargo_portable_cli_test(argv: list[str]) -> bool:
         return False
     cargo_values, cargo_bools, cargo_pos = parsed_cargo
     if (
-        cargo_values.get("package") != "agent-bridge"
+        cargo_values != {"package": "agent-bridge", "test": "cli_and_gaps_regression"}
         or not {"locked", "lib"} <= cargo_bools
         or cargo_pos != []
     ):
@@ -1065,7 +1067,7 @@ def _check_ci_and_docs(repo: Path) -> list[dict[str, Any]]:
             for command in (*QUICK_CLIPPY_COMMANDS, *QUICK_CARGO_PREREQUISITES)
         ),
         (
-            "cargo test --locked -p agent-bridge --lib -- " + " ".join(PORTABLE_CLI_FILTERS),
+            "cargo test --locked -p agent-bridge --lib --test cli_and_gaps_regression -- " + " ".join(PORTABLE_CLI_FILTERS),
             _is_active_cargo_portable_cli_test,
         ),
     )
