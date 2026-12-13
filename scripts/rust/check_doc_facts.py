@@ -37,6 +37,9 @@ EDITION_CONSTANTS: tuple[tuple[str, str], ...] = (
     ("original", "ORIGINAL_CATALOGUE_SHA256"),
     ("documented", "DOCUMENTED_CATALOGUE_SHA256"),
     ("invitations", "INVITATIONS_CATALOGUE_SHA256"),
+    ("restricted-original", "RESTRICTED_ORIGINAL_CATALOGUE_SHA256"),
+    ("restricted-documented", "RESTRICTED_DOCUMENTED_CATALOGUE_SHA256"),
+    ("restricted-invitations", "RESTRICTED_INVITATIONS_CATALOGUE_SHA256"),
 )
 
 OPTIONAL_KNOWN_TOOLS: tuple[str, ...] = (
@@ -113,14 +116,11 @@ def _extract_rust_facts(repo: Path) -> dict[str, Any]:
             raise ValueError(f"missing {const_name} in capability_manifest.rs")
         editions[edition] = m.group(1)
 
-    cli_match = re.search(r'((?:"[a-z]+"(?:\s*\|\s*)?)+)\s*=>\s*edition\s*=', manifest_cli_rs)
-    if cli_match is None:
-        raise ValueError("cannot locate --edition arms in manifest_cli.rs")
-    cli_editions = set(re.findall(r'"([a-z]+)"', cli_match.group(1)))
-    if cli_editions != set(editions):
-        raise ValueError(
-            f"manifest_cli --edition arms {sorted(cli_editions)} differ from editions {sorted(editions)}"
-        )
+    table = manifest_cli_rs.partition("const EDITIONS:")[2].partition("];")[0]
+    entries = re.findall(r'\("([a-z-]+)",\s*([A-Z_]+_SHA256)\)', table)
+    usage = re.search(r"--edition <([a-z|-]+)>", manifest_cli_rs)
+    if sorted(entries) != sorted(EDITION_CONSTANTS) or not usage or sorted(usage[1].split("|")) != sorted(editions):
+        raise ValueError("manifest_cli --edition names or digest bindings differ from supported editions")
 
     schema_match = re.search(r"pub\s+const\s+CURRENT_SCHEMA_VERSION:\s*u32\s*=\s*(\d+);", core_lib_rs)
     if schema_match is None:
@@ -304,7 +304,7 @@ def _check_editions(repo: Path, expected: dict[str, str]) -> list[dict[str, Any]
                 missing_names = [
                     name
                     for name in sorted(expected)
-                    if not re.search(rf"\b{re.escape(name)}\b", paragraph)
+                    if not re.search(rf"(?<![\w-]){re.escape(name)}(?![\w-])", paragraph)
                 ]
                 if missing_names:
                     diagnostics.append(

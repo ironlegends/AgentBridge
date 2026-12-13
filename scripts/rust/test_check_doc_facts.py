@@ -87,7 +87,10 @@ class CheckDocFactsTests(unittest.TestCase):
         self.assertEqual(
             payload["facts"],
             {
-                "editions": ["documented", "invitations", "original"],
+                "editions": [
+                    "documented", "invitations", "original",
+                    "restricted-documented", "restricted-invitations", "restricted-original",
+                ],
                 "schema_version": 8,
                 "crate_count": 14,
                 "unified_count": 46,
@@ -134,8 +137,8 @@ class CheckDocFactsTests(unittest.TestCase):
             wm = repo / "docs/WORKSTATION-MODES.md"
             text = wm.read_text(encoding="utf-8")
             updated = text.replace(
-                "known `original`, `documented`, or `invitations` seal",
-                "known `original` or `documented` seal",
+                "`documented`, `invitations`, `restricted-original`",
+                "`documented`, `restricted-original`",
             )
             self.assertNotEqual(text, updated)
             wm.write_text(updated, encoding="utf-8")
