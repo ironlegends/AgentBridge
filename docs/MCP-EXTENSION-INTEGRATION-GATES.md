@@ -37,7 +37,7 @@ The Extensions view refused startup without an approved provider. This matrix us
 | Windows client | Observed behavior |
 | --- | --- |
 | Codex app server 0.177.1 over stdio | MCP `2026-07-28`. The client read the Missions HTML and the active Skill resource. It used the management tool for Skill changes. Rendering and native Skills negotiation remain unverified. |
-| Codex app server 0.177.1 over HTTP | MCP `2025-06-18`. Subtask creation completed synchronously. |
+| Codex app server 0.177.1 over HTTP | MCP `2025-06-18`. Subtask creation completed synchronously. In Mission Focus, Codex requested both resource lists without an advertised resource capability. Each returned `-32601`. Signed tool calls still worked. |
 | Claude Code 2.1.341 over HTTP | MCP `2026-07-28`. A local model fixture exercised direct form continuations. Accepting created one subtask. Declining created none. This session did not advertise the Tasks extension. |
 
 Both HTTP clients could still show 46 tool names after a test grant was revoked. The server rejected that grant and continued serving the other grant. Treat a cached listing as a discovery aid only. Unified Workstation reserves two concurrent response slots. A burst can still return HTTP 503. Retry discovery with a bound and reconcile uncertain writes before acting again.
