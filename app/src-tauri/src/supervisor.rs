@@ -195,7 +195,10 @@ fn execute(
         if running && clock.now() < deadline {
             if let Ok(current) = workstation.ready_session() {
                 if clock.now() < deadline && previous.as_ref().is_none_or(|previous| *previous != current) {
-                    return Ok(());
+                    if owner.state()? != TaskState::Running {
+                        return Err("The supervisor left the running state during startup. Refresh the workstation state.".into());
+                    }
+                    if clock.now() < deadline { return Ok(()); }
                 }
             }
         }
