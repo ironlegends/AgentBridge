@@ -363,7 +363,7 @@ The flag alone selects the [ChatGPT document](https://chatgpt.com/oauth/client.j
 --cimd-client https://claude.ai/oauth/mcp-oauth-client-metadata https://claude.ai/api/mcp/auth_callback
 ```
 
-Use interactive enrollment for this issuer. Compare the full request ID with the one on the authorization page, especially when two requests use the same client. Verify the document URL and exact callback. The client declares its own name. Only public clients offering `none` with `S256` PKCE qualify. This issuer rejects DCR, client secrets and JWT assertions. The advertised HTTPS OAuth endpoints must be independently reachable even with a Secure MCP Tunnel. Existing DCR clients need no change.
+Use interactive enrollment for this issuer. Compare the full request ID with the one on the authorization page, especially when two requests use the same client. Verify the document URL and exact callback. The client declares its own name. Only public clients offering `none` with `S256` PKCE qualify. During enrollment a mismatched callback returns HTTP 400 without a redirect or document fetch. HTTP 503 can indicate an unavailable document for a matching callback. This issuer rejects DCR, client secrets and JWT assertions. The advertised HTTPS OAuth endpoints must be independently reachable even with a Secure MCP Tunnel. Existing DCR clients need no change.
 
 For [local Antigravity clients](https://antigravity.google/docs/mcp/), use `--cimd-client https://antigravity.google/oauth/client-metadata.json https://antigravity.google/oauth-callback`. This pair excludes Remote Agents.
 
