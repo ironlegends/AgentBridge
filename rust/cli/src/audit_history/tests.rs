@@ -202,26 +202,17 @@ fn audit_history_prunes_expired_segments_and_filters_by_max_age() {
 #[test]
 fn temporary_writer_contention_preserves_a_pending_batch() {
     let temp = TempDir::new("held-writer");
-    let dir = private_store::ensure_private_dir(&temp.path().join("history")).unwrap();
+    let dir = temp.path().join("history");
+    let sink = AuditHistorySink::open(&dir, AuditHistoryConfig::default()).unwrap();
+    assert!(sink.flush(Duration::from_secs(2)));
     let held = private_store::lock_exclusive(&dir.join(LOCK_FILE_NAME), true).unwrap().unwrap();
-    let (started, ready) = mpsc::sync_channel(0);
-    thread::scope(|scope| {
-        let directory = &dir;
-        let worker = scope.spawn(move || {
-            let losses = AtomicU64::new(0);
-            let row = sample_mcp_record(system_unix_ms(), 1, 1, 1, Some("agent_bridge_status"));
-            started.send(()).unwrap();
-            let result = persist_batch(directory, &AuditHistoryConfig::default(), &[row],
-                &AtomicU64::new(0), &losses, &mut 0, &mut HashMap::new());
-            (result, losses.load(Ordering::Relaxed))
-        });
-        ready.recv().unwrap();
-        thread::sleep(Duration::from_millis(400));
-        drop(held);
-        let (result, lost) = worker.join().unwrap();
-        result.unwrap();
-        assert_eq!(lost, 0);
-    });
+    sink.enqueue(sample_mcp_record(system_unix_ms(), 1, 1, 1, Some("agent_bridge_status")));
+    // A caller can stop waiting while a slow rotation still owns the file lock.
+    assert!(!sink.flush(Duration::from_millis(1100)));
+    drop(held);
+    assert!(sink.flush(Duration::from_secs(2)));
+    assert_eq!(sink.lost(), 0);
+    drop(sink);
     let saved = read_history(&dir, &AuditHistoryFilter::default(), &AuditHistoryConfig::default()).unwrap();
     assert_eq!(saved.records.len(), 1);
     assert_eq!(saved.lost, 0);
@@ -249,13 +240,13 @@ fn one_writer_batch_observes_both_byte_limits() {
     let now = system_unix_ms();
     let rows: Vec<_> = (1..=24).map(|seq| sample_mcp_record(now, seq, 1, 8, Some("agent_bridge_status"))).collect();
     let config = AuditHistoryConfig { max_segment_bytes: 1050, max_total_bytes: 2500, ..Default::default() };
-    let losses = AtomicU64::new(0);
-    persist_batch(&dir, &config, &rows, &AtomicU64::new(0), &losses, &mut 0, &mut HashMap::new()).unwrap();
+    let status = WriterStatus::default();
+    persist_batch(&dir, &config, &rows, &status, &mut 0, &mut HashMap::new()).unwrap();
     let segments = list_segments(&dir).unwrap();
     assert!(!segments.is_empty());
     assert!(segments.iter().all(|s| s.size <= config.max_segment_bytes));
     assert!(segments.iter().map(|s| s.size).sum::<u64>() <= config.max_total_bytes);
-    assert_eq!(losses.load(Ordering::Acquire), 0);
+    assert_eq!(status.session_lost.load(Ordering::Acquire), 0);
     let retained = read_history(&dir, &AuditHistoryFilter::default(), &config).unwrap();
     assert_eq!(retained.records[0].sequence, 24);
 }

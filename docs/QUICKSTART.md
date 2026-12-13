@@ -656,6 +656,12 @@ or `agent-bridge audit usage <private-settings-directory>`. Filter with
 `--boot-id`, `--session-id`, `--client-hash` or `--mission-id`. Use the Missions
 OAuth state directory for `gemini serve`. Local HTTP has no disk archive.
 
+Requests queue audit records without waiting for the disk. The background writer
+retries a busy file lock for about three seconds per pending batch. At shutdown
+it keeps the shorter retry limit per batch. Queue overflow, prolonged contention
+and disk errors can still cause losses. Check the live loss count. Persisting
+that count requires a successful write.
+
 Usage groups separate boots, sessions, clients, catalogues and methods. Bytes
 measure MCP traffic. Provider tokens and billed cost are unknown for that traffic.
 The Windows Missions panel can show the last provider token counter for a completed

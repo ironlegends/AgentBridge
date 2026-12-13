@@ -555,14 +555,20 @@ enum SinkCommand {
     Flush(mpsc::Sender<()>),
 }
 
+#[derive(Default)]
+struct WriterStatus {
+    available: AtomicBool,
+    closing: AtomicBool,
+    prior_lost: AtomicU64,
+    session_lost: AtomicU64,
+}
+
 pub(crate) struct AuditHistorySink {
     dir: Option<PathBuf>,
     config: AuditHistoryConfig,
     sender: Option<SyncSender<SinkCommand>>,
     worker: Option<JoinHandle<()>>,
-    available: Arc<AtomicBool>,
-    prior_lost: Arc<AtomicU64>,
-    session_lost: Arc<AtomicU64>,
+    status: Arc<WriterStatus>,
 }
 
 impl fmt::Debug for AuditHistorySink {
@@ -588,37 +594,26 @@ impl AuditHistorySink {
         )?;
 
         let (tx, rx) = mpsc::sync_channel(config.queue_capacity);
-        let available = Arc::new(AtomicBool::new(true));
-        let prior_lost = Arc::new(AtomicU64::new(prior_lost_val));
-        let session_lost = Arc::new(AtomicU64::new(0));
+        let status = Arc::new(WriterStatus {
+            available: AtomicBool::new(true),
+            prior_lost: AtomicU64::new(prior_lost_val),
+            ..Default::default()
+        });
 
         let thread_dir = validated.clone();
         let thread_config = config.clone();
-        let thread_available = Arc::clone(&available);
-        let thread_prior = Arc::clone(&prior_lost);
-        let thread_session = Arc::clone(&session_lost);
+        let thread_status = Arc::clone(&status);
 
         let worker = thread::Builder::new()
             .name("ab-audit-history".to_owned())
-            .spawn(move || {
-                writer_loop(
-                    &thread_dir,
-                    &thread_config,
-                    rx,
-                    &thread_available,
-                    &thread_prior,
-                    &thread_session,
-                );
-            })?;
+            .spawn(move || writer_loop(&thread_dir, &thread_config, rx, &thread_status))?;
 
         Ok(Self {
             dir: Some(validated),
             config,
             sender: Some(tx),
             worker: Some(worker),
-            available,
-            prior_lost,
-            session_lost,
+            status,
         })
     }
 
@@ -628,25 +623,23 @@ impl AuditHistorySink {
             config: AuditHistoryConfig::default(),
             sender: None,
             worker: None,
-            available: Arc::new(AtomicBool::new(false)),
-            prior_lost: Arc::new(AtomicU64::new(0)),
-            session_lost: Arc::new(AtomicU64::new(0)),
+            status: Arc::default(),
         }
     }
 
     pub(crate) fn enqueue(&self, record: PersistedAuditRecord) {
         if !record.validate_persisted_record() {
-            self.session_lost.fetch_add(1, Ordering::Relaxed);
+            self.status.session_lost.fetch_add(1, Ordering::Relaxed);
             return;
         }
         let Some(sender) = &self.sender else {
-            self.session_lost.fetch_add(1, Ordering::Relaxed);
+            self.status.session_lost.fetch_add(1, Ordering::Relaxed);
             return;
         };
         match sender.try_send(SinkCommand::Record(record)) {
             Ok(()) => {}
             Err(TrySendError::Full(_)) | Err(TrySendError::Disconnected(_)) => {
-                self.session_lost.fetch_add(1, Ordering::Relaxed);
+                self.status.session_lost.fetch_add(1, Ordering::Relaxed);
             }
         }
     }
@@ -676,13 +669,13 @@ impl AuditHistorySink {
     }
 
     pub(crate) fn available(&self) -> bool {
-        self.available.load(Ordering::Acquire)
+        self.status.available.load(Ordering::Acquire)
     }
 
     pub(crate) fn lost(&self) -> u64 {
-        self.prior_lost
+        self.status.prior_lost
             .load(Ordering::Acquire)
-            .saturating_add(self.session_lost.load(Ordering::Acquire))
+            .saturating_add(self.status.session_lost.load(Ordering::Acquire))
     }
 
     #[allow(dead_code)]
@@ -715,6 +708,7 @@ impl AuditHistorySink {
 
 impl Drop for AuditHistorySink {
     fn drop(&mut self) {
+        self.status.closing.store(true, Ordering::Release);
         self.sender.take();
         if let Some(worker) = self.worker.take() {
             let _ = worker.join();
@@ -726,9 +720,7 @@ fn writer_loop(
     dir: &Path,
     config: &AuditHistoryConfig,
     rx: mpsc::Receiver<SinkCommand>,
-    available: &AtomicBool,
-    prior_lost: &AtomicU64,
-    session_lost: &AtomicU64,
+    status: &WriterStatus,
 ) {
     let mut saved_local_losses = 0;
     let mut ages: HashMap<String, SegmentAge> = HashMap::new();
@@ -763,9 +755,8 @@ fn writer_loop(
             }
         }
 
-        let result = persist_batch(dir, config, &batch, prior_lost, session_lost,
-            &mut saved_local_losses, &mut ages);
-        available.store(result.is_ok(), Ordering::Release);
+        let result = persist_batch(dir, config, &batch, status, &mut saved_local_losses, &mut ages);
+        status.available.store(result.is_ok(), Ordering::Release);
 
         for ack in flushes {
             let _ = ack.send(());
@@ -789,20 +780,23 @@ fn persist_batch(
     dir: &Path,
     config: &AuditHistoryConfig,
     batch: &[PersistedAuditRecord],
-    prior_lost: &AtomicU64,
-    session_lost: &AtomicU64,
+    status: &WriterStatus,
     saved_local_losses: &mut u64,
     ages: &mut HashMap<String, SegmentAge>,
 ) -> Result<(), AuditHistoryError> {
+    let WriterStatus { prior_lost, session_lost, closing, .. } = status;
     let mut unwritten = Unwritten { count: batch.len(), lost: session_lost };
     private_store::verify_private_dir(dir)?;
     let lock_path = dir.join(LOCK_FILE_NAME);
-    // Give other writers time to finish rotating a segment. Retry only acquisition,
-    // before any persistent state changes. Permanent errors still fail immediately.
+    // Retry only lock acquisition. Live batches can wait through slow rotations.
+    // Maintenance and shutdown keep the original three bounded attempts.
+    let deadline = Instant::now() + Duration::from_secs(3);
     let mut retries = 2;
     let _lock = loop {
         match private_store::lock_exclusive(&lock_path, true) {
             Err(LifecycleError::Busy) if retries > 0 => retries -= 1,
+            Err(LifecycleError::Busy) if !batch.is_empty() && !closing.load(Ordering::Acquire)
+                && Instant::now() < deadline => continue,
             result => break result?,
         }
     };
