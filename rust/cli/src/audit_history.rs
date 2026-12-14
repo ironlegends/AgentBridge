@@ -563,7 +563,6 @@ enum SinkCommand {
 #[derive(Default)]
 struct WriterStatus {
     available: AtomicBool,
-    usage_incomplete: AtomicBool,
     usage_day: AtomicU64,
     closing: AtomicBool,
     prior_lost: AtomicU64,
@@ -817,6 +816,19 @@ fn persist_batch(
     prior_lost.store(external_losses, Ordering::Release);
 
     let now_ms = config.now_unix_ms();
+    let pending_usage = match usage::begin_update(dir, now_ms, batch) {
+        Ok(pending) => pending,
+        Err(error) => {
+            // Marker failure may leave audit metadata writable. Save this lost
+            // batch now; no later request or flush is guaranteed before restart.
+            drop(unwritten);
+            let local_losses = session_lost.load(Ordering::Acquire);
+            if write_meta_atomic(dir, external_losses.saturating_add(local_losses)).is_ok() {
+                *saved_local_losses = local_losses;
+            }
+            return Err(error);
+        }
+    };
     let max_age_ms = duration_ms_u64(config.max_age);
     let mut segments = list_segments(dir)?;
     retain_segments(dir, &mut segments, now_ms, max_age_ms, ages)?;
@@ -889,10 +901,9 @@ fn persist_batch(
         write_meta_atomic(dir, external_losses.saturating_add(local_losses))?;
         *saved_local_losses = local_losses;
     }
-    // Counters may be unavailable without making the request log unavailable.
-    if usage::update(dir, now_ms, batch, &status.usage_day).is_err() {
-        status.usage_incomplete.store(true, Ordering::Release);
-    }
+    // A failed counter write or cleanup leaves the shared pending day intact.
+    let _ = usage::update(dir, now_ms, batch, &status.usage_day)
+        .and_then(|_| usage::complete_update(dir, pending_usage));
 
     Ok(())
 }

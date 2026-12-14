@@ -109,6 +109,122 @@ fn daily_usage_merges_writers_expires_and_preserves_v1_history() {
     }
 }
 
+
+#[test]
+fn daily_usage_write_failure_stays_incomplete_across_writers_and_restart() {
+    let temp = TempDir::new("usage-write-failure");
+    let dir = temp.path().join("history");
+    let now = 1_700_000_000_000;
+    let clock = Arc::new(AtomicU64::new(now));
+    let time = clock.clone();
+    let config = AuditHistoryConfig { clock: Some(Arc::new(move || time.load(Ordering::Relaxed))),
+        ..Default::default() };
+    let first = AuditHistorySink::open(&dir, config.clone()).unwrap();
+    let observer = AuditHistorySink::open(&dir, config.clone()).unwrap();
+    assert!(first.flush(Duration::from_secs(5)));
+    assert!(observer.flush(Duration::from_secs(5)));
+    let mut row = sample_mcp_record(now, 1, 1, 1, Some("bridge_execute"));
+    row.usage = Some(usage::Call { provider: "gemini", execute: true, success: true,
+        duration_ms: 12, wire: Some((91, 85)), program: None });
+    let report = |sink: &AuditHistorySink| serde_json::to_value(usage::report(Some(sink), std::iter::empty())).unwrap();
+    first.enqueue(row.clone());
+    assert!(first.flush(Duration::from_secs(5)));
+    assert_eq!(report(&observer)["incomplete"], false);
+
+    // Only the usage target fails; detailed audit records can still be committed.
+    let counters = dir.join("code-usage-v1.json");
+    let backup = dir.join("usage-backup.json");
+    fs::rename(&counters, &backup).unwrap();
+    fs::create_dir(&counters).unwrap();
+    row.sequence = 2;
+    first.enqueue(row.clone());
+    assert!(first.flush(Duration::from_secs(5)));
+    assert!(first.available());
+    assert_eq!(first.lost(), 0);
+    assert_eq!(first.query(&AuditHistoryFilter::default()).records.len(), 2);
+    fs::remove_dir(&counters).unwrap();
+    fs::rename(&backup, &counters).unwrap();
+
+    assert_eq!(report(&observer)["days"][0]["totals"]["programs"], 1);
+    assert_eq!(report(&observer)["incomplete"], true);
+    drop((first, observer));
+    let restarted = AuditHistorySink::open(&dir, config).unwrap();
+    assert!(restarted.flush(Duration::from_secs(5)));
+    assert_eq!(report(&restarted)["incomplete"], true);
+
+    clock.store(now + 86_400_000, Ordering::Relaxed);
+    row.timestamp_unix_ms = clock.load(Ordering::Relaxed);
+    row.sequence = 3;
+    restarted.enqueue(row);
+    assert!(restarted.flush(Duration::from_secs(5)));
+    let snapshot = report(&restarted);
+    assert_eq!(snapshot["incomplete"], true);
+    assert_eq!(snapshot["days"].as_array().unwrap().iter()
+        .map(|day| day["totals"]["programs"].as_u64().unwrap()).sum::<u64>(), 2);
+
+    // A later healthy write must not extend the old incident's retention.
+    for age in [59, 60] {
+        clock.store(now + age * 86_400_000, Ordering::Relaxed);
+        restarted.enqueue(sample_mcp_record(clock.load(Ordering::Relaxed), age, 2, 1, None));
+        assert!(restarted.flush(Duration::from_secs(5)));
+        assert_eq!(report(&restarted)["incomplete"], age == 59);
+    }
+    assert!(!dir.join("code-usage-incomplete-v1.json").exists());
+}
+
+
+#[test]
+fn daily_usage_marker_failure_does_not_commit_an_untracked_batch() {
+    let temp = TempDir::new("usage-marker-failure");
+    let dir = temp.path().join("history");
+    let now = 1_700_000_000_000;
+    let config = AuditHistoryConfig { clock: Some(Arc::new(move || now)), ..Default::default() };
+    let observer = AuditHistorySink::open(&dir, config.clone()).unwrap();
+    assert!(observer.flush(Duration::from_secs(5)));
+    let marker = dir.join("code-usage-incomplete-v1.json");
+    fs::create_dir(&marker).unwrap();
+    let mut row = sample_mcp_record(now, 1, 1, 1, Some("bridge_execute"));
+    row.usage = Some(usage::Call { provider: "gemini", execute: true, success: true,
+        duration_ms: 12, wire: None, program: None });
+    let status = WriterStatus::default();
+    let mut saved_losses = 0;
+    let mut ages = HashMap::new();
+    assert!(persist_batch(&dir, &config, &[row], &status, &mut saved_losses, &mut ages).is_err());
+    assert_eq!(status.session_lost.load(Ordering::Acquire), 1);
+    assert!(read_history(&dir, &AuditHistoryFilter::default(), &config).unwrap().records.is_empty());
+    fs::remove_dir(&marker).unwrap();
+    // No flush or second batch may be needed to make this loss visible.
+    assert_eq!(read_meta(&dir).unwrap().unwrap().lost, 1);
+    let report = |sink: &AuditHistorySink| serde_json::to_value(usage::report(Some(sink), std::iter::empty())).unwrap();
+    assert_eq!(report(&observer)["incomplete"], true);
+    drop(observer);
+    let restarted = AuditHistorySink::open(&dir, config.clone()).unwrap();
+    assert_eq!(report(&restarted)["incomplete"], true);
+    assert!(persist_batch(&dir, &config, &[], &status, &mut saved_losses, &mut ages).is_ok());
+    assert_eq!(read_meta(&dir).unwrap().unwrap().lost, 1);
+}
+
+#[test]
+fn daily_usage_reports_share_the_writer_lock_and_reject_invalid_markers() {
+    let temp = TempDir::new("usage-snapshot");
+    let dir = temp.path().join("history");
+    let now = 1_700_000_000_000;
+    let config = AuditHistoryConfig { clock: Some(Arc::new(move || now)), ..Default::default() };
+    let sink = AuditHistorySink::open(&dir, config).unwrap();
+    assert!(sink.flush(Duration::from_secs(5)));
+    let report = || serde_json::to_value(usage::report(Some(&sink), std::iter::empty())).unwrap();
+    let held = private_store::lock_exclusive(&dir.join(LOCK_FILE_NAME), true).unwrap().unwrap();
+    let blocked = report();
+    assert_eq!(blocked["incomplete"], true);
+    assert!(blocked["days"].is_null());
+    drop(held);
+    assert_eq!(report()["incomplete"], false);
+    write_private_json(&dir, "code-usage-incomplete-v1.json", &"invalid").unwrap();
+    assert_eq!(report()["incomplete"], true);
+    write_private_json(&dir, "code-usage-incomplete-v1.json", &(now / 86_400_000 + 1)).unwrap();
+    assert_eq!(report()["incomplete"], true); // a clock rollback cannot expire the gap
+}
+
 #[test]
 fn audit_history_persists_and_survives_restart() {
     let temp = TempDir::new("restart");

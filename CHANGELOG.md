@@ -27,6 +27,7 @@ User-visible changes are grouped by version and dated using the UTC publication 
 
 ### Fixed
 
+- Incomplete Code Mode usage warnings survive process restarts and remain visible to other writers. Successful updates preserve earlier gaps until they leave the 60-day window, without replaying reads or counters.
 - Concurrent MCP discovery requests can check extension approvals together. Local decisions and reloads still require exclusive access. [#54](https://github.com/ironlegends/AgentBridge/issues/54)
 - Web dispatch checks the full Gemini draft before submitting and treats conflicting ChatGPT receipts as uncertain. [#56](https://github.com/ironlegends/AgentBridge/issues/56)
 - The Windows browser provider supplies the system drive to Chromium when a stripped launcher environment omits it. This prevents transfers from creating cache files inside the verified bundle. [#57](https://github.com/ironlegends/AgentBridge/issues/57)

@@ -6,6 +6,7 @@ use std::path::Path;
 use std::sync::atomic::Ordering;
 
 const FILE: &str = "code-usage-v1.json";
+const INCOMPLETE_FILE: &str = "code-usage-incomplete-v1.json";
 const MAX_BYTES: u64 = 256 * 1024;
 const DAY_MS: u64 = 86_400_000;
 const DAYS: u64 = 60; // two adjacent 30-day windows
@@ -106,6 +107,41 @@ fn load(dir: &Path) -> Result<Vec<Day>, AuditHistoryError> {
     Ok(rows)
 }
 
+fn incomplete_day(dir: &Path) -> Result<Option<u64>, AuditHistoryError> {
+    super::read_private_json(dir, INCOMPLETE_FILE, 64)
+}
+
+fn set_incomplete_day(dir: &Path, day: Option<u64>) -> Result<(), AuditHistoryError> {
+    match day {
+        Some(day) => super::write_private_json(dir, INCOMPLETE_FILE, &day),
+        None => super::remove_verified_segment(&dir.join(INCOMPLETE_FILE)),
+    }
+}
+
+pub(super) struct Pending(Option<u64>);
+
+// Called under the history writer's exclusive lock, before any batch writes.
+// An interrupted update leaves only its last UTC day, never a replayable payload.
+pub(super) fn begin_update(dir: &Path, now_ms: u64, batch: &[PersistedAuditRecord])
+    -> Result<Option<Pending>, AuditHistoryError> {
+    let today = now_ms / DAY_MS;
+    let Some(day) = batch.iter().filter(|r| r.usage.is_some())
+        .map(|r| r.timestamp_unix_ms / DAY_MS)
+        .filter(|day| *day <= today && today - *day < DAYS).max() else { return Ok(None); };
+    let previous = incomplete_day(dir)?.filter(|day| today.saturating_sub(*day) < DAYS);
+    if previous.is_some_and(|previous| previous >= day) { return Ok(None); }
+    set_incomplete_day(dir, Some(day))?;
+    Ok(Some(Pending(previous)))
+}
+
+pub(super) fn complete_update(dir: &Path, pending: Option<Pending>) -> Result<(), AuditHistoryError> {
+    if let Some(Pending(previous)) = pending {
+        // A healthy batch must preserve an earlier gap and its original expiry.
+        set_incomplete_day(dir, previous)?;
+    }
+    Ok(())
+}
+
 pub(super) fn update(dir: &Path, now_ms: u64, batch: &[PersistedAuditRecord],
     last_day: &super::AtomicU64) -> Result<(), AuditHistoryError> {
     let today = now_ms / DAY_MS;
@@ -127,6 +163,9 @@ pub(super) fn update(dir: &Path, now_ms: u64, batch: &[PersistedAuditRecord],
         }
     }
     if changed { super::write_private_json(dir, FILE, &rows)?; }
+    if incomplete_day(dir)?.is_some_and(|day| today.saturating_sub(day) >= DAYS) {
+        set_incomplete_day(dir, None)?;
+    }
     last_day.store(today, Ordering::Relaxed);
     Ok(())
 }
@@ -141,14 +180,18 @@ pub(crate) struct Report {
 
 pub(crate) fn report(sink: Option<&AuditHistorySink>, calls: impl Iterator<Item = Call>) -> Report {
     let today = sink.map_or_else(super::system_unix_ms, |s| s.config.now_unix_ms()) / DAY_MS;
-    let days = sink.and_then(|s| s.dir()).and_then(|dir| {
+    let stored = sink.and_then(|s| s.dir()).and_then(|dir| {
         super::private_store::verify_private_dir(dir).ok()?;
+        let _lock = super::private_store::lock_shared(&dir.join(super::LOCK_FILE_NAME)).ok()??;
         let mut rows = load(dir).ok()?;
         rows.retain(|r| r.day <= today && today - r.day < DAYS);
-        Some(rows)
+        let pending = incomplete_day(dir).map_or(true, |day|
+            day.is_some_and(|day| today.saturating_sub(day) < DAYS));
+        let lost = super::read_meta(dir).map_or(true, |meta| meta.is_some_and(|meta| meta.lost > 0));
+        Some((rows, pending || lost))
     });
-    let incomplete = days.is_none() || sink.is_some_and(|s|
-        !s.available() || s.lost() > 0 || s.status.usage_incomplete.load(Ordering::Acquire));
+    let (days, disk_incomplete) = stored.map_or((None, true), |(rows, incomplete)| (Some(rows), incomplete));
+    let incomplete = disk_incomplete || sink.is_some_and(|s| !s.available() || s.lost() > 0);
     let mut live = Vec::new();
     for call in calls { add(&mut live, today, call); }
     Report { today, days, live, incomplete }
