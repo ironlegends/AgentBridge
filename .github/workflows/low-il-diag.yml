@@ -22,9 +22,9 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          $u = 'abdiag'; $p = [Convert]::ToHexString([Security.Cryptography.RandomNumberGenerator]::GetBytes(16)) + 'a9!'
-          Write-Output "::add-mask::$p"
-          net user $u $p /add /y | Out-Null
+          $u = 'abdiag'; $pw = [Convert]::ToHexString([Security.Cryptography.RandomNumberGenerator]::GetBytes(16)) + 'a9!'
+          Write-Output "::add-mask::$pw"
+          net user $u $pw /add /y | Out-Null
           Start-Service seclogon
           $P = 'S-1-0-2611-77031-4041-913-3171-28211-511-1977'
           $d = 'C:\abdiag'
@@ -34,9 +34,17 @@ jobs:
           Copy-Item "$env:SystemRoot\System32\cmd.exe" "$d\cmd\"
           Copy-Item diag\target\release\lowil-diag.exe "$d\bin\"
           icacls $d /grant "${u}:(OI)(CI)F" /Q | Out-Null
-          foreach ($s in 'dyn','static','cmd') { icacls "$d\$s" /grant "*${P}:(OI)(CI)RX" /Q | Out-Null }
-          icacls $d /grant "*${P}:(X)" /Q | Out-Null
-          $cred = New-Object PSCredential($u, (ConvertTo-SecureString $p -AsPlainText -Force))
+          $sidP = New-Object Security.Principal.SecurityIdentifier($P)
+          foreach ($s in 'dyn','static','cmd') {
+            $acl = Get-Acl "$d\$s"
+            $acl.AddAccessRule((New-Object Security.AccessControl.FileSystemAccessRule($sidP,'ReadAndExecute','ContainerInherit,ObjectInherit','None','Allow')))
+            Set-Acl "$d\$s" $acl
+          }
+          $acl = Get-Acl $d
+          $acl.AddAccessRule((New-Object Security.AccessControl.FileSystemAccessRule($sidP,'Traverse','None','None','Allow')))
+          Set-Acl $d $acl
+          icacls "$d\dyn"
+          $cred = New-Object PSCredential($u, (ConvertTo-SecureString $pw -AsPlainText -Force))
           Start-Process -FilePath "$d\bin\lowil-diag.exe" -ArgumentList $P,$d -Credential $cred -WorkingDirectory $d -LoadUserProfile -Wait -RedirectStandardOutput "$d\out.txt" -RedirectStandardError "$d\err.txt"
           Get-Content "$d\out.txt"; Get-Content "$d\err.txt"
           whoami /groups | Select-String -Pattern 'Mandatory'
