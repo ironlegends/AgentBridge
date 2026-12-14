@@ -26,6 +26,8 @@ external fixtures behind explicit Cargo features:
 - `cargo test --locked -p agent-bridge --features qualification` enables Windows release qualification tests.
 - `cargo test --locked -p agent-bridge-lifecycle --features low-il-specimen` enables the Windows diagnostics that require an approved Low-IL specimen.
 
+On Windows, the default suite also needs `AB_LOW_IL_PROBE`, a probe built from the repository with a static CRT. See [the quick start](docs/QUICKSTART.md) for the command.
+
 Run the independent native desktop application tests (separate Cargo workspace) and the Node.js unit suites (`node --test`):
 
 ```sh

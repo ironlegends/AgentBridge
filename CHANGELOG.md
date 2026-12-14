@@ -21,7 +21,7 @@ User-visible changes are grouped by version and dated using the UTC publication 
 
 ### Fixed
 
-- Restricted Low-IL project commands start on Windows. The token's default DACL now grants the project SID, so the hidden console no longer fails with `0xC0000142`. [#4](https://github.com/ironlegends/AgentBridge/issues/4)
+- Restricted Low-IL project commands start on Windows. The token's default DACL now grants the project SID, so the hidden console no longer fails with `0xC0000142`. `agent-bridge workspace inspect` now reports the project SID to grant. [#4](https://github.com/ironlegends/AgentBridge/issues/4)
 - Concurrent MCP discovery requests can check extension approvals together. Local decisions and reloads still require exclusive access. [#54](https://github.com/ironlegends/AgentBridge/issues/54)
 - Web dispatch checks the full Gemini draft before submitting and treats conflicting ChatGPT receipts as uncertain. [#56](https://github.com/ironlegends/AgentBridge/issues/56)
 - The Windows browser provider supplies the system drive to Chromium when a stripped launcher environment omits it. This prevents transfers from creating cache files inside the verified bundle. [#57](https://github.com/ironlegends/AgentBridge/issues/57)

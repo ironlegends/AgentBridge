@@ -1,7 +1,7 @@
 #![cfg(windows)]
 // Lancement réel par le chemin restreint Low-IL. La CI compile la sonde et
 // fournit son chemin dans AB_LOW_IL_PROBE (voir docs/QUICKSTART.md).
-use agent_bridge_lifecycle::{initialize_operator_settings, workspace_access::project_read_sid,
+use agent_bridge_lifecycle::{initialize_operator_settings, workspace_access::inspect_project_access,
     git_revision_windows::{prepare_project_command, ProjectCommandSpec}};
 use sha2::{Digest, Sha256};
 use std::{path::PathBuf, process::Command, time::Duration};
@@ -18,11 +18,11 @@ fn low_il_child_starts_and_cannot_write_outside_the_project() {
     impl Drop for Cleanup { fn drop(&mut self) { let _ = std::fs::remove_dir_all(&self.0); } }
     let _cleanup = Cleanup(root.clone());
     std::fs::write(&outside, b"unchanged").unwrap();
-    // Comme l'opérateur : lecture et exécution pour le seul SID projet.
-    let sid = project_read_sid(&project).unwrap();
+    // Comme l'opérateur, d'après `workspace inspect` : lecture et exécution pour le seul SID projet.
+    let sid = inspect_project_access(&project).unwrap().project_sid;
     let grant = format!("$p='{}';$a=Get-Acl -LiteralPath $p;$a.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new(\
         [Security.Principal.SecurityIdentifier]'{sid}','ReadAndExecute','ContainerInherit,ObjectInherit','None','Allow'));\
-        Set-Acl -LiteralPath $p $a", project.display());
+        Set-Acl -LiteralPath $p $a", project.display().to_string().replace('\'', "''"));
     assert!(Command::new("powershell").args(["-NoProfile", "-NonInteractive", "-Command", &grant]).status().unwrap().success());
     let exe = project.join("low_il_probe.exe");
     std::fs::copy(&probe, &exe).unwrap();

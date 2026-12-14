@@ -57,6 +57,8 @@ pub struct ProjectAccessReport {
     pub path: String,
     pub scope: &'static str,
     pub token_profile: &'static str,
+    /// SID projet que l'opérateur autorise en lecture et exécution sur le projet.
+    pub project_sid: String,
     pub direct_directory_rights: DirectoryRightsProbe,
 }
 
@@ -332,6 +334,7 @@ mod imp {
 
     pub(super) fn inspect_project_access(path: &Path) -> io::Result<ProjectAccessReport> {
         let target = qualify_target_directory(path)?;
+        let project_sid = project_sid_text(&target)?;
         let impersonation_token = build_low_restricted_impersonation_token()?;
 
         let probe_wide = target.verbatim_wide.clone();
@@ -386,6 +389,7 @@ mod imp {
             path: target.display_path,
             scope: REPORT_SCOPE,
             token_profile: TOKEN_PROFILE,
+            project_sid,
             direct_directory_rights: rights,
         })
     }
