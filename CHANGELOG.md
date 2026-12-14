@@ -31,7 +31,7 @@ User-visible changes are grouped by version and dated using the UTC publication 
 - A pooled extension process can no longer carry browser state across OAuth callers or from HTTP into a local call. [#57](https://github.com/ironlegends/AgentBridge/issues/57)
 - Independent OAuth grants of the same app now have separate sessions and audit activity. [#54](https://github.com/ironlegends/AgentBridge/issues/54)
 - Outgoing MCP calls keep their trace ID across confirmation rounds and task requests. Each request gets a fresh span. [#111](https://github.com/ironlegends/AgentBridge/issues/111)
-- Task requests without the Tasks capability, or reading or answering a confirmation prompt without form elicitation, now return `-32021` with the missing capability in `data.requiredCapabilities`, as MCP `2026-07-28` requires. [#10](https://github.com/ironlegends/AgentBridge/issues/10)
+- Task requests without the Tasks capability, or reading or answering a confirmation prompt without form elicitation, now return `-32021` with the missing capability in `data.requiredCapabilities`, as MCP `2026-07-28` requires. An empty `"elicitation":{}` now requests the same subtask confirmation as `"elicitation":{"form":{}}`. [#10](https://github.com/ironlegends/AgentBridge/issues/10)
 
 ## [2.8.0] - 2026-12-12
 

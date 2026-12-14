@@ -57,7 +57,7 @@ Dynamic Client Registration remains the default. The [isolated CIMD pilot](docs/
 
 Since v2.7.0, foreground workspace `stdio` supports mission-owner cancellation on Windows, macOS, and Linux, even when project files are read-only. See [mission tools](docs/TOOLS.md#1-missions--shared-subtasks-16-tools).
 
-With [MCP 2026-07-28](docs/MCP-MODERNIZATION.md), eligible clients can follow a [durable subtask or confirmation](docs/MCP-MODERNIZATION.md#mission-tasks-and-confirmations), poll [mission events](docs/MCP-MODERNIZATION.md#mission-journal-polling), read [approved skills](docs/MCP-MODERNIZATION.md#skills-over-mcp-129) and display a [read-only missions table](docs/MCP-MODERNIZATION.md#mcp-apps-missions-view-132). Signed webhooks require `gemini serve ... --mission-webhooks` on the OAuth Missions listener.
+With [MCP 2026-07-28](docs/MCP-MODERNIZATION.md), eligible clients can follow a [durable subtask or confirmation](docs/MCP-MODERNIZATION.md#mission-tasks-and-confirmations), poll [mission events](docs/MCP-MODERNIZATION.md#mission-journal-polling), read [approved skills](docs/MCP-MODERNIZATION.md#skills-over-mcp-129) and display a [read-only missions table](docs/MCP-MODERNIZATION.md#mcp-apps-missions-view-132). OAuth subtask confirmations accept both explicit form support and `"elicitation":{}`. Signed webhooks require `gemini serve ... --mission-webhooks` on the OAuth Missions listener.
 
 A [W3C trace ID](docs/MCP-MODERNIZATION.md#trace-context-sep-414) can reach the local audit log and the called extension, including public documentation servers. Keep secrets out of trace metadata.
 

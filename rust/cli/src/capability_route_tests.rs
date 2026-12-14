@@ -970,7 +970,9 @@ async fn task_wire(app: &Gateway, token: &str, method: &str, params: Value, caps
     let p = &frame["params"];
     let name = p.get("name").or_else(|| p.get("taskId")).and_then(Value::as_str).map(str::to_owned);
     if let Some(value) = &name { headers.push(("mcp-name", value)); }
-    mcp_modern(app.clone(), Some(token), frame, &headers).await.1
+    let (status, reply) = mcp_modern(app.clone(), Some(token), frame, &headers).await;
+    if reply["error"]["code"] == -32021 { assert_eq!(status, 400); }
+    reply
 }
 
 #[tokio::test(flavor="multi_thread", worker_threads=2)]
@@ -1018,20 +1020,29 @@ async fn tasks_are_negotiated_per_request_and_bound_to_the_grant() {
     // A second OAuth registration must respect the admission window.
     tokio::time::sleep(std::time::Duration::from_millis(1001)).await;
     let other = issue_access(&mut app.oauth.lock().unwrap(), &fixture._root.0, "other").0;
-    assert!(get(&other, caps.clone()).await["error"].is_object());
+    let denied = get(&other, caps.clone()).await;
+    assert_eq!(denied["error"]["code"], -32602);
+    assert_eq!(get(&other, json!({"extensions":{(TASKS):{}}})).await["error"], denied["error"]);
     let formless = get(access, json!({"extensions":{(TASKS):{}}})).await;
     assert_eq!((formless["error"]["code"].clone(), formless["error"]["data"].clone()),
         (json!(-32021), json!({"requiredCapabilities":{"elicitation":{"form":{}}}})));
-    let pending = get(access, caps.clone()).await;
+    let approval = json!({"taskId":task["taskId"],"inputResponses":{"confirm":{"action":"accept","content":{"confirm":true}}}});
+    let url_only = json!({"extensions":{(TASKS):{}}, "elicitation":{"url":{}}});
+    assert_eq!(task_wire(app, access, "tasks/update", approval, url_only).await["error"], formless["error"]);
+    let pending = get(access, json!({"extensions":{(TASKS):{}}, "elicitation":{}})).await;
     assert_eq!(pending["result"]["status"], "input_required");
     assert_eq!(pending["result"]["inputRequests"]["confirm"]["method"], "elicitation/create");
+    assert_eq!(pending["result"]["inputRequests"]["confirm"]["params"]["mode"], "form");
     let extra = json!({"taskId":task["taskId"],"inputResponses":{}});
     assert_eq!(task_wire(app, access, "tasks/cancel", extra, caps.clone()).await["error"]["code"], -32602);
     assert_eq!(get(access, caps.clone()).await["result"]["status"], "input_required");
     let cancelled = task_wire(app, access, "tasks/cancel", task.clone(), caps.clone()).await;
     assert_eq!(cancelled["result"]["resultType"], "complete");
     assert_eq!(get(access, caps.clone()).await["result"]["status"], "cancelled");
-    assert_eq!(task_wire(app, access, "tools/call", create, caps).await["result"]["taskId"], seed["result"]["taskId"]);
+    assert_eq!(task_wire(app, access, "tools/call", create.clone(), caps).await["result"]["taskId"], seed["result"]["taskId"]);
+    create["arguments"]["idempotency_key"] = json!("implicit-form");
+    let direct = task_wire(app, access, "tools/call", create, json!({"elicitation":{}})).await;
+    assert_eq!(direct["result"]["resultType"], "input_required");
     let log = serde_json::to_value(app.request_audit.snapshot()).unwrap();
     assert!(log["records"].as_array().unwrap().iter().any(|r| r["method"] == "tasks/cancel"));
     let text = log.to_string();
