@@ -16,8 +16,7 @@
 mod native_git_revision;
 #[path = "native_project_session.rs"]
 mod native_project_session;
-pub use native_project_session::{RestrictedProjectProcess, ProjectProcessSnapshot,
-    PROJECT_LOW_IL_UNQUALIFIED, require_project_launch_qualification};
+pub use native_project_session::{RestrictedProjectProcess, ProjectProcessSnapshot};
 pub use native_git_revision::{
     prepare_native_revision, NativeRevision, NativeRevisionSpec, PreparedNativeRevision,
 };
@@ -830,7 +829,6 @@ pub type ProjectCommandResult = GitRevisionResult;
 
 impl PreparedProjectCommand {
     pub fn run(self) -> Result<ProjectCommandResult> {
-        require_project_launch_qualification()?;
         self.inner.run()
     }
 }

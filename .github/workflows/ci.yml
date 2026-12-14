@@ -242,6 +242,10 @@ jobs:
           > "$stageFile" echo fixture-build|| exit /b 1
           cargo build --locked -p agent-bridge --bin agent-bridge --example agent_bridge_process_fixture > "$logFile" 2>&1
           if not "%ERRORLEVEL%"=="0" exit /b %ERRORLEVEL%
+          rem The restricted Low-IL token cannot read vcruntime140.dll, so the probe links the CRT statically.
+          rustc --edition 2021 -C target-feature=+crt-static -o "$debugDir\low_il_probe.exe" rust\lifecycle\tests\fixtures\low_il_probe.rs >> "$logFile" 2>&1
+          if not "%ERRORLEVEL%"=="0" exit /b %ERRORLEVEL%
+          set "AB_LOW_IL_PROBE=$debugDir\low_il_probe.exe"
           rem Native Chrome fixtures share the Windows runner; their harness parallelism is not an assertion.
           > "$stageFile" echo workspace-tests|| exit /b 1
           cargo test --locked --workspace -- --test-threads=1 >> "$logFile" 2>&1

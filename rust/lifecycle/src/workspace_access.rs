@@ -795,7 +795,7 @@ mod imp {
 
         // Keep the original collective Restricted Code restriction. Only Git
         // adds a second, path-specific restricting SID. Neither SID is added
-        // to normal token groups; no ACL is created or modified here.
+        // to normal token groups; no file or registry ACL is modified here.
         let mut sids_to_restrict = vec![SID_AND_ATTRIBUTES {
             Sid: restricted_sid.as_ptr(),
             Attributes: 0,
@@ -824,6 +824,9 @@ mod imp {
             return Err(io::Error::other(format!("CreateRestrictedToken: {}", io::Error::last_os_error())));
         }
         let restricted_token = OwnedHandle::new(raw_restricted)?;
+        if let Some(project_sid) = project {
+            grant_project_default_dacl(restricted_token.as_raw(), project_sid)?;
+        }
 
         let sid_len = unsafe { GetLengthSid(low_il_sid.as_ptr()) } as usize;
         if sid_len == 0 || sid_len > 256 {
@@ -860,6 +863,55 @@ mod imp {
         }
 
         Ok(restricted_token)
+    }
+
+    // Sans SID restreignant dans la DACL par défaut, le contrôle restreint
+    // refuse à l'enfant ses propres objets : sa console cachée échoue alors
+    // avec STATUS_DLL_INIT_FAILED. On ajoute le seul SID projet, jamais S-1-5-12.
+    fn grant_project_default_dacl(token: HANDLE, project: &LocalSid) -> io::Result<()> {
+        use windows_sys::Win32::Foundation::GENERIC_ALL;
+        use windows_sys::Win32::Security::Authorization::{
+            SetEntriesInAclW, EXPLICIT_ACCESS_W, GRANT_ACCESS, NO_MULTIPLE_TRUSTEE, TRUSTEE_IS_SID,
+            TRUSTEE_IS_UNKNOWN, TRUSTEE_W,
+        };
+        use windows_sys::Win32::Security::{TokenDefaultDacl, NO_INHERITANCE, TOKEN_DEFAULT_DACL};
+        let mut needed = 0u32;
+        unsafe { GetTokenInformation(token, TokenDefaultDacl, ptr::null_mut(), 0, &mut needed) };
+        let mut current = vec![0usize; (needed as usize).div_ceil(size_of::<usize>())];
+        if needed < size_of::<TOKEN_DEFAULT_DACL>() as u32 || unsafe {
+            GetTokenInformation(token, TokenDefaultDacl, current.as_mut_ptr().cast(), needed, &mut needed)
+        } == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        let old = unsafe { (*current.as_ptr().cast::<TOKEN_DEFAULT_DACL>()).DefaultDacl };
+        if old.is_null() {
+            return Err(io::Error::new(io::ErrorKind::PermissionDenied, "restricted token has no default DACL"));
+        }
+        let entry = EXPLICIT_ACCESS_W {
+            grfAccessPermissions: GENERIC_ALL,
+            grfAccessMode: GRANT_ACCESS,
+            grfInheritance: NO_INHERITANCE,
+            Trustee: TRUSTEE_W {
+                pMultipleTrustee: ptr::null_mut(),
+                MultipleTrusteeOperation: NO_MULTIPLE_TRUSTEE,
+                TrusteeForm: TRUSTEE_IS_SID,
+                TrusteeType: TRUSTEE_IS_UNKNOWN,
+                ptstrName: project.as_ptr().cast(),
+            },
+        };
+        let mut acl = ptr::null_mut();
+        let status = unsafe { SetEntriesInAclW(1, &entry, old, &mut acl) };
+        if status != 0 {
+            return Err(io::Error::from_raw_os_error(status as i32));
+        }
+        let dacl = TOKEN_DEFAULT_DACL { DefaultDacl: acl };
+        let set = unsafe {
+            SetTokenInformation(token, TokenDefaultDacl, (&dacl as *const TOKEN_DEFAULT_DACL).cast(),
+                size_of::<TOKEN_DEFAULT_DACL>() as u32)
+        };
+        let error = io::Error::last_os_error();
+        unsafe { LocalFree(acl.cast()) };
+        if set == 0 { Err(error) } else { Ok(()) }
     }
 
     fn duplicate_impersonation(primary: HANDLE) -> io::Result<OwnedHandle> {
