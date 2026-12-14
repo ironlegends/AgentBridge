@@ -132,6 +132,8 @@ const resumed = await dispatch({
 
 - **Bounded eligibility:** Requires `in_progress` (`revision >= 3`), a Stage 1 `start` checkpoint (`submitted` + `thread_hash`) strictly predating `subtask.mission_revision`, a later Stage 1 `timed_out_waiting_in_progress` or `receipt_poll_failed` checkpoint (it may directly follow the pickup, with no other mission change between them), no `work`/claim record, thread verification (`verifyGeminiRecoveryThread`: matching SHA-256 of canonical thread ID, START user turn present, WORK absent; no raw URLs/tab IDs in checkpoints), and a single compare-and-swap `agent_bridge_mission_checkpoint` using `if_revision` set to the later of `subtask.mission_revision` and that Stage 1 checkpoint's revision, both read from the server. Older unbound attempts or subsequent unrelated mission changes decline automatic delivery (`refused_recovery_ineligible` / `refused_recovery_claim`) for manual reconciliation.
 
+- **Early pickup:** If the worker picks up the task before the START checkpoint is stored, a failed Stage 1 readback requires manual reconciliation. Inspect the mission and the original thread. Do not resend.
+
 ## Invariants & Honest Limitations
 
 - **Handle isolation:** `actor_context_handle` is passed only to authorized Agent Bridge mission calls; never placed in prompts, `node_repl` payloads, or return values, and scrubbed from error strings. No coordinator impersonation (`subtask_update` is never called by the dispatcher).

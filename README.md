@@ -61,7 +61,7 @@ With [MCP 2026-07-28](docs/MCP-MODERNIZATION.md), eligible clients can follow a 
 
 A [W3C trace ID](docs/MCP-MODERNIZATION.md#trace-context-sep-414) can reach the local audit log and the called extension, including public documentation servers. Keep secrets out of trace metadata.
 
-Any connected client with mission access can assign or accept work. An idle conversation needs a host to notify it. The [web dispatch guide](docs/WEB-DISPATCH.md#handoff-from-any-active-mcp-client) covers Codex delivery to ChatGPT and Gemini, two-stage receipts, model selection and recovery after a late Gemini pickup.
+Any connected client with mission access can assign or accept work. An idle conversation needs a host to notify it. The [web dispatch guide](docs/WEB-DISPATCH.md#handoff-from-any-active-mcp-client) covers Codex delivery to ChatGPT and Gemini, two-stage receipts, model selection and opt-in Gemini recovery after a late pickup or a failed Stage 1 readback.
 
 ## Getting started
 

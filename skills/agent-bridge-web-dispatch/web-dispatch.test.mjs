@@ -1746,18 +1746,34 @@ test("Gemini pickup races and failed readbacks never lose a send or send work tw
 
   // A failed Stage 1 readback, after or before the pickup, sends no work and is resumed once.
   const unavailable = { isError: true, content: [{ type: "text", text: "UPSTREAM_UNAVAILABLE" }] };
-  for (const pickedUp of [true, false]) {
+  for (const [pickedUp, failure] of [[true, unavailable], [false, unavailable], [true, { structuredContent: {} }]]) {
     let lists = 0;
     const e = setup({ subtask_list: (s) => {
       if (++lists === 2 && pickedUp) s.mutate({ status: "in_progress" });
-      return lists === (pickedUp ? 3 : 2) ? unavailable : null;
+      return lists === (pickedUp ? 3 : 2) ? failure : null;
     } });
     const resE = await loadDispatch()(geminiBase, e.tools);
     assert.deepEqual([resE.outcome, resE.failureClass, resE.sent, resE.receiptState, workSends(e.sent)],
       ["receipt_poll_failed", null, true, pickedUp ? "server_in_progress" : "pending_unacknowledged", 0]);
+    assert.match(resE.error, /^subtask_list:/);
     if (!pickedUp) e.store.mutate({ status: "in_progress" });
     assert.deepEqual([(await recover(e.tools)).outcome, workSends(e.sent)], ["completed", 1]);
   }
+
+  // A pickup racing the first checkpoint leaves no earlier bound START, even after the CAS retry.
+  let observes = 0, reads = 0;
+  const early = setup({
+    observe: async (s) => {
+      if (++observes !== 1) return null;
+      const seen = await s.tools.mcp__codex_apps__agent_bridge_agent_bridge_mission_observe();
+      s.mutate({ status: "in_progress" });
+      return seen;
+    },
+    subtask_list: () => ++reads === 2 ? unavailable : null,
+  });
+  const stopped = await loadDispatch()(geminiBase, early.tools);
+  assert.deepEqual([stopped.outcome, stopped.checkpointError], ["receipt_poll_failed", undefined]);
+  assert.deepEqual([(await recover(early.tools)).outcome, workSends(early.sent)], ["refused_recovery_ineligible", 0]);
 
   // Single mode keeps the submitted send and the last known receipt when the readback fails.
   let armed = false;

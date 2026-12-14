@@ -288,7 +288,7 @@
   const isInProgressAtRevision = (value, revision) => typeof value.revision === "number" && value.revision === revision;
   const readSubtask = async () => {
     const page = asRecord(await callMcp(listTool, { mission_id: missionId, actor_context_handle: handle, subtask_id: subtaskId }, "subtask_list", true));
-    if (!Array.isArray(page.subtasks)) return null;
+    if (!Array.isArray(page.subtasks)) throw new Error("subtask_list:invalid_page");
     const subtasks = /** @type {unknown[]} */ (page.subtasks);
     return subtasks.find(isMatchingSubtask) || null;
   };

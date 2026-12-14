@@ -21,7 +21,7 @@ User-visible changes are grouped by version and dated using the UTC publication 
 
 ### Fixed
 
-- Web dispatch retries a checkpoint once after a concurrent mission change and reports a send instead of throwing when a later readback fails. Gemini `two_stage` recovery now also resumes after a pickup that raced the timeout checkpoint or a failed Stage 1 readback. [#56](https://github.com/ironlegends/AgentBridge/issues/56)
+- Web dispatch retries a checkpoint once after a concurrent mission change and reports a send instead of throwing when a later readback fails. With a bound START recorded before pickup, Gemini `two_stage` recovery now also covers a pickup that raced the timeout checkpoint or a failed Stage 1 readback. [#56](https://github.com/ironlegends/AgentBridge/issues/56)
 - Concurrent MCP discovery requests can check extension approvals together. Local decisions and reloads still require exclusive access. [#54](https://github.com/ironlegends/AgentBridge/issues/54)
 - Web dispatch checks the full Gemini draft before submitting and treats conflicting ChatGPT receipts as uncertain. [#56](https://github.com/ironlegends/AgentBridge/issues/56)
 - The Windows browser provider supplies the system drive to Chromium when a stripped launcher environment omits it. This prevents transfers from creating cache files inside the verified bundle. [#57](https://github.com/ironlegends/AgentBridge/issues/57)
