@@ -1,0 +1,42 @@
+name: Low-IL diagnostic (temporaire)
+on:
+  push:
+    branches: ['diag/low-il-loader']
+permissions:
+  contents: read
+jobs:
+  diag:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - name: Build
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          cargo build --release --manifest-path diag/Cargo.toml
+          cargo build --release --manifest-path echo/Cargo.toml --target-dir target-dyn
+          $env:RUSTFLAGS = '-C target-feature=+crt-static'
+          cargo build --release --manifest-path echo/Cargo.toml --target-dir target-static
+      - name: Run as a standard user
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $u = 'abdiag'; $p = [Convert]::ToHexString([Security.Cryptography.RandomNumberGenerator]::GetBytes(16)) + 'a9!'
+          Write-Output "::add-mask::$p"
+          net user $u $p /add /y | Out-Null
+          Start-Service seclogon
+          $P = 'S-1-0-2611-77031-4041-913-3171-28211-511-1977'
+          $d = 'C:\abdiag'
+          New-Item -ItemType Directory -Force "$d\dyn","$d\static","$d\cmd","$d\bin" | Out-Null
+          Copy-Item target-dyn\release\lowil-echo.exe "$d\dyn\"
+          Copy-Item target-static\release\lowil-echo.exe "$d\static\"
+          Copy-Item "$env:SystemRoot\System32\cmd.exe" "$d\cmd\"
+          Copy-Item diag\target\release\lowil-diag.exe "$d\bin\"
+          icacls $d /grant "${u}:(OI)(CI)F" /Q | Out-Null
+          foreach ($s in 'dyn','static','cmd') { icacls "$d\$s" /grant "*${P}:(OI)(CI)RX" /Q | Out-Null }
+          icacls $d /grant "*${P}:(X)" /Q | Out-Null
+          $cred = New-Object PSCredential($u, (ConvertTo-SecureString $p -AsPlainText -Force))
+          Start-Process -FilePath "$d\bin\lowil-diag.exe" -ArgumentList $P,$d -Credential $cred -WorkingDirectory $d -LoadUserProfile -Wait -RedirectStandardOutput "$d\out.txt" -RedirectStandardError "$d\err.txt"
+          Get-Content "$d\out.txt"; Get-Content "$d\err.txt"
+          whoami /groups | Select-String -Pattern 'Mandatory'
