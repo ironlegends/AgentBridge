@@ -1,6 +1,6 @@
 # Stage 5: context, catalogue cost, and client loading evidence
 
-December 11, 2026. [Issue #54](https://github.com/ironlegends/AgentBridge/issues/54) remains open.
+The first three sections describe the December 11, 2026 baseline. [Issue #54](https://github.com/ironlegends/AgentBridge/issues/54) remains open.
 Local Rust catalogue sizing, compacted loopback/stdio/serve fixtures, non-destructive CLI client checks (Claude Code and Codex CLI), and the hosted ChatGPT Web isolation/refresh probe (`--serve`) are complete.
 Keep the 46-tool default, `contracts/*.json`, edition seals, and installed skills unchanged, and do not add another Rust catalogue cache.
 
@@ -50,3 +50,43 @@ Observed using clean temporary configurations without modifying user configs (`~
     - *After clicking `Actualiser les outils` on `Probe A` only (`20:10:19Z`)*: ChatGPT ran `unsupported (400)` -> `initialize (200)` -> `notifications/initialized (202)` -> `tools/list (200, rev 2, 306 B)`. In the next fresh chat (`20:11:12Z`), both A (`read_fixture_a_2`) and B (`read_fixture_b_1`) returned `200` (`"fixture only"`).
   - **Round 3 after `disable A` (`20:12:32Z`)**: in a fresh chat, A returned HTTP `403` on `tools/call` and retry `initialize` (surfaced in UI as `FORBIDDEN: Client error '403 Forbidden'`), while B remained isolated and returned `200` (`"fixture only"`).
   - **Scope limit**: testing two separate unauthenticated connectors isolates per-connector snapshot caching, manual-only tool refresh, and `403` revocation behavior; it does not test single-app multi-grant OAuth token or catalogue isolation.
+
+## 4. Server-side Code Mode pilot
+
+### Reproduction
+
+Use two Windows x64 release builds with Rust 1.100.1, locked dependencies and incremental compilation disabled. Compare the parent revision before Code Mode with the candidate. In a disposable, read-only Workstation project put only the nine CRLF release notes from `docs/RELEASE-v2.0.0.md` through `v2.8.0.md` (66,521 bytes), under `docs`. Use separate test grants for the ChatGPT and Gemini OAuth callback policies. Keep production connectors untouched.
+
+`python experiments/context-eval/probe.py code-mode web` prints the ordered `tools/call` parameters without starting a server. Replay each group over MCP `2025-06-18`. Initialize once per group and grant, then repeat `tools/list` and all calls six times. Use the last five for warm medians.
+
+- `direct` runs on `restricted-invitations` before and after the change. All 46 definitions matched.
+- `batch` runs on the earlier 47-tool configuration with `read_batches` enabled.
+- `unified` and `regex` run on `restricted-code-mode` (50 tools). `web` runs on `web-code` (10 tools). See [setup and rollback](../../docs/WORKSTATION-MODES.md#enable-code-mode).
+
+### Results
+
+These are **loopback measurements with simulated clients**. The MCP server, OAuth grants and JavaScript execution were real. All 408 tool calls and 72 listings succeeded. Independent file checks covered all 73 Windows and 19 OAuth line hits, file sizes, content, and the 15 distinct per-file references in the last five notes.
+
+Estimate context with `tiktoken 0.14.0`, `o200k_base`, ordinary encoding. Add the compact JSON result text to the serialized `{name,arguments}` for each call. Use compact, sorted JSON keys for requests and tool arrays. Omit per-session IDs and normalize absolute fixture paths. Listing sizes below count the tool array alone. Neither a hosted model nor its billing system participated. Cached inputs, reasoning, actual generated tokens and monetary cost are unknown.
+
+| Task | Native or batch | Code Mode | Warm native ms¹ | Warm Code Mode ms¹ |
+|---|---:|---:|---:|---:|
+| Count lines per term and file in v2.1–2.8 | 492 | 120 | 65.7 / 83.3 | 864.5 / 865.3 |
+| Find the last five notes and extract their issue references | 2,318 | 200 | 71.2 / 75.1 | 683.8 / 690.1 |
+| Return eight file sizes | 275 | 70 | 561.5 / 598.8 | 839.6 / 828.9 |
+| Return one file's metadata | 65 | 69 | 77.4 / 73.2 | 253.2 / 234.8 |
+
+¹ Median summed request times per round, ChatGPT / Gemini OAuth policy. Excludes Internet, provider and model time. Each program starts a fresh worker.
+
+- Native content searches cover all nine notes. Keep the eight requested rows for comparison. The original pair cost 9,788 estimated tokens. Locations cost 656 and counts cost 492. The Web edition has filename search only. Its compact eight-file content batch cost 13,555.
+- The native reference query uses filename discovery and `#\d+` across the fixture. Matches plus excerpts recovered every expected reference here. Excerpts can omit additional hits on long lines. Filename discovery plus a compact five-file content batch cost 9,143.
+- Asking for `bridge_search` and `bridge_describe` adds 146 estimated tokens and two calls. Even with both, the two complex tasks used 46% and 85% less context than the native alternatives above. Weighting generated requests five times more heavily reduces the first saving to 5.7%. Prefer direct tools for small reads.
+- A full listing cost 12,287 estimated tokens before and after. The narrower Web edition cost 2,254 (82% less). The 50-tool edition cost 13,875 (13% more). Hosts can cache or defer tools. The Windows CLI grew from 31,476,224 to 34,227,200 bytes.
+
+### Client coverage
+
+The TypeScript MCP SDK 1.32.2 negotiated `2025-11-25` on both paths and verified the ten tools, the batch, the aggregate and `42`. Codex app-server 0.177.1 and Claude Code 2.1.341 discovered ten tools and returned the expected 50-byte aggregate and scalar `42` through isolated local harnesses. Codex exposed the 54,562-byte batch. Claude delivered 2,352 bytes from it to a controlled model endpoint. Antigravity CLI 1.5.30 discovered ten tools. Its roots-change notification received HTTP 400 on the modern endpoint. Login was required before a model turn.
+
+For each OAuth policy a separate local check issued two grants under one registration. Both read the same test document. After refresh and revocation of the first grant, its old and replacement access tokens returned HTTP 401. The second grant still listed tools, ran the program and refreshed successfully.
+
+The hosted probe in section 3 predates Code Mode. Successful server-side grant isolation and HTTPS refusal checks do not establish hosted ChatGPT or Gemini tool selection, client cache isolation or billed savings. Keep Code Mode opt-in pending those checks.

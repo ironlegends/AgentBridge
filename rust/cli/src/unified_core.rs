@@ -12,12 +12,22 @@ const MISSION_READS: &[&str] = &[
     "agent_bridge_mission_checkpoints", "agent_bridge_mission_subtask_list", "agent_bridge_mission_handoff",
 ];
 
+#[derive(Default)]
+pub(crate) struct Options {
+    pub allow_import: bool,
+    pub mission_handoff: bool,
+    pub code_mode: bool,
+}
+
 pub(crate) fn attach(
     database: SharedCoreDatabase, project: &Path,
     commands: Arc<crate::command_catalogue::CommandCatalogueSnapshot>,
-    profile: ProfileControl, allow_import: bool, mission_handoff: bool,
+    profile: ProfileControl, options: Options,
     catalogue: &mut Vec<ToolDefinition>, handlers: &mut ToolMapHandler,
 ) -> Result<(), RuntimeError> {
+    let Options { allow_import, mission_handoff, code_mode } = options;
+    #[cfg(not(windows))]
+    let _ = code_mode;
     let definitions: Vec<ToolDefinition> =
         serde_json::from_str(include_str!("../../../contracts/mission-tools-v1.json"))?;
     for definition in definitions.into_iter().filter(|tool|tool.name!="agent_bridge_status"
@@ -36,7 +46,12 @@ pub(crate) fn attach(
             }
             let mut db = connection.lock().map_err(|_|ToolDispatchError::internal("CORE_UNAVAILABLE"))?;
             #[cfg(windows)]
-            let result = crate::actor_proof::run(&mut db, &name, arguments);
+            let result = crate::actor_proof::run_with(&mut db, &name, arguments, |db, tool, mut args, _| {
+                if code_mode && tool == "agent_bridge_mission_list" && args["output"] == "summary" {
+                    if let Some(fields) = args.as_object_mut() { fields.remove("output"); }
+                }
+                crate::actor_proof::dispatch(db, tool, args)
+            });
             #[cfg(not(windows))]
             let result = agent_bridge_missions::dispatch_tool_activity_observed(
                 db.connection_mut(), &name, &Value::Object(arguments), crate::client_sessions::link_activity,
@@ -175,6 +190,9 @@ mod tests {
     }
     impl Fixture {
         fn new(allow_import: bool) -> Self {
+            Self::with_projection(allow_import, false)
+        }
+        fn with_projection(allow_import: bool, compact: bool) -> Self {
             let base = crate::test_state_base();
             let root = TestRoot(base.join(format!("unified-core-{}-{}",std::process::id(),
                 NEXT.fetch_add(1,Ordering::Relaxed))));
@@ -187,8 +205,10 @@ mod tests {
             let mut catalogue = Vec::new(); let mut handlers = ToolMapHandler::new();
             attach(database.clone(),&std::fs::canonicalize(root.0.join("project")).unwrap(),
                 Arc::new(crate::command_catalogue::CommandCatalogueSnapshot::load(&root.0.join("settings")).unwrap()),
-                profile.clone(),allow_import,false,&mut catalogue,&mut handlers)
+                profile.clone(), Options { allow_import, code_mode: compact, ..Default::default() },
+                &mut catalogue, &mut handlers)
                 .expect("real Core handlers must be composed over the shared owner");
+            if compact { crate::compact::attach(&mut catalogue, &mut handlers); }
             assert_eq!(catalogue.len(),17);
             let router = McpGateway::new(GatewayConfig::new("core-fixture","1"),catalogue,handlers);
             Self {router:crate::runtime::with_tasks(router, &database, Some(profile.clone())),
@@ -207,6 +227,27 @@ mod tests {
         fn source(&self)->(Value,Value) {
             task_source(&self.database, &self.binding)
         }
+    }
+    #[test]
+    #[cfg(windows)]
+    fn signed_summary_requires_the_exact_projection_and_fresh_sequence() {
+        use crate::actor_proof::{enter, tests::sign, Audience};
+        use ring::signature::{Ed25519KeyPair, KeyPair};
+        let fixture = Fixture::with_projection(false, true);
+        let _scope = enter(Some(Audience::OAuthGrant("projection-test".into())));
+        let key = Ed25519KeyPair::from_seed_unchecked(&[3;32]).unwrap();
+        let recovery = Ed25519KeyPair::from_seed_unchecked(&[4;32]).unwrap();
+        let actor = fixture.success("agent_bridge_context_create", json!({
+            "verification_key":hex::encode(key.public_key()),
+            "recovery_key":hex::encode(recovery.public_key()),
+        }));
+        let name = "agent_bridge_mission_list";
+        let args = sign(&key, actor["context_id"].as_str().unwrap(), 0, name, json!({"output":"summary"}));
+        let mut changed = args.clone();
+        changed.as_object_mut().unwrap().remove("output");
+        assert_eq!(fixture.call(name,changed)["result"]["isError"], true);
+        assert_eq!(fixture.success(name,args.clone()), json!([]));
+        assert_eq!(fixture.call(name,args)["result"]["isError"], true);
     }
     fn task_source(database: &SharedCoreDatabase, binding: &str) -> (Value, Value) {
         let mut database = database.lock().unwrap();
@@ -288,7 +329,7 @@ mod tests {
         let mut other_catalogue=Vec::new(); let mut other_handlers=ToolMapHandler::new();
         attach(fixture.database.clone(),&std::fs::canonicalize(&other_project).unwrap(),
             Arc::new(crate::command_catalogue::CommandCatalogueSnapshot::load(&fixture.root.0.join("settings")).unwrap()),
-            fixture.profile.clone(),true,false,
+            fixture.profile.clone(),Options { allow_import:true, ..Default::default() },
             &mut other_catalogue,&mut other_handlers).unwrap();
         let other_router=McpGateway::new(GatewayConfig::new("other-project","1"),other_catalogue,other_handlers);
         let wrong_project:Value=serde_json::from_str(&other_router.handle_str(&json!({
@@ -421,7 +462,8 @@ mod tests {
         let mut catalogue=Vec::new();let mut handlers=ToolMapHandler::new();
         attach(fixture.database.clone(),&std::fs::canonicalize(fixture.root.0.join("project")).unwrap(),
             Arc::new(crate::command_catalogue::CommandCatalogueSnapshot::load(&settings).unwrap()),
-            fixture.profile.clone(),true,false,&mut catalogue,&mut handlers).unwrap();
+            fixture.profile.clone(),Options { allow_import:true, ..Default::default() },
+            &mut catalogue,&mut handlers).unwrap();
         // Selection is complete. Replace the file before the real handler
         // consumes the selected catalogue, rather than before validation.
         std::fs::write(settings.join("commands.json"),replacement.to_string()).unwrap();

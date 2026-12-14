@@ -571,11 +571,14 @@ impl RequestObservation {
 
     /// The same redacted request record, for a fixed internal read rather
     /// than a second HTTP request. No fabricated status or input frame.
-    pub(crate) fn batch_read(audit: Arc<RequestAudit>, name: &'static str, started: Instant) -> Self {
+    pub(crate) fn batch_read(audit: Arc<RequestAudit>, parent: &RequestDetails, name: &'static str, started: Instant) -> Self {
         let observation = Self::new_at(Some(audit), started);
+        let mut trace_id = None;
+        parent.update(|record| trace_id = record.trace_id.clone());
         observation.details.update(|record| {
             record.method = "tools/call";
             record.tool_name = Some(audit_tool_name(Some(name)));
+            record.trace_id = trace_id;
         });
         observation
     }
@@ -833,8 +836,14 @@ mod tests {
             (json!("x"), None),
         ] {
             let observation = RequestObservation::new(Some(audit.clone()));
-            let frame = json!({"method":"tools/list","params":{"_meta":meta}});
+            let frame = json!({"method":"tools/call","params":{"name":"bridge_execute","_meta":meta}});
             observation.details().observe_frame(frame.to_string().as_bytes());
+            let step = RequestObservation::batch_read(audit.clone(), observation.details(), "desktop_read_file", Instant::now());
+            step.details().update(|child| {
+                assert_eq!(child.trace_id.as_deref(), expected);
+                assert!(child.request_bytes.is_none() && child.response.is_none());
+            });
+            step.discard_silent();
             observation.complete(StatusCode::OK);
             let snapshot = audit.snapshot();
             let record = snapshot.records.last().unwrap();
