@@ -16,6 +16,7 @@ pub(crate) enum CatalogueSelection {
     Automation,
     Extensions,
     MissionFocus,
+    WebCode,
 }
 
 // Exact membership, not a prefix policy. New tools remain exclusive to the
@@ -92,6 +93,7 @@ impl CatalogueSelection {
             Self::Automation => "automation",
             Self::Extensions => "extensions",
             Self::MissionFocus => "mission-focus",
+            Self::WebCode => "web-code",
         }
     }
 
@@ -100,13 +102,15 @@ impl CatalogueSelection {
         match self {
             Self::Unified => true,
             Self::Core => CORE.contains(&name),
-            Self::Code => FILES.contains(&name) || COMMANDS.contains(&name) ||
+            Self::Code => crate::code_mode::TOOLS.contains(&name) || FILES.contains(&name) || COMMANDS.contains(&name) ||
                 PROCESSES.contains(&name) || matches!(name,"desktop_skill_manage"|"desktop_task_manage"),
             Self::Desktop => DESKTOP.contains(&name) || name == "desktop_artifact_manage",
             Self::Automation => DESKTOP.contains(&name) || PROCESSES.contains(&name) ||
                 COMMANDS.contains(&name) || matches!(name,"desktop_task_manage"|"desktop_skill_manage"|"desktop_artifact_manage"),
             Self::Extensions => EXTENSIONS.contains(&name),
             Self::MissionFocus => crate::mission_focus::BOOTSTRAP.contains(&name),
+            Self::WebCode => crate::code_mode::TOOLS.contains(&name)
+                || crate::read_batches::is_fixed_read(name) || name == crate::read_batches::TOOL_NAME,
         }
     }
 

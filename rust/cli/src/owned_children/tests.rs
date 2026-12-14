@@ -232,6 +232,9 @@ fn birth_metadata_failure_never_discards_a_successfully_launched_child() {
     assert!(child.finish().unwrap().is_none(), "metadata error is not cleanup");
     drop(fault);
     assert!(child.owns_process(pid).unwrap(), "root incarnation remains verifiable through its owned handle");
+    // terminate() closes stdin first. Wait until EOF can no longer win the race.
+    send(&mut child, json!({"action":"block-input"}));
+    read_until(&mut child, "input-blocked");
     child.terminate().unwrap();
     let (exit, _, _) = finish(&mut child);
     assert_eq!(exit.code, Some(1));
