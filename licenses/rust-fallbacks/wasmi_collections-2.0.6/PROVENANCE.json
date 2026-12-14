@@ -1,0 +1,17 @@
+{
+  "crate_sha256": "8b07dc3cdaeec8e0502b5fb00e92dbf1db10ee8c5324972b7045e68f896289f3",
+  "license": "MIT/Apache-2.0",
+  "package": "wasmi_collections@2.0.6",
+  "registry": "registry+https://github.com/rust-lang/crates.io-index",
+  "source_path": "crates/collections",
+  "source_revision": "73043945031ca07ab283bcad9d0d45c0c01cb4c7",
+  "upstream_notices": [
+    {
+      "file": "LICENSE-MIT",
+      "git_blob": "1399b075915d94e530b1aa7de1938139d713ab31",
+      "repository": "wasmi-labs/wasmi",
+      "revision": "73043945031ca07ab283bcad9d0d45c0c01cb4c7",
+      "sha256": "172bc1497507c1c363496bc23b0f16de8fa8e94befa85db6c8d9fa790e0a8657"
+    }
+  ]
+}
