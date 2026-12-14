@@ -6,6 +6,7 @@ import contextlib
 import hashlib
 import importlib.util
 import io
+import json
 from pathlib import Path
 import subprocess
 import tempfile
@@ -210,6 +211,12 @@ class DesktopSourceArchiveTests(unittest.TestCase):
         self.git("add", "--all")
         entries = self.entries(self.archive("reviewed.zip"))
         self.assertTrue(SOURCE.REVIEWED_RELEASE_INPUTS.issubset(entries))
+        root = "licenses/rust-fallbacks"
+        pins = json.loads((Path(__file__).resolve().parents[2] / root / "pins.json").read_bytes())
+        for label, pin in pins.items():
+            for name in pin["notices"]:
+                path = f"{root}/{label.replace('@', '-')}/{name}"
+                self.assertTrue(path in entries, path)
         self.assertNotIn(private, entries)
         missing = "native/winapp-patches/0004-exact-passive-window.patch"
         self.git("rm", "--cached", missing)
