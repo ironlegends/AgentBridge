@@ -7,7 +7,7 @@ type HANDLE = *mut c_void;
 #[repr(C)] struct TRUSTEE_W { multiple: *mut c_void, op: i32, form: i32, kind: i32, name: *mut c_void }
 #[repr(C)] struct EXPLICIT_ACCESS_W { perms: u32, mode: i32, inherit: u32, trustee: TRUSTEE_W }
 #[repr(C)] struct SECURITY_ATTRIBUTES { len: u32, sd: *mut c_void, inherit: i32 }
-#[repr(C)] struct STARTUPINFOW { cb: u32, reserved: *mut u16, desktop: *mut u16, title: *mut u16, d: [u32; 8],
+#[repr(C)] struct STARTUPINFOW { cb: u32, reserved: *mut u16, desktop: *mut u16, title: *mut u16, d: [u32; 7],
     flags: u32, show: u16, cb2: u16, r2: *mut u8, stdin: HANDLE, stdout: HANDLE, stderr: HANDLE }
 #[repr(C)] struct PROCESS_INFORMATION { process: HANDLE, thread: HANDLE, pid: u32, tid: u32 }
 #[repr(C)] #[derive(Default)] struct BASIC_LIMIT { a: i64, b: i64, flags: u32, min_ws: usize, max_ws: usize,
@@ -17,6 +17,7 @@ type HANDLE = *mut c_void;
     fn OpenProcessToken(p: HANDLE, access: u32, out: *mut HANDLE) -> i32;
     fn CreateRestrictedToken(t: HANDLE, flags: u32, nd: u32, d: *const c_void, np: u32, p: *const c_void,
         nr: u32, r: *const SID_AND_ATTRIBUTES, out: *mut HANDLE) -> i32;
+    fn ConvertSidToStringSidW(p: *mut c_void, out: *mut *mut u16) -> i32;
     fn ConvertStringSidToSidW(s: *const u16, out: *mut *mut c_void) -> i32;
     fn SetTokenInformation(t: HANDLE, class: u32, info: *const c_void, len: u32) -> i32;
     fn GetTokenInformation(t: HANDLE, class: u32, info: *mut c_void, len: u32, ret: *mut u32) -> i32;
@@ -28,6 +29,7 @@ type HANDLE = *mut c_void;
 }
 #[link(name = "kernel32")] extern "system" {
     fn GetCurrentProcess() -> HANDLE;
+    fn SetErrorMode(m: u32) -> u32;
     fn GetLastError() -> u32;
     fn CreatePipe(r: *mut HANDLE, w: *mut HANDLE, sa: *const SECURITY_ATTRIBUTES, size: u32) -> i32;
     fn SetHandleInformation(h: HANDLE, mask: u32, flags: u32) -> i32;
@@ -100,7 +102,7 @@ fn run(t: HANDLE, exe: &str, args: &str, cwd: &str, flags: u32, job: bool) -> St
             std::mem::forget(j);
         }
         ResumeThread(pi.thread);
-        let waited = WaitForSingleObject(pi.process, 8000);
+        let waited = WaitForSingleObject(pi.process, 5000);
         if waited != 0 { TerminateProcess(pi.process, 1); }
         let mut code = 0; GetExitCodeProcess(pi.process, &mut code);
         let mut out = Vec::new(); let mut buf = [0u8; 4096]; let mut n = 0;
@@ -113,23 +115,27 @@ fn run(t: HANDLE, exe: &str, args: &str, cwd: &str, flags: u32, job: bool) -> St
 fn main() {
     let a: Vec<String> = std::env::args().collect();
     let (project, dir) = (&a[1], &a[2]);
-    println!("whoami-elevated-check: running diag as {}", std::env::var("USERNAME").unwrap_or_default());
-    let variants: [(&str, Variant); 6] = [
+    unsafe { SetErrorMode(0x1 | 0x2 | 0x8000); }
+    unsafe {
+        let mut t = null_mut(); OpenProcessToken(GetCurrentProcess(), 0x8, &mut t);
+        let mut elevated = 0u32; let mut n = 0; GetTokenInformation(t, 20, (&mut elevated as *mut u32).cast(), 4, &mut n);
+        let mut buf = vec![0usize; 64]; GetTokenInformation(t, 1, buf.as_mut_ptr().cast(), 512, &mut n);
+        let mut s = null_mut(); ConvertSidToStringSidW(*(buf.as_ptr() as *const *mut c_void), &mut s);
+        let mut len = 0; while *s.add(len) != 0 { len += 1; }
+        println!("identity user={} elevated={elevated}", String::from_utf16_lossy(std::slice::from_raw_parts(s, len)));
+    }
+    let variants: [(&str, Variant); 3] = [
         ("T0 produit", Variant { low: true, everyone: false, dacl: &[] }),
         ("T1 dacl+P", Variant { low: true, everyone: false, dacl: &["P"] }),
         ("T2 dacl+P+RC", Variant { low: true, everyone: false, dacl: &["P", "S-1-5-12"] }),
-        ("T3 sans Low", Variant { low: false, everyone: false, dacl: &[] }),
-        ("T4 +Everyone", Variant { low: true, everyone: true, dacl: &[] }),
-        ("T5 +Everyone dacl+P", Variant { low: true, everyone: true, dacl: &["P"] }),
     ];
-    let exes = [("echo-dyn", format!("{dir}\\dyn\\lowil-echo.exe"), ""),
-                ("echo-static", format!("{dir}\\static\\lowil-echo.exe"), ""),
+    let exes = [("echo-static", format!("{dir}\\static\\lowil-echo.exe"), ""),
                 ("cmd", format!("{dir}\\cmd\\cmd.exe"), "/d /c echo READY")];
     for (name, v) in &variants {
         let t = token(project, v);
         for (ename, exe, args) in &exes {
             for (fname, f) in [("NO_WINDOW", 0x0800_0000u32), ("DETACHED", 0x8)] {
-                for job in [true, false] {
+                for job in [true] {
                     let cwd = exe.rsplit_once('\\').unwrap().0;
                     println!("{name:22} {ename:11} {fname:9} job={job:5} => {}", run(t, exe, args, cwd, f, job));
                 }
