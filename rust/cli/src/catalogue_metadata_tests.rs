@@ -205,7 +205,7 @@ fn validate_doc_overlay_against_real_schemas(
     Ok(())
 }
 
-fn build_portable_workstation_46_baseline(fix: &TempFixture, startup: DesktopProfile) -> Vec<ToolDefinition> {
+fn build_portable_workstation(fix: &TempFixture, startup: DesktopProfile, code: bool) -> Vec<ToolDefinition> {
     let db = Arc::new(Mutex::new(CoreDatabase::open_existing(&fix.db).unwrap()));
     let live = ProfileControl::new(startup);
     let commands = Arc::new(
@@ -276,8 +276,7 @@ fn build_portable_workstation_46_baseline(fix: &TempFixture, startup: DesktopPro
         &fix.project,
         commands.clone(),
         live.clone(),
-        true,
-        false,
+        crate::unified_core::Options { allow_import: true, code_mode: code, ..Default::default() },
         &mut catalogue,
         &mut handlers,
     )
@@ -325,6 +324,17 @@ fn build_portable_workstation_46_baseline(fix: &TempFixture, startup: DesktopPro
         serde_json::json!({"type": "object", "properties": {}, "additionalProperties": false}),
     ));
 
+    if code {
+        let base = if startup == DesktopProfile::FullyUnlocked { INVITATIONS_CATALOGUE_SHA256 }
+            else { RESTRICTED_INVITATIONS_CATALOGUE_SHA256 };
+        super::tool_docs::select_workstation_docs(&mut catalogue, base).unwrap();
+        assert_eq!(catalogue_digest(&catalogue).unwrap(), base);
+        // The portable fixture uses Windows definitions without native providers.
+        handlers.register("desktop_ui_snapshot", |_| unreachable!());
+        crate::read_batches::attach(files.clone(), live.clone(), &mut catalogue, &mut handlers);
+        crate::code_mode::attach(files, live, &mut catalogue, &mut handlers);
+        crate::compact::attach(&mut catalogue, &mut handlers);
+    }
     catalogue
 }
 
@@ -579,10 +589,29 @@ fn stdio_workspace_write_assembled_catalogue_adds_exact_five_tool_delta() {
 }
 
 #[test]
+fn code_mode_editions_retain_invitation_and_process_contracts() {
+    let fix = TempFixture::new("workstation-code-mode");
+    let digests = [DesktopProfile::WorkspaceWrite, DesktopProfile::FullyUnlocked].map(|startup| {
+        let tools = build_portable_workstation(&fix, startup, true);
+        assert_eq!(tools.len(), 50);
+        let find = |name| tools.iter().find(|t| t.name == name).unwrap();
+        assert_invitations_list_schema(find("agent_bridge_mission_list"));
+        assert_eq!(find("desktop_start_process").input_schema.pointer("/properties/executable").is_some(),
+            startup != DesktopProfile::FullyUnlocked);
+        for name in ["desktop_read_batch", "desktop_search", "desktop_list_directory", "desktop_read_file", "desktop_ui_snapshot", "agent_bridge_mission_list"] {
+            assert!(find(name).input_schema.pointer("/properties/output").is_some(), "{name}");
+        }
+        catalogue_digest(&tools).unwrap()
+    });
+    use crate::capability_manifest::{CODE_MODE_CATALOGUE_SHA256, RESTRICTED_CODE_MODE_CATALOGUE_SHA256};
+    assert_eq!(digests, [RESTRICTED_CODE_MODE_CATALOGUE_SHA256, CODE_MODE_CATALOGUE_SHA256]);
+}
+
+#[test]
 fn restricted_workstation_editions_preserve_the_process_boundary() {
     for startup in [DesktopProfile::WorkspaceWrite, DesktopProfile::ReadOnly, DesktopProfile::FullControl] {
         let fix = TempFixture::new("workstation-restricted");
-        let baseline = build_portable_workstation_46_baseline(&fix, startup);
+        let baseline = build_portable_workstation(&fix, startup, false);
         assert_eq!(baseline.len(), 46);
         assert_eq!(catalogue_digest(&baseline).unwrap(), RESTRICTED_ORIGINAL_CATALOGUE_SHA256);
         for seal in [RESTRICTED_DOCUMENTED_CATALOGUE_SHA256, RESTRICTED_INVITATIONS_CATALOGUE_SHA256] {
@@ -607,7 +636,7 @@ fn restricted_workstation_editions_preserve_the_process_boundary() {
 #[test]
 fn workstation_editions_portable_overlays_verify_digests_content_and_isolation() {
     let fix = TempFixture::new("workstation-46");
-    let baseline = build_portable_workstation_46_baseline(&fix, DesktopProfile::FullyUnlocked);
+    let baseline = build_portable_workstation(&fix, DesktopProfile::FullyUnlocked, false);
     let expected_names: BTreeSet<&str> = selected_tool_names(false).collect();
     let actual_names: BTreeSet<&str> = baseline.iter().map(|t| t.name.as_str()).collect();
     assert_eq!(baseline.len(), 46);

@@ -32,7 +32,7 @@ REFERENCED_NOTICES = {
 # modifications of Cargo's cache. The manifest digest binds exact packages,
 # source archives, provenance, license bytes and native SDK identities.
 PINNED_NOTICE_ROOT = "licenses/rust-fallbacks"
-PINNED_NOTICE_MANIFEST_SHA256 = "c0d0813ef81a766a88a82b89caaafedd1347b96a32a17a26698d4e140b8cd779"
+PINNED_NOTICE_MANIFEST_SHA256 = "cefcd9fc6e1125aeca142b4321d2424f44a4822804c85895396eb0c4540e2cae"
 CRATES_IO_SOURCE = "registry+https://github.com/rust-lang/crates.io-index"
 
 
@@ -81,12 +81,17 @@ def copy_reviewed_notices(project: Path, workspace: Path, pkg: dict, crate_dir: 
             pkg["source"], locked["checksum"], pkg.get("license")):
         raise ValueError("reviewed notice package identity changed")
     root = crate_dir.resolve()
-    raw = read_notice(root, root / ".cargo_vcs_info.json")
-    if raw is None:
-        raise ValueError("reviewed crate provenance exceeds budget")
-    vcs = json.loads(raw)
-    if (vcs["git"]["sha1"], vcs["path_in_vcs"]) != (pin["source_revision"], pin["source_path"]):
-        raise ValueError("reviewed notice upstream revision changed")
+    if "guest_sha256" in pin:
+        # The prebuilt QuickJS package supplies a build record instead of Cargo VCS metadata.
+        checked_cached_blob(root, "PROVENANCE.json", pin["provenance_sha256"])
+        checked_cached_blob(root, "blob/quickjs.wasm.gz", pin["guest_sha256"])
+    else:
+        raw = read_notice(root, root / ".cargo_vcs_info.json")
+        if raw is None:
+            raise ValueError("reviewed crate provenance exceeds budget")
+        vcs = json.loads(raw)
+        if (vcs["git"]["sha1"], vcs["path_in_vcs"]) != (pin["source_revision"], pin["source_path"]):
+            raise ValueError("reviewed notice upstream revision changed")
     for relative, digest in pin["native_files"].items():
         checked_cached_blob(root, relative, digest)
     copied = []

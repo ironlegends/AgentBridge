@@ -793,7 +793,7 @@ async fn capability_fix_http_uses_selected_commands_after_successful_hash_check(
         fixture._root.0.join("commands-core.sqlite")).unwrap()));
     let mut catalogue=Vec::new();let mut handlers=ToolMapHandler::new();
     crate::unified_core::attach(database,&std::fs::canonicalize(&project).unwrap(),selected,
-        ProfileControl::new(DesktopProfile::FullControl),false,false,&mut catalogue,&mut handlers).unwrap();
+        ProfileControl::new(DesktopProfile::FullControl),Default::default(),&mut catalogue,&mut handlers).unwrap();
     let checked=Arc::new(AtomicBool::new(false));
     let observed=Arc::clone(&checked);
     fixture.app.unified=Some(Arc::new(UnifiedRoute {catalogue:crate::catalogue_selection::CatalogueSelection::Unified,identity:identity(),

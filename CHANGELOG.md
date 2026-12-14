@@ -6,6 +6,7 @@ User-visible changes are grouped by version and dated using the UTC publication 
 
 ### Added
 
+- Optional [Code Mode](docs/TOOLS.md#code-mode) for MCP clients including Web chats. The dedicated `web-code` edition exposes ten tools for project reads, discovery and bounded local JavaScript. The two unified editions add compact outputs, grouped reads and Code Mode to the invitation catalogue. Existing grants and catalogues are unchanged. New selections require fresh OAuth consent. [Setup and rollback](docs/WORKSTATION-MODES.md#enable-code-mode).
 - Windows Workstation can use the 46-tool catalogue with a restricted startup profile. [Choose the matching manifest edition](docs/WORKSTATION-MODES.md#generate-and-check-unified-v1json-locally) to keep the startup ceiling and process policy intact. [#10](https://github.com/ironlegends/AgentBridge/issues/10)
 - Unix development builds verify standalone CLI archives against the packaged desktop companion. Linux window inspection rejects servers advertising Xwayland, even without Wayland session variables. [#1](https://github.com/ironlegends/AgentBridge/issues/1)
 - The local Chrome walkthrough supports selected project transfers on Linux (glibc) and macOS. It stages uploads privately and verifies new downloads before returning their hashes. [#9](https://github.com/ironlegends/AgentBridge/issues/9)

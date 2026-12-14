@@ -199,6 +199,8 @@ class RingNoticeTests(unittest.TestCase):
 
 
 class ReviewedUpstreamNoticeTests(unittest.TestCase):
+    base: Path
+    workspace: Path
     collect = RingNoticeTests.collect
 
     def setUp(self):
@@ -261,6 +263,26 @@ class ReviewedUpstreamNoticeTests(unittest.TestCase):
         (self.crate / "native.lib").write_bytes(b"different")
         with self.assertRaisesRegex(ValueError, "SDK member digest"):
             self.collect()
+
+    def test_prebuilt_guest_requires_the_reviewed_provenance_and_blob(self):
+        metadata = b'{"source_rev":"guest"}'
+        (self.crate / "PROVENANCE.json").write_bytes(metadata)
+        pin = dict(self.pin, native_files={}, guest_sha256=hashlib.sha256(self.native).hexdigest(),
+                   provenance_sha256=hashlib.sha256(metadata).hexdigest())
+        guest = self.crate / "blob" / "quickjs.wasm.gz"
+        guest.parent.mkdir()
+        guest.write_bytes(self.native)
+
+        def collect():
+            return NOTICES.copy_reviewed_notices(self.workspace, self.workspace, self.pkg, self.crate,
+                                                 self.base / "dist", self.base, pin)
+        for file in [guest, self.crate / "PROVENANCE.json"]:
+            original = file.read_bytes()
+            file.write_bytes(b"replaced")
+            with self.assertRaisesRegex(ValueError, "member digest"):
+                collect()
+            file.write_bytes(original)
+        self.assertTrue(collect())
 
     def test_mismatched_crate_revision_refused(self):
         (self.crate / ".cargo_vcs_info.json").write_text(
