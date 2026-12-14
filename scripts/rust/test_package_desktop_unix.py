@@ -353,7 +353,7 @@ class PackagingTests(unittest.TestCase):
             self.assertEqual([call.args[0][0] for call in launch.call_args_list], [str(cli)])
 
     def test_reviewed_closures_use_tracked_exact_defaults(self):
-        targets = {"aarch64-apple-darwin": (17, 12), "x86_64-unknown-linux-gnu": (25, 14)}
+        targets = {"aarch64-apple-darwin": (18, 13), "x86_64-unknown-linux-gnu": (26, 15)}
         for target, counts in targets.items():
             for package, count in zip((pkg.APP, pkg.CLI), counts):
                 with self.subTest(target=target, package=package):

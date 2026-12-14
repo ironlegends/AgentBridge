@@ -17,6 +17,7 @@ Agent Bridge turns ChatGPT Web, Gemini Web, and other compatible AI chats into l
 - Make better use of your existing AI subscriptions and web usage allowances.
 - Work on your computer from supported AI chats, including on your phone.
 - Collaborate across web and local AI agents, while controlling access on your machine.
+- On builds with [Code Mode](docs/WORKSTATION-MODES.md#enable-code-mode), give a Web chat a separate read-only project connection. It can summarize several documents in one local call. The default catalogue stays unchanged.
 
 ### Use your existing AI subscription
 

@@ -52,6 +52,8 @@ mod mission_focus;
 mod attempt_maintenance;
 mod remote_attempts;
 mod read_batches;
+mod compact;
+mod code_mode;
 pub(crate) mod unified_core;
 pub(crate) mod operation_admission;
 pub(crate) mod database_binding;
