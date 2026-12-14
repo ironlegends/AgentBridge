@@ -28,6 +28,18 @@ desktop or native qualification fixtures.
 | `agent-bridge-import` | `rust/import` | Explicit operator-supplied historical Task Room JSON importer into SQLite v8 (idempotent replays, conflict detection, non-executable `blocked` missions). |
 | `agent-bridge-web-launch` | `rust/web-launch` | Operator-approved Chrome launcher for opening dedicated ChatGPT project or Gemini notebook profiles without touching personal browser profiles. |
 
+### Gateway dependency check
+
+The CLI wires mission handlers into the router. Keep `agent-bridge-gateway` independent of `agent-bridge-missions`.
+After populating the root Cargo cache (`cargo fetch --locked`), run:
+
+```sh
+python3 scripts/rust/check_gateway_boundary.py
+cargo test --locked --offline -p agent-bridge-gateway
+```
+
+The local check uses locked, offline Cargo metadata with all features and no platform filter. It rejects a direct edge to the mission package, even under an alias or as a build or dev dependency. It does not inspect transitive dependencies or the separate Tauri workspace. Gateway tests cover routing behavior.
+
 ---
 
 ## 2. Core Security Invariants

@@ -125,7 +125,7 @@ Git checkpoints and confirmed workspace restore are available in the desktop **C
 - [MCP Tools](docs/TOOLS.md)
 - [Permissions and Security](docs/WORKSTATION-MODES.md)
 - [Schedules and Approved Reviews](docs/SCHEDULES-AND-REVIEWS.md)
-- [Architecture](docs/ARCHITECTURE.md)
+- [Architecture](docs/ARCHITECTURE.md) and the [local gateway dependency check](docs/ARCHITECTURE.md#gateway-dependency-check)
 - [CI budget and native qualification diagnostics](docs/CI-BUDGET.md#full-native-qualification)
 - [Unix Platform Parity](docs/UNIX-PARITY.md)
 - [MCP Modernization](docs/MCP-MODERNIZATION.md), including [durable mission tasks and confirmations](docs/MCP-MODERNIZATION.md#mission-tasks-and-confirmations) and [outbound tasks](docs/MCP-MODERNIZATION.md#outbound-tasks)
