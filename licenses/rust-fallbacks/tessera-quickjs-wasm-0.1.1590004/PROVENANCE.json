@@ -1,0 +1,40 @@
+{
+  "crate_sha256": "afc23cd75021fc4a6178aa2aac4c30a3a8b0fff7ea3eaf8cdf26ab9f9d91113d",
+  "guest_lock_sha256": "b362ab59a4c7ea58ab9d54bb24461a6bab2902702b0bb9c43d6e746a45481e4e",
+  "guest_sha256": "d550f231cdf041d73c60b7f7490b8e104e3271ae8115e9ac1fa279850d3e522e",
+  "license": "MIT",
+  "package": "tessera-quickjs-wasm@0.1.1590004",
+  "provenance_sha256": "c65684d3937bc199bf8145312f2cc7a9011e90a327e5cbe8c839da790c88a1de",
+  "registry": "registry+https://github.com/rust-lang/crates.io-index",
+  "source": "https://github.com/kindlingai/tessera-quickjs-wasm",
+  "source_revision": "155829a6798277cbd67850732c41b1b0f9d5e9e3",
+  "upstream_notices": [
+    {
+      "file": "LICENSE",
+      "git_blob": "fae657320cdf957cab10654ac39990fdb20e97ef",
+      "repository": "quickjs-ng/quickjs",
+      "revision": "8e7b152cc9749166d3b454ac12eb5e6adb013cf1",
+      "sha256": "96f73f9d2a16c21a36b418f06073be26e7d6d5e7c1bc99756b21a4f2c74ef171"
+    },
+    {
+      "file": "LICENSE",
+      "git_blob": "3aa726b708598dbbf587e7ca2dcd0eff4987bef7",
+      "repository": "DelSkayn/rquickjs",
+      "revision": "3c02ca7bfb2b90f6102b4544977234e4abc6cb6b",
+      "sha256": "976ad3d07927343ab99b31510625acba89eac8e0e517c712925620ddeda91b70"
+    },
+    {
+      "file": "LICENSE",
+      "git_blob": "2c7eabb59093ea117d73b20effdd0414f87b2af2",
+      "repository": "Nugine/simd",
+      "revision": "d74c030d9dc4f3cae02146d1f497ff62726ef09a",
+      "sha256": "71674605ec4c087fe9eb534e3e4f9e26eb2e4aabcd76a29fd156c6a844d44b3d"
+    },
+    {
+      "file": "LICENSE",
+      "git_blob": "855285711523ad7fe2f0bfeb92d6f803a88951a8",
+      "repository": "swc-project/swc-sourcemap",
+      "sha256": "7516e1cf340213f60d96bca77bb012882dbf80e7cca5922c914174f605d9ef71"
+    }
+  ]
+}
