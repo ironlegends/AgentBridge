@@ -270,7 +270,7 @@ agent-bridge oauth requests /path/to/private/oauth-workstation-unlocked <https-w
 agent-bridge oauth approve /path/to/private/oauth-workstation-unlocked <https-workstation-origin> workstation <request-id> <exact-callback-url>
 ```
 
-The console's OAuth page provides the same local enrollment and approval workflow. Review the pending client and its exact callback. A live mode change inside an existing startup ceiling does not require these steps again.
+The console's OAuth page provides the same local enrollment and approval workflow. Review the pending client, its request ID and its exact callback. A live mode change inside an existing startup ceiling does not require these steps again.
 
 ## Direct process requests
 
