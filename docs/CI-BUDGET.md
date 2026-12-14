@@ -12,7 +12,8 @@ by `ci_scope.py` for non-doc changes including `app/` and JS files):
   also uses `-D warnings` for the warning-clean subset: core, import, leases,
   and web-launch. Other warnings are reported without suppression.
 - Type-check the Windows code with `cargo clippy --locked --target x86_64-pc-windows-gnu --workspace --all-targets`
-  and the MinGW-w64 C compiler, so `cfg(windows)` code compiles on every ready PR.
+  and the MinGW-w64 C compiler on ready code PRs. This covers `cfg(windows)`
+  in the root workspace, not the separate desktop app or MSVC-only paths.
   This cross check does not link, run or qualify Windows binaries.
 - Compile all root workspace tests and run the portable non-CLI crates. Run
   selected CLI tests from `runtime::catalogue_metadata_tests`,
