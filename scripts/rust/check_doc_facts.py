@@ -40,6 +40,9 @@ EDITION_CONSTANTS: tuple[tuple[str, str], ...] = (
     ("restricted-original", "RESTRICTED_ORIGINAL_CATALOGUE_SHA256"),
     ("restricted-documented", "RESTRICTED_DOCUMENTED_CATALOGUE_SHA256"),
     ("restricted-invitations", "RESTRICTED_INVITATIONS_CATALOGUE_SHA256"),
+    ("web-code", "WEB_CODE_CATALOGUE_SHA256"),
+    ("code-mode", "CODE_MODE_CATALOGUE_SHA256"),
+    ("restricted-code-mode", "RESTRICTED_CODE_MODE_CATALOGUE_SHA256"),
 )
 
 OPTIONAL_KNOWN_TOOLS: tuple[str, ...] = (

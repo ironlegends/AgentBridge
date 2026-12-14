@@ -219,6 +219,7 @@ class PackagingTests(unittest.TestCase):
                     self.assertEqual(index["build"]["release_channel"], channel)
                     self.assertEqual(index["acknowledged_reviews"], self.matrix_records(target, index["package"]))
 
+    @unittest.skipUnless(os.name == "posix", "requires POSIX file modes and symlinks")
     def test_snapshot_modes_content_and_links(self):
         pkg.put(self.root / "binary", b"fixture", 0o755)
         before = pkg.snapshot(self.root)
@@ -292,6 +293,7 @@ class PackagingTests(unittest.TestCase):
             self.assertEqual(probe.call_count, 5)
             stop.assert_called_once_with(process, False)
 
+    @unittest.skipUnless(os.name == "posix", "requires a POSIX shell executable fixture")
     def test_extracted_companion_exact_version_and_disposable_env(self):
         binary = self.root / "unpacked" / pkg.CLI
         env = pkg.smoke_env(self.root / "smoke")
@@ -311,6 +313,7 @@ class PackagingTests(unittest.TestCase):
                 with patch.object(pkg, "CLI_VERSION_SECONDS", 0.2), self.assertRaises(error):
                     pkg.companion_version(binary, "2.5.0", env)
 
+    @unittest.skipUnless(os.name == "posix", "requires a POSIX shell executable fixture")
     def test_qualify_preserves_observed_window_proof_and_checks_companion_first(self):
         gui, cli = self.root / pkg.APP, self.root / pkg.CLI
         pkg.put(gui, b"GUI fixture", 0o755)
@@ -353,7 +356,7 @@ class PackagingTests(unittest.TestCase):
             self.assertEqual([call.args[0][0] for call in launch.call_args_list], [str(cli)])
 
     def test_reviewed_closures_use_tracked_exact_defaults(self):
-        targets = {"aarch64-apple-darwin": (17, 12), "x86_64-unknown-linux-gnu": (25, 14)}
+        targets = {"aarch64-apple-darwin": (18, 13), "x86_64-unknown-linux-gnu": (26, 15)}
         for target, counts in targets.items():
             for package, count in zip((pkg.APP, pkg.CLI), counts):
                 with self.subTest(target=target, package=package):
@@ -426,6 +429,7 @@ class PackagingTests(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     pkg.tracked_review_keys(self.root, index)
 
+    @unittest.skipUnless(os.name == "posix", "requires POSIX file modes for the ZIP round trip")
     def test_mac_layout_and_zip_permissions(self):
         # Minimal PNG headers test the packaging contract, not image rendering.
         for size, filename in ((32, "32x32.png"), (128, "128x128.png"), (256, "128x128@2x.png")):

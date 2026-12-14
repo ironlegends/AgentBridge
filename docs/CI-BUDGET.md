@@ -35,7 +35,10 @@ treating changes as documentation.
 
 The explicit CLI selection expands from 9 to 24 tests. Compare the test execution
 time separately from dependency installation and cold desktop compilation when
-reviewing changes against the existing 15-minute quick lane budget.
+reviewing changes against the existing 15-minute quick lane budget. Steps that
+install Ubuntu packages remove only the Microsoft feed entries from the runner's
+`microsoft-prod.list`, then try the index refresh and installation up to three
+times, 30 seconds apart.
 
 Superseded workflow runs on the same ref and lane are canceled. Automatic CI
 never launches the expensive native matrix.

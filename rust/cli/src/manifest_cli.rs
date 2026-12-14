@@ -3,7 +3,8 @@ use crate::capability_manifest::{
     verify_resource_seals, BundleSelection, DesktopSelection, FileScopeSelection, UnifiedSelection,
     DOCUMENTED_CATALOGUE_SHA256, INVITATIONS_CATALOGUE_SHA256, ORIGINAL_CATALOGUE_SHA256,
     RESTRICTED_DOCUMENTED_CATALOGUE_SHA256, RESTRICTED_INVITATIONS_CATALOGUE_SHA256,
-    RESTRICTED_ORIGINAL_CATALOGUE_SHA256,
+    RESTRICTED_ORIGINAL_CATALOGUE_SHA256, WEB_CODE_CATALOGUE_SHA256,
+    CODE_MODE_CATALOGUE_SHA256, RESTRICTED_CODE_MODE_CATALOGUE_SHA256,
 };
 use crate::catalogue_selection::CatalogueSelection;
 use crate::runtime::RuntimeError;
@@ -27,10 +28,13 @@ const EDITIONS: &[(&str, &str)] = &[
     ("restricted-original", RESTRICTED_ORIGINAL_CATALOGUE_SHA256),
     ("restricted-documented", RESTRICTED_DOCUMENTED_CATALOGUE_SHA256),
     ("restricted-invitations", RESTRICTED_INVITATIONS_CATALOGUE_SHA256),
+    ("web-code", WEB_CODE_CATALOGUE_SHA256),
+    ("code-mode", CODE_MODE_CATALOGUE_SHA256),
+    ("restricted-code-mode", RESTRICTED_CODE_MODE_CATALOGUE_SHA256),
 ];
 
 pub(crate) const USAGE: &str = "\
-agent-bridge manifest generate <private-settings-directory> --release <extracted-release-directory> --private-root <private-automation-directory> --file-scope <workspace|allowed-roots|os-user> [--allowed-root <directory>]... [--project <absolute-project-directory>] [--protected-root <directory>]... [--edition <original|documented|invitations|restricted-original|restricted-documented|restricted-invitations>]
+agent-bridge manifest generate <private-settings-directory> --release <extracted-release-directory> --private-root <private-automation-directory> --file-scope <workspace|allowed-roots|os-user> [--allowed-root <directory>]... [--project <absolute-project-directory>] [--protected-root <directory>]... [--edition <original|documented|invitations|restricted-original|restricted-documented|restricted-invitations|web-code|code-mode|restricted-code-mode>]
 agent-bridge manifest check <private-settings-directory> [--project <absolute-project-directory>] [--protected-root <directory>]... [--release <extracted-release-directory>]";
 
 #[derive(Deserialize)]
@@ -213,6 +217,8 @@ fn generate(settings_dir: &Path, options: &[OsString]) -> Result<(), RuntimeErro
     };
 
     let (edition_name, catalogue_sha256) = edition.unwrap_or(("original", ORIGINAL_CATALOGUE_SHA256));
+    let web = edition_name == "web-code";
+    let code = web || matches!(edition_name, "code-mode" | "restricted-code-mode");
 
     let settings_dir = verify_private_dir(settings_dir)
         .map_err(|e| format!("Invalid private settings directory: {e}"))?;
@@ -237,7 +243,7 @@ fn generate(settings_dir: &Path, options: &[OsString]) -> Result<(), RuntimeErro
         version: 1,
         policy_version: 1,
         catalogue_sha256: catalogue_sha256.to_owned(),
-        catalogue: CatalogueSelection::Unified,
+        catalogue: if web { CatalogueSelection::WebCode } else { CatalogueSelection::Unified },
         focused_mission_id: None,
         private_root,
         file_scope,
@@ -245,7 +251,8 @@ fn generate(settings_dir: &Path, options: &[OsString]) -> Result<(), RuntimeErro
         mission_handoff: false,
         attempt_maintenance: None,
         remote_attempts: None,
-        read_batches: false,
+        read_batches: code,
+        code_mode: code,
         browser: BundleSelection {
             bundle_root: release.browser_root,
             manifest_sha256: release.browser_sha256.clone(),
@@ -306,9 +313,23 @@ enum CatalogueCheck {
 }
 
 fn check_catalogue_seal(selection: &UnifiedSelection) -> Result<CatalogueCheck, String> {
+    if selection.catalogue == CatalogueSelection::WebCode || selection.catalogue_sha256 == WEB_CODE_CATALOGUE_SHA256 {
+        return if selection.catalogue == CatalogueSelection::WebCode && selection.catalogue_sha256 == WEB_CODE_CATALOGUE_SHA256 {
+            Ok(CatalogueCheck::Verified("web-code"))
+        } else {
+            Err("The web-code seal requires the matching Web Code selection.".into())
+        };
+    }
     let standard_edition = EDITIONS.iter().find(|(_, seal)| *seal == selection.catalogue_sha256)
         .map(|(name, _)| *name);
-    match (selection.is_standard_unified_46(), standard_edition) {
+    if let Some(edition @ ("code-mode" | "restricted-code-mode")) = standard_edition {
+        return if selection.is_unified_edition(true) {
+            Ok(CatalogueCheck::Verified(edition))
+        } else {
+            Err("The Code Mode seal requires the unified catalogue with code_mode and read_batches.".into())
+        };
+    }
+    match (selection.is_unified_edition(false), standard_edition) {
         (true, Some(edition)) => Ok(CatalogueCheck::Verified(edition)),
         (true, None) => Err(
             "catalogue_sha256 does not match a standard 46-tool seal. Startup verifies the exact runtime digest.".into(),
@@ -439,6 +460,7 @@ mod tests {
             attempt_maintenance: None,
             remote_attempts: None,
             read_batches: false,
+            code_mode: false,
             browser: bundle("browser"),
             windows: bundle("windows"),
             agent_desktop: DesktopSelection {
@@ -455,6 +477,18 @@ mod tests {
         for &(name, seal) in EDITIONS {
             let mut selection = sample_selection();
             selection.catalogue_sha256 = seal.to_owned();
+            if matches!(name, "web-code" | "code-mode" | "restricted-code-mode") {
+                assert!(check_catalogue_seal(&selection).is_err());
+                if name == "web-code" { selection.catalogue = CatalogueSelection::WebCode; }
+                selection.read_batches = true;
+                selection.code_mode = true;
+                assert_eq!(check_catalogue_seal(&selection), Ok(CatalogueCheck::Verified(name)));
+                selection.catalogue = CatalogueSelection::Code;
+                assert!(check_catalogue_seal(&selection).is_err());
+                selection.catalogue_sha256 = ORIGINAL_CATALOGUE_SHA256.into();
+                assert!(check_catalogue_seal(&selection).is_err());
+                continue;
+            }
             assert_eq!(check_catalogue_seal(&selection), Ok(CatalogueCheck::Verified(name)));
             selection.read_batches = true;
             assert!(check_catalogue_seal(&selection).is_err());

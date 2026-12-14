@@ -88,8 +88,8 @@ class CheckDocFactsTests(unittest.TestCase):
             payload["facts"],
             {
                 "editions": [
-                    "documented", "invitations", "original",
-                    "restricted-documented", "restricted-invitations", "restricted-original",
+                    "code-mode", "documented", "invitations", "original", "restricted-code-mode",
+                    "restricted-documented", "restricted-invitations", "restricted-original", "web-code",
                 ],
                 "schema_version": 8,
                 "crate_count": 14,
