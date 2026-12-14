@@ -170,6 +170,7 @@ exit $code
                         f'sys.exit({code} if \'--workspace\' in sys.argv else 0)"'
                     )
                     cmd = re.sub(r"(?m)^cargo (?=build|test)", lambda _: fake + " ", cmd)
+                    cmd = re.sub(r"(?m)^rustc ", lambda _: f'"{sys.executable}" -c "" ', cmd)
                     batch = root / "run.cmd"
                     batch.write_text(cmd, encoding="ascii")
                     run = subprocess.run(
