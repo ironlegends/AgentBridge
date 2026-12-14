@@ -20,6 +20,7 @@ type HANDLE = *mut c_void;
     fn ConvertStringSidToSidW(s: *const u16, out: *mut *mut c_void) -> i32;
     fn SetTokenInformation(t: HANDLE, class: u32, info: *const c_void, len: u32) -> i32;
     fn GetTokenInformation(t: HANDLE, class: u32, info: *mut c_void, len: u32, ret: *mut u32) -> i32;
+    fn GetLengthSid(s: *mut c_void) -> u32;
     fn SetEntriesInAclW(n: u32, e: *const EXPLICIT_ACCESS_W, old: *mut c_void, new: *mut *mut c_void) -> u32;
     fn CreateProcessAsUserW(t: HANDLE, app: *const u16, cmd: *mut u16, pa: *const c_void, ta: *const c_void,
         inherit: i32, flags: u32, env: *const c_void, cwd: *const u16, si: *const STARTUPINFOW,
@@ -56,7 +57,7 @@ fn token(project: &str, v: &Variant) -> HANDLE {
         assert!(CreateRestrictedToken(base, 1, 0, null(), 0, null(), r.len() as u32, r.as_ptr(), &mut t) != 0, "restrict {}", GetLastError());
         if v.low {
             let label = SID_AND_ATTRIBUTES { sid: sid("S-1-16-4096"), attributes: 0x20 };
-            assert!(SetTokenInformation(t, 25, (&label as *const SID_AND_ATTRIBUTES).cast(), 64) != 0, "label {}", GetLastError());
+            assert!(SetTokenInformation(t, 25, (&label as *const SID_AND_ATTRIBUTES).cast(), 16 + GetLengthSid(label.sid)) != 0, "label {}", GetLastError());
         }
         if !v.dacl.is_empty() {
             let mut buf = vec![0usize; 512]; let mut n = 0;
