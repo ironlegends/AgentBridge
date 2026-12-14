@@ -132,7 +132,7 @@ const resumed = await dispatch({
 
 - **Bounded eligibility:** Requires `in_progress` (`revision >= 3`), a Stage 1 `start` checkpoint (`submitted` + `thread_hash`) strictly predating `subtask.mission_revision`, a later Stage 1 `timed_out_waiting_in_progress` or `receipt_poll_failed` checkpoint (it may directly follow the pickup, with no other mission change between them), no `work`/claim record, thread verification (`verifyGeminiRecoveryThread`: matching SHA-256 of canonical thread ID, START user turn present, WORK absent; no raw URLs/tab IDs in checkpoints), and a single compare-and-swap `agent_bridge_mission_checkpoint` using `if_revision` set to the later of `subtask.mission_revision` and that Stage 1 checkpoint's revision, both read from the server. Older unbound attempts or subsequent unrelated mission changes decline automatic delivery (`refused_recovery_ineligible` / `refused_recovery_claim`) for manual reconciliation.
 
-- **Early pickup:** If the worker picks up the task before the START checkpoint is stored, a failed Stage 1 readback requires manual reconciliation. Inspect the mission and the original thread. Do not resend.
+- **Early pickup:** If the worker picks up the task before the START checkpoint is stored, a failed Stage 1 readback requires manual reconciliation. The same applies when the readback right after a successful recovery claim fails: recovery returns `receipt_poll_failed` and later attempts refuse. Inspect the mission and the original thread. Do not resend.
 
 ## Invariants & Honest Limitations
 
@@ -149,7 +149,7 @@ const resumed = await dispatch({
 
 ## Server Receipts & Provenance
 
-A delivery or final checkpoint refused with `CONFLICT_REVISION` is retried once at the fresh mission revision. If a delivery checkpoint still cannot be saved, the result includes `checkpointError`. Inspect the existing thread and task before any further delivery. A failed readback keeps the last known `subtask` and adds `error`, so a `single` send still reports `sent: true`.
+A delivery or final checkpoint refused with `CONFLICT_REVISION` is retried once at the fresh mission revision. If a delivery or final checkpoint still cannot be saved, the result includes `checkpointError`. Inspect the existing thread and task before any further delivery. A failed readback keeps the last known `subtask` and adds `error`, so a `single` send still reports `sent: true`.
 
 Never treat chat output as a receipt. Acceptance comes only from `agent_bridge_mission_subtask_list` (`subtask.status` + `subtask.assignee_context_id` + `subtask.revision`):
 

@@ -1725,7 +1725,7 @@ test("Gemini pickup races and failed readbacks never lose a send or send work tw
   b.store.mutate({ status: "in_progress" });
   assert.deepEqual([(await recover(b.tools)).outcome, workSends(b.sent)], ["completed", 1]);
 
-  // Pickup just before or just after the timeout checkpoint observes the mission (a CAS conflict): resumed once.
+  // Pickup just before or just after the timeout checkpoint observes the mission (the latter is a CAS conflict): resumed once.
   for (const late of [false, true]) {
     let observes = 0;
     const c = setup({ observe: async (s) => {
