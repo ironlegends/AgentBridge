@@ -11,14 +11,17 @@ class AptSourcesTests(unittest.TestCase):
     @unittest.skipUnless(sys.platform == "linux", "Ubuntu runner tools")
     def test_only_active_microsoft_entries_are_removed(self):
         workflows = Path(__file__).resolve().parents[2] / ".github/workflows"
-        texts = [(workflows / name).read_text(encoding="utf-8").replace("\\\n", "") for name in ("ci.yml", "desktop-unix.yml")]
-        commands = [
-            shlex.split(line)
-            for text in texts
-            for line in text.splitlines()
-            if line.strip().startswith("sudo find /etc/apt/sources.list.d ")
-        ]
-        self.assertEqual(len(commands), sum(text.count("apt-get update") for text in texts))
+        commands = []
+        for name in ("ci.yml", "desktop-unix.yml"):
+            text = (workflows / name).read_text(encoding="utf-8").replace("\\\n", "")
+            self.assertIn("apt-get update", text, name)
+            for step in text.split("\n      - "):
+                filters = [line for line in step.splitlines() if line.strip().startswith("sudo find /etc/apt/sources.list.d ")]
+                if filters or "apt-get update" in step:
+                    self.assertEqual(len(filters), 1, step)
+                    self.assertEqual(step.count("apt-get update"), 1, step)
+                    self.assertLess(step.index(filters[0]), step.index("apt-get update"), step)
+                    commands.append(shlex.split(filters[0]))
         for command in commands:
             with self.subTest(command=command), tempfile.TemporaryDirectory() as tmp:
                 mixed = Path(tmp, "microsoft-prod.list")
