@@ -902,8 +902,7 @@ fn persist_batch(
         *saved_local_losses = local_losses;
     }
     // A failed counter write or cleanup leaves the shared pending day intact.
-    let _ = usage::update(dir, now_ms, batch, &status.usage_day)
-        .and_then(|_| usage::complete_update(dir, pending_usage));
+    let _ = usage::update(dir, now_ms, batch, &status.usage_day, pending_usage);
 
     Ok(())
 }

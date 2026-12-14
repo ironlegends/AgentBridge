@@ -88,13 +88,12 @@ struct Day {
 }
 
 fn add(rows: &mut Vec<Day>, day: u64, call: Call) {
-    if let Some(row) = rows.iter_mut().rev().find(|row| row.day == day && row.provider == call.provider) {
-        row.totals.add(call);
-    } else {
-        let mut totals = Totals::default();
-        totals.add(call);
-        rows.push(Day { day, provider: call.provider.into(), totals });
-    }
+    let index = rows.iter().rposition(|row| row.day == day && row.provider == call.provider)
+        .unwrap_or_else(|| {
+            rows.push(Day { day, provider: call.provider.into(), totals: Totals::default() });
+            rows.len() - 1
+        });
+    rows[index].totals.add(call);
 }
 
 fn load(dir: &Path) -> Result<Vec<Day>, AuditHistoryError> {
@@ -111,13 +110,6 @@ fn incomplete_day(dir: &Path) -> Result<Option<u64>, AuditHistoryError> {
     super::read_private_json(dir, INCOMPLETE_FILE, 64)
 }
 
-fn set_incomplete_day(dir: &Path, day: Option<u64>) -> Result<(), AuditHistoryError> {
-    match day {
-        Some(day) => super::write_private_json(dir, INCOMPLETE_FILE, &day),
-        None => super::remove_verified_segment(&dir.join(INCOMPLETE_FILE)),
-    }
-}
-
 pub(super) struct Pending(Option<u64>);
 
 // Called under the history writer's exclusive lock, before any batch writes.
@@ -130,20 +122,12 @@ pub(super) fn begin_update(dir: &Path, now_ms: u64, batch: &[PersistedAuditRecor
         .filter(|day| *day <= today && today - *day < DAYS).max() else { return Ok(None); };
     let previous = incomplete_day(dir)?.filter(|day| today.saturating_sub(*day) < DAYS);
     if previous.is_some_and(|previous| previous >= day) { return Ok(None); }
-    set_incomplete_day(dir, Some(day))?;
+    super::write_private_json(dir, INCOMPLETE_FILE, &day)?;
     Ok(Some(Pending(previous)))
 }
 
-pub(super) fn complete_update(dir: &Path, pending: Option<Pending>) -> Result<(), AuditHistoryError> {
-    if let Some(Pending(previous)) = pending {
-        // A healthy batch must preserve an earlier gap and its original expiry.
-        set_incomplete_day(dir, previous)?;
-    }
-    Ok(())
-}
-
 pub(super) fn update(dir: &Path, now_ms: u64, batch: &[PersistedAuditRecord],
-    last_day: &super::AtomicU64) -> Result<(), AuditHistoryError> {
+    last_day: &super::AtomicU64, pending: Option<Pending>) -> Result<(), AuditHistoryError> {
     let today = now_ms / DAY_MS;
     // An unbroken stream of pings can keep the writer's idle timeout from firing.
     if last_day.load(Ordering::Relaxed) == today && batch.iter().all(|r| r.usage.is_none()) {
@@ -153,21 +137,24 @@ pub(super) fn update(dir: &Path, now_ms: u64, batch: &[PersistedAuditRecord],
     let before = rows.len();
     rows.retain(|r| r.day <= today && today - r.day < DAYS);
     let mut changed = before != rows.len();
-    for r in batch {
-        if let Some(call) = r.usage {
-            let day = r.timestamp_unix_ms / DAY_MS;
-            if day <= today && today - day < DAYS {
-                add(&mut rows, day, call);
-                changed = true;
-            }
+    for (record, call) in batch.iter().filter_map(|r| r.usage.map(|call| (r, call))) {
+        let day = record.timestamp_unix_ms / DAY_MS;
+        if day <= today && today - day < DAYS {
+            add(&mut rows, day, call);
+            changed = true;
         }
     }
     if changed { super::write_private_json(dir, FILE, &rows)?; }
-    if incomplete_day(dir)?.is_some_and(|day| today.saturating_sub(day) >= DAYS) {
-        set_incomplete_day(dir, None)?;
+    if pending.is_none() && incomplete_day(dir)?.is_some_and(|day| today.saturating_sub(day) >= DAYS) {
+        super::remove_verified_segment(&dir.join(INCOMPLETE_FILE))?;
     }
     last_day.store(today, Ordering::Relaxed);
-    Ok(())
+    // A healthy batch restores the earlier gap and its original expiry.
+    match pending {
+        Some(Pending(Some(day))) => super::write_private_json(dir, INCOMPLETE_FILE, &day),
+        Some(Pending(None)) => super::remove_verified_segment(&dir.join(INCOMPLETE_FILE)),
+        None => Ok(()),
+    }
 }
 
 #[derive(Debug, Serialize)]
