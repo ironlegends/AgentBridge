@@ -12,6 +12,7 @@ use std::fs::{self, File};
 use std::io::{BufRead, BufReader, Read, Seek, SeekFrom, Write};
 
 mod retention;
+pub(crate) mod usage;
 use retention::{retain_segments, SegmentAge};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -88,6 +89,9 @@ pub(crate) struct PersistedAuditRecord {
     pub(crate) duration_ms: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) wire_usage: Option<WireUsage>,
+    // Writer input only. Keep the strict v1 history format unchanged.
+    #[serde(skip)]
+    pub(crate) usage: Option<usage::Call>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) context_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -415,6 +419,7 @@ impl PersistedAuditRecord {
             error_code: sanitize_error_code(error_code),
             duration_ms,
             wire_usage: None,
+            usage: None,
             context_id: None,
             mission_id: None,
             trace_id: None,
@@ -558,6 +563,8 @@ enum SinkCommand {
 #[derive(Default)]
 struct WriterStatus {
     available: AtomicBool,
+    usage_incomplete: AtomicBool,
+    usage_day: AtomicU64,
     closing: AtomicBool,
     prior_lost: AtomicU64,
     session_lost: AtomicU64,
@@ -729,16 +736,18 @@ fn writer_loop(
         let first = if startup {
             startup = false;
             None
-        } else if let Some(oldest) = ages.values().map(|age| age.oldest).min() {
-            let expires = oldest.saturating_add(duration_ms_u64(config.max_age));
-            let wait = Duration::from_millis(expires.saturating_sub(config.now_unix_ms()).max(1000));
+        } else {
+            // Expire old daily totals even if all detailed segments have aged out.
+            let wait = ages.values().map(|age| age.oldest).min().map_or(86_400_000, |oldest| {
+                let expires = oldest.saturating_add(duration_ms_u64(config.max_age));
+                expires.saturating_sub(config.now_unix_ms()).clamp(1000, 86_400_000)
+            });
+            let wait = Duration::from_millis(wait);
             match rx.recv_timeout(wait) {
                 Ok(command) => Some(command),
                 Err(mpsc::RecvTimeoutError::Timeout) => None,
                 Err(mpsc::RecvTimeoutError::Disconnected) => break,
             }
-        } else {
-            match rx.recv() { Ok(command) => Some(command), Err(_) => break }
         };
         let mut batch = Vec::new();
         let mut flushes = Vec::new();
@@ -880,6 +889,10 @@ fn persist_batch(
         write_meta_atomic(dir, external_losses.saturating_add(local_losses))?;
         *saved_local_losses = local_losses;
     }
+    // Counters may be unavailable without making the request log unavailable.
+    if usage::update(dir, now_ms, batch, &status.usage_day).is_err() {
+        status.usage_incomplete.store(true, Ordering::Release);
+    }
 
     Ok(())
 }
@@ -988,7 +1001,17 @@ fn list_segments(dir: &Path) -> Result<Vec<SegmentInfo>, AuditHistoryError> {
 }
 
 fn read_meta(dir: &Path) -> Result<Option<PersistedMeta>, AuditHistoryError> {
-    let path = dir.join(META_FILE_NAME);
+    let meta: Option<PersistedMeta> = read_private_json(dir, META_FILE_NAME, MAX_META_BYTES)?;
+    if meta.as_ref().is_some_and(|m| m.schema_version != SCHEMA_VERSION) {
+        return Err(AuditHistoryError::new("unsupported audit metadata schema"));
+    }
+    Ok(meta)
+}
+
+fn read_private_json<T: serde::de::DeserializeOwned>(
+    dir: &Path, name: &str, limit: u64,
+) -> Result<Option<T>, AuditHistoryError> {
+    let path = dir.join(name);
     match fs::symlink_metadata(&path) {
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(err) => return Err(err.into()),
@@ -996,7 +1019,7 @@ fn read_meta(dir: &Path) -> Result<Option<PersistedMeta>, AuditHistoryError> {
             if !md.is_file()
                 || md.file_type().is_symlink()
                 || private_store::is_reparse(&md)
-                || md.len() > MAX_META_BYTES
+                || md.len() > limit
             {
                 return Err(AuditHistoryError::new("unsafe audit metadata file"));
             }
@@ -1004,34 +1027,33 @@ fn read_meta(dir: &Path) -> Result<Option<PersistedMeta>, AuditHistoryError> {
     }
     let file = private_store::open_private_file(&path, private_store::OpenMode::Read)?;
     let mut bytes = Vec::new();
-    file.take(MAX_META_BYTES + 1).read_to_end(&mut bytes)?;
-    if bytes.len() as u64 > MAX_META_BYTES {
+    file.take(limit + 1).read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > limit {
         return Err(AuditHistoryError::new("audit metadata exceeds limit"));
     }
-    let meta: PersistedMeta = serde_json::from_slice(&bytes)?;
-    if meta.schema_version != SCHEMA_VERSION {
-        return Err(AuditHistoryError::new("unsupported audit metadata schema"));
-    }
-    Ok(Some(meta))
+    Ok(Some(serde_json::from_slice(&bytes)?))
 }
 
 fn write_meta_atomic(dir: &Path, lost: u64) -> Result<(), AuditHistoryError> {
+    write_private_json(dir, META_FILE_NAME, &PersistedMeta { schema_version: SCHEMA_VERSION, lost })
+}
+
+fn write_private_json(dir: &Path, name: &str, data: &impl Serialize) -> Result<(), AuditHistoryError> {
     let mut nonce = [0u8; 8];
     getrandom::fill(&mut nonce)
         .map_err(|_| AuditHistoryError::new("randomness unavailable for metadata write"))?;
     let hex_nonce: String = nonce.iter().map(|b| format!("{b:02x}")).collect();
     let tmp = dir.join(format!("audit-meta.tmp.{hex_nonce}"));
-    let target = dir.join(META_FILE_NAME);
-    let payload = serde_json::to_vec(&PersistedMeta {
-        schema_version: SCHEMA_VERSION,
-        lost,
-    })?;
-    {
-        let mut file = private_store::open_private_file(&tmp, private_store::OpenMode::CreateNew)?;
+    let target = dir.join(name);
+    let payload = serde_json::to_vec(data)?;
+    let mut file = private_store::open_private_file(&tmp, private_store::OpenMode::CreateNew)?;
+    let result = (|| -> std::io::Result<()> {
         file.write_all(&payload)?;
         file.sync_all()?;
-    }
-    if let Err(err) = fs::rename(&tmp, &target) {
+        drop(file);
+        fs::rename(&tmp, &target)
+    })();
+    if let Err(err) = result {
         let _ = fs::remove_file(&tmp);
         return Err(err.into());
     }

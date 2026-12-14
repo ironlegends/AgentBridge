@@ -1,7 +1,7 @@
 //! Operator-only diagnostics for requests reaching the OAuth MCP listener.
 
 use crate::audit_history::{
-    is_valid_session_id, AuditHistoryConfig, AuditHistoryDiagnostics, AuditHistoryFilter,
+    is_valid_session_id, usage, AuditHistoryConfig, AuditHistoryDiagnostics, AuditHistoryFilter,
     AuditHistorySink, PersistedAuditRecord, PersistedErrorCode, WireUsage,
 };
 use crate::capability_manifest::audit_tool_name;
@@ -180,11 +180,29 @@ struct Record {
     request_bytes: Option<u64>,
     #[serde(skip)]
     response: Option<(u64, Option<bool>)>,
+    #[serde(skip)]
+    program: Option<usage::Program>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    outer: bool,
     #[serde(flatten)]
     activity: Option<ActivityAttribution>,
     /// Validated trace ID supplied by the client, independent of verified activity.
     #[serde(skip_serializing_if = "Option::is_none")]
     trace_id: Option<String>,
+}
+
+impl Record {
+    fn usage(&self) -> Option<usage::Call> {
+        if !self.outer { return None; }
+        Some(usage::Call {
+            provider: self.provider?,
+            execute: self.tool_name == Some(crate::code_mode::EXECUTE),
+            success: self.outcome == Outcome::Success,
+            duration_ms: self.duration_ms,
+            wire: self.request_bytes.zip(self.response.map(|(bytes, _)| bytes)),
+            program: self.program,
+        })
+    }
 }
 
 #[derive(Debug, Serialize)]
@@ -195,6 +213,7 @@ pub(crate) struct Snapshot {
     evicted_unverified: u64,
     in_flight: usize,
     records: Vec<Record>,
+    code_mode: usage::Report,
 }
 
 #[derive(Debug)]
@@ -314,6 +333,8 @@ impl RequestAudit {
             duration_ms: 0,
             request_bytes: None,
             response: None,
+            program: None,
+            outer: false,
         }, started);
     }
 
@@ -328,15 +349,13 @@ impl RequestAudit {
             .chain(&ring.unverified.records)
             .map(|(_, record)| record.clone())
             .collect();
+        let (evicted_verified, evicted_unverified, in_flight) =
+            (ring.verified.evicted, ring.unverified.evicted, ring.in_flight);
+        drop(ring);
         records.sort_unstable_by_key(|record| record.sequence);
-        Snapshot {
-            boot_id: self.boot_id.clone(),
-            evicted: ring.verified.evicted + ring.unverified.evicted,
-            evicted_verified: ring.verified.evicted,
-            evicted_unverified: ring.unverified.evicted,
-            in_flight: ring.in_flight,
-            records,
-        }
+        let code_mode = usage::report(self.history.as_deref(), records.iter().filter_map(Record::usage));
+        Snapshot { boot_id: self.boot_id.clone(), evicted: evicted_verified + evicted_unverified,
+            evicted_verified, evicted_unverified, in_flight, records, code_mode }
     }
 
     pub(crate) fn query_history(&self, filter: &AuditHistoryFilter) -> AuditHistoryDiagnostics {
@@ -388,6 +407,9 @@ impl RequestAudit {
             record.timestamp_unix_ms = SystemTime::now().duration_since(UNIX_EPOCH)
                 .unwrap_or_default().as_millis() as u64;
             record.duration_ms = now.duration_since(started).as_millis() as u64;
+            // A successful notification (202, no reply) never dispatches a tool.
+            record.outer = record.provider.is_some() && record.method == "tools/call"
+                && record.request_bytes.is_some() && (record.response.is_some() || record.outcome != Outcome::Success);
             let persisted = self.history.as_ref().map(|_| to_persisted_record(&record));
             // Identity metadata is set only by the verified transport: OAuth
             // authorization, or the process-owned local stdio connection.
@@ -426,6 +448,7 @@ fn to_persisted_record(record: &Record) -> PersistedAuditRecord {
         record.duration_ms,
     ).with_activity(record.activity.as_ref())
         .with_trace_id(record.trace_id.as_deref());
+    persisted.usage = record.usage();
     if record.provider.is_some() && matches!(record.method, "tools/list" | "tools/call")
         && record.outcome != Outcome::TransportError
     {
@@ -544,6 +567,8 @@ impl RequestObservation {
                 duration_ms: 0,
                 request_bytes: None,
                 response: None,
+                program: None,
+                outer: false,
                 activity: None,
                 trace_id: None,
             })))
@@ -678,6 +703,10 @@ impl RequestDetails {
         self.update(|record| { record.activity = activity; });
     }
 
+    pub(crate) fn observe_program(&self, program: usage::Program) {
+        self.update(|record| record.program = Some(program));
+    }
+
     pub(crate) fn refuse(&self, code: ErrorCode) {
         self.update(|record| {
             record.outcome = Outcome::HttpRefusal;
@@ -749,6 +778,9 @@ impl Drop for RequestObservation {
                     false
                 }
             };
+            if !delivered || record.outcome != Outcome::Success || record.response.is_none() {
+                record.program = None;
+            }
             // Only a completed, authorized tool success may carry attribution.
             // An interrupted transport must not persist a tentative receipt.
             if record.outcome != Outcome::Success || !delivered
@@ -854,6 +886,46 @@ mod tests {
             assert_eq!(persisted.trace_id.as_deref(), expected);
             assert!(persisted.validate_persisted_record());
         }
+    }
+
+    #[test]
+    fn usage_counts_verified_outer_calls_only_and_keeps_no_scripts() {
+        use serde_json::json;
+        let audit = Arc::new(RequestAudit::new().unwrap());
+        for (name, verified, ok) in [("desktop_read_batch", true, true), ("bridge_execute", true, false),
+            ("bridge_execute", false, true), ("bridge_execute", true, true)] {
+            let outer = RequestObservation::new(Some(audit.clone()));
+            let details = outer.details();
+            let frame = json!({"id":1,"method":"tools/call","params":{"name":name,"arguments":{"code":"secret-script"}}});
+            details.observe_frame(frame.to_string().as_bytes());
+            if verified {
+                details.observe_stdio();
+                details.observe_session_id("ab".repeat(16));
+            }
+            let inner = RequestObservation::batch_read(audit.clone(), details, "desktop_read_file", Instant::now());
+            inner.details().observe_stdio();
+            inner.details().routed(ResponseMetadata::default());
+            inner.complete_internal_read();
+            details.observe_wire_reply("secret-result");
+            details.routed(ResponseMetadata {error_code: None, is_tool_error: !ok});
+            outer.complete_stdio();
+        }
+        let no_reply = RequestObservation::new(Some(audit.clone()));
+        no_reply.details().observe_stdio();
+        no_reply.details().observe_frame(br#"{"jsonrpc":"2.0","method":"tools/call","params":{"name":"bridge_execute"}}"#);
+        no_reply.details().routed(ResponseMetadata::default());
+        no_reply.complete(StatusCode::ACCEPTED);
+        let snapshot = serde_json::to_value(audit.snapshot()).unwrap();
+        assert!(!snapshot.to_string().contains("secret-"));
+        let usage = &snapshot["code_mode"];
+        assert!(usage["days"].is_null()); // in-memory audit, no durable store
+        let totals = &usage["live"][0]["totals"];
+        assert_eq!(totals["calls"], 3);
+        assert_eq!(totals["programs"], 2);
+        assert_eq!(totals["succeeded"], 1);
+        assert_eq!(totals["comparable"], 0);
+        assert_eq!(totals["response_bytes"], 26);
+        assert_eq!(snapshot["records"].as_array().unwrap().iter().filter(|r| r["outer"] == true).count(), 3);
     }
 
     #[test]

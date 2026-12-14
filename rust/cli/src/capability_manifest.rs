@@ -950,9 +950,10 @@ mod tests {
         let file = read("desktop_read_file", json!({"path":"report.md"})).to_string();
         assert!(file.contains("safe") && !file.contains("observation_id"), "{file}");
         let revoked = std::cell::Cell::new(false);
-        let (response, receipts) = crate::read_batches::with_observed_authority(Arc::default(), Default::default(),
+        let (response, receipts, stats) = crate::read_batches::with_observed_authority(Arc::default(), Default::default(),
             move |_| if revoked.replace(true) { Err("READ_BATCH_AUTHORITY_CHANGED") } else { Ok(()) },
             |_| true, || rpc("desktop_read_file", json!({"path":"report.md"})));
+        assert!(stats.is_none());
         assert!(receipts.is_empty() && !response.to_string().contains("safe"));
         assert_eq!(response["result"]["isError"], true);
         assert_eq!(catalogue_digest(&tools).unwrap(), WEB_CODE_CATALOGUE_SHA256);

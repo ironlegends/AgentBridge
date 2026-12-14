@@ -65,6 +65,51 @@ fn sample_mcp_record(ts_ms: u64, seq: u64, boot: u8, session: u8, tool: Option<&
 }
 
 #[test]
+fn daily_usage_merges_writers_expires_and_preserves_v1_history() {
+    let temp = TempDir::new("usage");
+    let dir = temp.path().join("history");
+    let now = 1_700_000_000_000;
+    let clock = Arc::new(AtomicU64::new(now));
+    let time = clock.clone();
+    let config = AuditHistoryConfig { clock: Some(Arc::new(move || time.load(Ordering::Relaxed))),
+        ..Default::default() };
+    let first = AuditHistorySink::open(&dir, config.clone()).unwrap();
+    let second = AuditHistorySink::open(&dir, config.clone()).unwrap();
+    let mut row = sample_mcp_record(now, 1, 1, 1, Some("bridge_execute"));
+    let original = serde_json::to_string(&row).unwrap();
+    row.usage = Some(usage::Call { provider: "gemini", execute: true, success: true,
+        duration_ms: 12, wire: Some((91, 85)), program: Some(usage::Program {
+            reads: 1, read_us: 1700, intermediate_bytes: 10, content_bytes: 70, reference_bytes: Some(55)
+        }) });
+    assert_eq!(serde_json::to_string(&row).unwrap(), original);
+    first.enqueue(row.clone());
+    row.sequence = 2;
+    second.enqueue(row);
+    drop((first, second));
+    let report = |sink| serde_json::to_value(usage::report(Some(sink), std::iter::empty())).unwrap();
+    let sink = AuditHistorySink::open(&dir, config).unwrap();
+    assert!(sink.flush(Duration::from_secs(5)));
+    let snapshot = report(&sink);
+    let totals = &snapshot["days"][0]["totals"];
+    assert_eq!(totals["programs"], 2);
+    assert_eq!(totals["reads"], 2);
+    assert_eq!(totals["reference_bytes"], 110);
+    assert_eq!(totals["compared_bytes"], 140); // negative savings stay visible
+    assert!(!snapshot.to_string().contains(&session_hex(1)));
+    assert!(!snapshot.to_string().contains(&hash_hex(0xab)));
+    assert_eq!(sink.query(&AuditHistoryFilter::default()).records.len(), 2);
+    for age in [59, 60] {
+        clock.store(now + age * 86_400_000, Ordering::Relaxed);
+        sink.enqueue(sample_mcp_record(clock.load(Ordering::Relaxed), age, 2, 1, None));
+        assert!(sink.flush(Duration::from_secs(5)));
+        assert!(sink.query(&AuditHistoryFilter::default()).records.iter().all(|r| r.method == "ping"));
+        let disk: Vec<serde_json::Value> = read_private_json(&dir, "code-usage-v1.json", 262144).unwrap().unwrap();
+        assert_eq!(disk.len(), usize::from(age == 59));
+        assert_eq!(report(&sink)["days"].as_array().unwrap().len(), usize::from(age == 59));
+    }
+}
+
+#[test]
 fn audit_history_persists_and_survives_restart() {
     let temp = TempDir::new("restart");
     let dir = temp.path().join("history");
