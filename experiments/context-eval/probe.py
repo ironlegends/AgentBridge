@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: Apache-2.0
-"""Run and independently verify the opt-in native Rust catalogue size probe."""
+"""Verify native catalogue sizes or emit inputs for the Code Mode comparison."""
 import argparse
 import hashlib
 import json
@@ -107,6 +107,50 @@ def run_probe(cargo):
         target.write_bytes(src)
 
 
+def code_mode_cases():
+    """Ordered tools/call parameters for the nine-document comparison in RESULTS.md."""
+    paths = [f"docs/RELEASE-v2.{i}.0.md" for i in range(1, 9)]
+
+    def call(name, **args):
+        return {"name": name, "arguments": args}
+
+    def search(**opts):
+        return [call("desktop_search", path="docs", pattern=q, search_type="content", max_results=100, **opts)
+                for q in ("Windows", "OAuth")]
+
+    def batch(operation, field, n=8, **opts):
+        steps = [{"operation": operation, "path": p, "projection": [field]} for p in paths[-n:]]
+        return call("desktop_read_batch", steps=steps, **opts)
+
+    def execute(code):
+        return call("bridge_execute", code=code)
+
+    read = call("desktop_read_file", path=paths[-1])
+    short = call("desktop_read_file", path=paths[-1], offset=0, length=1)
+    find = call("desktop_search", path="docs", search_type="files", literal_search=True, pattern="RELEASE-v2.")
+    return {
+        "direct": [*search(), read],
+        "batch": [batch("read_file", "/content"), batch("file_info", "/bytes"), find,
+                  batch("read_file", "/content", 5), short],
+        "unified": [*search(output="locations"), read, *search(output="counts"),
+                    call("desktop_list_directory", path="docs", output="names", limit=3, name_contains="RELEASE")],
+        "regex": [find, call("desktop_search", path="docs", search_type="content", pattern=r"#\d+", max_results=100)],
+        "web": [
+            batch("read_file", "/content", output="values"),
+            execute("return Array.from({length:8},(_,i)=>{const f=bridge.readFile('docs/RELEASE-v2.'+(i+1)+'.0.md');if(f.truncated)throw Error();const a=f.content.toLowerCase().split('\\n');return ['windows','oauth'].map(t=>a.filter(l=>l.includes(t)).length)})"),
+            batch("file_info", "/bytes", output="values"),
+            execute("return Array.from({length:8},(_,i)=>bridge.fileInfo('docs/RELEASE-v2.'+(i+1)+'.0.md').bytes)"),
+            find, batch("read_file", "/content", 5, output="values"),
+            execute("const f=bridge.findFiles('docs','RELEASE-v2.');if(f.truncated)throw Error();return f.matches.map(x=>x.path).sort().slice(-5).map(p=>{const t=bridge.readFile(p);if(t.truncated)throw Error();return [p,[...new Set(t.content.match(/#\\d+/g)||[])].sort()]})"),
+            short, execute("return bridge.readFile('docs/RELEASE-v2.8.0.md',0,1).content"),
+            call("desktop_get_file_info", path=paths[-1]), execute("return bridge.fileInfo('docs/RELEASE-v2.8.0.md')"),
+            call("desktop_list_directory", path="docs"),
+            execute("const d=bridge.listDirectory('docs');if(d.entries.length!==9)throw Error();return d.entries.map(e=>[e.path,e.bytes])"),
+            call("bridge_search"), call("bridge_describe"),
+        ],
+    }
+
+
 def main():
     parser = argparse.ArgumentParser()
     sub = parser.add_subparsers(dest="cmd", required=True)
@@ -114,7 +158,12 @@ def main():
     p_run.add_argument("--cargo", default="cargo")
     p_verify = sub.add_parser("verify")
     p_verify.add_argument("directory", type=Path)
+    p_code = sub.add_parser("code-mode", help="emit ordered MCP calls without starting a server")
+    p_code.add_argument("profile", choices=["direct", "batch", "unified", "regex", "web"])
     args = parser.parse_args()
+    if args.cmd == "code-mode":
+        print(compact(code_mode_cases()[args.profile]).decode())
+        return 0
     return run_probe(args.cargo) if args.cmd == "run" else verify(args.directory)
 
 

@@ -410,15 +410,18 @@ async fn handle_request(app: Gateway, request: Request, is_mcp: bool, audit: &Re
                     }
                 };
                 let mut read_receipts = Vec::new();
-                let is_read_batch = unified.as_ref().is_some_and(|selected|
-                    selected.router.has_published_tool(crate::read_batches::TOOL_NAME))
-                    && crate::request_audit::requested_tool(frame).as_deref() == Some(crate::read_batches::TOOL_NAME);
+                let guarded_read = unified.as_ref().is_some_and(|selected|
+                    crate::request_audit::requested_tool(frame).as_deref().is_some_and(|name|
+                        (matches!(name, crate::read_batches::TOOL_NAME | crate::code_mode::EXECUTE)
+                            || (selected.catalogue == crate::catalogue_selection::CatalogueSelection::WebCode
+                                && crate::read_batches::is_fixed_read(name)))
+                            && selected.router.has_published_tool(name)));
                 let (routed, admission) = app.request_audit.sessions.prepare_dispatch(client.clone(), router, frame, response_limit, || {
                     #[cfg(windows)]
                     let _actor_admission = crate::actor_proof::enter(actor_audience);
                     let _webhook_caller = crate::webhooks::enter(webhook_caller);
                     let routed = crate::extensions::with_authenticated_cache(cache_request, || {
-                        if let Some(selected) = unified.as_ref().filter(|_| is_read_batch) {
+                        if let Some(selected) = unified.as_ref().filter(|_| guarded_read) {
                             let selected = Arc::clone(selected);
                             let oauth = Arc::clone(&app.oauth);
                             let identity = first.clone();
@@ -426,7 +429,7 @@ async fn handle_request(app: Gateway, request: Request, is_mcp: bool, audit: &Re
                             let effects = app.effects.clone();
                             let published = Arc::clone(&selected);
                             let (reply, receipts) = crate::read_batches::with_observed_authority(
-                                Arc::clone(&cancelled),
+                                Arc::clone(&cancelled), effects.clone(),
                                 move |charge| {
                                     if !effects.is_open() { return Err("READ_BATCH_CANCELLED"); }
                                     (selected.manifest_guard)().map_err(|_| "READ_BATCH_AUTHORITY_CHANGED")?;
@@ -463,11 +466,11 @@ async fn handle_request(app: Gateway, request: Request, is_mcp: bool, audit: &Re
                 // A batch's internal receipts are only admitted after the
                 // outer reply is available. They share the verified client
                 // and catalogue, but do not manufacture HTTP requests.
-                let delivered = !is_read_batch || !cancelled.load(std::sync::atomic::Ordering::Acquire);
+                let delivered = !guarded_read || !cancelled.load(std::sync::atomic::Ordering::Acquire);
                 let batch_accepted = delivered && admission.is_admitted();
                 for receipt in read_receipts {
                     let observation = RequestObservation::batch_read(
-                        Arc::clone(&app.request_audit), receipt.name, receipt.started);
+                        Arc::clone(&app.request_audit), audit, receipt.name, receipt.started);
                     let step_client = app.observe_identity(observation.details(), &first, &subject);
                     let accepted = batch_accepted && receipt.accepted;
                     let session = app.request_audit.sessions.observe_batch_read(

@@ -13,6 +13,27 @@ fn bin() -> PathBuf {
 }
 
 #[test]
+fn code_mode_worker_only_exchanges_one_program_and_bounded_read_frames() {
+    let run = |input: &str| {
+        let mut child = Command::new(bin()).arg("__code-mode-worker-v1")
+            .env_clear().stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped())
+            .spawn().unwrap();
+        child.stdin.take().unwrap().write_all(input.as_bytes()).unwrap();
+        child.wait_with_output().unwrap()
+    };
+    let output = run("\"return bridge.readFile('docs/test').content.length;\"\n{\"content\":\"fixture\"}\n");
+    assert!(output.status.success(), "{:?}", output.stderr);
+    let frames: Vec<Value> = String::from_utf8(output.stdout).unwrap().lines()
+        .map(|line| serde_json::from_str(line).unwrap()).collect();
+    assert_eq!(frames, [
+        json!({"read":{"operation":"read_file","path":"docs/test"}}), json!({"result":7}),
+    ]);
+    let malformed = run("\"return 'hidden'\"");
+    assert!(!malformed.status.success() && malformed.stdout.is_empty());
+    assert!(!String::from_utf8_lossy(&malformed.stderr).contains("hidden"));
+}
+
+#[test]
 fn audit_history_cli_checks_filters_before_opening_the_store() {
     let owner = TempSandbox::new("audit-cli");
     let absent = owner.path().join("no-history");
