@@ -123,7 +123,7 @@ Before opening a pull request, please verify your changes preserve these core in
 1. **Zero extra runtimes:** Do not introduce Node.js, Python, Playwright, or external runtime dependencies into the `agent-bridge` runtime path.
 2. **Fail-closed by default:** New capabilities must be opt-in on the local CLI or private operator settings - never widen permissions from MCP requests.
 3. **Minimal dependencies:** Keep `Cargo.lock` lean and deterministic; justify any new crate dependency clearly in your PR description.
-4. **Cross-platform code:** Keep `cargo test --locked --workspace` compiling and passing on Windows, Linux, and macOS. Pull requests run the fast Ubuntu lane (hygiene, script tests, workspace compilation and the portable crates). The full Windows, Linux and macOS matrix runs separately as an explicit qualification run, so test locally on the platforms your change touches. Gate OS-specific FFI cleanly behind `#[cfg(windows)]` / `#[cfg(unix)]` / `#[cfg(target_os = ...)]`.
+4. **Cross-platform code:** Keep `cargo test --locked --workspace` compiling and passing on Windows, Linux, and macOS. Pull requests run the fast Ubuntu lane (hygiene, script tests, workspace compilation, the portable crates and a Windows type check). The full Windows, Linux and macOS matrix runs separately as an explicit qualification run, so test locally on the platforms your change touches. Gate OS-specific FFI cleanly behind `#[cfg(windows)]` / `#[cfg(unix)]` / `#[cfg(target_os = ...)]`.
 5. **No secrets or personal paths:** Never commit tokens, private keys, personal usernames, local machine names, or debug symbols (`*.pdb`).
 6. **English documentation and prompts:** Keep code comments, CLI output, confirmation prompts, and docs in clear English.
 
