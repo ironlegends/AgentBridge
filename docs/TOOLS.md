@@ -1,6 +1,8 @@
 # MCP Tool Reference
 
-The Windows OAuth workstation supports nine named editions. Each unified startup family has three 46-tool editions and one 50-tool Code Mode edition. Current source defaults to `restricted-code-mode` when generating a new manifest. Use the `restricted-` editions for `read-only`, `workspace-write` or `full-control`. For `fully-unlocked`, choose an unprefixed unified edition such as `code-mode` or the previous default, `original`. The active profile still controls each call. The separate `web-code` edition is limited to project reads and discovery.
+The [portable OAuth Workstation](WORKSTATION-MODES.md#generate-and-check-unified-v1json-locally) offers the same 43 tools on Windows, macOS and Linux. Choose `restricted-code-mode` or `code-mode` to match the startup profile. The separate `web-code` view exposes ten project-read and discovery tools. Check `agent_bridge_status` for the selected catalogue and `desktop_policy_status` for effective access. Portable mode omits `desktop_agent_desktop`, the three `desktop_browser_*` tools and the three `desktop_ui_*` tools. Local Chrome and scoped window modes have [separate requirements](UNIX-PARITY.md#capability-matrix).
+
+The Windows OAuth workstation with bundled automation supports nine named editions. Each unified startup family has three 46-tool editions and one 50-tool Code Mode edition. Current source defaults to `restricted-code-mode` when generating a new manifest. Use the `restricted-` editions for `read-only`, `workspace-write` or `full-control`. For `fully-unlocked`, choose an unprefixed unified edition such as `code-mode` or the previous default, `original`. The active profile still controls each call. The separate `web-code` edition is limited to project reads and discovery.
 
 | Edition | Catalogue SHA-256 | Summary |
 | --- | --- | --- |
@@ -233,7 +235,7 @@ Calls reuse idle sessions for the same server configuration for up to 120 second
 
 ## 8. Owned Process Sessions (4 Tools)
 
-The legacy workstation requires `--enable-processes` and startup `full-control` or `fully-unlocked`. The unified 46-tool catalogue always lists process tools. `read-only` and `workspace-write` reject their use. `full-control` permits restricted diagnostics subject to local policy even without the legacy flag. `stdio` retains its existing restricted provider. Provider selection is fixed at startup, so one tool name always has one matching schema and handler.
+The legacy workstation requires `--enable-processes` and startup `full-control` or `fully-unlocked`. Both the 43-tool portable catalogue and the 46- and 50-tool Windows editions list process tools. `read-only` and `workspace-write` reject their use. `full-control` permits restricted diagnostics subject to local policy even without the legacy flag. `stdio` retains its existing restricted provider. Provider selection is fixed at startup, so one tool name always has one matching schema and handler.
 
 ### Restricted provider
 

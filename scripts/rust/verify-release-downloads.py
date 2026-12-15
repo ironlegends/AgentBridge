@@ -99,7 +99,10 @@ def check_cli(name: str, archive: bytes, roots: list[Path]) -> dict:
             if (not notice["packaged"].startswith(NOTICE_ROOT)
                     or expected.setdefault(notice["packaged"], notice["sha256"]) != notice["sha256"]):
                 raise ValueError("unexpected notice record: " + notice["packaged"])
-    if set(data) != {*expected, *ROOT_FILES, "notices/index.json"}:
+    required = {*expected, *ROOT_FILES, "notices/index.json"}
+    if COMMON.readme_uses_logo(data.get("README.md", b"")):
+        required.add(COMMON.README_LOGO)
+    if set(data) != required:
         raise ValueError("CLI archive files differ from its notice index")
     for path, digest in expected.items():
         if COMMON.sha256_bytes(data[path]) != digest:

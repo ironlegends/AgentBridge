@@ -74,6 +74,18 @@ class VerifyDownloadsTests(unittest.TestCase):
         self.assertEqual(result["cli_archives"][0]["archive"], f"{NAME}.tar.gz")
         self.assertEqual(result["not_downloaded"], ["other.zip"])
 
+    def test_logo_is_required_only_when_the_readme_references_it(self):
+        logo = "app/ui/agent-bridge.svg"
+        readme = ("README.md", b'<img src="app/ui/agent-bridge.svg">')
+        self.cli(extra=[readme])
+        self.sign()
+        with self.assertRaisesRegex(ValueError, "files differ"):
+            self.verify()
+        (self.dir / f"{NAME}.tar.gz").unlink()
+        self.cli(extra=[readme, (logo, b"<svg/>")])
+        self.sign()
+        self.assertEqual(len(self.verify()["cli_archives"]), 1)
+
     def test_refuses_wrong_key_tampering_and_unlisted_files(self):
         self.cli()
         other, _ = self.keypair("other")

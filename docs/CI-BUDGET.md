@@ -17,7 +17,8 @@ by `ci_scope.py` for non-doc changes including `app/` and JS files):
   This cross check does not link, run or qualify Windows binaries.
 - Compile all root workspace tests and run the portable non-CLI crates. Run
   selected CLI tests from `runtime::catalogue_metadata_tests`,
-  `catalogue_selection::tests`, `manifest_cli::tests`, `client_sessions::tests`,
+  `catalogue_selection::tests`, `manifest_cli::tests`, `capability_manifest::tests`,
+  `backend::tests::portable_unified_bearers`, `client_sessions::tests`,
   `session_profile::tests`, `runtime::stdio_output::tests`, `actor_proof::` and
   `terminal::unix_local_revision::`. Run `unix_stdio_actor_requires_a_separate_inherited_key_on_restart`
   and `unix_stdio_local_attempt_verifies_one_preapproved_revision_without_a_process`

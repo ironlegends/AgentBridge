@@ -127,7 +127,8 @@ class PackagingTests(unittest.TestCase):
             for filename in ("Cargo.toml", "Cargo.lock"):
                 pkg.put(workspace / filename, b"fixture")
         for filename, data in (("LICENSE", b"Apache License Version 2.0"),
-                               ("NOTICE", b"fixture"), ("README.md", b"fixture")):
+                               ("NOTICE", b"fixture"), ("README.md", b'<img src="app/ui/agent-bridge.svg">'),
+                               ("app/ui/agent-bridge.svg", b"<svg/>")):
             pkg.put(repo / filename, data)
         for size, filename in ((32, "32x32.png"), (128, "128x128.png"), (256, "128x128@2x.png")):
             pkg.put(app / "icons" / filename,
@@ -214,6 +215,7 @@ class PackagingTests(unittest.TestCase):
                 self.assertIn(f'"release_channel": "{channel}"', stdout.getvalue())
                 extracted = self.root / (channel + "-extracted")
                 real_run("dpkg-deb", "--raw-extract", release / receipt["archive"], extracted)
+                self.assertEqual((extracted / pkg.LINUX_DOC / "app/ui/agent-bridge.svg").read_bytes(), b"<svg/>")
                 for relative in ("notices/index.json", f"{pkg.DESKTOP.INSPECTOR_NOTICE_ROOT}/index.json"):
                     index = json.loads((extracted / pkg.LINUX_DOC / relative).read_text())
                     self.assertEqual(index["build"]["release_channel"], channel)
@@ -372,7 +374,7 @@ class PackagingTests(unittest.TestCase):
         mac, linux = "aarch64-apple-darwin", "x86_64-unknown-linux-gnu"
         common = self.matrix_records(mac, pkg.CLI)
         ring = next(r for r in common if r["package"] == "ring@0.17.14")
-        sqlite = next(r for r in common if r["package"] == "libsqlite3-sys@0.40.0")
+        sqlite = next(r for r in common if r["package"] == "libsqlite3-sys@0.41.0")
         llvm = next(r for r in common if r["package"] == "rustix@1.1.6")
         gtk = next(r for r in self.matrix_records(linux, pkg.APP) if r["package"] == "gtk-sys@0.19.0")
         objc = {"code": "native_links_check", "package": "objc2-exception-helper@0.1.1",
@@ -382,6 +384,7 @@ class PackagingTests(unittest.TestCase):
             (mac, pkg.APP, [ring, dict(ring, links="changed")]),
             (mac, pkg.APP, [ring, ring]),
             (mac, pkg.CLI, [dict(ring, package="ring@0.17.15")]),
+            (mac, pkg.CLI, [dict(sqlite, package="libsqlite3-sys@0.40.0")]),
             (mac, pkg.CLI, [dict(llvm, license="MIT")]),
             (mac, pkg.CLI, [dict(sqlite, bundled_hint=False)]),
             (mac, pkg.CLI, [dict(sqlite, bundled_hint=1)]),
@@ -412,7 +415,7 @@ class PackagingTests(unittest.TestCase):
                     {"code": code, "package": "objc2-exception-helper@0.1.1"}]))
         with patch.object(pkg, "committed_files", return_value={pkg.REVIEW_MATRIX}), self.assertRaises(ValueError):
             self.collect_fixture(self.notice_fixture(target, pkg.APP, records, sqlite=[
-                {"package": "libsqlite3-sys@0.40.0", "bundled_hint": True, "sqlcipher_hint": True}]))
+                {"package": "libsqlite3-sys@0.41.0", "bundled_hint": True, "sqlcipher_hint": True}]))
 
     def test_matrix_must_be_tracked_and_cannot_admit_blocking_codes(self):
         target = "aarch64-apple-darwin"

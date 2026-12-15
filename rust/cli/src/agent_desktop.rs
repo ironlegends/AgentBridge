@@ -74,7 +74,6 @@ pub(crate) fn validate_bundle(config: &AgentDesktopConfig) -> Result<(), Runtime
     Resources::verify(&config.bundle_root, &config.manifest_sha256).map(|_| ())
 }
 impl AgentDesktopHandle {
-    #[cfg(test)]
     pub(crate) fn disabled() -> Self { Self { runtime: None } }
     fn runtime(&self) -> Result<&Arc<DesktopRuntime>, RuntimeError> {
         self.runtime.as_ref().ok_or_else(|| "AGENT_DESKTOP_UNAVAILABLE".into())

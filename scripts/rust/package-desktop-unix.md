@@ -73,6 +73,8 @@ It then launches the **extracted GUI executable**, without arguments, and requir
 
 ## Verify downloaded CLI archives
 
+The desktop and standalone CLI include the logo at `app/ui/agent-bridge.svg` relative to the README. The verifier requires that file when the README references it. Older archives without that reference keep their original inventory.
+
 After a release is signed and published, verify the downloads on Linux or macOS. Put `SHA256SUMS`, `SHA256SUMS.sig` and the downloaded files in an empty directory, then run from the release checkout:
 
 ```sh

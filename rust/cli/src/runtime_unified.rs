@@ -11,7 +11,7 @@ pub(crate) fn unified_router(
     supervisors:&mut Vec<crate::terminal::SessionSupervisor>,
     providers:&mut Vec<ProviderOwner>,
 )->Result<WorkstationRuntime,RuntimeError> {
-    let web = manifest.selection.catalogue == CatalogueSelection::WebCode;
+    let web = manifest.selection.catalogue.is_web_code();
     // This view has no Core, mission, extension, browser or terminal handler.
     // Any existing Core stays with the legacy router and local controls.
     let database = if web && shared_database.is_none() {
@@ -70,21 +70,27 @@ pub(crate) fn unified_router(
             code_mode: manifest.selection.code_mode,
         }, &mut catalogue, &mut handlers)?;
 
-    let binding=task_room_workspace_binding(root)?;
-    let room_root=root.clone(); let rooms=Arc::clone(&database);
-    let validator:crate::agent_desktop::TaskBindingValidator=Arc::new(move |task_id,context_handle| {
-        let current=task_room_workspace_binding(&room_root)?;
-        if current!=binding {return Err("TASK_ROOM_PROJECT_CHANGED".into());}
-        let mut core=rooms.lock().map_err(|_|"CORE_UNAVAILABLE")?;
-        agent_bridge_missions::task_room::dispatch_scoped(core.connection_mut(),
-            &json!({"action":"get","task_id":task_id,"context_handle":context_handle}),&current)
-            .map_err(|_|"TASK_ROOM_CAPABILITY_REFUSED")?;
-        Ok(())
-    });
-    let (desktops,desktop_owner)=crate::agent_desktop::attach(
-        manifest.desktop_config(),profile.clone(),validator,&mut catalogue,&mut handlers)?;
-    profile.register_revoker(DesktopProfile::FullControl,desktop_owner.revoker())?;
-    providers.push(desktop_owner);
+    let native = manifest.selection.native_bundles()?;
+    let desktops = if let Some(bundles) = native {
+        let binding=task_room_workspace_binding(root)?;
+        let room_root=root.clone(); let rooms=Arc::clone(&database);
+        let validator:crate::agent_desktop::TaskBindingValidator=Arc::new(move |task_id,context_handle| {
+            let current=task_room_workspace_binding(&room_root)?;
+            if current!=binding {return Err("TASK_ROOM_PROJECT_CHANGED".into());}
+            let mut core=rooms.lock().map_err(|_|"CORE_UNAVAILABLE")?;
+            agent_bridge_missions::task_room::dispatch_scoped(core.connection_mut(),
+                &json!({"action":"get","task_id":task_id,"context_handle":context_handle}),&current)
+                .map_err(|_|"TASK_ROOM_CAPABILITY_REFUSED")?;
+            Ok(())
+        });
+        let (desktops,desktop_owner)=crate::agent_desktop::attach(
+            bundles.agent_desktop.clone(),profile.clone(),validator,&mut catalogue,&mut handlers)?;
+        profile.register_revoker(DesktopProfile::FullControl,desktop_owner.revoker())?;
+        providers.push(desktop_owner);
+        desktops
+    } else {
+        crate::agent_desktop::AgentDesktopHandle::disabled()
+    };
 
     let terminal_workspace=Arc::new(DesktopFiles::open(DesktopConfig::new(root)
         .with_session_profile(DesktopProfile::FullyUnlocked).allow_workspace_write())
@@ -103,25 +109,27 @@ pub(crate) fn unified_router(
         profile.register_revoker(minimum,supervisor.revoker())?;
         supervisors.push(supervisor);
     }
-    let windows_owner=crate::windows_tools::attach(
-        manifest.windows_config(),profile.clone(),desktops.clone(),&mut catalogue,&mut handlers)?;
-    profile.register_revoker(DesktopProfile::FullControl,windows_owner.revoker())?;
-    providers.push(windows_owner);
+    if let Some(bundles) = native {
+        let windows_owner=crate::windows_tools::attach(
+            bundles.windows_config(),profile.clone(),desktops.clone(),&mut catalogue,&mut handlers)?;
+        profile.register_revoker(DesktopProfile::FullControl,windows_owner.revoker())?;
+        providers.push(windows_owner);
 
-    #[cfg(windows)]
-    let (uploads, downloads)=(Arc::clone(&files), Arc::clone(&files));
-    let callbacks=crate::browser_owned::BrowserTransferCallbacks {
         #[cfg(windows)]
-        stage_uploads:Arc::new(move |active,paths,session|uploads.stage_uploads(active,paths,session)
-            .map_err(|error|io::Error::other(error.message).into())),
-        #[cfg(windows)]
-        publish_download:Arc::new(move |active,path,name|downloads.publish_download(active,path,name)
-            .map_err(|error|io::Error::other(error.message).into())),
-    };
-    let browser_owner=crate::browser_owned::attach(
-        manifest.browser_config(),Arc::new(profile.clone()),desktops,callbacks,&mut catalogue,&mut handlers)?;
-    profile.register_revoker(DesktopProfile::FullControl,browser_owner.revoker())?;
-    providers.push(browser_owner);
+        let (uploads, downloads)=(Arc::clone(&files), Arc::clone(&files));
+        let callbacks=crate::browser_owned::BrowserTransferCallbacks {
+            #[cfg(windows)]
+            stage_uploads:Arc::new(move |active,paths,session|uploads.stage_uploads(active,paths,session)
+                .map_err(|error|io::Error::other(error.message).into())),
+            #[cfg(windows)]
+            publish_download:Arc::new(move |active,path,name|downloads.publish_download(active,path,name)
+                .map_err(|error|io::Error::other(error.message).into())),
+        };
+        let browser_owner=crate::browser_owned::attach(
+            bundles.browser_config(),Arc::new(profile.clone()),desktops,callbacks,&mut catalogue,&mut handlers)?;
+        profile.register_revoker(DesktopProfile::FullControl,browser_owner.revoker())?;
+        providers.push(browser_owner);
+    }
 
     if let Some(selection)=&manifest.selection.attempt_maintenance {
         let mut terminal_workspace = terminal_workspace;
@@ -148,16 +156,8 @@ pub(crate) fn unified_router(
     selected.require_available(&catalogue,&handlers)?;
     if manifest.selection.code_mode { crate::compact::attach(&mut catalogue, &mut handlers); }
     let total=catalogue.len()+1;
-    let mut families=json!({"desktop":0,"missions_including_status":1,"project_commands":0,"historical_utilities":0,"other":0});
-    for tool in &catalogue {
-        let family=if matches!(tool.name.as_str(),"agent_bridge_task_import"|"desktop_list_allowed_commands") {
-            "historical_utilities"
-        } else if tool.name=="agent_bridge_project_command" {"project_commands"}
-        else if tool.name.starts_with("desktop_") {"desktop"}
-        else if tool.name.starts_with("agent_bridge_mission_")||tool.name=="agent_bridge_context_create" {"missions_including_status"}
-        else {"other"};
-        families[family]=json!(families[family].as_u64().unwrap_or(0)+1);
-    }
+    let families=family_counts(catalogue.iter().map(|tool|tool.name.as_str())
+        .chain(std::iter::once("agent_bridge_status")));
     let identity=manifest.identity()?; let summary=manifest.summary()?;
     let partition=match &identity {
         agent_bridge_oauth_server::CapabilityIdentity::UnifiedV1 { manifest_sha256, .. }=>manifest_sha256.clone(),
@@ -294,7 +294,7 @@ fn web_code_router(
     let summary = manifest.summary()?;
     for (name, description, payload) in [
         ("agent_bridge_status", "Report this read-only Web Code catalogue and its seal.",
-            json!({"ok":true,"catalogue":"web-code","version":env!("CARGO_PKG_VERSION"),
+            json!({"ok":true,"catalogue":manifest.selection.catalogue.name(),"version":env!("CARGO_PKG_VERSION"),
                 "capability":summary["identity"],"total_tools":summary["total_tools"],"families":summary["families"]})),
         ("desktop_policy_status", "Describe the Web Code project reader and limits.",
             json!({"access":"project-read","paths":"relative","search":"filenames","listing_depth":1,
@@ -311,7 +311,7 @@ fn web_code_router(
         tool.annotations = Some(json!({"readOnlyHint":true,"destructiveHint":false,"openWorldHint":false}));
     }
     crate::compact::attach(&mut tools, &mut handlers);
-    let selected = CatalogueSelection::WebCode;
+    let selected = manifest.selection.catalogue;
     selected.require_available(&tools, &handlers)?;
     let config = workstation_config(&tools, &handlers);
     let seal = summary["identity"]["manifest_sha256"].as_str().ok_or("Missing Web Code seal")?;

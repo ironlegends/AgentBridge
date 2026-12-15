@@ -66,13 +66,144 @@ pub struct SchemaStatus {
     pub pending_migrations: u32,
 }
 
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+mod unix_pin {
+    use super::*;
+    use std::fs::File;
+    use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+    use std::sync::{Arc, Mutex, Weak};
+
+    // POSIX locks belong to the process. Independent guards for an inode
+    // must share one fd, even if a second guard never acquires SQLite.
+    struct Pins {
+        live: Vec<Weak<File>>,
+        // A path can switch to an already locked inode during open. Defer
+        // closing that fd until the live pins are gone. Allow at most one
+        // such fd, so repeated swaps cannot exhaust the process fd limit.
+        rejected: Option<File>,
+    }
+    static PINS: Mutex<Pins> = Mutex::new(Pins { live: Vec::new(), rejected: None });
+
+    #[derive(Clone)]
+    pub struct UnixDatabasePin(Option<Arc<File>>);
+
+    impl UnixDatabasePin {
+        pub fn open(path: &Path) -> Result<Self> {
+            let selected = fs::symlink_metadata(qualified_path(path)?)?;
+            Self::open_selected(path, &selected)
+        }
+
+        fn open_selected(path: &Path, selected: &Metadata) -> Result<Self> {
+            let mut pins = PINS.lock().map_err(|_| CoreError::UnsafeHistory("database pin unavailable"))?;
+            if !selected.is_file() || selected.nlink() != 1 {
+                return Err(CoreError::UnsafeHistory("DATABASE_AUTHORITY_CHANGED"));
+            }
+            for file in pins.live.iter().filter_map(Weak::upgrade) {
+                let opened = file.metadata()?;
+                if (opened.dev(), opened.ino()) == (selected.dev(), selected.ino()) {
+                    return Ok(Self(Some(file)));
+                }
+            }
+            if pins.rejected.is_some() {
+                return Err(CoreError::UnsafeHistory("DATABASE_AUTHORITY_CHANGED"));
+            }
+            let file = OpenOptions::new().read(true)
+                .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK).open(path)?;
+            if !file.metadata().is_ok_and(|opened| opened.is_file() && opened.nlink() == 1
+                && (opened.dev(), opened.ino()) == (selected.dev(), selected.ino()))
+            {
+                if !pins.live.is_empty() {
+                    pins.rejected = Some(file);
+                }
+                return Err(CoreError::UnsafeHistory("DATABASE_AUTHORITY_CHANGED"));
+            }
+            let file = Arc::new(file);
+            pins.live.push(Arc::downgrade(&file));
+            Ok(Self(Some(file)))
+        }
+
+        pub fn identity(&self) -> Result<String> {
+            physical_file_identity(self.0.as_deref().expect("pin held until drop"))
+        }
+    }
+
+    impl Drop for UnixDatabasePin {
+        fn drop(&mut self) {
+            // Serialize the last close with the next open of the same inode.
+            let mut pins = PINS.lock().unwrap_or_else(|error| error.into_inner());
+            drop(self.0.take());
+            pins.live.retain(|pin| pin.strong_count() != 0);
+            if pins.live.is_empty() {
+                pins.rejected = None;
+            }
+        }
+    }
+
+    #[test]
+    fn replacing_a_selected_path_with_a_locked_inode_preserves_the_live_lock() {
+        use std::os::fd::AsRawFd;
+        use std::process::Command;
+
+        // F_GETLK ignores locks held by the caller. A second process checks
+        // the inherited file descriptor without opening another file in the owner.
+        const PROBE: &str = "AGENT_BRIDGE_TEST_POSIX_LOCK_OWNER";
+        let mut lock = unsafe { std::mem::zeroed::<libc::flock>() };
+        lock.l_len = 1;
+        if let Ok(pid) = std::env::var(PROBE) {
+            lock.l_type = libc::F_WRLCK as _;
+            assert_eq!(unsafe { libc::fcntl(libc::STDIN_FILENO, libc::F_GETLK, &mut lock) }, 0);
+            let read_lock: libc::c_short = libc::F_RDLCK as _;
+            assert_eq!(lock.l_type, read_lock);
+            assert_eq!(lock.l_pid, pid.parse::<libc::pid_t>().unwrap());
+            println!("owner lock observed");
+            return;
+        }
+
+        let root = fs::canonicalize(std::env::temp_dir()).unwrap()
+            .join(format!("ab-pin-{}-{}", std::process::id(), Utc::now().timestamp_nanos_opt().unwrap()));
+        fs::create_dir(&root).unwrap();
+        let a = root.join("a");
+        let b = root.join("b");
+        let owner = File::create_new(&a).unwrap();
+        fs::write(&b, []).unwrap();
+        let pin = UnixDatabasePin::open(&a).unwrap();
+        let selected = fs::symlink_metadata(&b).unwrap();
+        lock.l_type = libc::F_RDLCK as _;
+        assert_eq!(unsafe { libc::fcntl(owner.as_raw_fd(), libc::F_SETLK, &lock) }, 0);
+        fs::remove_file(&b).unwrap();
+        fs::hard_link(&a, &b).unwrap();
+        let rejected = UnixDatabasePin::open_selected(&b, &selected).is_err();
+        assert!(UnixDatabasePin::open(&b).is_err());
+        fs::remove_file(&b).unwrap();
+        let probe = Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "unix_pin::replacing_a_selected_path_with_a_locked_inode_preserves_the_live_lock", "--nocapture"])
+            .env(PROBE, std::process::id().to_string())
+            .stdin(owner)
+            .output().unwrap();
+        drop(pin);
+        drop(UnixDatabasePin::open(&a).unwrap());
+        fs::remove_file(a).unwrap();
+        fs::remove_dir(root).unwrap();
+        assert!(rejected);
+        assert!(probe.status.success(), "{}", String::from_utf8_lossy(&probe.stderr));
+        assert!(String::from_utf8_lossy(&probe.stdout).contains("owner lock observed"));
+    }
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub use unix_pin::UnixDatabasePin;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+type AuthorityFile = UnixDatabasePin;
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+type AuthorityFile = std::fs::File;
+
 /// A single caller-owned SQLite connection. No background worker, scheduler,
 /// replica, or migration is started by constructing this value.
 pub struct CoreDatabase {
     path: PathBuf,
     connection: Connection,
     // Optional unified authority pin; SQLite closes before this handle drops.
-    _authority_file: Option<std::fs::File>,
+    _authority_file: Option<AuthorityFile>,
 }
 
 impl CoreDatabase {
@@ -178,11 +309,52 @@ impl CoreDatabase {
             self._authority_file=Some(expected.try_clone()?);
             Ok(())
         }
-        #[cfg(not(windows))]
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        {
+            self.verify_unix_authority(&physical_file_identity(expected)?)
+        }
+        #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
         {
             let _=expected;
-            Err(CoreError::UnsafeHistory("UNIFIED_DATABASE_HANDLE_IDENTITY_UNAVAILABLE: unified VFS binding is qualified on Windows only"))
+            Err(CoreError::UnsafeHistory("UNIFIED_DATABASE_HANDLE_IDENTITY_UNAVAILABLE"))
         }
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    pub fn bind_unix_pin(&mut self, pin: &UnixDatabasePin) -> Result<()> {
+        let expected=pin.identity()?;
+        self.verify_unix_authority(&expected)?;
+        if let Some(retained) = &self._authority_file {
+            if retained.identity()? != expected {
+                return Err(CoreError::UnsafeHistory("DATABASE_AUTHORITY_CHANGED"));
+            }
+        } else {
+            self._authority_file=Some(pin.clone());
+        }
+        Ok(())
+    }
+
+    /// Compare the selected identity with the live SQLite descriptor and path.
+    /// Never reopen the database here. Closing an unrelated fd can drop all
+    /// process-owned POSIX locks on the same file.
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    fn verify_unix_authority(&self, expected: &str) -> Result<()> {
+        use std::os::unix::fs::MetadataExt;
+        let changed = CoreError::UnsafeHistory("DATABASE_AUTHORITY_CHANGED: opened SQLite file differs");
+        // A replacement connection can have no backing file at all.
+        if self.connection.path().map(Path::new) != Some(self.path.as_path()) {
+            return Err(changed);
+        }
+        let opened = unix_database_stat(&self.connection)?;
+        let current = fs::symlink_metadata(qualified_path(&self.path)?)?;
+        if !current.is_file() || current.nlink() != 1 || opened.st_nlink != 1
+            || format!("unix:{}:{}", current.dev(), current.ino()) != expected
+            || opened.st_dev as u64 != current.dev()
+            || opened.st_ino as u64 != current.ino()
+        {
+            return Err(changed);
+        }
+        Ok(())
     }
 
     /// Use the existing SQLite format directly; the caller controls its SQL,
@@ -193,6 +365,65 @@ impl CoreDatabase {
 
     pub fn connection(&self) -> &Connection {
         &self.connection
+    }
+}
+
+// HAS_MOVED checks only inode, and FILESTAT is disabled in bundled SQLite.
+// The prefix through h is invariant across locking styles in this specific
+// amalgamation. Recheck it in os_unix.c before qualifying another version.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn unix_database_stat(connection: &Connection) -> Result<libc::stat> {
+    use rusqlite::ffi;
+    use std::ffi::{c_int, c_void, CStr};
+    use std::ptr::NonNull;
+
+    #[repr(C)]
+    struct UnixFilePrefix {
+        methods: *const ffi::sqlite3_io_methods,
+        vfs: *mut ffi::sqlite3_vfs,
+        inode: *mut c_void,
+        fd: c_int,
+    }
+    let unavailable = || CoreError::UnsafeHistory("UNIFIED_DATABASE_HANDLE_IDENTITY_UNAVAILABLE");
+    let mut vfs: *mut ffi::sqlite3_vfs = std::ptr::null_mut();
+    let mut file: *mut ffi::sqlite3_file = std::ptr::null_mut();
+    let mut moved: c_int = -1;
+    // SAFETY: SQLite owns the registered VFS and the connection's main file.
+    // Keep both borrows local and validate each file-control output before use.
+    unsafe {
+        let control = |op, arg| ffi::sqlite3_file_control(connection.handle(), c"main".as_ptr(), op, arg);
+        if ffi::SQLITE_VERSION_NUMBER != 3_055_000
+            || CStr::from_ptr(ffi::sqlite3_sourceid()) != ffi::SQLITE_SOURCE_ID
+            || control(ffi::SQLITE_FCNTL_VFS_POINTER, (&raw mut vfs).cast()) != ffi::SQLITE_OK
+        {
+            return Err(unavailable());
+        }
+        let unix = NonNull::new(ffi::sqlite3_vfs_find(c"unix".as_ptr())).ok_or_else(unavailable)?;
+        if vfs != unix.as_ptr()
+            || unix.as_ref().szOsFile < std::mem::size_of::<UnixFilePrefix>() as c_int
+            || control(ffi::SQLITE_FCNTL_HAS_MOVED, (&raw mut moved).cast()) != ffi::SQLITE_OK
+        {
+            return Err(unavailable());
+        }
+        if moved != 0 {
+            return Err(CoreError::UnsafeHistory("DATABASE_AUTHORITY_CHANGED: SQLite file moved"));
+        }
+        if control(ffi::SQLITE_FCNTL_FILE_POINTER, (&raw mut file).cast()) != ffi::SQLITE_OK {
+            return Err(unavailable());
+        }
+        // Only the pinned native Unix implementation has this audited prefix.
+        let prefix = NonNull::new(file).ok_or_else(unavailable)?.cast::<UnixFilePrefix>();
+        if !prefix.is_aligned() {
+            return Err(unavailable());
+        }
+        let opened = prefix.as_ref();
+        let mut stat = std::mem::MaybeUninit::uninit();
+        if opened.methods.is_null() || opened.vfs != vfs || opened.fd < 0
+            || libc::fstat(opened.fd, stat.as_mut_ptr()) != 0
+        {
+            return Err(unavailable());
+        }
+        Ok(stat.assume_init())
     }
 }
 

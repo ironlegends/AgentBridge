@@ -58,9 +58,19 @@ pub(crate) struct UnifiedSelection {
     pub read_batches: bool,
     #[serde(default, skip_serializing_if = "is_false")]
     pub code_mode: bool,
-    pub browser: BundleSelection,
-    pub windows: BundleSelection,
-    pub agent_desktop: DesktopSelection,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub browser: Option<BundleSelection>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub windows: Option<BundleSelection>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub agent_desktop: Option<DesktopSelection>,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct NativeBundles<'a> {
+    pub browser: &'a BundleSelection,
+    pub windows: &'a BundleSelection,
+    pub agent_desktop: &'a DesktopSelection,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -85,6 +95,8 @@ pub(crate) type RemoteAttemptSelection = agent_bridge_missions::attempts::remote
 pub(crate) const WEB_CODE_CATALOGUE_SHA256: &str = "6ad2e8436abbabc56cd4c6558e4f42920f0332cd0aea60abd93c7907bab7d7fe";
 pub(crate) const CODE_MODE_CATALOGUE_SHA256: &str = "8059148f764dce46afffaec638a1e83b0b3715269cfc15c70725e6a827c50f8d";
 pub(crate) const RESTRICTED_CODE_MODE_CATALOGUE_SHA256: &str = "8b8cc1bf826109faf796681d4bcb51dbc601f427c6eb290a026bb89ab79e3c62";
+pub(crate) const PORTABLE_CODE_SHA256: &str = "f3bac25a813f779404d48637f4ad588bc3da14406cb3146a5ece0eeac5fc639a";
+pub(crate) const PORTABLE_RESTRICTED_SHA256: &str = "baeabe0d3f5a8a94f47fd90529b0e45a6aad94b2fc6a8e05b76145992a7f1be3";
 pub(crate) const ORIGINAL_CATALOGUE_SHA256: &str = "7603bc547b696a3c45e4cd3f5b0b98bbf0f51c9cad66bc31f5a75ae5259c349c";
 pub(crate) const DOCUMENTED_CATALOGUE_SHA256: &str = "6e3900f3fc7d8bf58aa1cf207bbb9139978c3aa002a6aef2927d2835d54a4f81";
 pub(crate) const INVITATIONS_CATALOGUE_SHA256: &str = "29006b360dc887521c61073e4612c7a76338181c44875b06d31d3dbbed57c4f1";
@@ -94,6 +106,30 @@ pub(crate) const RESTRICTED_DOCUMENTED_CATALOGUE_SHA256: &str = "4dcbb36c82654f7
 pub(crate) const RESTRICTED_INVITATIONS_CATALOGUE_SHA256: &str = "77eb45100fb212236b7613fc27f21eb96445fb1b78062fad25c09fcc0acf02aa";
 
 impl UnifiedSelection {
+    pub(crate) fn native_bundles(&self) -> Result<Option<NativeBundles<'_>>, RuntimeError> {
+        match (self.catalogue.is_portable(), &self.browser, &self.windows, &self.agent_desktop) {
+            (true, None, None, None) => Ok(None),
+            (false, Some(browser), Some(windows), Some(agent_desktop)) =>
+                Ok(Some(NativeBundles { browser, windows, agent_desktop })),
+            _ => Err("A portable selection excludes native bundles. All other selections require all three bundles.".into()),
+        }
+    }
+
+    pub(crate) fn portable_edition(&self) -> Option<&'static str> {
+        if !self.read_batches || !self.code_mode || self.allow_import || self.mission_handoff
+            || self.attempt_maintenance.is_some() || self.remote_attempts.is_some() || self.focused_mission_id.is_some() {
+            return None;
+        }
+        match (self.catalogue, self.catalogue_sha256.as_str()) {
+            (CatalogueSelection::Portable, PORTABLE_RESTRICTED_SHA256)
+                if !matches!(self.file_scope, FileScopeSelection::OsUser {}) => Some("restricted-code-mode"),
+            (CatalogueSelection::Portable, PORTABLE_CODE_SHA256) => Some("code-mode"),
+            (CatalogueSelection::PortableWebCode, WEB_CODE_CATALOGUE_SHA256)
+                if matches!(self.file_scope, FileScopeSelection::Workspace {}) => Some("web-code"),
+            _ => None,
+        }
+    }
+
     pub(crate) fn is_unified_edition(&self, code: bool) -> bool {
         self.catalogue.is_unified()
             && self.focused_mission_id.is_none()
@@ -117,14 +153,19 @@ pub(crate) fn decode_selection(bytes: &[u8]) -> Result<UnifiedSelection, Runtime
     if !strict_hash(&selected.catalogue_sha256) {
         return Err("Malformed catalogue_sha256: expected 64 lowercase hex characters".into());
     }
-    if !strict_hash(&selected.browser.manifest_sha256) {
-        return Err("Malformed browser.manifest_sha256: expected 64 lowercase hex characters".into());
-    }
-    if !strict_hash(&selected.windows.manifest_sha256) {
-        return Err("Malformed windows.manifest_sha256: expected 64 lowercase hex characters".into());
-    }
-    if !strict_hash(&selected.agent_desktop.manifest_sha256) {
-        return Err("Malformed agent_desktop.manifest_sha256: expected 64 lowercase hex characters".into());
+    if let Some(bundles) = selected.native_bundles()? {
+        if matches!(selected.catalogue_sha256.as_str(), PORTABLE_CODE_SHA256 | PORTABLE_RESTRICTED_SHA256) {
+            return Err("A portable catalogue seal requires the portable selection".into());
+        }
+        for (name, digest) in [("browser", &bundles.browser.manifest_sha256),
+            ("windows", &bundles.windows.manifest_sha256), ("agent_desktop", &bundles.agent_desktop.manifest_sha256)] {
+            if !strict_hash(digest) {
+                return Err(format!("Malformed {name}.manifest_sha256: expected 64 lowercase hex characters").into());
+            }
+        }
+        crate::agent_desktop::bindings_valid(&bundles.agent_desktop.desktops)?;
+    } else if selected.portable_edition().is_none() {
+        return Err("Portable catalogue, file scope or tool selection does not match its seal".into());
     }
     match (selected.catalogue, selected.focused_mission_id.as_deref()) {
         (CatalogueSelection::MissionFocus, Some(id))
@@ -141,7 +182,7 @@ pub(crate) fn decode_selection(bytes: &[u8]) -> Result<UnifiedSelection, Runtime
     if selected.code_mode && !selected.catalogue.allows(crate::code_mode::EXECUTE) {
         return Err("Code Mode requires the unified, code or web-code catalogue".into());
     }
-    if selected.catalogue == CatalogueSelection::WebCode &&
+    if selected.catalogue.is_web_code() &&
         !(selected.code_mode && selected.read_batches && !selected.allow_import && !selected.mission_handoff
             && matches!(selected.file_scope, FileScopeSelection::Workspace {})) {
         return Err("Web Code requires workspace files, code_mode, read_batches and no mission options.".into());
@@ -164,7 +205,6 @@ pub(crate) fn decode_selection(bytes: &[u8]) -> Result<UnifiedSelection, Runtime
             return Err("Unified allowed-roots must select 1..32 physical directories".into());
         }
     }
-    crate::agent_desktop::bindings_valid(&selected.agent_desktop.desktops)?;
     Ok(selected)
 }
 fn canonical_value(value: &Value) -> Value {
@@ -216,17 +256,23 @@ pub(crate) struct QualifiedManifest {
 }
 impl QualifiedManifest {
     pub(crate) fn load(settings: &Path, context: ManifestContext) -> Result<Self, RuntimeError> {
+        Self::load_with_database(settings,context,None)
+    }
+    fn load_with_database(settings:&Path,context:ManifestContext,
+        existing:Option<std::sync::Arc<crate::database_binding::DatabaseBinding>>)->Result<Self,RuntimeError> {
         let bytes=agent_bridge_lifecycle::read_operator_setting(settings,"unified-v1.json")?;
         let selection=decode_selection(&bytes)?;
         let commands=std::sync::Arc::new(crate::command_catalogue::CommandCatalogueSnapshot::load(settings)?);
-        let database=std::sync::Arc::new(crate::database_binding::DatabaseBinding::open(
-            &context.legacy_authority["database_boundary"])?);
+        let database=match existing {
+            Some(database)=>{database.verify()?;database}
+            None=>std::sync::Arc::new(crate::database_binding::DatabaseBinding::open(
+                &context.legacy_authority["database_boundary"])?),
+        };
         let authority=physical_authority(&context,&selection,&commands,&database)?;
         Ok(Self {selection,context,settings:settings.to_owned(),authority,commands,database})
     }
     pub(crate) fn verify(&self) -> Result<(), RuntimeError> {
-        self.database.verify()?;
-        let current=Self::load(&self.settings,self.context.clone())?;
+        let current=Self::load_with_database(&self.settings,self.context.clone(),Some(self.database.clone()))?;
         if current.authority!=self.authority {
             return Err("UNIFIED_AUTHORITY_CHANGED: new local qualification and OAuth authorization required".into());
         }
@@ -251,15 +297,6 @@ impl QualifiedManifest {
         }
         Ok(())
     }
-    pub(crate) fn browser_config(&self)->crate::browser_owned::BrowserConfig {
-        browser_config(&self.selection)
-    }
-    pub(crate) fn windows_config(&self)->crate::windows_tools::WindowsToolsConfig {
-        windows_config(&self.selection)
-    }
-    pub(crate) fn desktop_config(&self)->crate::agent_desktop::AgentDesktopConfig {
-        self.selection.agent_desktop.clone()
-    }
     pub(crate) fn preflight_providers(&self)->Result<(),RuntimeError> {
         self.verify()?;
         verify_resource_seals(&self.selection)
@@ -267,8 +304,9 @@ impl QualifiedManifest {
     pub(crate) fn file_config(&self)->agent_bridge_desktop::unified::UnifiedFileConfig {
         use agent_bridge_desktop::unified::{FileScope,UnifiedFileConfig};
         let mut protected=self.context.protected_roots.clone();
-        for bundle in [&self.selection.browser.bundle_root,&self.selection.windows.bundle_root,
-            &self.selection.agent_desktop.bundle_root] {
+        for bundle in self.selection.browser.iter().map(|b| &b.bundle_root)
+            .chain(self.selection.windows.iter().map(|b| &b.bundle_root))
+            .chain(self.selection.agent_desktop.iter().map(|b| &b.bundle_root)) {
             if !protected.contains(bundle) { protected.push(bundle.clone()); }
         }
         UnifiedFileConfig {
@@ -300,11 +338,11 @@ impl QualifiedManifest {
                 16 + u32::from(self.selection.mission_handoff) + u32::from(has_attempt),
                 "project_commands":1,"historical_utilities":2},
             "filesystem":self.selection.file_scope,"allow_import":self.selection.allow_import,
-            "resources":{
-                "browser_manifest_sha256":self.selection.browser.manifest_sha256,
-                "windows_manifest_sha256":self.selection.windows.manifest_sha256,
-                "desktop_manifest_sha256":self.selection.agent_desktop.manifest_sha256,
-            },
+            "resources":self.selection.native_bundles()?.map(|bundles|serde_json::json!({
+                "browser_manifest_sha256":bundles.browser.manifest_sha256,
+                "windows_manifest_sha256":bundles.windows.manifest_sha256,
+                "desktop_manifest_sha256":bundles.agent_desktop.manifest_sha256,
+            })),
             "components":{
                 "files":{"implementation":"attached","qualification":"passed","availability":"checked-per-call"},
                 "browser":{"implementation":"attached","qualification":"passed","availability":"checked-per-call"},
@@ -332,7 +370,6 @@ impl QualifiedManifest {
             summary["components"]["code_mode"] = serde_json::json!({
                 "implementation":"quickjs-wasm", "availability":"authenticated-bounded-project-reads"
             });
-            summary["families"] = family_counts(self.expected_tool_names());
         }
         if self.selection.read_batches {
             summary["components"]["read_batches"] = serde_json::json!({
@@ -342,9 +379,11 @@ impl QualifiedManifest {
             });
         }
         let selected=self.selection.catalogue;
+        if !selected.is_unified() || self.selection.code_mode {
+            summary["families"] = family_counts(self.expected_tool_names());
+        }
         if !selected.is_unified() {
             summary["catalogue"] = serde_json::json!(selected.name());
-            summary["families"] = family_counts(self.expected_tool_names());
             // Keep operator diagnostics honest: attached providers may be
             // present behind the narrow view but their tools are excluded.
             for (component, witness) in [
@@ -442,38 +481,49 @@ pub(crate) fn selected_tool_names(handoff: bool) -> impl Iterator<Item = &'stati
     COMPLETE_TOOL_NAMES.iter().copied().filter(move |name| handoff || *name != "agent_bridge_mission_handoff")
 }
 
-fn browser_config(selection: &UnifiedSelection) -> crate::browser_owned::BrowserConfig {
-    crate::browser_owned::BrowserConfig {
-        bundle_root: selection.browser.bundle_root.clone(),
-        manifest_sha256: selection.browser.manifest_sha256.clone(),
-        #[cfg(windows)]
-        state_root: selection.browser.state_root.clone(),
+impl NativeBundles<'_> {
+    pub(crate) fn browser_config(self) -> crate::browser_owned::BrowserConfig {
+        crate::browser_owned::BrowserConfig {
+            bundle_root: self.browser.bundle_root.clone(),
+            manifest_sha256: self.browser.manifest_sha256.clone(),
+            #[cfg(windows)]
+            state_root: self.browser.state_root.clone(),
+        }
+    }
+
+    pub(crate) fn windows_config(self) -> crate::windows_tools::WindowsToolsConfig {
+        crate::windows_tools::WindowsToolsConfig {
+            bundle_root: self.windows.bundle_root.clone(),
+            manifest_sha256: self.windows.manifest_sha256.clone(),
+            state_root: self.windows.state_root.clone(),
+        }
     }
 }
-fn windows_config(selection: &UnifiedSelection) -> crate::windows_tools::WindowsToolsConfig {
-    crate::windows_tools::WindowsToolsConfig {
-        bundle_root: selection.windows.bundle_root.clone(),
-        manifest_sha256: selection.windows.manifest_sha256.clone(),
-        state_root: selection.windows.state_root.clone(),
-    }
-}
+
 pub(crate) fn collect_resource_seal_errors(selection: &UnifiedSelection) -> Vec<String> {
+    let bundles = match selection.native_bundles() {
+        Ok(Some(bundles)) => bundles,
+        Ok(None) => return Vec::new(),
+        Err(error) => return vec![error.to_string()],
+    };
     let mut errors = Vec::new();
-    if let Err(error) = crate::browser_owned::validate_bundle(&browser_config(selection)) {
+    if let Err(error) = crate::browser_owned::validate_bundle(&bundles.browser_config()) {
         errors.push(format!("browser bundle: {error}"));
     }
-    if let Err(error) = crate::windows_tools::validate_bundle(&windows_config(selection)) {
+    if let Err(error) = crate::windows_tools::validate_bundle(&bundles.windows_config()) {
         errors.push(format!("windows bundle: {error}"));
     }
-    if let Err(error) = crate::agent_desktop::validate_bundle(&selection.agent_desktop) {
+    if let Err(error) = crate::agent_desktop::validate_bundle(bundles.agent_desktop) {
         errors.push(format!("agent_desktop bundle: {error}"));
     }
     errors
 }
 pub(crate) fn verify_resource_seals(selection: &UnifiedSelection) -> Result<(), RuntimeError> {
-    crate::browser_owned::validate_bundle(&browser_config(selection))?;
-    crate::windows_tools::validate_bundle(&windows_config(selection))?;
-    crate::agent_desktop::validate_bundle(&selection.agent_desktop)?;
+    if let Some(bundles) = selection.native_bundles()? {
+        crate::browser_owned::validate_bundle(&bundles.browser_config())?;
+        crate::windows_tools::validate_bundle(&bundles.windows_config())?;
+        crate::agent_desktop::validate_bundle(bundles.agent_desktop)?;
+    }
     Ok(())
 }
 
@@ -525,19 +575,20 @@ pub(crate) fn check_physical_selection(
     if protected.iter().any(|root| within(&private, root) || within(root, &private)) {
         return Err("private_root overlaps a protected root".into());
     }
-    let bundles = [
-        ("browser", &selection.browser.bundle_root),
-        ("windows", &selection.windows.bundle_root),
-        ("agent_desktop", &selection.agent_desktop.bundle_root),
-    ];
-    let states = [
-        ("browser", &selection.browser.state_root),
-        ("windows", &selection.windows.state_root),
-        ("agent_desktop", &selection.agent_desktop.state_root),
-    ];
     let mut bundle_paths = Vec::new();
     let mut bundle_ids = Vec::new();
-    for (name, bundle) in bundles {
+    let mut state_ids = Vec::new();
+    let mut state_paths: Vec<PathBuf> = Vec::new();
+    let native = selection.native_bundles()?;
+    if native.is_none() {
+        agent_bridge_lifecycle::private_store::verify_private_dir(&selection.private_root)?;
+    }
+    let providers = native.map(|b| [
+        ("browser", &b.browser.bundle_root, &b.browser.state_root),
+        ("windows", &b.windows.bundle_root, &b.windows.state_root),
+        ("agent_desktop", &b.agent_desktop.bundle_root, &b.agent_desktop.state_root),
+    ]);
+    for &(name, bundle, _) in providers.as_slice().iter().flatten() {
         let (path, identity) = physical_directory(bundle)
             .map_err(|e| format!("{name}.bundle_root: {e}"))?;
         if workspace_path.as_ref().is_some_and(|ws| within(&path, ws) || within(ws, &path)) {
@@ -549,9 +600,7 @@ pub(crate) fn check_physical_selection(
         bundle_paths.push(path);
         bundle_ids.push(identity);
     }
-    let mut state_paths: Vec<PathBuf> = Vec::new();
-    let mut state_ids = Vec::new();
-    for (name, state) in states {
+    for &(name, _, state) in providers.as_slice().iter().flatten() {
         let (path, identity) = physical_directory(state)
             .map_err(|e| format!("{name}.state_root: {e}"))?;
         if !within(&path, &private) || path_key(&path) == path_key(&private) {
@@ -816,6 +865,28 @@ mod tests {
         assert!(parse(&original).is_ok());
         original["file_scope"] = json!({"kind":"os-user"});
         assert!(parse(&original).is_err());
+
+        original["catalogue"] = json!("portable");
+        original["catalogue_sha256"] = json!(PORTABLE_CODE_SHA256);
+        for field in ["browser", "windows", "agent_desktop"] {
+            assert!(parse(&original).is_err(), "portable must exclude {field}");
+            original.as_object_mut().unwrap().remove(field);
+        }
+        assert!(parse(&original).is_ok());
+        for (field, value) in [
+            ("catalogue", json!("unified")), ("catalogue", json!("portable-web-code")),
+            ("catalogue_sha256", json!(PORTABLE_RESTRICTED_SHA256)),
+            ("catalogue_sha256", json!(CODE_MODE_CATALOGUE_SHA256)),
+            ("allow_import", json!(true)), ("mission_handoff", json!(true)),
+            ("code_mode", json!(false)), ("read_batches", json!(false)),
+        ] {
+            let mut bad = original.clone();
+            bad[field] = value;
+            assert!(parse(&bad).is_err(), "invalid portable field {field}");
+        }
+        let mut native = selection();
+        native["catalogue_sha256"] = json!(PORTABLE_CODE_SHA256);
+        assert!(parse(&native).is_err(), "portable seals must not attest native bundles");
     }
 
     #[test]
@@ -903,6 +974,88 @@ mod tests {
         std::fs::rename(fixture.root.join("private/browser"),fixture.root.join("private/old-browser")).unwrap();
         std::fs::create_dir(fixture.root.join("private/browser")).unwrap();
         assert!(fixture.manifest.verify().is_err(),"same path cannot authorize a replacement private state root");
+    }
+
+    #[test]
+    fn portable_workstation_seals_real_handlers_and_enforces_live_file_scope() {
+        use agent_bridge_desktop::DesktopProfile::*;
+        for (startup, edition, scope, count) in [
+            (ReadOnly,"restricted-code-mode","workspace",43),
+            (WorkspaceWrite,"restricted-code-mode","workspace",43),
+            (FullControl,"restricted-code-mode","workspace",43),
+            (FullyUnlocked,"code-mode","os-user",43),
+            (ReadOnly,"web-code","workspace",10),
+        ] {
+            let fix=PhysicalFixture::new();
+            let settings=fix.root.join("portable-settings");
+            agent_bridge_lifecycle::initialize_operator_settings(&settings).unwrap();
+            let project=fix.root.join("workspace");
+            let private=fix.root.join("private");
+            let mut args=vec!["generate".into(),settings.clone().into_os_string(),"--portable".into(),
+                "--private-root".into(),private.into_os_string(),"--project".into(),project.clone().into_os_string(),
+                "--file-scope".into(),scope.into(),"--edition".into(),edition.into()];
+            args.extend(["--release".into(),fix.root.clone().into_os_string()]);
+            assert!(crate::manifest_cli::run(&args).is_err());
+            args.truncate(args.len()-2);
+            crate::manifest_cli::run(&args).unwrap();
+            assert!(crate::manifest_cli::run(&args).is_err(), "must not overwrite an existing selection");
+            crate::manifest_cli::run(&["check".into(),settings.clone().into_os_string(),
+                "--project".into(),project.clone().into_os_string()]).unwrap();
+            assert!(crate::manifest_cli::run(&["check".into(), settings.clone().into_os_string(),
+                "--release".into(), fix.root.clone().into_os_string()]).is_err());
+            let mut context=fix.manifest.context.clone();
+            context.protected_roots.push(settings.clone());
+            let manifest=QualifiedManifest::load(&settings,context).unwrap();
+            manifest.preflight_providers().unwrap();
+            let profile=crate::session_profile::ProfileControl::new(startup);
+            let mut owners=vec![];
+            let mut sessions=vec![];
+            let authority=crate::runtime::workstation_extension_authority(&settings).unwrap();
+            let runtime=crate::runtime::unified_router(&manifest,&fix.root.join("db/core.sqlite"),None,
+                &settings,&authority,profile.clone(),&mut sessions,&mut owners).unwrap();
+            let tools:Vec<_>=runtime.router.published_tools().into_iter().cloned().collect();
+            manifest.verify_catalogue(&tools).unwrap();
+            assert_eq!(tools.len(),count);
+            let summary=manifest.summary().unwrap();
+            assert_eq!(summary["total_tools"],count);
+            assert!(summary["resources"].is_null());
+            for component in ["windows_ui", "agent_desktop", "browser"] {
+                assert_eq!(summary["components"][component]["implementation"], "excluded");
+            }
+            assert!(!runtime.router.has_published_tool("desktop_agent_desktop"));
+            assert!(!runtime.router.has_published_tool("desktop_browser_act"));
+            assert!(runtime.router.has_published_tool("bridge_execute"));
+            if count==43 {
+                let marker=fix.root.join("outside.txt");
+                std::fs::write(&marker,"synthetic-outside").unwrap();
+                std::fs::write(project.join("marker.txt"),"synthetic-project").unwrap();
+                let call=|name:&str,args:Value| {
+                    let frame=json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{
+                        "name":name,"arguments":args}});
+                    let reply:Value=serde_json::from_str(&runtime.router.handle_str(&frame.to_string()).unwrap()).unwrap();
+                    assert!(reply.get("error").is_none(),"{name}: {reply}");
+                    reply["result"].clone()
+                };
+                let read=|path:&Path| call("desktop_read_file",json!({"path":path}));
+                assert!(read(Path::new("marker.txt")).to_string().contains("synthetic-project"));
+                let outside=read(&marker);
+                assert_eq!(outside.to_string().contains("synthetic-outside"),startup==FullyUnlocked);
+                assert_eq!(read(&settings.join("unified-v1.json"))["isError"],true);
+                if startup==FullyUnlocked {
+                    let seen:Value=serde_json::from_str(outside["content"][0]["text"].as_str().unwrap()).unwrap();
+                    let write=json!({"path":marker,"mode":"rewrite","content":"updated",
+                        "observation_id":seen["observation_id"]});
+                    assert_ne!(call("desktop_write_file",write.clone())["isError"],true);
+                    assert_eq!(std::fs::read_to_string(&marker).unwrap(),"updated");
+                    assert_eq!(call("desktop_write_file",write)["isError"],true);
+                }
+                if startup!=ReadOnly { profile.set(ReadOnly).unwrap(); }
+                assert_eq!(read(&marker)["isError"],true);
+            }
+            for session in &mut sessions { session.shutdown().unwrap(); }
+            for owner in &mut owners { owner.shutdown().unwrap(); }
+            manifest.verify().unwrap();
+        }
     }
 
     #[test]
@@ -1095,15 +1248,75 @@ mod tests {
         std::fs::rename(&path,&renamed).unwrap();
     }
 
-    #[cfg(not(windows))]
+    #[cfg(any(target_os="linux",target_os="macos"))]
     #[test]
-    fn capability_fix_unqualified_vfs_binding_is_explicitly_unavailable() {
+    fn capability_fix_unix_rechecks_the_live_sqlite_owner_without_reopening_the_database() {
+        use std::sync::{Arc,Mutex};
         let fixture=PhysicalFixture::new();
         let path=fixture.root.join("db/core.sqlite");
-        let error=fixture.manifest.acquire_database(&path,None).err().unwrap();
-        assert!(error.to_string().contains("UNIFIED_DATABASE_HANDLE_IDENTITY_UNAVAILABLE"));
-        assert!(agent_bridge_core::CoreDatabase::open_existing(&path).is_ok(),
-            "the new unified boundary must not disable legacy Core opens");
+        let other=agent_bridge_core::CoreDatabase::initialize_new(fixture.root.join("db/other.sqlite")).unwrap();
+        let wrong=Arc::new(Mutex::new(other));
+        assert!(fixture.manifest.acquire_database(&path,Some(wrong.clone())).is_err());
+        fixture.manifest.verify().expect("a rejected owner must not poison the manifest");
+        #[cfg(target_os="linux")]
+        let file=std::fs::File::open(&path).unwrap();
+        let owner=fixture.manifest.acquire_database(&path,None).unwrap();
+        let shared=fixture.manifest.acquire_database(&path,Some(owner.clone())).unwrap();
+        assert!(std::sync::Arc::ptr_eq(&owner,&shared));
+        fixture.manifest.verify().unwrap();
+
+        #[cfg(target_os="linux")]
+        {
+            // An OFD lock query sees the process's own POSIX locks. Closing
+            // any descriptor for this inode would release SQLite's locks.
+            use std::os::fd::AsRawFd;
+            let mut lock=unsafe {std::mem::zeroed::<libc::flock>()};
+            lock.l_type=libc::F_RDLCK as _;
+            lock.l_len=1;
+            assert_eq!(unsafe {libc::fcntl(file.as_raw_fd(),libc::F_SETLK,&lock)},0);
+            fixture.manifest.verify().unwrap();
+            std::thread::scope(|threads| {
+                threads.spawn(|| {
+                    let second=QualifiedManifest::load(&fixture.root.join("settings"),
+                        fixture.manifest.context.clone()).unwrap();
+                    second.verify().unwrap();
+                });
+            });
+            lock.l_type=libc::F_WRLCK as _;
+            assert_eq!(unsafe {libc::fcntl(file.as_raw_fd(),libc::F_OFD_GETLK,&mut lock)},0);
+            assert_eq!(i32::from(lock.l_type),libc::F_RDLCK);
+        }
+
+        let moved=fixture.root.join("db/original.sqlite");
+        std::fs::rename(&path,&moved).unwrap();
+        std::os::unix::fs::symlink(&moved,&path).unwrap();
+        assert!(fixture.manifest.verify().is_err());
+        std::fs::remove_file(&path).unwrap();
+        std::fs::rename(moved,&path).unwrap();
+        fixture.manifest.verify().unwrap();
+
+        *owner.lock().unwrap()=Arc::into_inner(wrong).unwrap().into_inner().unwrap();
+        assert!(fixture.manifest.verify().is_err(),"the selected path alone cannot prove the live owner");
+    }
+
+    #[cfg(target_os="linux")]
+    #[test]
+    fn capability_fix_database_pin_spans_qualification_through_owner_drop() {
+        use std::os::unix::fs::MetadataExt;
+        let mut fixture=PhysicalFixture::new();
+        let path=fixture.root.join("db/core.sqlite");
+        let expected=std::fs::metadata(&path).unwrap();
+        let is_pin=|fd:&Path|std::fs::metadata(fd).is_ok_and(|md|
+            (md.dev(),md.ino())==(expected.dev(),expected.ino()));
+        let pin=std::fs::read_dir("/proc/self/fd").unwrap().flatten()
+            .map(|entry|entry.path()).find(|fd|is_pin(fd))
+            .expect("the selected inode must stay allocated before SQLite acquisition");
+        let owner=fixture.manifest.acquire_database(&path,None).unwrap();
+        let other=PhysicalFixture::new();
+        fixture.manifest=other.manifest.clone();
+        assert!(is_pin(&pin),"the SQLite owner must keep the original pin");
+        drop(owner);
+        assert!(!is_pin(&pin),"the last owner must release the pin");
     }
 
 }

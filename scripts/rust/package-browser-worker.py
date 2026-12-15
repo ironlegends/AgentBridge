@@ -17,12 +17,13 @@ NODE_VERSION = '26.14.0'
 NODE_ARCHIVE_SHA256 = '3a86e25cddbf8d669289f91130c59ba6b0d4a0f4726a5a1d85f26ea50806920c'
 NODE_EXE_SHA256 = '14c768f33959dd5678c37be4d8c31784f6821dedd3b7fe49831858d6d1345623'
 NODE_URL = f'https://nodejs.org/dist/v{NODE_VERSION}/node-v{NODE_VERSION}-win-x64.zip'
-PLAYWRIGHT_VERSION = '1.65.2'
-PLAYWRIGHT_SRI = 'sha512-aHu9F46Mx5ha9iiB+VLZMUUtex3PBw4am9MHptc0IXaJhz++6YXsH96eEyThwCwMkIUiB8TdZcwXqnb3xKDzmA=='
+PLAYWRIGHT_VERSION = '1.66.0'
+PLAYWRIGHT_SRI = 'sha512-VjAtmvoI0E5oNYeas7l4sVNybr2Q0fW67YLQGdXQgYvG4YV2DivtSDRaKnVuJuRYhqE6lBs/Mbq7B0FELupSjA=='
+PLAYWRIGHT_ARCHIVE_SHA256 = '48c71e982a7bfa578df2dd534f26aab915d19e85ea7aa931ea550da25ef30890'
 PLAYWRIGHT_URL = f'https://registry.npmjs.org/playwright-core/-/playwright-core-{PLAYWRIGHT_VERSION}.tgz'
-CHROMIUM_VERSION = '159.0.8154.6'
-CHROMIUM_REVISION = '1255'
-CHROMIUM_ARCHIVE_SHA256 = '3e2514fddb71f6727e2079369e03a6a4e105adcb28f05a6bfd875b782bddc431'
+CHROMIUM_VERSION = '160.0.8195.19'
+CHROMIUM_REVISION = '1259'
+CHROMIUM_ARCHIVE_SHA256 = '577f8245ed6d21399e7e45b3a0b1c1175cb908520497587f12c5d18bef00d68e'
 CHROMIUM_URL = f'https://cdn.playwright.dev/builds/cft/{CHROMIUM_VERSION}/win64/chrome-win64.zip'
 MAX_EXPANDED_BYTES = 4 * 1024 ** 3
 MAX_ENTRIES = 50_000
@@ -127,6 +128,17 @@ def create_diagnostic_guard(chromium_executable):
     return guard
 
 
+def verify_worker_dependencies(root):
+    metadata = json.loads((root / 'package.json').read_text(encoding='utf-8'))
+    packages = json.loads((root / 'package-lock.json').read_text(encoding='utf-8'))['packages']
+    core = packages['node_modules/playwright-core']
+    if (metadata['dependencies']['playwright-core'] != PLAYWRIGHT_VERSION
+            or packages['']['dependencies']['playwright-core'] != PLAYWRIGHT_VERSION
+            or core['version'] != PLAYWRIGHT_VERSION or core['resolved'] != PLAYWRIGHT_URL
+            or core['integrity'] != PLAYWRIGHT_SRI):
+        raise ValueError('worker dependency does not match the pinned Playwright package')
+
+
 def build(args):
     output = args.output.resolve()
     if output.exists():
@@ -149,7 +161,7 @@ def build(args):
         bundle = stage / 'bundle'
         node.rename(bundle)
         npm = stage / 'npm'
-        extract_verified_archive(args.playwright_archive, digest_file(args.playwright_archive), npm)
+        extract_verified_archive(args.playwright_archive, PLAYWRIGHT_ARCHIVE_SHA256, npm)
         metadata = json.loads((npm / 'package/package.json').read_text(encoding='utf-8'))
         if metadata['version'] != PLAYWRIGHT_VERSION:
             raise ValueError('Playwright package version differs from the fixed contract')
@@ -171,6 +183,7 @@ def build(args):
             destination = bundle / relative
             destination.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(source, destination)
+        verify_worker_dependencies(bundle)
         shutil.copyfile(args.chromium_credits, bundle / 'notices/Chromium-CREDITS.html')
         files = []
         for path in sorted(bundle.rglob('*'), key=lambda p: p.relative_to(bundle).as_posix()):

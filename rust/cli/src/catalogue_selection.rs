@@ -17,6 +17,8 @@ pub(crate) enum CatalogueSelection {
     Extensions,
     MissionFocus,
     WebCode,
+    Portable,
+    PortableWebCode,
 }
 
 // Exact membership, not a prefix policy. New tools remain exclusive to the
@@ -83,6 +85,8 @@ impl CatalogueSelection {
         }
     }
     pub(crate) fn is_unified(&self) -> bool { *self == Self::Unified }
+    pub(crate) fn is_portable(self) -> bool { matches!(self, Self::Portable | Self::PortableWebCode) }
+    pub(crate) fn is_web_code(self) -> bool { matches!(self, Self::WebCode | Self::PortableWebCode) }
 
     pub(crate) fn name(self) -> &'static str {
         match self {
@@ -94,6 +98,8 @@ impl CatalogueSelection {
             Self::Extensions => "extensions",
             Self::MissionFocus => "mission-focus",
             Self::WebCode => "web-code",
+            Self::Portable => "portable",
+            Self::PortableWebCode => "portable-web-code",
         }
     }
 
@@ -109,7 +115,10 @@ impl CatalogueSelection {
                 COMMANDS.contains(&name) || matches!(name,"desktop_task_manage"|"desktop_skill_manage"|"desktop_artifact_manage"),
             Self::Extensions => EXTENSIONS.contains(&name),
             Self::MissionFocus => crate::mission_focus::BOOTSTRAP.contains(&name),
-            Self::WebCode => crate::code_mode::TOOLS.contains(&name)
+            Self::Portable => CORE.contains(&name) || FILES.contains(&name) || COMMANDS.contains(&name)
+                || PROCESSES.contains(&name) || EXTENSIONS.contains(&name)
+                || crate::code_mode::TOOLS.contains(&name) || name == "desktop_skill_manage",
+            Self::WebCode | Self::PortableWebCode => crate::code_mode::TOOLS.contains(&name)
                 || crate::read_batches::is_fixed_read(name) || name == crate::read_batches::TOOL_NAME,
         }
     }

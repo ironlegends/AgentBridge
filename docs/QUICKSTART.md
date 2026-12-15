@@ -2,7 +2,10 @@
 
 Use ChatGPT Web or Gemini Web as a local agent with Agent Bridge. Your AI stays in its web chat and uses your provider's applicable subscription allowance; Agent Bridge runs authorized local tools without a separate model API key. Quotas are provider-controlled and may be shared with other products.
 
-For a desktop installation, choose the [signed release](https://github.com/ironlegends/AgentBridge/releases/latest) for [Windows x64](#install-the-windows-release-portable-zip), macOS Apple Silicon or Ubuntu 24.04 x64. [Release notes](RELEASE-v2.9.0.md) cover verification and rollback. For just the Windows CLI, verify and extract `agent-bridge-2.9.0-x86_64-pc-windows-msvc.zip` and run `.\agent-bridge.exe --version`.
+Choose the [2.10.0 release](https://github.com/ironlegends/AgentBridge/releases/tag/v2.10.0) for your platform. Each desktop package includes the CLI. Standalone CLI downloads are available on all three systems.
+
+- **Windows x64**. Verify the detached signature and the SHA-256 of the desktop or CLI ZIP using the [Windows steps below](#install-the-windows-release-portable-zip). From the extracted CLI directory run `.\agent-bridge.exe --version`.
+- **macOS Apple Silicon and Ubuntu 24.04 x64**. For a standalone CLI tarball, [verify the signed downloads and archive contents](../scripts/rust/package-desktop-unix.md#verify-downloaded-cli-archives). Extract the tarball and run `./agent-bridge --version`. For the desktop ZIP or Debian package alone, verify the signature on `SHA256SUMS` and compare the package digest using `shasum -a 256` on macOS or `sha256sum` on Linux.
 
 ---
 
@@ -98,9 +101,9 @@ Keep the staging directory produced by `package-desktop.py` beside the ZIP with 
 pwsh -NoProfile -File scripts/windows/install-release.ps1 -Action VerifySetup -Archive <desktop.zip> -Checksums <SHA256SUMS> -Signature <SHA256SUMS.sig>
 ```
 
-This read-only check requires [valid embedded Authenticode signatures](https://learn.microsoft.com/en-us/powershell/module/microsoft.powershell.security/get-authenticodesignature) and timestamp certificates on all Windows images. A catalog signature alone fails. Keep staging paths short enough for Windows signature verification. The 2.9.0 portable ZIP uses detached signing and does not pass this additional check.
+This read-only check requires [valid embedded Authenticode signatures](https://learn.microsoft.com/en-us/powershell/module/microsoft.powershell.security/get-authenticodesignature) and timestamp certificates on all Windows images. A catalog signature alone fails. Keep staging paths short enough for Windows signature verification. The 2.10.0 portable ZIP uses detached signing and does not pass this additional check.
 
-The source-only NSIS recipe repeats the check at build time. Supply absolute paths for `AB_PWSH`, `AB_ARCHIVE`, `AB_SUMS`, `AB_SIGNATURE` and `AB_SETUP`. Set `AB_ARCHIVE_NAME` to the ZIP filename and `AB_ARCHIVE_SHA256` to its lowercase signed digest. Use the Windows compiler with `/NOCONFIG`. The embedded installer checks that same digest and requires interactive consent. Review and sign the finished installer separately before distribution. No setup executable, automatic login registration or automatic updater ships in 2.9.0.
+The source-only NSIS recipe repeats the check at build time. Supply absolute paths for `AB_PWSH`, `AB_ARCHIVE`, `AB_SUMS`, `AB_SIGNATURE` and `AB_SETUP`. Set `AB_ARCHIVE_NAME` to the ZIP filename and `AB_ARCHIVE_SHA256` to its lowercase signed digest. Use the Windows compiler with `/NOCONFIG`. The embedded installer checks that same digest and requires interactive consent. Review and sign the finished installer separately before distribution. No setup executable, automatic login registration or automatic updater ships in 2.10.0.
 
 ### Run a unified native Workstation
 
@@ -108,7 +111,9 @@ Prepare the private state directories below, then create a versioned `workstatio
 
 On Windows, use one current-user login task with `--background` and a foreground shortcut to the same executable and config. Close hides the window; explicit Quit stops the managed stack. Existing installations need a controlled handoff from the prior owner before this app starts. Follow [the native configuration and migration guide](UNIFIED-DESKTOP.md).
 
-For a new Windows unified connection, check the default shown in `agent-bridge manifest --help`. Version 2.9.0 generates `restricted-code-mode` (50 tools) for `read-only`, `workspace-write` or `full-control` startup. For `fully-unlocked`, specify `--edition code-mode` or use `--edition original` for the previous 46 tools. A dedicated read-only Web connection uses `--edition web-code` (10 tools). [Generate and check the manifest](WORKSTATION-MODES.md#generate-and-check-unified-v1json-locally) before starting with `--unified-v1`. A changed selection requires fresh OAuth consent. Generation leaves running connections alone.
+On all three systems, use [`manifest generate --portable`](WORKSTATION-MODES.md#generate-and-check-unified-v1json-locally) for a new unified Workstation. Choose `restricted-code-mode` (43 tools) for `read-only`, `workspace-write` or `full-control`, `code-mode` (43 tools) for `fully-unlocked`, or `web-code` (10 tools) for a dedicated project reader. Run `manifest check` before starting with `--unified-v1`.
+
+On Windows, `--release <extracted-directory>` selects the existing bundled providers instead. Its Code Mode editions have 50 tools. The older 46-tool editions remain available. Keep the current manifest to keep its binding. Switching catalogues requires fresh OAuth state and consent.
 
 ### Attach to a Workstation
 
@@ -130,7 +135,7 @@ Agent Bridge enforces a strict separation between **code**, **private database**
 
 ```text
 /path/to/your-project/             <- Workspace the agent is allowed to inspect or edit
-/path/to/private/database/missions.sqlite   <- SQLite v7 database (Missions + Task Rooms)
+/path/to/private/database/missions.sqlite   <- SQLite schema 8 database (Missions + Task Rooms)
 /path/to/private/settings/         <- Operator-only settings (extensions, skills, commands, browser profiles)
 /path/to/private/lifecycle/        <- Cooperative start/stop lock and session receipts
 ```
@@ -145,7 +150,7 @@ if (Test-Path -LiteralPath $privateRoot) { throw 'Reuse the existing configurati
 $sid = [System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value
 $acl = [System.Security.AccessControl.DirectorySecurity]::new()
 $acl.SetSecurityDescriptorSddlForm("O:${sid}D:P(A;OICI;FA;;;${sid})(A;OICI;FA;;;SY)")
-$paths = @($privateRoot) + @('database', 'settings', 'lifecycle', 'oauth-missions', 'oauth-workstation')
+$paths = @($privateRoot) + @('database', 'settings', 'lifecycle', 'oauth-missions', 'oauth-workstation', 'automation')
 foreach ($path in $paths) {
   $directory = if ($path -eq $privateRoot) { $path } else { Join-Path $privateRoot $path }
   New-Item -ItemType Directory -Path $directory -ErrorAction Stop | Out-Null
@@ -153,7 +158,17 @@ foreach ($path in $paths) {
 }
 ```
 
-On macOS/Linux, create the corresponding directories with owner-only permissions (`0700`) under a private parent; keep OAuth state initially empty. For an existing installation, retain its paths, ownership and grants rather than rerunning first-time directory setup. Substitute your chosen root for `/path/to/private` and the Windows placeholder paths throughout this guide.
+On macOS and Linux, start in a new owner-only directory. Use a physical path under your home directory. Leave both OAuth stores empty.
+
+```sh
+private_root="$(mktemp -d "$HOME/.agent-bridge.XXXXXXXX")" || exit 1
+for name in database settings lifecycle oauth-missions oauth-workstation automation; do
+  mkdir -m 700 "$private_root/$name" || exit 1
+done
+printf '%s\n' "$private_root"
+```
+
+Substitute the chosen root for `/path/to/private` and the Windows placeholders below. For an existing installation, retain its paths, ownership and grants.
 
 Initialize the database and private settings once. In standalone mode, the panel also offers **Initialize** in **Settings → Storage and web relay**.
 
@@ -367,8 +382,8 @@ Keep the current DCR listener and tunnel running. Create a separate `gemini work
 **Choose the access before connecting.**
 
 - For the original read-only pilot, use `--profile read-only --cimd-separate-from <https-existing-dcr-origin>`. This defaults to the [ChatGPT document](https://chatgpt.com/oauth/client.json) and its stable callback. Add `--cimd-client <https-document> <exact-callback>` for a different pair.
-- For a unified Windows Workstation, [generate and check a new manifest](WORKSTATION-MODES.md#generate-and-check-unified-v1json-locally). Match the edition to the startup profile. Start with `--file-scope workspace`. The listener requires `--unified-v1`, `--cimd-separate-from` and an explicit `--cimd-client` with an HTTPS callback.
-- **Fully Unlocked can run programs with your Windows account's permissions.** Selecting `--edition code-mode --file-scope os-user` during generation and `--profile fully-unlocked` at startup also lets file tools reach personal files outside the project. Lowering the live profile restores the workspace boundary for these tools. Use new OAuth state and fresh consent for any change of client, callback, startup profile or manifest.
+- For a unified Workstation on Windows, macOS or Linux, [generate and check a new manifest](WORKSTATION-MODES.md#generate-and-check-unified-v1json-locally). Match the edition to the startup profile. Start with `--file-scope workspace`. The listener requires `--unified-v1`, `--cimd-separate-from` and an explicit `--cimd-client` with an HTTPS callback.
+- **Fully Unlocked can run programs with your operating system account's permissions.** Selecting `--edition code-mode --file-scope os-user` during generation and `--profile fully-unlocked` at startup also lets file tools reach personal files outside the project. Lowering the live profile restores the workspace boundary for these tools. Use new OAuth state and fresh consent for any change of client, callback, startup profile or manifest.
 
 For [Claude](https://claude.ai/oauth/mcp-oauth-client-metadata), use the following options with the unified listener. Replace the example DCR origin with your existing one.
 
@@ -378,7 +393,7 @@ For [Claude](https://claude.ai/oauth/mcp-oauth-client-metadata), use the followi
 
 1. Enable the ten-minute enrollment window on the new issuer. In [Claude Connectors](https://claude.ai/customize/connectors), add its HTTPS `/mcp` URL and select Claude's OAuth client (CIMD).
 2. Compare the **full request ID** on the authorization page with the local approval request. Check the client document URL, resource, maximum profile, file scope and tool contract. The client supplies its own display name.
-3. Paste the exact callback `https://claude.ai/api/mcp/auth_callback`. Approve only the matching request, then refresh the same authorization page. For a unified connection, check `desktop_policy_status` for the active profile and file scope before using files.
+3. Paste the exact callback `https://claude.ai/api/mcp/auth_callback`. Approve only the matching request, then refresh the same authorization page. For a 43- or 50-tool connection, check the profile in `agent_bridge_status` and file scope in `desktop_policy_status`. The ten-tool Web Code reader reports `access: project-read` and its read limits.
 
 Only public clients offering `none` with `S256` PKCE qualify. During enrollment a mismatched callback returns HTTP 400 without a redirect or document fetch. HTTP 503 can indicate an unavailable document for a matching callback. This issuer rejects DCR, client secrets and JWT assertions. The advertised HTTPS OAuth endpoints must be independently reachable even with a Secure MCP Tunnel.
 
@@ -571,14 +586,14 @@ agent-bridge ui \
 All flags are optional. Run `agent-bridge ui --open` for a quick diagnostics & quickstart view, or attach any combination of `--database`, `--settings-dir`, `--oauth-*`, and `--project` to manage:
 
 - **Overview & Quickstart:** live counts and copy-ready CLI commands pre-filled with your local paths.
-- **Missions & Task Rooms:** read-only SQLite v7 inspection (secret context handles are strictly redacted).
+- **Missions & Task Rooms:** read-only SQLite schema 8 inspection (secret context handles are strictly redacted).
 - **OAuth 2.1 Approvals:** open a 10-minute enrollment window or approve individual pending OAuth requests (ChatGPT, Gemini, or generic AI clients) after pasting the exact callback URI from the client UI.
 - **Extensions & Skills:** review and approve/refuse queued `desktop_mcp_manage` proposals, inspect outbound OAuth metadata (never secret values), and inspect or roll back documentary skills.
 - **Profiles & Diagnostics:** OS capability matrix, security guard verification, isolated Chrome profiles, and workspace access boundaries.
 
 ### Keep the console attached to the workstation
 
-Add `--ui-port 18890` to the Workstation command to enable the operator listener for either panel. Add `--ui-open` to open the browser console automatically. Both attached surfaces show the same live profile and stay connected while modes change. Start at the maximum authority you intend to allow; a button cannot exceed it. Direct shells require `--profile fully-unlocked --enable-processes` at startup. A successful downgrade below fully-unlocked stops its owned direct processes before the new mode is reported.
+Add `--ui-port 18890` to the Workstation command to enable the operator listener for either panel. Add `--ui-open` to open the browser console automatically. Both attached surfaces show the same live profile and stay connected while modes change. Start at the maximum authority you intend to allow. The panel cannot exceed it. Direct shells require `--profile fully-unlocked` at startup. Legacy connections also require `--enable-processes`. Unified connections apply the selected catalogue and local policy. A successful downgrade below fully-unlocked stops its owned direct processes before the new mode is reported.
 
 Use a new OAuth state directory when widening the startup authority; retain the old one for rollback and re-enroll the exact client against the new state. Mode changes made inside the startup ceiling do not require re-pairing. The complete command, mode matrix and shell examples are in [WORKSTATION-MODES.md](WORKSTATION-MODES.md).
 
