@@ -98,6 +98,16 @@ fn modern_rejects_legacy_methods_and_unimplemented_continuations() {
 }
 
 #[test]
+fn undeclared_task_requests_name_the_missing_extension() {
+    let gw = gateway().0.with_tasks("echo", |_, _, _| unreachable!());
+    for method in ["tasks/get", "tasks/update", "tasks/cancel"] {
+        let raw = gw.handle_authenticated(&req(method, json!({"taskId":"t"})).to_string(), Some("owner")).unwrap();
+        assert_eq!(serde_json::from_str::<Value>(&raw).unwrap()["error"], json!({"code":-32021, "message":"Tasks capability required",
+            "data":{"requiredCapabilities":{"extensions":{"io.modelcontextprotocol/tasks":{}}}}}), "{method}");
+    }
+}
+
+#[test]
 fn legacy_route_does_not_advertise_modern_version() {
     let (gw, count) = gateway();
     assert!(!gw.supported_protocol_versions().iter().any(|v| v == VERSION));

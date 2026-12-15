@@ -97,7 +97,7 @@ On Linux and macOS, a clean stop explicitly releases the writer lock on `oauth-r
 
 ### Review connection and extension requests
 
-The native Approvals screen supports local enrollment and approval of incoming ChatGPT or Gemini OAuth requests. Review the client and paste its exact callback before approving. Callback drafts remain in memory across automatic refreshes and are cleared after approval or when their request disappears.
+The native Approvals screen supports local enrollment and approval of incoming ChatGPT or Gemini OAuth requests. Review the client, match the request ID with the authorization page and paste its exact callback before approving. Callback drafts remain in memory across automatic refreshes and are cleared after approval or when their request disappears.
 
 For an attached workstation, the same screen shows each extension request's HTTP endpoint and complete JSON proposal. For an `add_stdio` proposal without an HTTP endpoint, the native Endpoint field reads `Not configured`. The executable and pin appear in the proposal JSON. The embedded console also shows the executable in the Endpoint field. Approve requires acknowledging that exact proposal; Refuse is a separate explicit action. Both interfaces decide one request at a time. Grouped import approval is available through the local CLI only. Duplicate decisions are disabled while a decision is being processed.
 
@@ -307,7 +307,7 @@ agent-bridge oauth requests /path/to/private/oauth-workstation-unlocked <https-w
 agent-bridge oauth approve /path/to/private/oauth-workstation-unlocked <https-workstation-origin> workstation <request-id> <exact-callback-url>
 ```
 
-The console's OAuth page provides the same local enrollment and approval workflow. Review the pending client and its exact callback. A live mode change inside an existing startup ceiling does not require these steps again.
+The console's OAuth page provides the same local enrollment and approval workflow. Review the pending client, its request ID and its exact callback. A live mode change inside an existing startup ceiling does not require these steps again.
 
 ## Direct process requests
 

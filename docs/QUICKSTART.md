@@ -39,7 +39,9 @@ cargo build --locked --manifest-path app/src-tauri/Cargo.toml
 An ordinary `cargo test` has no ignored tests. Tests that need resources outside the repository are compiled only behind a Cargo feature and fail if a resource is missing:
 
 - `cargo test --locked -p agent-bridge --features qualification`: Windows-only release qualification tests with the pinned browser and native bundles (`AGENT_BRIDGE_BROWSER_BUNDLE`, `AGENT_BRIDGE_NATIVE_TEST_BUNDLE` and their manifest digests), the reviewed `search_model_context_protocol` descriptor file (`AGENT_BRIDGE_EXTENSION_TEST_DESCRIPTOR`), the WPF fixture and dedicated Virtual Desktops. It shows windows and sends synthetic input on the current session.
-- `cargo test --locked -p agent-bridge-lifecycle --features low-il-specimen`: requires the approved local echo fixture, its SHA-256 and project SID, and a private scratch directory (`AB_LOW_IL_SPECIMEN`, `AB_LOW_IL_SHA256`, `AB_LOW_IL_EXPECTED_SID`, `AB_LOW_IL_SCRATCH`). The loader diagnostic checks the suspended token and observes startup. The separate functional echo test fails while launch remains unqualified. Never use a successful preflight or loader observation as evidence of working execution.
+- `cargo test --locked -p agent-bridge-lifecycle --features low-il-specimen`: requires the approved local echo fixture, its SHA-256 and project SID, and a private scratch directory (`AB_LOW_IL_SPECIMEN`, `AB_LOW_IL_SHA256`, `AB_LOW_IL_EXPECTED_SID`, `AB_LOW_IL_SCRATCH`). The loader diagnostic checks the suspended token and observes startup. The functional echo test starts the specimen and exchanges one request.
+
+On Windows, the workspace tests build their own static CRT probe with Rust. The probe checks that one-shot and interactive restricted commands cannot open an outside file or HKCU for writing.
 
 Run `app/src-tauri/target/debug/agent-bridge-desktop-app` from the repository or extracted source root (append `.exe` on Windows). If you set `--target-dir` or `CARGO_TARGET_DIR`, use the `debug/` directory below that target instead. A `--release` build uses `release/`.
 
@@ -326,7 +328,7 @@ In [ChatGPT Plugins](https://chatgpt.com/plugins):
 & $bridge oauth approve $oauthState $origin workstation '<request-id>' '<exact-callback-from-the-ChatGPT-interface>'
 ```
 
-Compare the callback with the actual ChatGPT connection interface; do not guess it or accept a callback supplied only by a remote tool request. The local prompt shows the client, resource, scope and expiry. Type `APPROVE` for that single request, then finish the browser authorization flow. The native Tauri **Approvals** view can perform the corresponding local operation.
+Compare the callback with the actual ChatGPT connection interface; do not guess it or accept a callback supplied only by a remote tool request. Requests from the same connector share this callback, so also match the request ID with the authorization page. The local prompt shows the client, resource, scope and expiry. Type `APPROVE` for that single request, then finish the browser authorization flow. The native Tauri **Approvals** view can perform the corresponding local operation.
 
 ### 5.4 Verify actual tools and retain the authorization
 
@@ -413,7 +415,7 @@ For coordinating existing Mission subtasks with already-filed ChatGPT Web or Gem
    - Claude Code: run `claude mcp add --transport http agent-bridge <https-workstation-origin>/mcp`, then run `/mcp` in a session to authenticate.
    - Codex: run `codex mcp add agent-bridge --url <https-workstation-origin>/mcp`, then run `codex mcp login agent-bridge`.
 3. The client registers as a public client and opens the authorization page in your browser, which states that local approval is required.
-4. In **Approvals** → **Web connections** (or via `agent-bridge oauth requests` and `agent-bridge oauth approve`), verify the client name (`Codex`, `Claude` or `Antigravity`, otherwise `Client`), the `client_id` (`client_...`), and the callback. Paste the exact callback (the decoded `redirect_uri` parameter from the authorization URL, for example `http://localhost:PORT/callback`), then click **Approve connection**. The client declares this name itself at registration, so it does not prove which app is asking: the pasted callback is what binds the approval.
+4. In **Approvals** → **Web connections** (or via `agent-bridge oauth requests` and `agent-bridge oauth approve`), verify the client name (`Codex`, `Claude` or `Antigravity`, otherwise `Client`), the `client_id` (`client_...`), the request ID shown on the authorization page, and the callback. Paste the exact callback (the decoded `redirect_uri` parameter from the authorization URL, for example `http://localhost:PORT/callback`), then click **Approve connection**. The client declares this name itself at registration, so it does not prove which app is asking: the pasted callback is what binds the approval.
 5. Refresh the browser page, which returns to the client's loopback callback.
 6. If the client loses its registration, reopen the enrollment window.
 
