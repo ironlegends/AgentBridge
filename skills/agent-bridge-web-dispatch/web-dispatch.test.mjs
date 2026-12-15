@@ -135,6 +135,48 @@ const runRepl = (tabs) => async ({ code }) => {
   return { isError: false, content: [{ type: "text", text: out }] };
 };
 
+test("Chrome accepts an exact focus reminder but refuses an ambiguous editor", async () => {
+  const marker = "ab-dispatch:v2:start:" + SUB + ":r2";
+  for (const [scenario, expected] of [
+    ["same row", "sent"], ["indented CRLF", "sent"],
+    ["different index", "composer_missing"], ["reversed", "composer_missing"],
+    ["changed text", "composer_missing"], ["second editor", "composer_missing"],
+    ["focus only", "composer_missing"], ["third copy", "composer_missing"], ["multiline draft", "draft_present"],
+  ]) {
+    const sent = [];
+    const tab = makeTab({ snapshotLines: [], recordSent: true, onSend: text => sent.push(text) });
+    const read = tab.ax.get;
+    tab.ax.get = async () => {
+      const state = await read();
+      const row = state.split("\n").at(-1);
+      const focus = "The focused UI element is " + row;
+      switch (scenario) {
+        case "indented CRLF": return state.replace("\n", "\r\n    ") + "\r\n" + focus + "\r\n";
+        case "reversed": return focus + "\n" + state;
+        case "multiline draft": return state + "\nExisting draft\n" + focus + "\nExisting draft";
+        case "different index": return state + "\n" + focus.replace("42 text", "43 text");
+        case "changed text": return state + "\n" + focus + " changed";
+        case "second editor": return state + "\n" + row.replace("42 text", "43 text");
+        case "focus only": return focus;
+        case "third copy": return state + "\n" + focus + "\n" + focus;
+        default: return state + "\n" + focus;
+      }
+    };
+    if (scenario === "multiline draft") {
+      const getByRole = tab.playwright.getByRole;
+      tab.playwright.getByRole = (role, opts) => role === "textbox"
+        ? { evaluateAll: async fn => fn([{ tagName: "DIV", innerText: "\nExisting draft" }]) }
+        : getByRole(role, opts);
+    }
+    const result = await sendGeminiAssignment({
+      tab, threadUrl: URL, browserId: "chrome", marker, message: "Test " + marker, sleep: async () => {},
+    });
+    assert.equal(result.status, expected === "sent" ? "submitted" : "not_sent", scenario);
+    assert.equal(result.reasonCode, expected, scenario);
+    assert.equal(sent.length, expected === "sent" ? 1 : 0, scenario);
+  }
+});
+
 test("YAML-quoted user heading confirms marker while Gemini heading alone does not", async () => {
   const marker = `ab-dispatch:v2:start:${SUB}:r2`;
   const okRes = await sendGeminiAssignment({

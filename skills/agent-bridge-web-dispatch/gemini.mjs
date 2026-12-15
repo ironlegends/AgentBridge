@@ -210,8 +210,16 @@ async function readComposer(tab) {
     const ax = await tab.ax.get('state', { disableDiffing: true });
     if (typeof ax !== 'string' || !ax) return null;
     const lines = ax.split(/\r?\n/).filter(v => COMPOSER_RE.test(v));
-    const name = lines.length === 1 && lines[0].match(COMPOSER_RE)?.[1];
-    const idx = lines[0]?.match(/(?:^|\s)(\d+) text entry area/)?.[1];
+    // Chrome can repeat the selected editor after the tree. Only an exact
+    // reminder of the unique row is safe to ignore, including its index and value.
+    const row = lines[0]?.trim();
+    const focus = 'The focused UI element is ';
+    if (!row || lines.length > 2 ||
+        (lines.length === 2 && lines[1].trim() !== focus + row)) {
+      return { ax, value: '', idx: null };
+    }
+    const name = row.match(COMPOSER_RE)?.[1];
+    const idx = row.match(/^(\d+) text entry area/)?.[1];
     if (!name || !idx) return { ax, value: '', idx: null };
     // AX may put the rest of a multiline draft on unlabelled lines.
     const box = tab.playwright.getByRole('textbox', { name, exact: true });

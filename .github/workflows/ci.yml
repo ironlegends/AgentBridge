@@ -114,6 +114,16 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v7
 
+      - uses: actions/setup-node@v7
+        if: runner.os != 'Linux'
+        with:
+          node-version: "26"
+          package-manager-cache: false
+
+      - name: Test web dispatch on the native runner
+        if: runner.os != 'Linux'
+        run: node --test skills/agent-bridge-web-dispatch/web-dispatch.test.mjs
+
       - name: Install Rust stable toolchain
         uses: dtolnay/rust-toolchain@stable
 
