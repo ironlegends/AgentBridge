@@ -86,7 +86,7 @@ Any connected client with mission access can assign or accept work. An idle conv
 | macOS Apple Silicon (ARM64) | Desktop ZIP | Ad-hoc signed, unnotarized (no Apple notarization), and covered by `SHA256SUMS.sig`. Check the signed GitHub release for native qualification receipts. |
 | Linux x64 (Ubuntu 24.04) | Debian `.deb` package (Glama also publishes a read-only `stdio` image) | Covered by `SHA256SUMS.sig`. Check the signed GitHub release for native qualification receipts. |
 
-Unix desktop builds also produce [standalone CLI archive candidates](scripts/rust/package-desktop-unix.md) on both release channels, and published archives can be [verified on Linux or macOS](scripts/rust/package-desktop-unix.md#verify-downloaded-cli-archives). For version 2.9.0, use the CLI included in the desktop package.
+Unix desktop builds also produce [standalone CLI archive candidates](scripts/rust/package-desktop-unix.md) on both release channels. Once such archives are signed and published, they can be [verified on Linux or macOS](scripts/rust/package-desktop-unix.md#verify-downloaded-cli-archives); version 2.9.0 publishes none. For version 2.9.0, use the CLI included in the desktop package.
 
 The [Unix panel checks](docs/UNIX-PARITY.md#capability-matrix) cover mode changes, Quit and recovery. Managed activation and Codex review integration remain Windows-only. See the [release scope](docs/PUBLIC-RELEASE-SCOPE.md).
 

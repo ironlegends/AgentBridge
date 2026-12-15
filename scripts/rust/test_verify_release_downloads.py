@@ -13,6 +13,7 @@ from pathlib import Path
 
 sys.dont_write_bytecode = True
 spec = importlib.util.spec_from_file_location("verify_release", Path(__file__).with_name("verify-release-downloads.py"))
+assert spec is not None and spec.loader is not None
 ver = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(ver)
 COMMON = ver.COMMON
@@ -38,7 +39,8 @@ class VerifyDownloadsTests(unittest.TestCase):
         return key, public
 
     def cli(self, mode=0o755, notice=b"dependency", extra=()):
-        index = {"binary": {"sha256": COMMON.sha256_bytes(b"cli")},
+        index = {"package": "agent-bridge", "version": "2.9.0", "target": "x86_64-unknown-linux-gnu",
+                 "build": {"release_channel": "stable"}, "binary": {"sha256": COMMON.sha256_bytes(b"cli")},
                  "rust_stdlib_notice": {"packaged": COMMON.RUST_STDLIB_NOTICE_ARCNAME,
                                         "sha256": COMMON.sha256_bytes(b"rust")},
                  "packages": [{"notices": [{"packaged": NOTICE, "sha256": COMMON.sha256_bytes(b"dependency")}]}]}
@@ -93,6 +95,14 @@ class VerifyDownloadsTests(unittest.TestCase):
                 self.sign()
                 with self.assertRaisesRegex(ValueError, message):
                     self.verify()
+
+    def test_refuses_data_after_the_archive_end(self):
+        self.cli()
+        with (self.dir / f"{NAME}.tar.gz").open("ab") as archive:
+            archive.write(b"trailing")
+        self.sign()
+        with self.assertRaises((ValueError, OSError)):
+            self.verify()
 
     def test_refuses_private_paths_and_missing_cli(self):
         self.cli(extra=[("README.md", os.fsencode(self.root))])
