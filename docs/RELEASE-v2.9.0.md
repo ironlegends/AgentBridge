@@ -25,4 +25,4 @@ Compare the request ID, client, resource, callback and tool contract on the loca
 
 Windows x64 has portable desktop and standalone CLI ZIPs. The desktop requires WebView2. Windows binaries have no Authenticode signature. macOS Apple Silicon has an ad-hoc signed desktop ZIP without notarization. Ubuntu 24.04 x64 has a desktop `.deb`. Each desktop includes a companion CLI. The release also includes a Rust source ZIP and an MPL source companion.
 
-The stable Windows bundle retains the previous native helper and browser resources. Exact window capture still requires a separate experimental build. Restricted process execution remains unavailable. See the [platform matrix](UNIX-PARITY.md#capability-matrix) and [Windows notices](RELEASE-NOTICES.md#290-inventory).
+The stable Windows bundle retains the [native helper and browser versions from 2.8.0](RELEASE-v2.8.0.md#packages-and-limits). Exact window capture still requires a separate experimental build. Restricted process execution remains unavailable. See the [platform matrix](UNIX-PARITY.md#capability-matrix) and [Windows notices](RELEASE-NOTICES.md#290-inventory).
