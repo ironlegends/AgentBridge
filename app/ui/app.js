@@ -1795,7 +1795,10 @@
         } else {
           html += pending.map((req) => {
             const provider = String((req && req.provider) || "").toLowerCase();
-            const declaredNotice = String(req.clientId).startsWith("https://")
+            const cimd = String(req.clientId).startsWith("https://");
+            const unifiedCimd = cimd && req.capability?.kind === "unified-v1";
+            const access = unifiedCimd && typeof req.cimdAccess === "string" ? req.cimdAccess.trim() : "";
+            const declaredNotice = cimd
               ? '<div class="item-meta">Declared name (unverified) <code>' + escapeHtml(req.clientName) +
                 '</code><br>Match this request ID with the authorization page before approving<br><code>' + escapeHtml(req.id) + '</code></div>'
               : provider === "chatgpt" || provider === "gemini" ? ""
@@ -1808,9 +1811,13 @@
               "<dt>Resource</dt><dd><code>" + escapeHtml(req.resource) + "</code></dd></dl>" +
               renderCapabilitySelection(oauth.capabilitySelection, req.capability || { kind: "legacy" }) +
               renderCapability(req.capability) +
-              '<label class="field"><span class="field-label">To approve, paste the callback link shown by the client</span>' +
-              '<input class="text-input" data-oauth-cb="' + escapeHtml(req.id) + '" type="text" placeholder="https://…"></label>' +
-              '<button class="action-btn full-w" data-oauth-approve="' + escapeHtml(req.id) + '" type="button">Approve connection</button>' +
+              (unifiedCimd && !access
+                ? '<div class="set-title">The access summary is unavailable. Refresh before approving.</div>' +
+                  '<button class="action-btn full-w" type="button" disabled>Approve connection</button>'
+                : (access ? '<div class="set-title">' + escapeHtml(access) + '</div>' : "") +
+                  '<label class="field"><span class="field-label">To approve, paste the callback link shown by the client</span>' +
+                  '<input class="text-input" data-oauth-cb="' + escapeHtml(req.id) + '" type="text" placeholder="https://…"></label>' +
+                  '<button class="action-btn full-w" data-oauth-approve="' + escapeHtml(req.id) + '" type="button">Approve connection</button>') +
             "</div>";
           }).join("");
         }

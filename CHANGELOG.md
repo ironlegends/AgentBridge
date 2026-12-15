@@ -4,8 +4,13 @@ User-visible changes are grouped by version and dated using the UTC publication 
 
 ## [Unreleased]
 
+## [2.9.0] - 2026-12-15
+
+See the [release notes](docs/RELEASE-v2.9.0.md) for package verification, access choices and rollback.
+
 ### Added
 
+- A [dedicated CIMD issuer](docs/QUICKSTART.md#connect-a-pinned-cimd-client) can use the Windows unified Workstation profiles, including Fully Unlocked with explicit `os-user` file access. The local approval shows the maximum profile and file scope. A new selection requires a pinned client, an exact HTTPS callback, fresh state and individual consent. The original pilot stays read-only. [#105](https://github.com/ironlegends/AgentBridge/issues/105)
 - A shared Agent Bridge logo for the desktop app, system tray and README.
 - The [Code Mode dashboard](docs/WORKSTATION-MODES.md#check-code-mode-usage) shows verified client and session usage, traffic, time outside reads and estimated context savings. Compare provider totals over adjacent days, weeks or 30-day periods. History badges mark `bridge_execute` requests.
 - Windows Workstation [Code Mode](docs/TOOLS.md#code-mode) for MCP clients including Web chats. The dedicated `web-code` edition exposes ten tools for project reads, discovery and bounded local JavaScript. The two unified editions add compact outputs, grouped reads and Code Mode to the invitation catalogue. Existing grants and catalogues are unchanged. New selections require fresh OAuth consent. [Setup and rollback](docs/WORKSTATION-MODES.md#enable-code-mode).
@@ -20,7 +25,6 @@ User-visible changes are grouped by version and dated using the UTC publication 
 - The native Windows Missions panel can prepare, attach, start and stop an approved local review. Codex checks now cover paginated feature lists. [#58](https://github.com/ironlegends/AgentBridge/issues/58)
 - A local Rust host can bind one supervised delivery to an approved session and a mission checkpoint. Web adapters still require provider support. [#56](https://github.com/ironlegends/AgentBridge/issues/56)
 - On macOS and Linux, a [local stdio attempt](docs/TOOLS.md#restricted-git-revision-on-macos-and-linux) can verify an approved Git revision without launching Git. [#91](https://github.com/ironlegends/AgentBridge/issues/91)
-- The isolated read-only CIMD issuer can pin an exact client document and callback, including Claude. Existing DCR and ChatGPT settings remain valid. [#105](https://github.com/ironlegends/AgentBridge/issues/105)
 
 ### Changed
 

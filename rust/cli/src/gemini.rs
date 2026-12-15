@@ -771,8 +771,14 @@ pub(crate) struct CimdIssuer {
 pub(crate) fn validate_cimd_issuer(cimd:Option<&CimdIssuer>,issuer:&str,profile:DesktopProfile,unified_v1:bool)
     ->Result<(),RuntimeError>{
     if let Some(cimd)=cimd {
-        if profile!=DesktopProfile::ReadOnly || unified_v1 || canonical_web_origin(&cimd.dcr)?==issuer {
-            return Err("CIMD requires a read-only Workstation without --unified-v1 and an HTTPS issuer distinct from DCR".into());
+        if canonical_web_origin(&cimd.dcr)?==issuer {
+            return Err("CIMD requires an HTTPS issuer distinct from DCR".into());
+        }
+        if unified_v1 && !cimd.pin.callback().starts_with("https://") {
+            return Err("Unified CIMD requires an exact HTTPS callback".into());
+        }
+        if !unified_v1 && profile!=DesktopProfile::ReadOnly {
+            return Err("CIMD without --unified-v1 requires --profile read-only".into());
         }
     }
     Ok(())
@@ -926,7 +932,9 @@ fn workstation_scope_base(
     });
     if let Some(cimd)=request.cimd {
         // Keep the exact authority marker of the original ChatGPT pilot.
-        authority["oauth_client_registration"]=if cimd.pin.provider()==ConnectorClient::ChatGpt {
+        authority["oauth_client_registration"]=if request.unified_v1 {
+            cimd.pin.unified_registration()
+        } else if cimd.pin.provider()==ConnectorClient::ChatGpt {
             json!("chatgpt-cimd")
         } else {
             json!({"cimd":cimd.pin.id(),"callback":cimd.pin.callback()})
@@ -1562,9 +1570,16 @@ pub(crate) async fn prepare_workstation(
             expected_base["catalogue_selection"]=json!(catalogue.name());
         }
     }
-    let expected_base=if unified_manifest.is_some() {
-        legacy_base_for_unified(request.workstation_state,genuinely_fresh,&expected_base)?
-    }else{expected_base};
+    let expected_base=match (&unified_manifest,request.cimd) {
+        (Some(manifest),Some(_))=>{
+            // A dedicated CIMD issuer has no historical DCR route. Seal its
+            // complete selection after hashing the physical authority above.
+            expected_base["cimd_capability"]=serde_json::to_value(manifest.identity()?)?;
+            expected_base
+        }
+        (Some(_),None)=>legacy_base_for_unified(request.workstation_state,genuinely_fresh,&expected_base)?,
+        (None,_)=>expected_base,
+    };
     let extension_scope=if request.permitted.settings_tools {
         Some(expected_base["effective_extension_authority"].clone())
     }else{None};

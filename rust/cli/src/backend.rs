@@ -1008,6 +1008,7 @@ pub(crate) fn parse_cli(args: &[OsString]) -> Result<WorkstationConfig, BackendE
                 ui_open,
                 unified_v1,
                 cimd: match (cimd_separate_from,cimd_client) {
+                    (Some(_),None) if unified_v1 => return Err("Unified CIMD requires an explicit --cimd-client document and HTTPS callback".into()),
                     (Some(dcr),pin) => Some(gemini::CimdIssuer { dcr, pin:pin.unwrap_or_default() }),
                     (None,None) => None,
                     (None,Some(_)) => return Err("--cimd-client requires --cimd-separate-from".into()),

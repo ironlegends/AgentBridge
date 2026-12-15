@@ -344,6 +344,7 @@ declare namespace AgentBridgeUI {
     expiresEpochMs?: number | null;
     audience?: string | null;
     capability?: CapabilityIdentity | null;
+    cimdAccess?: string | null;
   }
 
   interface OAuthPendingResult {
