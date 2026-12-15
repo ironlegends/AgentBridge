@@ -131,10 +131,17 @@ fn systemd_user_fixture_starts_and_rechecks_a_real_manual_unit() {
     }
     impl Drop for Unit {
         fn drop(&mut self) {
-            self.systemctl(&["stop", &self.name]);
-            self.systemctl(&["reset-failed", &self.name]);
+            let quiet = |args: &[&str]| {
+                let _ = Command::new("/usr/bin/systemctl").args(["--user", "--no-ask-password"]).args(args)
+                    .stderr(std::process::Stdio::null()).status();
+            };
+            if std::thread::panicking() {
+                let _ = Command::new("/usr/bin/systemctl").args(["--user", "status", "--no-pager", &self.name]).status();
+            }
+            quiet(&["stop", &self.name]);
+            quiet(&["reset-failed", &self.name]);
             let _ = std::fs::remove_file(&self.path);
-            self.systemctl(&["daemon-reload"]);
+            quiet(&["daemon-reload"]);
         }
     }
     let name = format!("agent-bridge-fixture-{}.service", std::process::id());
@@ -152,10 +159,16 @@ fn systemd_user_fixture_starts_and_rechecks_a_real_manual_unit() {
     // The panel only starts; an external stop returns the same unit to Ready.
     assert!(unit.systemctl(&["stop", &unit.name]));
     assert!(owner.state().is_ok_and(|state| state == TaskState::Ready));
+    // A clean exit returns to Ready without leaving a failed unit behind.
+    unit.write("/bin/true");
+    owner.run(None).unwrap();
+    unit.wait(&mut owner, |state| state.is_ok_and(|state| state == TaskState::Ready));
+    assert!(!unit.systemctl(&["is-failed", "--quiet", &unit.name]));
     // A failed run stays refused until its operator resets it; the panel never recovers it.
     unit.write("/bin/false");
     owner.run(None).unwrap();
     unit.wait(&mut owner, |state| state.is_err());
+    assert!(unit.systemctl(&["is-failed", "--quiet", &unit.name]));
     assert!(owner.run(None).is_err());
     assert!(unit.systemctl(&["reset-failed", &unit.name]));
     assert!(owner.state().is_ok_and(|state| state == TaskState::Ready));

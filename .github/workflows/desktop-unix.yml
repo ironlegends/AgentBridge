@@ -152,8 +152,8 @@ jobs:
             # Lingering gives this ordinary account a live `systemd --user` manager for the supervisor fixture.
             sudo loginctl enable-linger "$(id -un)"
             export XDG_RUNTIME_DIR="/run/user/$(id -u)"
-            for _ in $(seq 100); do [[ -S "$XDG_RUNTIME_DIR/systemd/private" ]] && break; sleep 0.1; done
-            test -S "$XDG_RUNTIME_DIR/systemd/private"
+            for _ in $(seq 100); do systemctl --user show-environment >/dev/null 2>&1 && break; sleep 0.1; done
+            systemctl --user show-environment >/dev/null
             features=(--features systemd-user-fixture)
           fi
           cargo test --locked --manifest-path app/src-tauri/Cargo.toml "${features[@]}"
