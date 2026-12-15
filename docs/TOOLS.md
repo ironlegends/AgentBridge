@@ -250,6 +250,10 @@ Used by full-control workstations and the existing `stdio` path:
 
 On Windows, the executable and working directory must be inside the selected project. The working directory may be the project root. A private path inside the project is allowed only if it contains neither target and the restricted token fails every access probe. The terminal includes the root `.git` file or directory in those checks. Windows can expose a direct child's attributes through the right to list its parent, even with a protected child ACL. If the token can read those attributes, the launcher refuses the command. It never changes ACLs.
 
+A successful start does not prove the child initialized. The restricted account needs read and execute access to the program and its runtime dependencies. For a dynamically linked Windows binary, verify the required Microsoft Visual C++ runtime is present and accessible. Keep approval pins and workspace restrictions in place.
+
+Only an approved entry with `stdin_protocol` set to `public-echo-v1` accepts typed project input. Wait for `READY public-echo-v1`, then send a JSON object with `operation` set to `echo`, a `phrase` of 1–96 ASCII letters, digits, spaces, underscores or hyphens, and an integer `delay_ms` from 0 to 3000. The bridge rejects missing, duplicate or extra fields and writes a single line in `delay_ms`, `operation`, `phrase` order. Check for `ACCEPTED` and the matching `RESPONSE` before terminating the session. The staging echo program reads at most four lines per session.
+
 ### Direct provider
 
 The direct provider requires `--profile fully-unlocked` at startup. Legacy Workstation also requires `--enable-processes`. `desktop_start_process` accepts either `command` with an explicit shell (`pwsh`, `powershell`, `cmd`, `sh`, `bash`) or `program` with literal `args`. It runs at the current account's OS permissions. The other three tools address only opaque sessions owned by this gateway. All four reject requests whenever the active mode is below fully-unlocked; lowering the mode revokes the owned sessions synchronously.
