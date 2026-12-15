@@ -135,6 +135,48 @@ const runRepl = (tabs) => async ({ code }) => {
   return { isError: false, content: [{ type: "text", text: out }] };
 };
 
+test("Chrome accepts an exact focus reminder but refuses an ambiguous editor", async () => {
+  const marker = "ab-dispatch:v2:start:" + SUB + ":r2";
+  for (const [scenario, expected] of [
+    ["same row", "sent"], ["indented CRLF", "sent"],
+    ["different index", "composer_missing"], ["reversed", "composer_missing"],
+    ["changed text", "composer_missing"], ["second editor", "composer_missing"],
+    ["focus only", "composer_missing"], ["third copy", "composer_missing"], ["multiline draft", "draft_present"],
+  ]) {
+    const sent = [];
+    const tab = makeTab({ snapshotLines: [], recordSent: true, onSend: text => sent.push(text) });
+    const read = tab.ax.get;
+    tab.ax.get = async () => {
+      const state = await read();
+      const row = state.split("\n").at(-1);
+      const focus = "The focused UI element is " + row;
+      switch (scenario) {
+        case "indented CRLF": return state.replaceAll("\n", "\r\n    ") + "\r\n" + focus + "\r\n";
+        case "reversed": return focus + "\n" + state;
+        case "multiline draft": return state + "\nExisting draft\n" + focus + "\nExisting draft";
+        case "different index": return state + "\n" + focus.replace("42 text", "43 text");
+        case "changed text": return state + "\n" + focus + " changed";
+        case "second editor": return state + "\n" + row.replace("42 text", "43 text");
+        case "focus only": return focus;
+        case "third copy": return state + "\n" + focus + "\n" + focus;
+        default: return state + "\n" + focus;
+      }
+    };
+    if (scenario === "multiline draft") {
+      const getByRole = tab.playwright.getByRole;
+      tab.playwright.getByRole = (role, opts) => role === "textbox"
+        ? { evaluateAll: async fn => fn([{ tagName: "DIV", innerText: "\nExisting draft" }]) }
+        : getByRole(role, opts);
+    }
+    const result = await sendGeminiAssignment({
+      tab, threadUrl: URL, browserId: "chrome", marker, message: "Test " + marker, sleep: async () => {},
+    });
+    assert.equal(result.status, expected === "sent" ? "submitted" : "not_sent", scenario);
+    assert.equal(result.reasonCode, expected, scenario);
+    assert.equal(sent.length, expected === "sent" ? 1 : 0, scenario);
+  }
+});
+
 test("YAML-quoted user heading confirms marker while Gemini heading alone does not", async () => {
   const marker = `ab-dispatch:v2:start:${SUB}:r2`;
   const okRes = await sendGeminiAssignment({
@@ -1567,8 +1609,9 @@ test("dispatch.js bounds concurrency per provider, isolates providers, and relea
   assert.equal(globalThis[registrySym]?.size ?? 0, 0);
 });
 
-// --- Avis de quota Gemini (libellés non encore relevés sur l'interface réelle) et reprise tardive ---
+// --- Avis de quota Gemini et reprise tardive ---
 
+const QUOTA_INLINE = "Limite atteinte. Réinitialisation\u00a0: 17:47\nLimite atteinte · Réinitialisation\u00a0: 17:47\nVoir l’utilisation\nForfait supérieur";
 const QUOTA_EN = "You’ve reached your limit for 2.5 Pro. Your limit resets at 3:00 PM.";
 const QUOTA_FR = "Vous avez atteint votre limite pour 2.5 Pro. Elle sera réinitialisée le 12 déc. à 15 h.";
 const never = () => new Promise(() => {});
@@ -1576,21 +1619,27 @@ const never = () => new Promise(() => {});
 const pageLoc = (items) => ({
   count: async () => items.length,
   nth: () => ({ isVisible: never, innerText: never }),
-  ...(items.some((i) => i.noEval) ? {} : {
-    evaluateAll: async (fn, arg) => fn(items.map(({ text = "", visible = true, inThread = false, wrapsTurn = false }) => ({
-      innerText: text, checkVisibility: () => visible, getBoundingClientRect: () => ({ width: visible ? 9 : 0, height: 9 }),
+  ...(items.some((i) => i.noEval) ? {} : items.some((i) => i.readError) ? {
+    evaluateAll: async () => { throw new Error("locator unavailable"); },
+  } : {
+    evaluateAll: async (fn, arg) => fn(items.map(({ text = "", visible = true, transparent = false, inThread = false, wrapsTurn = false }) => ({
+      innerText: text, checkVisibility: (options) => visible && !(transparent && options?.opacityProperty),
+      getBoundingClientRect: () => ({ width: visible ? 9 : 0, height: 9 }),
       closest: (sel) => (inThread && sel === ".conversation-container" ? {} : null), querySelector: () => (wrapsTurn ? {} : null),
     })), arg),
   }),
 });
-// Onglet Chrome simulé : alertes globales (rôle alert/status ou snackbar) et tours DOM avec la réponse du modèle.
+// Onglet Chrome simulé : avis globaux (alerte, statut, snackbar ou bannière du composeur) et tours DOM avec la réponse du modèle.
 function makeQuotaTab({ alerts = () => [], replyFor = () => "", onSend = null, recordSent = true } = {}) {
   const turns = [];
   const tab = makeTab({ snapshotLines: [], recordSent, onSend: (v) => { turns.push({ query: v, reply: replyFor(v) }); onSend?.(v); } });
   const getByRole = tab.playwright.getByRole;
   const zone = (role) => pageLoc(alerts().filter((a) => (a.role ?? "alert") === role));
   tab.playwright.getByRole = (role, opts) => (role === "alert" || role === "status" ? zone(role) : getByRole(role, opts));
-  tab.playwright.locator = (sel) => (sel !== ".conversation-container" ? zone(sel.includes("snack-bar") ? "snackbar" : "none") : {
+  const notices = (sel) => pageLoc(alerts().filter(({ role }) =>
+    (role === "snackbar" && sel.includes("snack-bar")) ||
+    (role === "inline" && sel.includes("input-area-v2 .input-area > .inline-upgrade-banner-row"))));
+  tab.playwright.locator = (sel) => (sel !== ".conversation-container" ? notices(sel) : {
     count: async () => turns.length,
     nth: (i) => ({ locator: (sub) => (sub === ":scope > user-query"
       ? { ...pageLoc([{ text: QUOTA_EN }]), count: async () => 1, first: () => ({ innerText: async () => turns[i].query }) }
@@ -1605,10 +1654,113 @@ const geminiBase = {
 };
 const noQuotaText = (store) => { for (const cp of store.rawCheckpoints) assert.equal(/reached|atteint|remaining|limit/i.test(cp.summary), false, cp.summary); };
 
+test("Gemini section layout uses prompt content, the selected model and a real connector mention", async () => {
+  const marker = "ab-dispatch:v2:start:" + SUB + ":r2", work = "ab-dispatch:v2:work:" + SUB + ":r3";
+  const high = "Modèle sélectionné : Neon Élevé";
+  const queries = ["Earlier prompt"], replies = ["Quoted [" + marker + "]"];
+  let picker = high, busy = false, mention = true, incomplete = false, sends = 0, gap = 0;
+  const tab = makeTab({ snapshotLines: [], onSend: (body) => {
+    sends++;
+    queries.push(body);
+    replies.push("Quoted [" + work + "]");
+  } });
+  const ax = tab.ax.get, role = tab.playwright.getByRole;
+  tab.ax.get = async () => {
+    const row = (await ax()).split("\n").at(-1).replace("Enter a prompt for Gemini", "Demandez à Gemini,");
+    return row + "\nThe focused UI element is " + row;
+  };
+  tab.playwright.getByRole = (kind, opts = {}) => {
+    const matches = kind === "button" && (opts.name?.test(picker) || (busy && opts.name?.test("Arrête de répondre")));
+    if (kind === "button") return { count: async () => Number(matches), nth: () => ({ isVisible: async () => true }) };
+    const el = role(kind, opts);
+    if (kind !== "textbox") return el;
+    assert.equal(opts.name, "Demandez à Gemini");
+    return { evaluateAll: (fn, arg) => el.evaluateAll(([editor]) => fn([{ ...editor, querySelectorAll: (selector) => {
+        assert.equal(selector, '[data-at-mention-chip="true"]');
+        return mention && editor.innerText ? [{ innerText: "Agent Bridge Workstation" }] : [];
+      },
+    }], arg)) };
+  };
+  const label = (name, i) => name + (i + gap ? " (tour " + (i + gap + 1) + ")" : "");
+  const snapshot = async () => queries.map((q, i) =>
+    '  - region "' + label("Vous", i) + '":\n    - paragraph: ' + q +
+    '\n  - region "' + label("Gemini", i) + '":\n    - paragraph: ' + replies[i]).join("\n");
+  tab.playwright.domSnapshot = snapshot;
+  tab.playwright.locator = (sel) => {
+    if (sel.includes(":has(")) return {
+      count: async () => queries.length,
+      nth: (i) => ({ locator: (sub) => sub.includes("user-prompt-content")
+        ? { count: async () => 1, innerText: async () => queries[i] }
+        : pageLoc(sub.includes("model-response") ? [{ text: replies[i] }] : []) }),
+    };
+    if (sel.includes("user-query")) return {
+      evaluateAll: async (fn, arg) => fn(queries.flatMap((q, i) => [
+        {
+          getAttribute: (key) => key === "aria-label" ? label("Vous", i) : "user-query",
+          querySelectorAll: (selector) => {
+            assert.equal(selector, '[data-testid="user-prompt-content"]');
+            return incomplete ? [] : [{ innerText: q }];
+          },
+        },
+        ...(sel.includes("model-response") ? [{
+          getAttribute: (key) => key === "aria-label" ? label("Gemini", i) : "model-response",
+        }] : []),
+      ]), arg),
+    };
+    return pageLoc([]);
+  };
+  const send = () => sendGeminiAssignment({ tab, threadUrl: URL, browserId: "chrome", marker, message: "[" + marker + "] Test", sleep: async () => {} });
+  busy = true;
+  assert.equal((await send()).reasonCode, "response_in_progress");
+  busy = false;
+  picker = "Modèle sélectionné : Neon";
+  assert.equal((await send()).reasonCode, "wrong_model");
+  picker = high;
+  const first = await send();
+  assert.equal(first.reasonCode, "sent");
+  assert.equal((await send()).reasonCode, "deduped");
+  const verify = () => verifyGeminiRecoveryThread({ tab, threadUrl: URL, startMarker: marker, workMarker: work, expectedThreadHash: first.threadHash });
+  const match = await verify();
+  assert.equal(match.reasonCode, "verified");
+  assert.equal(match.uiModelEvidence.subsequentSelector, "neon_high");
+  assert.equal(match.uiModelEvidence.turnMatched, true);
+  for (const fragment of [
+    "", '  - region "Gemini":\n    - heading "Vous avez dit [' + marker + ']"',
+    '  - heading "Vous avez dit [' + work + ']"\n' + await snapshot(),
+  ]) {
+    tab.playwright.domSnapshot = async () => fragment;
+    assert.equal((await send()).reasonCode, "user_turns_unavailable", fragment);
+    assert.equal((await verify()).reasonCode, "user_turns_unavailable", fragment);
+  }
+  tab.playwright.domSnapshot = undefined;
+  assert.equal((await send()).reasonCode, "user_turns_unavailable");
+  tab.playwright.domSnapshot = async () => { throw new Error("snapshot unavailable"); };
+  assert.equal((await send()).reasonCode, "user_turns_unavailable");
+  tab.playwright.domSnapshot = snapshot;
+  gap = 1;
+  assert.equal((await verify()).reasonCode, "user_turns_unavailable");
+  assert.equal((await send()).reasonCode, "user_turns_unavailable");
+  gap = 0;
+  replies[replies.length - 1] = "You've reached your limit for Neon.";
+  assert.equal((await verify()).uiModelEvidence.quotaNotice, true);
+  queries.push("[" + work + "]");
+  replies.push("Done");
+  assert.equal((await verify()).reasonCode, "work_already_in_thread");
+  incomplete = true;
+  assert.equal((await verify()).reasonCode, "user_turns_unavailable");
+  assert.equal((await send()).reasonCode, "user_turns_unavailable");
+  incomplete = false;
+  mention = false;
+  queries.splice(1);
+  replies.splice(1);
+  assert.equal((await send()).reasonCode, "connector_not_selected");
+  assert.equal(sends, 1);
+});
+
 test("Gemini quota patterns: anchored EN/FR notices, strict possessive turn subset, no bare limit", () => {
   // [texte, avis global (alerte/statut/snackbar), avis dans la réponse du tour marqué]
   for (const [text, global, turn] of [
-    [QUOTA_EN, true, true], [QUOTA_FR, true, true],
+    [QUOTA_EN, true, true], [QUOTA_FR, true, true], [QUOTA_INLINE, true, false],
     ["You have reached your Pro limit. Try again later.", true, true],
     ["You’ve hit your usage limit for Deep Research.", true, true], ["You've hit your daily cap.", true, true],
     ["Vous avez atteint votre limite d’utilisation", true, true],
@@ -1635,6 +1787,13 @@ test("Gemini quota notice before or after Enter returns quota_exceeded and dispa
     [{ text: QUOTA_EN }, "not_sent:quota_exceeded:0"],
     [{ text: QUOTA_FR, role: "status" }, "not_sent:quota_exceeded:0"],
     [{ text: "Deep Research : 0 restant", role: "snackbar" }, "not_sent:quota_exceeded:0"],
+    [{ text: QUOTA_INLINE, role: "inline" }, "not_sent:quota_exceeded:0"],
+    [{ text: QUOTA_INLINE, role: "inline", visible: false }, "submitted:sent:1"],
+    [{ text: QUOTA_INLINE, role: "inline", transparent: true }, "submitted:sent:1"],
+    [{ text: QUOTA_INLINE, role: "inline", inThread: true }, "submitted:sent:1"],
+    [{ text: QUOTA_INLINE, role: "inline", wrapsTurn: true }, "submitted:sent:1"],
+    [{ text: QUOTA_INLINE, role: "inline", readError: true }, "submitted:sent:1"],
+    [{ text: "Voir l’utilisation\nForfait supérieur", role: "inline" }, "submitted:sent:1"],
     [{ text: QUOTA_EN, visible: false }, "submitted:sent:1"],
     [{ text: QUOTA_EN, inThread: true }, "submitted:sent:1"],
     [{ text: "Your message mentions a limit." }, "submitted:sent:1"],
@@ -1648,14 +1807,17 @@ test("Gemini quota notice before or after Enter returns quota_exceeded and dispa
     const typeText = tab.ax.typeText;
     tab.ax.typeText = (...a) => { typed = true; return typeText(...a); };
     const res = await send(tab);
+    if (res.status === "not_sent") assert.equal(typed, false);
     assert.equal(`${res.status}:${res.reasonCode}:${sends}`, expected, JSON.stringify(alert));
   }
-  let sent = false;
-  const after = await send(makeQuotaTab({ recordSent: false, alerts: () => (sent ? [{ text: QUOTA_EN }] : []), onSend: () => { sent = true; } }));
-  assert.deepEqual([after.status, after.reasonCode], ["uncertain", "quota_exceeded"]);
+  for (const notice of [{ text: QUOTA_EN }, { text: QUOTA_INLINE, role: "inline" }]) {
+    let sent = false;
+    const after = await send(makeQuotaTab({ recordSent: false, alerts: () => (sent ? [notice] : []), onSend: () => { sent = true; } }));
+    assert.deepEqual([after.status, after.reasonCode], ["uncertain", "quota_exceeded"]);
+  }
 
   const dispatch = loadDispatch(), store = makeStore();
-  const tab = makeQuotaTab({ alerts: () => [{ text: QUOTA_FR }] });
+  const tab = makeQuotaTab({ alerts: () => [{ text: QUOTA_INLINE, role: "inline" }] });
   const res = await dispatch(geminiBase, { ...store.tools, mcp__node_repl__js: runRepl(new Map([["t1", { url: URL, tab }]])) });
   assert.deepEqual([res.outcome, res.deliveryStatus, res.failureClass, res.error], ["blocked_before_send", "not_sent", "quota", "quota_exceeded"]);
   noQuotaText(store);

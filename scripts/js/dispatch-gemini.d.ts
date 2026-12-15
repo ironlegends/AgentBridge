@@ -38,7 +38,9 @@ declare namespace DispatchGemini {
     textContent?: string | null;
     closest?: (selector: string) => unknown;
     querySelector?: (selectors: string) => unknown;
-    checkVisibility?: (options?: { visibilityProperty?: boolean }) => boolean;
+    querySelectorAll?: (selectors: string) => ArrayLike<PageElement>;
+    getAttribute?: (name: string) => string | null;
+    checkVisibility?: (options?: { visibilityProperty?: boolean; opacityProperty?: boolean }) => boolean;
     getBoundingClientRect?: () => { width: number; height: number };
   }
 
