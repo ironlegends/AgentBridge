@@ -89,7 +89,7 @@ const readVisibleTexts = (els, skipThread) => {
     if (out.length >= 20) break;
     try {
       const r = el.getBoundingClientRect?.();
-      if (el.checkVisibility?.({ visibilityProperty: true }) === false || !r || r.width <= 0 || r.height <= 0) continue;
+      if (el.checkVisibility?.({ visibilityProperty: true, opacityProperty: true }) === false || !r || r.width <= 0 || r.height <= 0) continue;
       // Hors du fil : ni dans un tour, ni englobant un tour.
       if (skipThread && (el.closest?.('.conversation-container') || el.querySelector?.('.conversation-container, user-query, model-response'))) continue;
       const text = String(el.innerText ?? el.textContent ?? '');

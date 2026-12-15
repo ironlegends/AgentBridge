@@ -1619,9 +1619,12 @@ const never = () => new Promise(() => {});
 const pageLoc = (items) => ({
   count: async () => items.length,
   nth: () => ({ isVisible: never, innerText: never }),
-  ...(items.some((i) => i.noEval) ? {} : {
-    evaluateAll: async (fn, arg) => fn(items.map(({ text = "", visible = true, inThread = false, wrapsTurn = false }) => ({
-      innerText: text, checkVisibility: () => visible, getBoundingClientRect: () => ({ width: visible ? 9 : 0, height: 9 }),
+  ...(items.some((i) => i.noEval) ? {} : items.some((i) => i.readError) ? {
+    evaluateAll: async () => { throw new Error("locator unavailable"); },
+  } : {
+    evaluateAll: async (fn, arg) => fn(items.map(({ text = "", visible = true, transparent = false, inThread = false, wrapsTurn = false }) => ({
+      innerText: text, checkVisibility: (options) => visible && !(transparent && options?.opacityProperty),
+      getBoundingClientRect: () => ({ width: visible ? 9 : 0, height: 9 }),
       closest: (sel) => (inThread && sel === ".conversation-container" ? {} : null), querySelector: () => (wrapsTurn ? {} : null),
     })), arg),
   }),
@@ -1683,7 +1686,10 @@ test("Gemini quota notice before or after Enter returns quota_exceeded and dispa
     [{ text: "Deep Research : 0 restant", role: "snackbar" }, "not_sent:quota_exceeded:0"],
     [{ text: QUOTA_INLINE, role: "inline" }, "not_sent:quota_exceeded:0"],
     [{ text: QUOTA_INLINE, role: "inline", visible: false }, "submitted:sent:1"],
+    [{ text: QUOTA_INLINE, role: "inline", transparent: true }, "submitted:sent:1"],
     [{ text: QUOTA_INLINE, role: "inline", inThread: true }, "submitted:sent:1"],
+    [{ text: QUOTA_INLINE, role: "inline", wrapsTurn: true }, "submitted:sent:1"],
+    [{ text: QUOTA_INLINE, role: "inline", readError: true }, "submitted:sent:1"],
     [{ text: "Voir l’utilisation\nForfait supérieur", role: "inline" }, "submitted:sent:1"],
     [{ text: QUOTA_EN, visible: false }, "submitted:sent:1"],
     [{ text: QUOTA_EN, inThread: true }, "submitted:sent:1"],
