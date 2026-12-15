@@ -86,6 +86,13 @@ pub(super) struct Tasks {
     call: Box<TaskFn>,
 }
 
+/// MCP 2026-07-28 treats an empty elicitation object as form support only.
+pub fn supports_form(capabilities: &Value) -> bool {
+    capabilities["elicitation"].as_object().is_some_and(|modes| {
+        modes.is_empty() || modes.get("form").is_some_and(Value::is_object)
+    })
+}
+
 fn validate_metadata(params: &Map<String, Value>) -> Result<(), JsonRpcError> {
     let meta = params
         .get("_meta")
@@ -228,10 +235,10 @@ impl<H: ToolHandler> McpGateway<H> {
         let negotiated = extension.is_some();
         let task_method = matches!(method, "tasks/get" | "tasks/update" | "tasks/cancel");
         let task = provider.filter(|(t, _)| task_method || (method == "tools/call"
-            && params.get("name").and_then(Value::as_str) == Some(t.tool) && (negotiated || form.is_some())));
+            && params.get("name").and_then(Value::as_str) == Some(t.tool) && (negotiated || supports_form(caps))));
         if task_method && task.is_some() && !negotiated {
-            return Some(JsonRpcResponse::error(id, JsonRpcError::new(
-                MISSING_REQUIRED_CLIENT_CAPABILITY, "Tasks capability required", None)));
+            return Some(JsonRpcResponse::error(id, JsonRpcError::new(MISSING_REQUIRED_CLIENT_CAPABILITY,
+                "Tasks capability required", Some(json!({"requiredCapabilities":{"extensions":{TASKS_EXTENSION:{}}}})))));
         }
         if task.is_none() && CONTINUATIONS.iter().any(|key| params.contains_key(*key)) {
             return Some(JsonRpcResponse::error(
