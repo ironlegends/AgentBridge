@@ -11,6 +11,10 @@ by `ci_scope.py` for non-doc changes including `app/` and JS files):
   Install Linux development packages for the desktop check if needed. The lane
   also uses `-D warnings` for the warning-clean subset: core, import, leases,
   and web-launch. Other warnings are reported without suppression.
+- Type-check the Windows code with `cargo clippy --locked --target x86_64-pc-windows-gnu --workspace --all-targets`
+  and the MinGW-w64 C compiler on ready code PRs. This covers `cfg(windows)`
+  in the root workspace, not the separate desktop app or MSVC-only paths.
+  This cross check does not link, run or qualify Windows binaries.
 - Compile all root workspace tests and run the portable non-CLI crates. Run
   selected CLI tests from `runtime::catalogue_metadata_tests`,
   `catalogue_selection::tests`, `manifest_cli::tests`, `client_sessions::tests`,
@@ -31,7 +35,10 @@ treating changes as documentation.
 
 The explicit CLI selection expands from 9 to 24 tests. Compare the test execution
 time separately from dependency installation and cold desktop compilation when
-reviewing changes against the existing 15-minute quick lane budget.
+reviewing changes against the existing 15-minute quick lane budget. Steps that
+install Ubuntu packages remove only the Microsoft feed entries from the runner's
+`microsoft-prod.list`, then try the index refresh and installation up to three
+times, 30 seconds apart.
 
 Superseded workflow runs on the same ref and lane are canceled. Automatic CI
 never launches the expensive native matrix.

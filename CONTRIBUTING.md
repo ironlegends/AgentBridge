@@ -26,8 +26,6 @@ external fixtures behind explicit Cargo features:
 - `cargo test --locked -p agent-bridge --features qualification` enables Windows release qualification tests.
 - `cargo test --locked -p agent-bridge-lifecycle --features low-il-specimen` enables the Windows diagnostics that require an approved Low-IL specimen.
 
-On Windows, the default suite also needs `AB_LOW_IL_PROBE`, a probe built from the repository with a static CRT. See [the quick start](docs/QUICKSTART.md) for the command.
-
 Run the independent native desktop application tests (separate Cargo workspace) and the Node.js unit suites (`node --test`):
 
 ```sh
@@ -54,6 +52,14 @@ rules for debug output, leaked resources via `mem::forget`, and unfinished code.
 The standalone Tauri app has the same rules in its own manifest. All other
 warnings remain visible; the four portable crates in the second command also
 treat every warning as an error.
+
+The quick lane also type-checks Windows code from Ubuntu. Locally, install the
+MinGW-w64 C compiler (`gcc-mingw-w64-x86-64-win32` on Ubuntu) and run:
+
+```sh
+rustup target add x86_64-pc-windows-gnu
+cargo clippy --locked --target x86_64-pc-windows-gnu --workspace --all-targets
+```
 
 `npm --prefix scripts/js run typecheck` checks three projects. The desktop UI uses DOM and Tauri types. The browser worker uses Node 26 types. The dispatch project checks `portable.mjs`, `dispatch.js`, and `gemini.mjs` with the host APIs they consume. Run `npm --prefix scripts/js run typecheck:dispatch` to check just those three modules and their compile-only contract. The development tooling stays in `scripts/js/` and is excluded from release archives. Changes to these projects select the Ubuntu `quick-rust` lane on ready PRs.
 
@@ -117,7 +123,7 @@ Before opening a pull request, please verify your changes preserve these core in
 1. **Zero extra runtimes:** Do not introduce Node.js, Python, Playwright, or external runtime dependencies into the `agent-bridge` runtime path.
 2. **Fail-closed by default:** New capabilities must be opt-in on the local CLI or private operator settings - never widen permissions from MCP requests.
 3. **Minimal dependencies:** Keep `Cargo.lock` lean and deterministic; justify any new crate dependency clearly in your PR description.
-4. **Cross-platform code:** Keep `cargo test --locked --workspace` compiling and passing on Windows, Linux, and macOS. Pull requests run the fast Ubuntu lane (hygiene, script tests, workspace compilation and the portable crates). The full Windows, Linux and macOS matrix runs separately as an explicit qualification run, so test locally on the platforms your change touches. Gate OS-specific FFI cleanly behind `#[cfg(windows)]` / `#[cfg(unix)]` / `#[cfg(target_os = ...)]`.
+4. **Cross-platform code:** Keep `cargo test --locked --workspace` compiling and passing on Windows, Linux, and macOS. Pull requests run the fast Ubuntu lane (hygiene, script tests, workspace compilation, the portable crates and a Windows type check). The full Windows, Linux and macOS matrix runs separately as an explicit qualification run, so test locally on the platforms your change touches. Gate OS-specific FFI cleanly behind `#[cfg(windows)]` / `#[cfg(unix)]` / `#[cfg(target_os = ...)]`.
 5. **No secrets or personal paths:** Never commit tokens, private keys, personal usernames, local machine names, or debug symbols (`*.pdb`).
 6. **English documentation and prompts:** Keep code comments, CLI output, confirmation prompts, and docs in clear English.
 

@@ -344,6 +344,7 @@ declare namespace AgentBridgeUI {
     expiresEpochMs?: number | null;
     audience?: string | null;
     capability?: CapabilityIdentity | null;
+    cimdAccess?: string | null;
   }
 
   interface OAuthPendingResult {
@@ -621,8 +622,17 @@ declare namespace AgentBridgeUI {
   }
 
   interface McpRequestAuditRecord extends SessionHistoryRecord {
+    outer?: boolean;
     error_code?: string | number;
     http_status?: number;
+  }
+
+  interface CodeUsageRow {
+    day: number;
+    provider: string;
+    totals: Record<"calls" | "programs" | "succeeded" | "reads" | "duration_ms" | "read_us" |
+      "wire_calls" | "request_bytes" | "response_bytes" | "measured" | "intermediate_bytes" |
+      "content_bytes" | "comparable" | "reference_bytes" | "compared_bytes", number>;
   }
 
   interface AuditHistorySnapshot {
@@ -658,6 +668,7 @@ declare namespace AgentBridgeUI {
       in_flight?: number;
       evicted_verified?: number;
       evicted_unverified?: number;
+      code_mode?: { today: number; incomplete: boolean; days: CodeUsageRow[] | null; live: CodeUsageRow[] };
       records?: McpRequestAuditRecord[];
     } | null;
     extensionStatus?: {

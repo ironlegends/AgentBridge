@@ -288,14 +288,19 @@ fn same_path(a: &Path, b: &Path) -> Result<bool> {
     let b = normalize_comparable(b)?;
     Ok(a.len() == b.len() && a.iter().zip(&b).all(|(x,y)| ordinal_same(x,y).unwrap_or(false)))
 }
-fn overlap(a: &Path, b: &Path) -> Result<bool> {
-    let a = normalize_comparable(a)?;
-    let b = normalize_comparable(b)?;
-    let min = a.len().min(b.len());
-    for (x,y) in a.iter().zip(&b).take(min) {
+fn shared_components_match(a: &[String], b: &[String]) -> Result<bool> {
+    for (x,y) in a.iter().zip(b) {
         if !ordinal_same(x,y)? { return Ok(false); }
     }
     Ok(true)
+}
+fn contains_path(root: &Path, candidate: &Path) -> Result<bool> {
+    let root = normalize_comparable(root)?;
+    let candidate = normalize_comparable(candidate)?;
+    Ok(root.len() <= candidate.len() && shared_components_match(&root,&candidate)?)
+}
+fn overlap(a: &Path, b: &Path) -> Result<bool> {
+    shared_components_match(&normalize_comparable(a)?, &normalize_comparable(b)?)
 }
 
 fn open_path(path: &Path, rights: u32, directory: bool, sharing: u32) -> Result<Owned> {
@@ -844,7 +849,7 @@ pub fn prepare_project_command(spec: &ProjectCommandSpec<'_>) -> Result<Prepared
     // qualified and linked to the operator-selected project, not aliases.
     let workspace = normal_local(spec.workspace,true)?;
     let cwd = normal_local(spec.cwd,true)?;
-    if !overlap(&workspace, &cwd)? {
+    if !contains_path(&workspace, &cwd)? {
         return Err(refused("Project program cwd is outside the selected project"));
     }
     let _pinned_workspace = PinnedProjectDirectory::open(&workspace)
@@ -853,7 +858,7 @@ pub fn prepare_project_command(spec: &ProjectCommandSpec<'_>) -> Result<Prepared
         .map_err(|e|os("PROJECT_CWD_PIN",e))?;
     let image = PinnedImage::open_project(spec.executable, spec.expected_sha256)?;
     let parent = image.path.parent().ok_or_else(||refused("Missing project executable directory"))?;
-    if !overlap(&workspace, parent)? {
+    if !contains_path(&workspace, parent)? {
         return Err(refused("Project executable is outside the selected workspace"));
     }
     let mut protected = vec![
@@ -867,8 +872,8 @@ pub fn prepare_project_command(spec: &ProjectCommandSpec<'_>) -> Result<Prepared
         // Private project subtrees (e.g. .git history) are permitted as
         // DENIED witnesses. Reject only a private witness that contains the
         // project, the executable or the selected CWD; never grant it access.
-        if overlap(&item.path,&workspace)? || overlap(&item.path,&image.path)?
-            || overlap(&item.path,&cwd)? {
+        if contains_path(&item.path,&workspace)? || contains_path(&item.path,&image.path)?
+            || contains_path(&item.path,&cwd)? {
             return Err(refused("Private Bridge state contains the project program"));
         }
     }
@@ -964,6 +969,19 @@ fn require_target_access(protected_count:usize,project:TargetAccess,image:Target
 #[cfg(test)]
 mod access_result_tests {
     use super::*;
+    #[test]
+    fn project_containment_is_directional_but_git_overlap_is_symmetric() {
+        let project = Path::new(r"C:\École\Repo");
+        let git = Path::new("c:/école/repo/.git");
+        let sibling = Path::new(r"C:\École\Repo-copy");
+        assert!(contains_path(project, project).unwrap());
+        assert!(contains_path(project, git).unwrap());
+        assert!(!contains_path(git, project).unwrap());
+        assert!(!contains_path(project, sibling).unwrap());
+        assert!(overlap(project, git).unwrap());
+        assert!(overlap(git, project).unwrap());
+        assert!(!overlap(project, sibling).unwrap());
+    }
     #[test]
     fn private_boundary_rejects_an_actually_accessible_owned_file(){
         let root=std::env::temp_dir().join(format!("ab-native-probe-negative-control-{}-{}",

@@ -56,6 +56,8 @@ pub(crate) struct UnifiedSelection {
     pub remote_attempts: Option<RemoteAttemptSelection>,
     #[serde(default, skip_serializing_if = "is_false")]
     pub read_batches: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub code_mode: bool,
     pub browser: BundleSelection,
     pub windows: BundleSelection,
     pub agent_desktop: DesktopSelection,
@@ -80,6 +82,9 @@ impl AttemptSelection {
 
 pub(crate) type RemoteAttemptSelection = agent_bridge_missions::attempts::remote::RemoteScope;
 
+pub(crate) const WEB_CODE_CATALOGUE_SHA256: &str = "6ad2e8436abbabc56cd4c6558e4f42920f0332cd0aea60abd93c7907bab7d7fe";
+pub(crate) const CODE_MODE_CATALOGUE_SHA256: &str = "8059148f764dce46afffaec638a1e83b0b3715269cfc15c70725e6a827c50f8d";
+pub(crate) const RESTRICTED_CODE_MODE_CATALOGUE_SHA256: &str = "8b8cc1bf826109faf796681d4bcb51dbc601f427c6eb290a026bb89ab79e3c62";
 pub(crate) const ORIGINAL_CATALOGUE_SHA256: &str = "7603bc547b696a3c45e4cd3f5b0b98bbf0f51c9cad66bc31f5a75ae5259c349c";
 pub(crate) const DOCUMENTED_CATALOGUE_SHA256: &str = "6e3900f3fc7d8bf58aa1cf207bbb9139978c3aa002a6aef2927d2835d54a4f81";
 pub(crate) const INVITATIONS_CATALOGUE_SHA256: &str = "29006b360dc887521c61073e4612c7a76338181c44875b06d31d3dbbed57c4f1";
@@ -89,13 +94,13 @@ pub(crate) const RESTRICTED_DOCUMENTED_CATALOGUE_SHA256: &str = "4dcbb36c82654f7
 pub(crate) const RESTRICTED_INVITATIONS_CATALOGUE_SHA256: &str = "77eb45100fb212236b7613fc27f21eb96445fb1b78062fad25c09fcc0acf02aa";
 
 impl UnifiedSelection {
-    pub(crate) fn is_standard_unified_46(&self) -> bool {
+    pub(crate) fn is_unified_edition(&self, code: bool) -> bool {
         self.catalogue.is_unified()
             && self.focused_mission_id.is_none()
             && !self.mission_handoff
             && self.attempt_maintenance.is_none()
             && self.remote_attempts.is_none()
-            && !self.read_batches
+            && self.read_batches == code && self.code_mode == code
     }
 }
 
@@ -131,7 +136,15 @@ pub(crate) fn decode_selection(bytes: &[u8]) -> Result<UnifiedSelection, Runtime
         _ => {}
     }
     if selected.read_batches && !selected.catalogue.allows(crate::read_batches::TOOL_NAME) {
-        return Err("Read batches require the unified or code catalogue".into());
+        return Err("Read batches require the unified, code or web-code catalogue".into());
+    }
+    if selected.code_mode && !selected.catalogue.allows(crate::code_mode::EXECUTE) {
+        return Err("Code Mode requires the unified, code or web-code catalogue".into());
+    }
+    if selected.catalogue == CatalogueSelection::WebCode &&
+        !(selected.code_mode && selected.read_batches && !selected.allow_import && !selected.mission_handoff
+            && matches!(selected.file_scope, FileScopeSelection::Workspace {})) {
+        return Err("Web Code requires workspace files, code_mode, read_batches and no mission options.".into());
     }
     if selected.attempt_maintenance.is_some() && selected.remote_attempts.is_some() {
         return Err("Attempt maintenance and remote attempts are mutually exclusive.".into());
@@ -274,6 +287,7 @@ impl QualifiedManifest {
         selected_tool_names(self.selection.mission_handoff)
             .chain(has_attempt.then_some(crate::attempt_maintenance::TOOL_NAME))
             .chain(self.selection.read_batches.then_some(crate::read_batches::TOOL_NAME))
+            .chain(self.selection.code_mode.then_some(crate::code_mode::TOOLS).into_iter().flatten())
             .chain((selected == CatalogueSelection::MissionFocus).then_some(crate::mission_focus::SEARCH))
             .chain((selected == CatalogueSelection::MissionFocus).then_some(crate::mission_focus::CALL))
             .filter(move |name| selected.allows(name))
@@ -313,6 +327,12 @@ impl QualifiedManifest {
                 "implementation":"attached","qualification":"pending-local-qualification",
                 "availability":"worker-conversation-v1"
             });
+        }
+        if self.selection.code_mode {
+            summary["components"]["code_mode"] = serde_json::json!({
+                "implementation":"quickjs-wasm", "availability":"authenticated-bounded-project-reads"
+            });
+            summary["families"] = family_counts(self.expected_tool_names());
         }
         if self.selection.read_batches {
             summary["components"]["read_batches"] = serde_json::json!({
@@ -414,7 +434,7 @@ pub(crate) fn audit_tool_name(name: Option<&str>) -> &'static str {
         crate::read_batches::TOOL_NAME,
         crate::mission_focus::SEARCH,
         crate::mission_focus::CALL,
-    ])
+    ]).chain(crate::code_mode::TOOLS)
         .find(|known| Some(*known) == name).unwrap_or("other")
 }
 
@@ -677,7 +697,7 @@ mod tests {
     fn remote_attempts_selection_is_opt_in_exclusive_and_counts_48_tools() {
         let old = selection();
         let legacy = decode_selection(&serde_json::to_vec(&old).unwrap()).unwrap();
-        assert!(legacy.is_standard_unified_46());
+        assert!(legacy.is_unified_edition(false));
         assert!(legacy.remote_attempts.is_none());
 
         let mission_id = format!("mis_{}", "1".repeat(32));
@@ -691,7 +711,7 @@ mod tests {
         remote["mission_handoff"] = json!(true);
         remote["remote_attempts"] = json!({"mission_id": mission_id, "bindings": valid_bindings});
         let selected = decode_selection(&serde_json::to_vec(&remote).unwrap()).unwrap();
-        assert!(!selected.is_standard_unified_46());
+        assert!(!selected.is_unified_edition(false));
         assert_eq!(selected.remote_attempts.as_ref().unwrap().bindings.len(), 3);
         assert_ne!(canonical_digest(&old).unwrap(), canonical_digest(&remote).unwrap());
 
@@ -774,6 +794,28 @@ mod tests {
         let duplicate=serde_json::to_string(&explicit).unwrap()
             .replacen("\"catalogue\":\"unified\"","\"catalogue\":\"core\",\"catalogue\":\"unified\"",1);
         assert!(decode_selection(duplicate.as_bytes()).is_err());
+    }
+
+    #[test]
+    fn code_mode_requires_an_explicit_compatible_sealed_view() {
+        let mut original = selection();
+        let parse = |v: &Value| decode_selection(&serde_json::to_vec(v).unwrap());
+        let legacy = serde_json::to_value(parse(&original).unwrap()).unwrap();
+        assert!(legacy.get("code_mode").is_none());
+        original["code_mode"] = json!(true);
+        let enabled = parse(&original).unwrap();
+        assert!(!enabled.is_unified_edition(false));
+        for catalog in ["core", "desktop", "extensions", "automation"] {
+            original["catalogue"] = json!(catalog);
+            assert!(parse(&original).is_err());
+        }
+        original["catalogue"] = json!("web-code");
+        original["allow_import"] = json!(false);
+        original["file_scope"] = json!({"kind":"workspace"});
+        original["read_batches"] = json!(true);
+        assert!(parse(&original).is_ok());
+        original["file_scope"] = json!({"kind":"os-user"});
+        assert!(parse(&original).is_err());
     }
 
     #[test]
@@ -861,6 +903,67 @@ mod tests {
         std::fs::rename(fixture.root.join("private/browser"),fixture.root.join("private/old-browser")).unwrap();
         std::fs::create_dir(fixture.root.join("private/browser")).unwrap();
         assert!(fixture.manifest.verify().is_err(),"same path cannot authorize a replacement private state root");
+    }
+
+    #[test]
+    fn web_code_has_only_project_reads_and_requires_transport_authority() {
+        use std::sync::Arc;
+        let fix = PhysicalFixture::new();
+        let path = fix.root.join("settings/unified-v1.json");
+        let mut selected: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        selected["catalogue"] = json!("web-code");
+        selected["code_mode"] = json!(true);
+        selected["read_batches"] = json!(true);
+        selected["allow_import"] = json!(false);
+        crate::write_private(&path, selected.to_string());
+        let manifest = QualifiedManifest::load(&fix.root.join("settings"), fix.manifest.context.clone()).unwrap();
+        let mut providers = vec![];
+        let mut supervisors = vec![];
+        let runtime = crate::runtime::unified_router(&manifest, &fix.root.join("db/core.sqlite"), None,
+            &fix.root.join("settings"), &json!({}),
+            crate::session_profile::ProfileControl::new(agent_bridge_desktop::DesktopProfile::FullyUnlocked),
+            &mut supervisors, &mut providers).unwrap();
+        assert!(runtime.extension_scope.is_none() && supervisors.is_empty());
+        let router = runtime.router;
+        let tools: Vec<_> = router.published_tools().into_iter().cloned().collect();
+        assert_eq!(tools.len(), 10);
+        let rpc = |name, args: Value| {
+            let frame = json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":name,"arguments":args}});
+            serde_json::from_str::<Value>(&router.handle_str(&frame.to_string()).unwrap()).unwrap()
+        };
+        assert!(rpc("desktop_write_file", json!({})).get("error").is_some());
+        assert_eq!(rpc("bridge_execute", json!({"code":"return 7"}))["result"]["isError"], true);
+        assert!(rpc("bridge_execute", json!({"code":"return 7","grant":true})).get("error").is_some());
+        assert_eq!(rpc("desktop_read_file", json!({"path":"credentials.json"}))["result"]["isError"], true);
+        assert!(rpc("bridge_search", json!({"query":"file"})).to_string().contains("readFile"));
+        assert!(rpc("bridge_describe", json!({"name":"readFile"})).to_string().contains("content:string"));
+        assert!(!rpc("desktop_policy_status", json!({})).to_string().contains("manifest-"));
+        let dir = fix.root.join("workspace");
+        std::fs::write(dir.join("credentials.json"),"withheld").unwrap();
+        std::fs::write(dir.join("report.md"),"safe").unwrap();
+        assert_eq!(rpc("desktop_read_file", json!({"path":"report.md"}))["result"]["isError"], true);
+        let read = |name, args| crate::read_batches::with_observed_authority(Arc::default(), Default::default(),
+            |charge| { assert!(!charge, "direct HTTP read is already charged"); Ok(()) },
+            |_| true, || rpc(name, args)).0;
+        let list = read("desktop_list_directory", json!({"path":".","output":"names"})).to_string();
+        assert!(list.contains("report.md") && !list.contains("credentials"), "{list}");
+        let file = read("desktop_read_file", json!({"path":"report.md"})).to_string();
+        assert!(file.contains("safe") && !file.contains("observation_id"), "{file}");
+        let revoked = std::cell::Cell::new(false);
+        let (response, receipts, stats) = crate::read_batches::with_observed_authority(Arc::default(), Default::default(),
+            move |_| if revoked.replace(true) { Err("READ_BATCH_AUTHORITY_CHANGED") } else { Ok(()) },
+            |_| true, || rpc("desktop_read_file", json!({"path":"report.md"})));
+        assert!(stats.is_none());
+        assert!(receipts.is_empty() && !response.to_string().contains("safe"));
+        assert_eq!(response["result"]["isError"], true);
+        assert_eq!(catalogue_digest(&tools).unwrap(), WEB_CODE_CATALOGUE_SHA256);
+        let wrong = fix.root.join("db/wrong.sqlite");
+        let owner = agent_bridge_core::CoreDatabase::initialize_new(&wrong).unwrap();
+        let result = crate::runtime::unified_router(&manifest, &fix.root.join("db/core.sqlite"),
+            Some(Arc::new(std::sync::Mutex::new(owner))), &fix.root.join("settings"), &json!({}),
+            crate::session_profile::ProfileControl::new(agent_bridge_desktop::DesktopProfile::ReadOnly),
+            &mut supervisors, &mut providers);
+        assert!(result.err().unwrap().to_string().contains("DATABASE_AUTHORITY_CHANGED"));
     }
 
     #[test]

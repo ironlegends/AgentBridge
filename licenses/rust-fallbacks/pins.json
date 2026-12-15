@@ -273,6 +273,78 @@
     "source_path": "crates/tauri-plugin",
     "source_revision": "9379ff12ec0d87b969bb3e845acc5e34f19f5b31"
   },
+  "tessera-quickjs-wasm@0.1.1590004": {
+    "crate_sha256": "afc23cd75021fc4a6178aa2aac4c30a3a8b0fff7ea3eaf8cdf26ab9f9d91113d",
+    "guest_sha256": "d550f231cdf041d73c60b7f7490b8e104e3271ae8115e9ac1fa279850d3e522e",
+    "license": "MIT",
+    "native_files": {},
+    "notices": {
+      "PROVENANCE.json": "dde851827d6b231bd9a7f6aa8f93d85ba528b15c12ae96f602c4e70b3e448aa7",
+      "THIRD-PARTY.txt": "789a658b714ffdee466de01548f1486e16ae037e5d823f3a4e0df1acc9db827f"
+    },
+    "provenance_sha256": "c65684d3937bc199bf8145312f2cc7a9011e90a327e5cbe8c839da790c88a1de",
+    "registry": "registry+https://github.com/rust-lang/crates.io-index"
+  },
+  "wasmi@2.0.6": {
+    "crate_sha256": "f3f534336d3e3b8dbb46536709482591cfecfc1efa060424242c2a7b0ad1a5ce",
+    "license": "MIT/Apache-2.0",
+    "native_files": {},
+    "notices": {
+      "LICENSE-MIT": "172bc1497507c1c363496bc23b0f16de8fa8e94befa85db6c8d9fa790e0a8657",
+      "PROVENANCE.json": "65790f9e8116ea55c9ecd547fd2da813046cf385949f02e70586ff2b238f8232"
+    },
+    "registry": "registry+https://github.com/rust-lang/crates.io-index",
+    "source_path": "crates/wasmi",
+    "source_revision": "73043945031ca07ab283bcad9d0d45c0c01cb4c7"
+  },
+  "wasmi_collections@2.0.6": {
+    "crate_sha256": "8b07dc3cdaeec8e0502b5fb00e92dbf1db10ee8c5324972b7045e68f896289f3",
+    "license": "MIT/Apache-2.0",
+    "native_files": {},
+    "notices": {
+      "LICENSE-MIT": "172bc1497507c1c363496bc23b0f16de8fa8e94befa85db6c8d9fa790e0a8657",
+      "PROVENANCE.json": "2d21251ac605b762358f0ba5f052ad276738bccaa3cda357d91a01fabf0466a2"
+    },
+    "registry": "registry+https://github.com/rust-lang/crates.io-index",
+    "source_path": "crates/collections",
+    "source_revision": "73043945031ca07ab283bcad9d0d45c0c01cb4c7"
+  },
+  "wasmi_core@2.0.6": {
+    "crate_sha256": "330754f7444461731da70bfb6f675be079745f1489effa33050907dda71a0a4e",
+    "license": "MIT/Apache-2.0",
+    "native_files": {},
+    "notices": {
+      "LICENSE-MIT": "172bc1497507c1c363496bc23b0f16de8fa8e94befa85db6c8d9fa790e0a8657",
+      "PROVENANCE.json": "76e8e7af9eac0c831496a4129a55aac040e821f1b28541232a8b777b297b6533"
+    },
+    "registry": "registry+https://github.com/rust-lang/crates.io-index",
+    "source_path": "crates/core",
+    "source_revision": "73043945031ca07ab283bcad9d0d45c0c01cb4c7"
+  },
+  "wasmi_ir@2.0.6": {
+    "crate_sha256": "1087dd09108e51ea829e584f80443c1c424b811898eda4a832c660294051a3b0",
+    "license": "MIT/Apache-2.0",
+    "native_files": {},
+    "notices": {
+      "LICENSE-MIT": "172bc1497507c1c363496bc23b0f16de8fa8e94befa85db6c8d9fa790e0a8657",
+      "PROVENANCE.json": "262a6d76cf4dc160334c70036ff4f474e2980255d1025e2c709805f859b528c9"
+    },
+    "registry": "registry+https://github.com/rust-lang/crates.io-index",
+    "source_path": "crates/ir",
+    "source_revision": "73043945031ca07ab283bcad9d0d45c0c01cb4c7"
+  },
+  "wasmparser@0.228.0": {
+    "crate_sha256": "4abf1132c1fdf747d56bbc1bb52152400c70f336870f968b85e89ea422198ae3",
+    "license": "Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT",
+    "native_files": {},
+    "notices": {
+      "LICENSE-MIT": "23f18e03dc49df91622fe2a76176497404e46ced8a715d9d2b67a7446571cca3",
+      "PROVENANCE.json": "1adf7dc315eae2eb250eab8bf89497c534621bd2f7984862f35842578a7a8734"
+    },
+    "registry": "registry+https://github.com/rust-lang/crates.io-index",
+    "source_path": "crates/wasmparser",
+    "source_revision": "e66235859a6ec0502bf6f9dcc358953eda4cafcc"
+  },
   "webview2-com-macros@0.8.1": {
     "crate_sha256": "67a921c1b6914c367b2b823cd4cde6f96beec77d30a939c8199bb377cf9b9b54",
     "license": "MIT",

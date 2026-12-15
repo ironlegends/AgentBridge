@@ -57,7 +57,7 @@ pub struct ProjectAccessReport {
     pub path: String,
     pub scope: &'static str,
     pub token_profile: &'static str,
-    /// SID projet que l'opérateur autorise en lecture et exécution sur le projet.
+    /// Project SID that the operator grants read and execute access.
     pub project_sid: String,
     pub direct_directory_rights: DirectoryRightsProbe,
 }
@@ -869,9 +869,8 @@ mod imp {
         Ok(restricted_token)
     }
 
-    // Sans SID restreignant dans la DACL par défaut, le contrôle restreint
-    // refuse à l'enfant ses propres objets : sa console cachée échoue alors
-    // avec STATUS_DLL_INIT_FAILED. On ajoute le seul SID projet, jamais S-1-5-12.
+    // The restricted child needs access to its own objects to initialize
+    // the hidden console. Grant only the project SID in its default DACL.
     fn grant_project_default_dacl(token: HANDLE, project: &LocalSid) -> io::Result<()> {
         use windows_sys::Win32::Foundation::GENERIC_ALL;
         use windows_sys::Win32::Security::Authorization::{

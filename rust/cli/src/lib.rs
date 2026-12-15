@@ -52,6 +52,8 @@ mod mission_focus;
 mod attempt_maintenance;
 mod remote_attempts;
 mod read_batches;
+mod compact;
+mod code_mode;
 pub(crate) mod unified_core;
 pub(crate) mod operation_admission;
 pub(crate) mod database_binding;
@@ -169,7 +171,7 @@ fn oauth_owner_cli(args:&[OsString])->Result<(),RuntimeError>{
                 "provider":req.provider.name(),
                 "redirect_uri":req.redirect_uri,"resource":req.resource,
                 "scope":req.scope,"expires_epoch_ms":req.expires_epoch_ms,
-                "audience":format!("{:?}",req.audience),"capability":req.capability
+                "audience":format!("{:?}",req.audience),"capability":req.capability,"cimd_access":req.cimd_access
             })).collect::<Vec<_>>();
             println!("{}",serde_json::json!({"count":list.len(),"pending":list}));
         },
@@ -192,8 +194,9 @@ fn oauth_owner_cli(args:&[OsString])->Result<(),RuntimeError>{
                 local_console_confirmation(&format!(
                     "Individual OAuth Request\nMatch the request ID on the authorization page: {id}\nClient: {}{}\nResource: {}\n\
                      EXACT Callback: {}\nScope: {}\nExpires: {} ms Unix\n\
-                     Contract: {:?}\nApprove this single request?",
+                     Contract: {:?}{}\nApprove this single request?",
                     req.client_id,declared_name,req.resource,req.redirect_uri,req.scope,req.expires_epoch_ms,req.capability,
+                    req.cimd_access.as_ref().map(|access|format!("\n{access}")).unwrap_or_default(),
                 ))
             })?;
             println!("{}",serde_json::json!({

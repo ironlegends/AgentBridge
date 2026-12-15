@@ -866,6 +866,12 @@ fn managed_rollback_inspect(args: &[OsString]) -> Result<(), BackendError> {
 /// Runs only the existing private helper protocols. A recognized but
 /// malformed helper never falls through into GUI or single-instance startup.
 pub fn dispatch_private_child(args: &[OsString]) -> Result<Option<i32>, BackendError> {
+    if args.first().is_some_and(|role| role == crate::code_mode::ROLE) {
+        if args.len() != 1 || crate::code_mode::serve().is_none() {
+            return Err("CODE_MODE_WORKER_REFUSED".into());
+        }
+        return Ok(Some(0));
+    }
     // Reserved elevation roles must never fall through to the ordinary app
     // while the real consent-bound broker remains unqualified.
     if args.first().is_some_and(|mode| mode == "__terminal-elevation-broker-v1"
@@ -1002,6 +1008,7 @@ pub(crate) fn parse_cli(args: &[OsString]) -> Result<WorkstationConfig, BackendE
                 ui_open,
                 unified_v1,
                 cimd: match (cimd_separate_from,cimd_client) {
+                    (Some(_),None) if unified_v1 => return Err("Unified CIMD requires an explicit --cimd-client document and HTTPS callback".into()),
                     (Some(dcr),pin) => Some(gemini::CimdIssuer { dcr, pin:pin.unwrap_or_default() }),
                     (None,None) => None,
                     (None,Some(_)) => return Err("--cimd-client requires --cimd-separate-from".into()),

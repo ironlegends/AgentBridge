@@ -13,6 +13,8 @@ import unittest
 
 WORKFLOW = Path(__file__).resolve().parents[2] / ".github/workflows/ci.yml"
 NO_WINDOW = subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0
+# Only a hang guard: one pwsh call on a busy hosted runner exceeded 15 s.
+PROCESS_TIMEOUT_SECONDS = 120
 
 
 def windows_step():
@@ -40,7 +42,7 @@ exit 0
 '''
         run = subprocess.run(
             ["pwsh", "-NoProfile", "-NonInteractive", "-Command", helper[0] + fake],
-            text=True, capture_output=True, timeout=15, creationflags=NO_WINDOW,
+            text=True, capture_output=True, timeout=PROCESS_TIMEOUT_SECONDS, creationflags=NO_WINDOW,
         )
         self.assertEqual(run.returncode, 0, run.stderr)
         self.assertIn("DONE first ACL", run.stdout)
@@ -131,7 +133,7 @@ exit $code
                 reader = threading.Thread(target=receive, args=(host.stdout,), daemon=True)
                 reader.start()
                 try:
-                    code = host.wait(timeout=20)
+                    code = host.wait(timeout=PROCESS_TIMEOUT_SECONDS)
                 finally:
                     if host.poll() is None:
                         host.kill()
@@ -170,12 +172,11 @@ exit $code
                         f'sys.exit({code} if \'--workspace\' in sys.argv else 0)"'
                     )
                     cmd = re.sub(r"(?m)^cargo (?=build|test)", lambda _: fake + " ", cmd)
-                    cmd = re.sub(r"(?m)^rustc ", lambda _: f'"{sys.executable}" -c "" ', cmd)
                     batch = root / "run.cmd"
                     batch.write_text(cmd, encoding="ascii")
                     run = subprocess.run(
                         ["cmd.exe", "/d", "/c", str(batch)], cwd=root,
-                        capture_output=True, timeout=15, creationflags=NO_WINDOW,
+                        capture_output=True, timeout=PROCESS_TIMEOUT_SECONDS, creationflags=NO_WINDOW,
                     )
                     self.assertEqual(run.returncode & 0xFFFFFFFF, code & 0xFFFFFFFF)
                     expected = ["build", "test", "test"] if code == 0 else ["build", "test"]
