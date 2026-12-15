@@ -10,7 +10,6 @@ from __future__ import annotations
 
 import argparse
 import importlib.util
-import io
 import json
 import re
 import subprocess
@@ -36,7 +35,6 @@ CLI_ARCHIVE = re.compile(r"agent-bridge-([0-9][0-9A-Za-z.-]*)-(x86_64-unknown-li
                          r"-[0-9a-f]{12}(-development-candidate)?\.tar\.gz\Z")
 NOTICE_ROOT = "notices/core-inspector/"
 ROOT_FILES = ("LICENSE", "NOTICE", "README.md")
-MAX_UNPACKED_BYTES = 1024**3
 
 
 def signed_list(directory: Path, key: Path) -> dict[str, str]:
@@ -71,8 +69,8 @@ def check_cli(name: str, archive: bytes, roots: list[Path]) -> dict:
     prefix = name.removesuffix(".tar.gz") + "/"
     data: dict[str, bytes] = {}
     folded: set[str] = set()
-    budget = MAX_UNPACKED_BYTES
-    with tarfile.open(fileobj=io.BytesIO(archive), mode="r:gz") as tar:
+    budget = COMMON.MAX_CLI_TAR_BYTES
+    with COMMON.open_cli_archive(archive) as tar:
         for member in tar:
             path = member.name.removeprefix(prefix)
             if (member.type != tarfile.REGTYPE or not member.name.startswith(prefix)
@@ -82,16 +80,11 @@ def check_cli(name: str, archive: bytes, roots: list[Path]) -> dict:
             if member.mode != (0o755 if path == COMMON.PACKAGE_NAME else 0o644):
                 raise ValueError("unexpected CLI archive mode: " + member.name)
             budget -= member.size
-            stream = tar.extractfile(member) if budget >= 0 else None
+            stream = tar.extractfile(member) if member.size >= 0 and budget >= 0 else None
             if stream is None:
                 raise ValueError("unreadable CLI archive member: " + member.name)
             folded.add(path.casefold())
             data[path] = stream.read()
-        # Same trailer rule as the packager: nothing may follow the end-of-archive blocks,
-        # and reading to the end checks the gzip CRC.
-        tail = tar.fileobj.read(tarfile.RECORDSIZE + 1)
-        if not tarfile.BLOCKSIZE <= len(tail) <= tarfile.RECORDSIZE or any(tail):
-            raise ValueError("unexpected CLI archive trailer")
     index = json.loads(data.get("notices/index.json", b"null"))
     channel = "development" if development else "stable"
     if (not isinstance(index, dict) or index.get("package") != COMMON.PACKAGE_NAME

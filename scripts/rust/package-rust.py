@@ -25,6 +25,7 @@ import tarfile
 import tempfile
 import zipfile
 import zlib
+from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -787,6 +788,38 @@ def write_zip_archive(dest: Path, entries: list[ArchiveEntry]) -> None:
                 zf.writestr(info, entry.data)
         raw_fh.flush()
         os.fsync(raw_fh.fileno())
+
+
+MAX_CLI_TAR_BYTES = 1024**3
+
+
+@contextmanager
+def open_cli_archive(archive: bytes):
+    """Require one complete gzip member (including CRC) and a bounded TAR payload."""
+    reader = zlib.decompressobj(16 + zlib.MAX_WBITS)
+    try:
+        payload = reader.decompress(archive, MAX_CLI_TAR_BYTES + 1)
+    except zlib.error as error:
+        raise ValueError("invalid CLI gzip stream") from error
+    if len(payload) > MAX_CLI_TAR_BYTES or reader.unconsumed_tail:
+        raise ValueError("CLI archive exceeds unpacked limit")
+    if not reader.eof:
+        raise EOFError("truncated CLI gzip stream")
+    if reader.unused_data:
+        raise ValueError("unexpected data after CLI gzip stream")
+    with tarfile.open(fileobj=io.BytesIO(payload), mode="r:") as tar:
+        yield tar
+        # tarfile can stop after consuming a malformed header. Check from the
+        # last member's aligned end, including both terminators and record padding.
+        members = tar.getmembers()
+        if not members:
+            raise ValueError("empty CLI archive")
+        last = members[-1]
+        block = tarfile.BLOCKSIZE
+        end = last.offset_data + ((last.size + block - 1) // block) * block
+        size = len(payload) - end
+        if not 2 * block <= size <= tarfile.RECORDSIZE + block or size % block or any(payload[end:]):
+            raise ValueError("unexpected CLI archive trailer")
 
 
 def write_targz_archive(dest: Path, entries: list[ArchiveEntry]) -> None:

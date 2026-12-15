@@ -462,18 +462,15 @@ def standalone_cli(archive, binary, binary_sha, docs, files, index, roots):
                    for path, content in sorted(payload.items()))
     COMMON.assert_no_private_content(((e.arcname, e.data) for e in entries), roots)
     COMMON.write_targz_archive(archive, entries)
-    digest = COMMON.sha256_file(archive)
-    with tarfile.open(archive, "r:gz") as tar:
+    compressed = archive.read_bytes()
+    digest = COMMON.sha256_bytes(compressed)
+    with COMMON.open_cli_archive(compressed) as tar:
         for member, entry in itertools.zip_longest(tar, entries):
             if (member is None or entry is None or member.type != tarfile.REGTYPE
                     or member.name != entry.arcname or member.mode != entry.mode
                     or member.size != len(entry.data) or (stream := tar.extractfile(member)) is None
                     or stream.read() != entry.data):
                 raise ValueError("CLI archive round-trip differs from qualified payload")
-        # tar stops at the first zero block. Consume the padding and verify the gzip trailer.
-        tail = tar.fileobj.read(tarfile.RECORDSIZE + 1)
-        if not tarfile.BLOCKSIZE <= len(tail) <= tarfile.RECORDSIZE or any(tail):
-            raise ValueError("unexpected CLI archive trailer")
     return {"archive": archive.name, "sha256": digest, "binary_sha256": binary_sha}
 
 

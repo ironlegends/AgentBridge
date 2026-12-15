@@ -1,15 +1,19 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: Apache-2.0
 """Contract tests for verify-release-downloads.py with a throwaway P-256 key."""
+import gzip
 import importlib.util
+import io
 import json
 import os
 import shutil
 import subprocess
 import sys
+import tarfile
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 sys.dont_write_bytecode = True
 spec = importlib.util.spec_from_file_location("verify_release", Path(__file__).with_name("verify-release-downloads.py"))
@@ -98,11 +102,28 @@ class VerifyDownloadsTests(unittest.TestCase):
 
     def test_refuses_data_after_the_archive_end(self):
         self.cli()
-        with (self.dir / f"{NAME}.tar.gz").open("ab") as archive:
-            archive.write(b"trailing")
+        path = self.dir / f"{NAME}.tar.gz"
+        archive = path.read_bytes()
+        payload = gzip.decompress(archive)
+        with tarfile.open(fileobj=io.BytesIO(payload)) as tar:
+            last = tar.getmembers()[-1]
+        end = last.offset_data + ((last.size + 511) // 512) * 512
         self.sign()
-        with self.assertRaises((ValueError, OSError)):
+        with patch.object(COMMON, "MAX_CLI_TAR_BYTES", len(payload) - 1), self.assertRaisesRegex(ValueError, "limit"):
             self.verify()
+        for case, content in (
+            ("trailing bytes", archive + b"trailing"),
+            ("empty gzip member", archive + gzip.compress(b"")),
+            ("corrupt CRC", archive[:-8] + bytes([archive[-8] ^ 1]) + archive[-7:]),
+            ("invalid first end block", gzip.compress(payload[:end] + b"x" + payload[end + 1:])),
+            ("one end block", gzip.compress(payload[:end + 512])),
+            ("partial padding block", gzip.compress(payload[:-1])),
+        ):
+            with self.subTest(case):
+                path.write_bytes(content)
+                self.sign()
+                with self.assertRaises((ValueError, OSError)):
+                    self.verify()
 
     def test_refuses_private_paths_and_missing_cli(self):
         self.cli(extra=[("README.md", os.fsencode(self.root))])
