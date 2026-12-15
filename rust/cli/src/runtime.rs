@@ -1108,7 +1108,7 @@ fn open_qualified(
 }
 
 pub(crate) fn with_tasks(router: Router, database: &SharedCoreDatabase, profile: Option<ProfileControl>) -> Router {
-    use agent_bridge_gateway::{modern::{CAPABILITIES_KEY, TASKS_EXTENSION}, JsonRpcError};
+    use agent_bridge_gateway::{modern::{supports_form, CAPABILITIES_KEY, MISSING_REQUIRED_CLIENT_CAPABILITY, TASKS_EXTENSION}, JsonRpcError};
     use agent_bridge_missions::tasks;
     let cancel = router.published_tools().into_iter().any(|tool|
         tool.name == "agent_bridge_mission_subtask_update" && tool.input_schema["properties"]["status"]["enum"]
@@ -1125,7 +1125,7 @@ pub(crate) fn with_tasks(router: Router, database: &SharedCoreDatabase, profile:
         let dispatch = |db: &mut CoreDatabase, args: &Value, signer| {
             let access = tasks::Access { subject, cancel, signer,
                 tasks: capabilities["extensions"][TASKS_EXTENSION].is_object(),
-                form: capabilities["elicitation"]["form"].is_object() };
+                form: supports_form(capabilities) };
             tasks::dispatch(db.connection_mut(), access, method, params, args, crate::client_sessions::link_activity)
         };
         let args = params.get("arguments").unwrap_or(&Value::Null);
@@ -1139,6 +1139,8 @@ pub(crate) fn with_tasks(router: Router, database: &SharedCoreDatabase, profile:
         let result = dispatch(&mut db, args, None);
         result.map_err(|err| match err.code {
             "DATABASE_BUSY" | "INTERNAL_ERROR" => JsonRpcError::internal_error("Task storage unavailable"),
+            "FORM_REQUIRED" => JsonRpcError::new(MISSING_REQUIRED_CLIENT_CAPABILITY, err.message,
+                Some(json!({"requiredCapabilities":{"elicitation":{"form":{}}}}))),
             _ => JsonRpcError::invalid_params(err.message),
         })
     })

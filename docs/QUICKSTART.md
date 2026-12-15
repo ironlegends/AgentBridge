@@ -328,7 +328,7 @@ In [ChatGPT Plugins](https://chatgpt.com/plugins):
 & $bridge oauth approve $oauthState $origin workstation '<request-id>' '<exact-callback-from-the-ChatGPT-interface>'
 ```
 
-Compare the callback with the actual ChatGPT connection interface; do not guess it or accept a callback supplied only by a remote tool request. The local prompt shows the client, resource, scope and expiry. Type `APPROVE` for that single request, then finish the browser authorization flow. The native Tauri **Approvals** view can perform the corresponding local operation.
+Compare the callback with the actual ChatGPT connection interface; do not guess it or accept a callback supplied only by a remote tool request. Requests from the same connector share this callback, so also match the request ID with the authorization page. The local prompt shows the client, resource, scope and expiry. Type `APPROVE` for that single request, then finish the browser authorization flow. The native Tauri **Approvals** view can perform the corresponding local operation.
 
 ### 5.4 Verify actual tools and retain the authorization
 
@@ -415,7 +415,7 @@ For coordinating existing Mission subtasks with already-filed ChatGPT Web or Gem
    - Claude Code: run `claude mcp add --transport http agent-bridge <https-workstation-origin>/mcp`, then run `/mcp` in a session to authenticate.
    - Codex: run `codex mcp add agent-bridge --url <https-workstation-origin>/mcp`, then run `codex mcp login agent-bridge`.
 3. The client registers as a public client and opens the authorization page in your browser, which states that local approval is required.
-4. In **Approvals** → **Web connections** (or via `agent-bridge oauth requests` and `agent-bridge oauth approve`), verify the client name (`Codex`, `Claude` or `Antigravity`, otherwise `Client`), the `client_id` (`client_...`), and the callback. Paste the exact callback (the decoded `redirect_uri` parameter from the authorization URL, for example `http://localhost:PORT/callback`), then click **Approve connection**. The client declares this name itself at registration, so it does not prove which app is asking: the pasted callback is what binds the approval.
+4. In **Approvals** → **Web connections** (or via `agent-bridge oauth requests` and `agent-bridge oauth approve`), verify the client name (`Codex`, `Claude` or `Antigravity`, otherwise `Client`), the `client_id` (`client_...`), the request ID shown on the authorization page, and the callback. Paste the exact callback (the decoded `redirect_uri` parameter from the authorization URL, for example `http://localhost:PORT/callback`), then click **Approve connection**. The client declares this name itself at registration, so it does not prove which app is asking: the pasted callback is what binds the approval.
 5. Refresh the browser page, which returns to the client's loopback callback.
 6. If the client loses its registration, reopen the enrollment window.
 
