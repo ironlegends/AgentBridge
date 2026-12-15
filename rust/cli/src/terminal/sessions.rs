@@ -437,6 +437,79 @@ impl EndedSession {
     }
 }
 
+#[cfg(any(windows, test))]
+fn public_echo_frame(input: &str) -> ProcessResult<Vec<u8>> {
+    // The pinned public-echo-v1 reader consumes these keys in wire order.
+    // A JSON map can change that order when serde_json features are unified.
+    #[derive(serde::Deserialize, serde::Serialize)]
+    #[serde(deny_unknown_fields)]
+    struct EchoFrame {
+        delay_ms: u64,
+        operation: String,
+        phrase: String,
+    }
+
+    // Serde also accepts positional arrays for structs. This protocol is object-only.
+    if !input.trim_start().starts_with('{') {
+        return Err("PROCESS_INPUT_DENIED: expected a JSON object");
+    }
+    let request: EchoFrame = serde_json::from_str(input)
+        .map_err(|_| "PROCESS_INPUT_DENIED: expected a typed public JSON request")?;
+    if request.operation != "echo" {
+        return Err("PROCESS_OPERATION_DENIED: public echo operation only");
+    }
+    if request.phrase.is_empty() || request.phrase.len() > 96 || request.delay_ms > 3000
+        || !request.phrase.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, ' ' | '_' | '-')) {
+        return Err("PROCESS_INPUT_DENIED: public echo values outside fixed local contract");
+    }
+    let mut frame = serde_json::to_vec(&request)
+        .map_err(|_| "PROCESS_INPUT_DENIED: cannot encode public echo request")?;
+    frame.push(b'\n');
+    Ok(frame)
+}
+
+#[test]
+fn public_echo_frame_matches_the_line_protocol() {
+    let wire = b"{\"delay_ms\":700,\"operation\":\"echo\",\"phrase\":\"Agent_Bridge_Low_IL\"}\n";
+    for request in [
+        r#"{"operation":"echo","phrase":"Agent_Bridge_Low_IL","delay_ms":700}"#,
+        r#"{"delay_ms":700, "operation":"echo", "phrase":"Agent_Bridge_Low_IL"}"#,
+    ] {
+        assert_eq!(public_echo_frame(request).unwrap(), wire);
+    }
+    let phrase = "x".repeat(96);
+    for (delay_ms, text) in [(0, "a"), (3000, phrase.as_str()), (1, "a -_Z")] {
+        let request = json!({"operation": "echo", "phrase": text, "delay_ms": delay_ms});
+        let bytes = public_echo_frame(&request.to_string()).unwrap();
+        assert_eq!(serde_json::from_slice::<Value>(&bytes).unwrap(), request);
+    }
+}
+
+#[test]
+fn public_echo_frame_rejects_invalid_fields_without_panicking() {
+    let too_long = json!({"delay_ms": 0, "operation": "echo", "phrase": "x".repeat(97)});
+    assert!(public_echo_frame(&too_long.to_string()).is_err());
+    for request in [
+        "{", "null", "[]", "{}", r#"[0,"echo","test"]"#,
+        r#"{"delay_ms":-1,"operation":"echo","phrase":"test"}"#,
+        r#"{"delay_ms":1.0,"operation":"echo","phrase":"test"}"#,
+        r#"{"delay_ms":0,"operation":"echo","phrase":"café"}"#,
+        r#"{"delay_ms":0,"operation":"other","operation":"echo","phrase":"test"}"#,
+        r#"{"delay_ms":0,"operation":"echo","phrase":"one","phrase":"two"}"#,
+        r#"{"delay_ms":3001,"delay_ms":0,"operation":"echo","phrase":"test"}"#,
+        r#"{"delay_ms":700,"operation":"other","phrase":"test"}"#,
+        r#"{"delay_ms":700,"operation":"echo","phrase":"bad\nline"}"#,
+        r#"{"delay_ms":3001,"operation":"echo","phrase":"test"}"#,
+        r#"{"delay_ms":0,"operation":"echo","phrase":""}"#,
+        r#"{"delay_ms":0,"operation":"echo","phrase":"test","extra":0}"#,
+        r#"{"delay_ms":0,"extra":0,"phrase":"test"}"#,
+        r#"{"delay_ms":0,"operation":"echo","extra":"test"}"#,
+        r#"{"extra":0,"operation":"echo","phrase":"test"}"#,
+    ] {
+        assert!(public_echo_frame(request).is_err(), "{request}");
+    }
+}
+
 /// A live, locally approved, restricted project session. The owned Windows Job
 /// and all private path pins are kept until terminate, watchdog expiry or EOF.
 #[cfg(all(windows, not(test)))]
@@ -525,30 +598,12 @@ impl LiveProject {
         if !self.typed_stdin {
             return Err("PROCESS_INPUT_DENIED: only an exact predefined public-echo protocol can receive stdin");
         }
-        let value:Value=serde_json::from_str(input)
-            .map_err(|_|"PROCESS_INPUT_DENIED: expected a typed public JSON request")?;
-        let obj=value.as_object()
-            .ok_or("PROCESS_INPUT_DENIED: expected a JSON object")?;
-        if obj.len()!=3 || obj["operation"]!="echo" {
-            return Err("PROCESS_OPERATION_DENIED: public echo operation only");
-        }
-        let phrase=obj["phrase"].as_str()
-            .ok_or("PROCESS_INPUT_DENIED: public echo phrase must be text")?;
-        let delay=obj["delay_ms"].as_u64()
-            .ok_or("PROCESS_INPUT_DENIED: public echo delay must be an integer")?;
-        if phrase.is_empty() || phrase.len()>96 || delay>3000
-            || !phrase.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c,' '|'_'|'-')) {
-            return Err("PROCESS_INPUT_DENIED: public echo values outside fixed local contract");
-        }
+        let frame = public_echo_frame(input)?;
         let initial=self.snapshot()?;
         if !initial.running {
             return Err("PROCESS_SESSION_CLOSED: project process already finished");
         }
         let before=initial.stdout.len()+initial.stderr.len();
-        let mut frame=serde_json::to_vec(&json!({
-            "operation":"echo","phrase":phrase,"delay_ms":delay,
-        })).map_err(|_|"PROCESS_INPUT_DENIED: cannot encode public echo request")?;
-        frame.push(b'\n');
         self.native.input(&frame).map_err(|_|
             "PROCESS_PIPE_CLOSED: restricted child refused bounded typed input")?;
         self.last_used=Instant::now();
