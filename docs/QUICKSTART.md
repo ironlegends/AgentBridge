@@ -222,6 +222,8 @@ These connections use your existing web chat, not a separate model API. Where pr
 
 ### 5.1 Prepare the authenticated Workstation relay
 
+For the [first read-only task](../README.md#getting-started), point `--project` at the folder containing only `PLAN.txt`. In the example below, replace `--profile workspace-write` with `--profile read-only` and omit `--enable-task-rooms` and `--enable-settings-tools`. Keep the operator panel on loopback. Only the authenticated Workstation port belongs behind your HTTPS proxy.
+
 Reuse an already running relay with the intended project, startup profile, private state and HTTPS origin. Do not launch a second owner against its OAuth directory. For a new installation, initialize the database and settings as described above, then start this process in its own terminal or operating-system supervisor:
 
 ```sh

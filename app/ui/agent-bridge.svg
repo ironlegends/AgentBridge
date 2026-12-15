@@ -1,0 +1,23 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128">
+  <title>Agent Bridge</title>
+  <defs>
+    <linearGradient id="fold" x2="0" y2="1">
+      <stop stop-color="#00486c" stop-opacity=".46"/>
+      <stop offset="1" stop-color="#00486c" stop-opacity="0"/>
+    </linearGradient>
+    <linearGradient id="left">
+      <stop stop-color="#27f3fb"/>
+      <stop offset="1" stop-color="#00daf6"/>
+    </linearGradient>
+    <linearGradient id="right">
+      <stop stop-color="#55f5c1"/>
+      <stop offset="1" stop-color="#7efad0"/>
+    </linearGradient>
+  </defs>
+  <path fill="#020933" d="M39 0h50q39 0 39 39v50q0 39-39 39H39Q0 128 0 89V39Q0 0 39 0Z"/>
+  <path fill="#00dafa" d="M18 97 50 30h13L38 97Z"/>
+  <path fill="#55f5c1" d="M110 97 78 30H65l25 67Z"/>
+  <path fill="url(#fold)" d="M36 68h12.8L41 88h-5ZM92 68H79.2L87 88h5Z"/>
+  <path fill="url(#left)" d="M36 59.3Q53.5 75.36 71 71.35L64 81Q50 81 36 70Z"/>
+  <path fill="url(#right)" d="M55.6 80.01Q64 77.6 71 71.35Q81.5 68.94 92 59.3V70Q73.8 84.3 55.6 80.01Z"/>
+</svg>

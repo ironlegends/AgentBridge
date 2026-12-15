@@ -6,6 +6,7 @@ User-visible changes are grouped by version and dated using the UTC publication 
 
 ### Added
 
+- A shared Agent Bridge logo for the desktop app, system tray and README.
 - The [Code Mode dashboard](docs/WORKSTATION-MODES.md#check-code-mode-usage) shows verified client and session usage, traffic, time outside reads and estimated context savings. Compare provider totals over adjacent days, weeks or 30-day periods. History badges mark `bridge_execute` requests.
 - Windows Workstation [Code Mode](docs/TOOLS.md#code-mode) for MCP clients including Web chats. The dedicated `web-code` edition exposes ten tools for project reads, discovery and bounded local JavaScript. The two unified editions add compact outputs, grouped reads and Code Mode to the invitation catalogue. Existing grants and catalogues are unchanged. New selections require fresh OAuth consent. [Setup and rollback](docs/WORKSTATION-MODES.md#enable-code-mode).
 - Windows Workstation can use the 46-tool catalogue with a restricted startup profile. [Choose the matching manifest edition](docs/WORKSTATION-MODES.md#generate-and-check-unified-v1json-locally) to keep the startup ceiling and process policy intact. [#10](https://github.com/ironlegends/AgentBridge/issues/10)
