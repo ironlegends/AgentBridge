@@ -6,7 +6,7 @@ use std::net::{Ipv4Addr, TcpListener, TcpStream};
 use std::time::Duration;
 const ORIGIN: &str = "https://embedded-workstation.example.invalid";
 static SEQUENCE: AtomicU64 = AtomicU64::new(0);
-static BACKEND_TEST_OWNER: std::sync::Mutex<()> = std::sync::Mutex::new(());
+static BACKEND_TEST_OWNER: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 struct Fixture { root: PathBuf, port: u16, ui_reservation: TcpListener }
 impl Fixture {
@@ -73,7 +73,7 @@ impl Drop for Fixture { fn drop(&mut self) { let _ = fs::remove_dir_all(&self.ro
 
 #[tokio::test(flavor="multi_thread", worker_threads=2)]
 async fn disconnected_http_worker_must_drain_before_shutdown_releases_ownership() {
-    let _serial = BACKEND_TEST_OWNER.lock().unwrap_or_else(|p|p.into_inner());
+    let _serial = BACKEND_TEST_OWNER.lock().await;
     let fixture=Fixture::new();
     let mut runtime=start_backend(fixture.config()).await.unwrap();
     let oauth=Arc::clone(&runtime.owner.as_ref().unwrap()._oauth);
@@ -116,7 +116,7 @@ fn capability_local_unified_flag_is_explicit_and_preserves_legacy_arguments() {
 
 #[tokio::test]
 async fn cimd_issuer_requires_distinct_state_and_an_explicit_unified_client() {
-    let _serial = BACKEND_TEST_OWNER.lock().unwrap_or_else(|p|p.into_inner());
+    let _serial = BACKEND_TEST_OWNER.lock().await;
     let fixture = Fixture::new();
     let mut legacy = fixture.args();
     legacy[9] = "read-only".into();
@@ -216,7 +216,7 @@ fn capability_selection_uses_private_operator_setting_reader() {
 
 #[test]
 fn capability_dropped_owner_remains_reconcilable_without_executor_or_ui_wait() {
-    let _serial = BACKEND_TEST_OWNER.lock().unwrap_or_else(|p|p.into_inner());
+    let _serial = BACKEND_TEST_OWNER.blocking_lock();
     crate::provider_owner::ProviderOwner::reconcile_rollbacks().unwrap();
     let fixture = Fixture::new();
     let runtime = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build().unwrap();
@@ -248,7 +248,7 @@ fn capability_dropped_owner_remains_reconcilable_without_executor_or_ui_wait() {
 
 #[tokio::test]
 async fn capability_selected_unified_requires_local_qualification_before_oauth_or_listener() {
-    let _serial = BACKEND_TEST_OWNER.lock().unwrap_or_else(|p|p.into_inner());
+    let _serial = BACKEND_TEST_OWNER.lock().await;
     let fixture=Fixture::new();
     let mut args=fixture.args(); args.push("--unified-v1".into());
     let config=WorkstationConfig::from_cli_args(&args).unwrap();
@@ -308,7 +308,7 @@ fn reconcile_until_released(owner:&std::sync::Weak<std::sync::Mutex<agent_bridge
 
 #[test]
 fn capability_fix_live_executor_drop_is_registered_before_another_generation() {
-    let _serial=BACKEND_TEST_OWNER.lock().unwrap_or_else(|p|p.into_inner());
+    let _serial = BACKEND_TEST_OWNER.blocking_lock();
     crate::provider_owner::ProviderOwner::reconcile_rollbacks().unwrap();
     let fixture=Fixture::new(); let other=Fixture::new();
     let runtime=tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build().unwrap();
@@ -335,7 +335,7 @@ fn capability_fix_live_executor_drop_is_registered_before_another_generation() {
 
 #[test]
 fn capability_fix_executor_loss_retains_real_blocking_ipc_worker() {
-    let _serial=BACKEND_TEST_OWNER.lock().unwrap_or_else(|p|p.into_inner());
+    let _serial = BACKEND_TEST_OWNER.blocking_lock();
     crate::provider_owner::ProviderOwner::reconcile_rollbacks().unwrap();
     let fixture=Fixture::new();
     let runtime=tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build().unwrap();
@@ -374,7 +374,7 @@ fn capability_fix_executor_loss_retains_real_blocking_ipc_worker() {
 
 #[tokio::test]
 async fn capability_fix_cli_failed_cleanup_retains_collective_authority() {
-    let _serial=BACKEND_TEST_OWNER.lock().unwrap_or_else(|p|p.into_inner());
+    let _serial = BACKEND_TEST_OWNER.lock().await;
     crate::provider_owner::ProviderOwner::reconcile_rollbacks().unwrap();
     let fixture=Fixture::new(); let mut config=fixture.config();
     let mut prepared=gemini::prepare_workstation(config.take_start(), None).await.unwrap();
@@ -467,41 +467,69 @@ fn backend_access_for(server:&mut agent_bridge_oauth_server::OAuthServer,state:&
     tokens["access_token"].as_str().unwrap().to_owned()
 }
 
+const CIMD_CLIENT: (&str, &str) = (
+    "https://claude.ai/oauth/mcp-oauth-client-metadata",
+    "https://claude.ai/api/mcp/auth_callback",
+);
+
+#[tokio::test]
+async fn portable_unified_bearers_obey_file_scope_and_live_downgrade() {
+    for pin in [Some(CIMD_CLIENT), None] {
+        check_unified_bearer(pin, |private| serde_json::json!({
+            "version": 1, "policy_version": 1, "private_root": private,
+            "catalogue": "portable",
+            "catalogue_sha256": crate::capability_manifest::PORTABLE_CODE_SHA256,
+            "file_scope": {"kind":"os-user"}, "allow_import": false,
+            "read_batches": true, "code_mode": true
+        })).await;
+    }
+}
+
 #[cfg(all(windows,feature="qualification"))]
 #[tokio::test]
 async fn cimd_unified_bearer_obeys_local_file_scope_and_live_downgrade() {
     use serde_json::json;
+    check_unified_bearer(Some(CIMD_CLIENT), |private| {
+        for p in ["browser","windows","desktops"] { fs::create_dir(private.join(p)).unwrap(); }
+        let env=|name:&str|std::env::var(name).unwrap();
+        let native=env("AGENT_BRIDGE_NATIVE_TEST_BUNDLE");
+        let seal=env("AGENT_BRIDGE_NATIVE_TEST_MANIFEST_SHA256");
+        json!({"version":1,"policy_version":1,"private_root":private,
+            "catalogue_sha256":crate::capability_manifest::CODE_MODE_CATALOGUE_SHA256,
+            "file_scope":{"kind":"os-user"},"allow_import":false,"read_batches":true,"code_mode":true,
+            "browser":{"bundle_root":env("AGENT_BRIDGE_BROWSER_BUNDLE"),"manifest_sha256":env("AGENT_BRIDGE_BROWSER_MANIFEST_SHA256"),
+                "state_root":private.join("browser")},
+            "windows":{"bundle_root":native,"manifest_sha256":seal,"state_root":private.join("windows")},
+            "agent_desktop":{"bundle_root":native,"manifest_sha256":seal,"state_root":private.join("desktops"),"desktops":[]}})
+    }).await;
+}
+
+async fn check_unified_bearer(
+    pin: Option<(&str, &str)>,
+    select: impl FnOnce(&std::path::Path) -> Value,
+) {
+    use serde_json::json;
     use std::io::Read;
-    let _serial=BACKEND_TEST_OWNER.lock().unwrap_or_else(|p|p.into_inner());
+    let _serial = BACKEND_TEST_OWNER.lock().await;
     let fixture=Fixture::new();
     let private=fixture.root.join("private");
     agent_bridge_lifecycle::initialize_operator_settings(&private).unwrap();
-    for p in ["browser","windows","desktops"] { fs::create_dir(private.join(p)).unwrap(); }
-    let env=|name:&str|std::env::var(name).unwrap();
-    let native=env("AGENT_BRIDGE_NATIVE_TEST_BUNDLE");
-    let seal=env("AGENT_BRIDGE_NATIVE_TEST_MANIFEST_SHA256");
-    let mut selection=json!({"version":1,"policy_version":1,"private_root":private,
-        "catalogue_sha256":crate::capability_manifest::CODE_MODE_CATALOGUE_SHA256,
-        "file_scope":{"kind":"os-user"},"allow_import":false,"read_batches":true,"code_mode":true,
-        "browser":{"bundle_root":env("AGENT_BRIDGE_BROWSER_BUNDLE"),"manifest_sha256":env("AGENT_BRIDGE_BROWSER_MANIFEST_SHA256"),
-            "state_root":private.join("browser")},
-        "windows":{"bundle_root":native,"manifest_sha256":seal,"state_root":private.join("windows")},
-        "agent_desktop":{"bundle_root":native,"manifest_sha256":seal,"state_root":private.join("desktops"),"desktops":[]}});
+    let mut selection = select(&private);
     let manifest=fixture.root.join("settings/unified-v1.json");
     crate::write_private(&manifest,selection.to_string());
     let external=fixture.root.join("marker.txt");
     fs::write(&external,"initial").unwrap();
-    let id="https://claude.ai/oauth/mcp-oauth-client-metadata";
-    let callback="https://claude.ai/api/mcp/auth_callback";
     let mut args=fixture.args();
     args[9]="fully-unlocked".into();
     args.truncate(19);
-    args.extend(["--enable-settings-tools","--enable-processes","--unified-v1","--cimd-separate-from",
-        "https://dcr.example.invalid","--cimd-client",id,callback].map(str::to_owned));
+    args.extend(["--enable-settings-tools","--enable-processes","--unified-v1"].map(str::to_owned));
+    if let Some((id, callback)) = pin {
+        args.extend(["--cimd-separate-from","https://dcr.example.invalid","--cimd-client",id,callback].map(str::to_owned));
+    }
     let config=||WorkstationConfig::from_cli_args(&args).unwrap();
     let mut running=start_backend(config()).await.unwrap();
     let owner=running.owner.as_ref().unwrap();
-    let token=backend_access_for(&mut owner._oauth.lock().unwrap(),&fixture.root.join("oauth-workstation"),Some((id,callback)));
+    let token=backend_access_for(&mut owner._oauth.lock().unwrap(),&fixture.root.join("oauth-workstation"),pin);
     let port=fixture.port;
     let call=|name:&str,arguments:Value| {
         let body=json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":name,"arguments":arguments}}).to_string();
@@ -535,8 +563,16 @@ async fn cimd_unified_bearer_obeys_local_file_scope_and_live_downgrade() {
     assert!(running.shutdown().await.unwrap().clean);
     selection["file_scope"]=json!({"kind":"workspace"});
     fs::write(&manifest,selection.to_string()).unwrap();
-    let refusal=start_backend(config()).await.err().unwrap();
-    assert!(refusal.to_string().contains("cimd_requires_dedicated_workstation"));
+    if pin.is_some() {
+        let refusal=start_backend(config()).await.err().unwrap();
+        assert!(refusal.to_string().contains("cimd_requires_dedicated_workstation"));
+    } else {
+        let mut changed=start_backend(config()).await.unwrap();
+        let bearer = format!("Bearer {token}");
+        assert!(changed.owner.as_ref().unwrap()._oauth.lock().unwrap()
+            .authorize_mcp(Some(&bearer)).is_err(), "a DCR grant cannot follow a new capability");
+        assert!(changed.shutdown().await.unwrap().clean);
+    }
     assert!(TcpListener::bind((Ipv4Addr::LOCALHOST,port)).is_ok());
 }
 
@@ -544,7 +580,7 @@ async fn cimd_unified_bearer_obeys_local_file_scope_and_live_downgrade() {
 async fn request_audit_public_listener_refuses_diagnostics_with_valid_mcp_bearer() {
     use std::io::Read;
 
-    let _serial = BACKEND_TEST_OWNER.lock().unwrap_or_else(|p| p.into_inner());
+    let _serial = BACKEND_TEST_OWNER.lock().await;
     let fixture = Fixture::new();
     let mut running = start_backend(fixture.config()).await.unwrap();
     let token = backend_access(&mut running.owner.as_ref().unwrap()._oauth.lock().unwrap(),
@@ -612,7 +648,7 @@ async fn request_audit_public_listener_refuses_diagnostics_with_valid_mcp_bearer
 async fn audit_history_persists_across_workstation_restart_with_opaque_session_id() {
     use std::io::Read;
 
-    let _serial = BACKEND_TEST_OWNER.lock().unwrap_or_else(|p| p.into_inner());
+    let _serial = BACKEND_TEST_OWNER.lock().await;
     let fixture = Fixture::new();
     let (first_boot_id, first_session_id, token) = {
         let mut running = start_backend(fixture.config()).await.unwrap();
@@ -695,7 +731,7 @@ async fn audit_history_persists_across_workstation_restart_with_opaque_session_i
 #[tokio::test(flavor="multi_thread",worker_threads=2)]
 async fn capability_fix_stop_refuses_post_body_completed_after_stop() {
     use std::io::Read;
-    let _serial=BACKEND_TEST_OWNER.lock().unwrap_or_else(|p|p.into_inner());
+    let _serial = BACKEND_TEST_OWNER.lock().await;
     let fixture=Fixture::new();
     let mut running=start_backend(fixture.config()).await.unwrap();
     let database=running.owner.as_ref().unwrap().database.clone().unwrap();
@@ -726,7 +762,7 @@ async fn capability_fix_stop_refuses_post_body_completed_after_stop() {
 #[cfg(windows)]
 #[tokio::test]
 async fn managed_core_pin_rejects_a_different_physical_database_before_scope_mutation() {
-    let _serial=BACKEND_TEST_OWNER.lock().unwrap_or_else(|error| error.into_inner());
+    let _serial = BACKEND_TEST_OWNER.lock().await;
     let fixture=Fixture::new();
     let other=fixture.root.join("db/other.sqlite");
     drop(CoreDatabase::initialize_new(&other).unwrap());

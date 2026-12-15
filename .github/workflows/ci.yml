@@ -91,7 +91,7 @@ jobs:
         run: cargo test --locked --workspace --exclude agent-bridge
       - name: Run portable CLI and actor restart tests (locked)
         run: |
-          cargo test --locked -p agent-bridge --lib --test cli_and_gaps_regression -- runtime::catalogue_metadata_tests catalogue_selection::tests manifest_cli::tests client_sessions::tests session_profile::tests runtime::stdio_output::tests actor_proof:: unix_stdio_actor_requires_a_separate_inherited_key_on_restart terminal::unix_local_revision:: unix_stdio_local_attempt_verifies_one_preapproved_revision_without_a_process
+          cargo test --locked -p agent-bridge --lib --test cli_and_gaps_regression -- runtime::catalogue_metadata_tests catalogue_selection::tests manifest_cli::tests capability_manifest::tests backend::tests::portable_unified_bearers client_sessions::tests session_profile::tests runtime::stdio_output::tests actor_proof:: unix_stdio_actor_requires_a_separate_inherited_key_on_restart terminal::unix_local_revision:: unix_stdio_local_attempt_verifies_one_preapproved_revision_without_a_process
       - name: Build CLI binary for portable dispatch contract checks (locked)
         run: cargo build --locked -p agent-bridge --bin agent-bridge
       - name: Verify portable dispatch contract against real stdio server

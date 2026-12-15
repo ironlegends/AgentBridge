@@ -940,6 +940,8 @@ PORTABLE_CLI_FILTERS = (
     "runtime::catalogue_metadata_tests",
     "catalogue_selection::tests",
     "manifest_cli::tests",
+    "capability_manifest::tests",
+    "backend::tests::portable_unified_bearers",
     "client_sessions::tests",
     "session_profile::tests",
     "runtime::stdio_output::tests",

@@ -49,15 +49,19 @@ def qualify(work, archives):
         for sock in (gateway, control):
             sock.bind(("127.0.0.1", 0))
         port, ui_port = gateway.getsockname()[1], control.getsockname()[1]
-    for name in ("project", "db", "oauth", "missions", "settings", "lifecycle"):
-        (work / name).mkdir(mode=0o700)
-    db = work / "db/missions.sqlite"
-    subprocess.run([cli, "db", "init", db], check=True, env=env, stdout=subprocess.DEVNULL)
-    subprocess.run([cli, "settings", "init", work / "settings"], check=True, env=env, stdout=subprocess.DEVNULL)
-    args = ["gemini", "workstation", str(db), str(work / "oauth"), "https://workspace.example.invalid", str(port),
-            "--project", str(work / "project"), "--profile", "workspace-write", "--missions-state",
-            str(work / "missions"), "--missions-origin", "https://missions.example.invalid",
-            "--settings-dir", str(work / "settings"), "--lifecycle-dir", str(work / "lifecycle")]
+    def workstation(root, issuer):
+        for name in ("project", "db", "oauth", "missions", "settings", "lifecycle"):
+            (root / name).mkdir(mode=0o700)
+        db = root / "db/missions.sqlite"
+        subprocess.run([cli, "db", "init", db], check=True, env=env, stdout=subprocess.DEVNULL)
+        subprocess.run([cli, "settings", "init", root / "settings"], check=True, env=env, stdout=subprocess.DEVNULL)
+        return ["gemini", "workstation", str(db), str(root / "oauth"), issuer, str(port),
+                "--project", str(root / "project"), "--profile", "workspace-write", "--missions-state",
+                str(root / "missions"), "--missions-origin", "https://missions.example.invalid",
+                "--settings-dir", str(root / "settings"), "--lifecycle-dir", str(root / "lifecycle")]
+
+    dcr = "https://workspace.example.invalid"
+    args = workstation(work, dcr)
     config = work / "workstation-app.json"
     config.write_text(json.dumps({"version": 1, "arguments": args}), encoding="utf-8")
 
@@ -85,6 +89,34 @@ def qualify(work, archives):
 
     exercise(True)
     exercise(True)  # Relaunch with the same database, ports and OAuth state.
+
+    # A pinned issuer needs its own origin and fresh state. Starting the
+    # real panel also checks SQLite ownership and the assembled tool digest.
+    cimd = work / "pinned"
+    cimd.mkdir(mode=0o700)
+    pinned = workstation(cimd, "https://pinned.example.invalid")
+    (cimd / "private").mkdir(mode=0o700)
+    settings = cimd / "settings"
+    bounds = ["--project", cimd / "project"]
+    for directory in ("db", "oauth", "missions", "lifecycle"):
+        bounds.extend(["--protected-root", cimd / directory])
+    subprocess.run([cli, "manifest", "generate", settings, "--portable", "--private-root",
+                    cimd / "private", "--file-scope", "workspace", *bounds],
+                   check=True, env=env, stdout=subprocess.DEVNULL)
+    checked = subprocess.run([cli, "manifest", "check", settings, *bounds],
+                             check=True, env=env, stdout=subprocess.PIPE)
+    manifest = json.loads(checked.stdout)
+    if (manifest["catalogue"], manifest["catalogue_edition"], manifest["catalogue_verification"]) != (
+        "portable", "restricted-code-mode", "verified"
+    ):
+        raise RuntimeError("unexpected portable manifest")
+    pinned.extend(["--unified-v1", "--cimd-separate-from", dcr, "--cimd-client",
+                   "https://client.example.invalid/oauth/client.json", "https://client.example.invalid/callback"])
+    config.write_text(json.dumps({"version": 1, "arguments": pinned}), encoding="utf-8")
+    exercise(True)
+    exercise(True)
+    print("Packaged CLI manifest, portable CIMD owner, profile change and restart passed.")
+
     log = work / "workstation.log"
     (data / "operator-connection.json").write_text(json.dumps({
         "version": 1, "controlPort": ui_port, "gatewayPort": port, "stdoutLog": str(log),

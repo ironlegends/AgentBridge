@@ -75,6 +75,42 @@ fn core_initialize_inspect_open_and_sidecar_safety_regressions() {
     assert!(!migration_checksum_matches(99, "abcd"));
 }
 
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[test]
+fn unix_authority_requires_both_the_sqlite_descriptor_and_the_physical_path() {
+    let dir = TempDir::new("authority");
+    let path = dir.0.join("core.sqlite");
+    let replacement = dir.0.join("replacement.sqlite");
+    let original = dir.0.join("original.sqlite");
+    drop(CoreDatabase::initialize_new(&replacement).unwrap());
+    let mut core = CoreDatabase::initialize_new(&path).unwrap();
+    let expected = fs::File::open(&path).unwrap();
+    let other = fs::File::open(&replacement).unwrap();
+    core.bind_authority_file(&expected).unwrap();
+    assert!(core.bind_authority_file(&other).is_err());
+
+    fs::rename(&path, &original).unwrap();
+    fs::rename(&replacement, &path).unwrap();
+    assert!(core.bind_authority_file(&other).is_err(), "stale SQLite descriptor");
+    assert!(core.bind_authority_file(&expected).is_err(), "stale path");
+    fs::rename(&path, &replacement).unwrap();
+    std::os::unix::fs::symlink(&original, &path).unwrap();
+    assert!(core.bind_authority_file(&expected).is_err(), "symlink to the same inode");
+    fs::remove_file(&path).unwrap();
+    fs::rename(&original, &path).unwrap();
+    core.bind_authority_file(&expected).unwrap();
+    // Even the same inode under another SQLite filename selects different
+    // WAL and journal sidecars.
+    fs::hard_link(&path, &original).unwrap();
+    *core.connection_mut() = rusqlite::Connection::open(&original).unwrap();
+    assert!(core.bind_authority_file(&expected).is_err(), "different SQLite filename");
+    fs::remove_file(&original).unwrap();
+    *core.connection_mut() = rusqlite::Connection::open_with_flags_and_vfs(
+        &path, rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE, "unix-excl",
+    ).unwrap();
+    assert!(core.bind_authority_file(&expected).is_err(), "unqualified VFS");
+}
+
 #[test]
 fn schema_seven_cancellation_migration_preserves_history_and_backup() {
     use rusqlite::{params, Connection};

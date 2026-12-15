@@ -38,6 +38,7 @@ MAX_TEXT_FILE_BYTES = 512 * 1024
 # it must not be subjected to the smaller crate-notice text limit.
 MAX_RUST_STDLIB_NOTICE_BYTES = 4 * 1024 * 1024
 RUST_STDLIB_NOTICE_ARCNAME = "notices/rust-std/COPYRIGHT-library.html"
+README_LOGO = "app/ui/agent-bridge.svg"
 
 TARGET_RE = re.compile(r"^[A-Za-z0-9_]+-[A-Za-z0-9_]+-[A-Za-z0-9_]+(?:-[A-Za-z0-9_]+)?$")
 SEMVER_RE = re.compile(r"^[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$")
@@ -129,6 +130,19 @@ def require_regular_file(path: Path, label: str, max_bytes: int | None = None) -
     if max_bytes is not None and size > max_bytes:
         raise ValueError(f"{label} exceeds {max_bytes} bytes: {path}")
     return path.read_bytes()
+
+
+def readme_uses_logo(readme: bytes) -> bool:
+    return f'src="{README_LOGO}"' in readme.decode("utf-8")
+
+
+def readme_files(repo: Path) -> dict[str, bytes]:
+    """Ship the local logo with the original README in every package."""
+    readme = require_regular_file(repo / "README.md", "README.md", MAX_TEXT_FILE_BYTES)
+    files = {"README.md": readme}
+    if readme_uses_logo(readme):
+        files[README_LOGO] = require_regular_file(repo / README_LOGO, README_LOGO, MAX_TEXT_FILE_BYTES)
+    return files
 
 
 def read_rust_stdlib_notice(raw_path: str | Path) -> bytes:
@@ -933,8 +947,7 @@ def main(argv: list[str]) -> int:
     rust_notice_bytes = require_regular_file(workspace_root / "NOTICE", "NOTICE", MAX_TEXT_FILE_BYTES)
     rust_notice_text = rust_notice_bytes.decode("utf-8", errors="strict")
 
-    usage_bytes = require_regular_file(workspace_root / "README.md", "README.md", MAX_TEXT_FILE_BYTES)
-    usage_bytes.decode("utf-8", errors="strict")
+    usage = readme_files(workspace_root)
 
     acked_reviews = set(args.ack_review)
     for item in acked_reviews:
@@ -1025,7 +1038,7 @@ def main(argv: list[str]) -> int:
             ),
             *notice_entries,
         ]
-        entries.append(ArchiveEntry(arcname=f"{root_prefix}/README.md", data=usage_bytes, mode=0o644))
+        entries.extend(ArchiveEntry(f"{root_prefix}/{path}", data, 0o644) for path, data in usage.items())
         assert_no_private_content(((entry.arcname, entry.data) for entry in entries),
                                   [Path.home(), workspace_root, out_dir, Path(tmp_root), sysroot,
                                    Path(tool_env.get("CARGO_HOME", Path.home() / ".cargo"))])

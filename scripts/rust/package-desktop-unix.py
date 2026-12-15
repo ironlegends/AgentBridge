@@ -533,7 +533,8 @@ def main(argv: list[str]) -> int:
     if destination.exists() or destination.is_symlink():
         raise FileExistsError("release destination exists")
     root_files = {filename: COMMON.require_regular_file(repo / filename, filename, COMMON.MAX_TEXT_FILE_BYTES)
-                  for filename in ("LICENSE", "NOTICE", "README.md")}
+                  for filename in ("LICENSE", "NOTICE")}
+    root_files.update(COMMON.readme_files(repo))
     if b"Apache License" not in root_files["LICENSE"] or b"Version 2.0" not in root_files["LICENSE"]:
         raise ValueError("unexpected project license")
     stdlib, stdlib_source = COMMON.runtime_notice(sysroot, args.rust_stdlib_notice)

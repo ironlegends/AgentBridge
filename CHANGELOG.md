@@ -4,9 +4,37 @@ User-visible changes are grouped by version and dated using the UTC publication 
 
 ## [Unreleased]
 
+## [2.10.0] - 2026-12-15
+
+[Downloads and native test results](https://github.com/ironlegends/AgentBridge/releases/tag/v2.10.0) · [Changes since 2.9.0](https://github.com/ironlegends/AgentBridge/compare/v2.9.0...v2.10.0)
+
 ### Added
 
-- Stable-channel Unix desktop qualifications also produce standalone CLI archive candidates. [`verify-release-downloads.py`](scripts/rust/package-desktop-unix.md#verify-downloaded-cli-archives) checks signed downloads and each CLI archive on Linux or macOS. [#1](https://github.com/ironlegends/AgentBridge/issues/1)
+- On Windows, macOS and Linux, generate a [portable Workstation manifest](docs/WORKSTATION-MODES.md#generate-and-check-unified-v1json-locally) for a pinned CIMD client or a dynamically registered client. The shared catalogue has 43 tools. The dedicated Web Code reader has ten. Both require local consent. [#105](https://github.com/ironlegends/AgentBridge/issues/105)
+- Linux and macOS get standalone CLI tarballs containing the same executable as the desktop package. [Verify signed downloads and CLI contents](scripts/rust/package-desktop-unix.md#verify-downloaded-cli-archives) with OpenSSL and Python. [#169](https://github.com/ironlegends/AgentBridge/pull/169)
+
+### Fixed
+
+- [Gemini dispatch](docs/WEB-DISPATCH.md) can recover after a late pickup or failed readback while preserving a concurrent worker update. [#157](https://github.com/ironlegends/AgentBridge/pull/157)
+- Task refusals name the missing client capability. Clients that advertise elicitation without a mode can use form confirmations. [#158](https://github.com/ironlegends/AgentBridge/pull/158)
+- Every connection approval now shows its full request ID. Match it with the authorization page before approving. [#160](https://github.com/ironlegends/AgentBridge/pull/160)
+- Windows can start approved project commands with a restricted token when the project grants the required access. A readable private path still blocks launch. [#163](https://github.com/ironlegends/AgentBridge/pull/163)
+
+### Changed
+
+- The Windows browser bundle pairs Playwright 1.66.0 with Chromium 160.0.8195.19. Existing verified Playwright 1.65.2 bundles still work. The provider rejects mixed versions. [#172](https://github.com/ironlegends/AgentBridge/pull/172)
+- The CLI and desktop now use bundled SQLite 3.55.0. Both keep schema 8. Native Linux and macOS tests check the file identity against the open database. [#174](https://github.com/ironlegends/AgentBridge/pull/174)
+- Aligned Rust dependencies across the CLI and desktop, including TLS, serialization and system randomness. [#173](https://github.com/ironlegends/AgentBridge/pull/173), [#175](https://github.com/ironlegends/AgentBridge/pull/175), [#176](https://github.com/ironlegends/AgentBridge/pull/176), [#177](https://github.com/ironlegends/AgentBridge/pull/177), [#178](https://github.com/ironlegends/AgentBridge/pull/178)
+- Removed an unused GLib patch from the desktop build. [#162](https://github.com/ironlegends/AgentBridge/pull/162)
+- Linux qualification exercises the panel against a disposable `systemd --user` service, including failed starts, clean exit and recovery. [#170](https://github.com/ironlegends/AgentBridge/pull/170)
+- Restored the original README with the project logo. The desktop and CLI packages include the local SVG for offline viewing. [#171](https://github.com/ironlegends/AgentBridge/pull/171)
+
+### Upgrade and rollback
+
+1. Verify the detached signature on `SHA256SUMS` with a trusted copy of the [release key](licenses/agent-bridge-release-public.pem). Compare the archive digest with the signed list. Keep the current installation.
+2. Stop all writers before backing up the database, settings, OAuth state and audit history. Schema 8 is unchanged. Preserve existing resource directories and run `manifest check` on the existing selection.
+3. Use a new issuer and private state to [connect a pinned CIMD client](docs/QUICKSTART.md#connect-a-pinned-cimd-client). Existing DCR and read-only grants retain their scope. Fully Unlocked can start programs as your OS user. Selecting `os-user` also allows file tools outside the project.
+4. To roll back, revoke grants for the new selection, stop writers and save the new state separately. Restore the previous binaries and their matching state. Earlier releases cannot open a portable selection. Before returning to 2.8.0, preserve [newer audit records](docs/MCP-MODERNIZATION.md#trace-context-sep-414).
 
 ## [2.9.0] - 2026-12-15
 

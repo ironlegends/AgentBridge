@@ -13,5 +13,8 @@ serde_json = "1"
 chrono.workspace = true
 thiserror = "2"
 
+[target.'cfg(any(target_os = "linux", target_os = "macos"))'.dependencies]
+libc = "0.2"
+
 [lints]
 workspace = true

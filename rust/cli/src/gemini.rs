@@ -413,7 +413,7 @@ async fn handle_request(app: Gateway, request: Request, is_mcp: bool, audit: &Re
                 let guarded_read = unified.as_ref().is_some_and(|selected|
                     crate::request_audit::requested_tool(frame).as_deref().is_some_and(|name|
                         (matches!(name, crate::read_batches::TOOL_NAME | crate::code_mode::EXECUTE)
-                            || (selected.catalogue == crate::catalogue_selection::CatalogueSelection::WebCode
+                            || (selected.catalogue.is_web_code()
                                 && crate::read_batches::is_fixed_read(name)))
                             && selected.router.has_published_tool(name)));
                 let (routed, admission) = app.request_audit.sessions.prepare_dispatch(client.clone(), router, frame, response_limit, || {

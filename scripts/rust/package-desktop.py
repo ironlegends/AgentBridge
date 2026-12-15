@@ -198,7 +198,8 @@ def main(argv: list[str]) -> int:
         if (index.get("package"), index.get("version"), index.get("target")) != (APP, version, TARGET):
             raise ValueError("notice collector differs from application metadata")
         root_files = {filename: COMMON.require_regular_file(repo / filename, filename, COMMON.MAX_TEXT_FILE_BYTES)
-                      for filename in ("LICENSE", "NOTICE", "README.md")}
+                      for filename in ("LICENSE", "NOTICE")}
+        root_files.update(COMMON.readme_files(repo))
         if b"Apache License" not in root_files["LICENSE"] or b"Version 2.0" not in root_files["LICENSE"]:
             raise ValueError("application license is not Apache-2.0")
         blocking, unacknowledged, acknowledged = COMMON.evaluate_anomalies(index, root_files["NOTICE"].decode("utf-8"), set(args.ack_review))
@@ -261,7 +262,10 @@ def main(argv: list[str]) -> int:
         with (stage / cli_name).open("xb") as writer:
             writer.write(cli_binary)
         for filename, contents in root_files.items():
-            (stage / filename).write_bytes(contents)
+            path = stage / filename
+            path.parent.mkdir(parents=True, exist_ok=True)
+            with path.open("xb") as writer:
+                writer.write(contents)
         notices, packages = COMMON.collect_notice_entries(notice_stage, index, name)
         for entry in notices:
             relative = resources.relative_path(entry.arcname.removeprefix(name + "/"))
@@ -334,7 +338,7 @@ def main(argv: list[str]) -> int:
         publish_stage(stage, folder)
     config = resources.tauri_resources(folder)
     mappings = config["bundle"]["resources"]
-    for filename in ("LICENSE", "NOTICE", "README.md", "release-manifest.json", cli_name):
+    for filename in (*root_files, "release-manifest.json", cli_name):
         mappings[(folder / filename).as_posix()] = filename
     mappings[(folder / "notices").as_posix() + "/"] = "notices/"
     write_json(config_path, config)

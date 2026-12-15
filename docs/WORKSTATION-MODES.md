@@ -134,7 +134,7 @@ The startup profile is the maximum available mode. `--ui-open` requires `--ui-po
 | `full-control` | Full-control capability admission, including separately approved extensions and allowed remote skill sources | Restricted provider for a full-control startup; pinned project diagnostic remains available for an unlocked startup |
 | `fully-unlocked` | Full-control capability admission; workspace file tools retain their confinement and observation rules | Direct provider for a `fully-unlocked` startup. Legacy Workstation also requires `--enable-processes`. |
 
-The legacy workstation only publishes process tools with `--enable-processes`. Both 46- and 50-tool unified catalogues list them. Omitting that flag leaves the unified provider subject to the startup profile, live profile and local policy. A downgrade keeps the direct schema and blocks all four direct tools until `fully-unlocked` is active again.
+The legacy workstation only publishes process tools with `--enable-processes`. The 43-, 46- and 50-tool unified catalogues list them. Omitting that flag leaves the unified provider subject to the startup profile, live profile and local policy. A downgrade keeps the direct schema and blocks all four direct tools until `fully-unlocked` is active again.
 
 When adapting the startup example for `read-only` or `workspace-write`, omit `--enable-processes`. For `read-only` also omit `--enable-task-rooms` and `--enable-settings-tools`.
 
@@ -142,7 +142,7 @@ Direct programs can access resources outside the project wherever the current OS
 
 ### Unified capability: explicit OS-user file scope
 
-The legacy workstation file provider remains workspace-scoped. The Windows unified catalogue is selected by an operator-private manifest, `<settings-dir>/unified-v1.json`, and enabled by adding `--unified-v1` to the `gemini workstation` arguments. The file is at most 128 KiB, unknown fields are rejected, and MCP clients can neither read nor change it. This example uses a 46-tool edition with placeholder paths.
+The legacy workstation file provider remains workspace-scoped. The unified catalogue is selected by an operator-private manifest, `<settings-dir>/unified-v1.json`, and enabled by adding `--unified-v1` to the `gemini workstation` arguments. The file is at most 128 KiB, unknown fields are rejected, and MCP clients can neither read nor change it. This Windows example uses a 46-tool edition with placeholder paths.
 
 ```json
 {
@@ -202,7 +202,39 @@ At Full Control or higher, call `desktop_agent_desktop` with `action: "status"`.
 
 #### Generate and check `unified-v1.json` locally
 
-Instead of copying component digests by hand, generate a new `<settings-dir>/unified-v1.json` from an extracted desktop release, an existing private automation root (containing existing `browser`, `windows`, and `desktops` subdirectories), and an explicit `--file-scope` (`workspace`, `allowed-roots` with `--allowed-root <dir>`, or `os-user`):
+**Windows, macOS and Linux.** Start with [fresh private directories](QUICKSTART.md#3-directory-layout-three-disjoint-roots) and a disposable project. Replace the placeholders with absolute physical paths. Supply the same project, settings and protected directories at startup. The example uses shell line continuations. In PowerShell, place each command on one line without the trailing backslashes.
+
+```sh
+agent-bridge manifest generate /path/to/private/settings --portable \
+  --private-root /path/to/private/automation --file-scope workspace \
+  --project /path/to/your-project \
+  --protected-root /path/to/private/database \
+  --protected-root /path/to/private/oauth-workstation \
+  --protected-root /path/to/private/oauth-missions \
+  --protected-root /path/to/private/lifecycle
+agent-bridge manifest check /path/to/private/settings \
+  --project /path/to/your-project \
+  --protected-root /path/to/private/database \
+  --protected-root /path/to/private/oauth-workstation \
+  --protected-root /path/to/private/oauth-missions \
+  --protected-root /path/to/private/lifecycle
+```
+
+`check` verifies the selection without starting a listener. The portable editions are `web-code`, `restricted-code-mode` and `code-mode`. The Windows bundle also supports `original`, `documented`, `invitations`, `restricted-original`, `restricted-documented` and `restricted-invitations`. The same edition name can have a different tool set and digest in each catalogue.
+
+A matching named selection reports `"status": "ok"` and `"catalogue_verification": "verified"`. Incompatible named seals fail. Custom bundled selections with an unknown digest report `"status": "partial"` and `"catalogue_verification": "unverified-offline"`. The check covers the schema, digest syntax, directories supplied on the command line and any resource seals. Startup checks the assembled tools and process schemas again.
+
+Choose the edition before generating. The portable catalogue binds the same tool definitions on all three operating systems. It excludes the bundled browser, Windows UI and Agent Desktop adapters. The private automation directory must exist and be owner-private. No provider subdirectories are required. A portable manifest cannot attest `--release` resources.
+
+| Startup profile | Portable edition | Tools | File scope |
+| --- | --- | ---: | --- |
+| `read-only`, `workspace-write`, `full-control` | `restricted-code-mode` (default) | 43 | `workspace` or explicit `allowed-roots` |
+| `fully-unlocked` | `code-mode` | 43 | `workspace`, `allowed-roots` or explicit `os-user` |
+| Dedicated project reader | `web-code` | 10 | `workspace` only |
+
+Check that `catalogue` reports `portable` or `portable-web-code`, the edition matches and verification reports `verified`. Then start the [Workstation](QUICKSTART.md#run-a-unified-native-workstation) with `--unified-v1` and the matching profile. CIMD and DCR use the same access checks. Switching the catalogue, client or startup authority requires a fresh grant. Lowering the active profile revokes direct process access and restores the workspace limit for `os-user` file tools. **A Fully Unlocked process runs with your account's permissions even with workspace-only file tools.**
+
+**Windows with bundled automation.** Choose `--release` instead of `--portable`. Use an extracted desktop release and an existing private automation root containing `browser`, `windows` and `desktops` subdirectories. Select `workspace`, `allowed-roots` with one or more `--allowed-root <dir>` options, or `os-user` for Fully Unlocked.
 
 ```sh
 agent-bridge manifest generate /path/to/private/settings \
@@ -218,7 +250,7 @@ agent-bridge manifest generate /path/to/private/settings \
 
 `generate` reads `release-manifest.json` from `--release`, verifies the bundle resource seals and directory disjointness, and creates `<settings-dir>/unified-v1.json` only if absent. It refuses to overwrite an existing manifest. It does not deploy a selection, restart a listener or change OAuth grants.
 
-Check `agent-bridge manifest --help` on the installed build. With version 2.9.0, the example above generates `restricted-code-mode` (50 tools) for Windows. The generator does not detect the startup profile. Pin the edition in scripts that need consistent behavior across versions.
+Check `agent-bridge manifest --help` on the installed build. With version 2.10.0, the Windows bundle example generates `restricted-code-mode` (50 tools) for Windows. The generator does not detect the startup profile. Pin the edition in scripts that need consistent behavior across versions.
 
 - For `read-only`, `workspace-write` or `full-control`, omit `--edition` or specify `--edition restricted-code-mode`. To keep 46 tools, choose `restricted-original`, `restricted-documented` or `restricted-invitations`.
 - For `fully-unlocked`, pass `--edition code-mode` for 50 tools. Pass `--edition original` to retain the previous 46-tool default, compatible across 2.x releases. The `documented` edition adds parameter descriptions and MCP annotations from 2.3.0 onward.
@@ -251,21 +283,21 @@ agent-bridge manifest check /path/to/private/settings \
   --release /path/to/extracted/AgentBridge/<version>
 ```
 
-`check` runs read-only, validates the manifest schema, digest syntax, physical directory disjointness against `--project` and any `--protected-root` entries (in addition to `<settings-dir>`), and bundle resource seals. It optionally compares component digests against `--release`. The standard 46-tool editions are `original`, `documented`, `invitations`, `restricted-original`, `restricted-documented` and `restricted-invitations`. The named Code Mode editions are `web-code`, `restricted-code-mode` and `code-mode`. Matching selections report `"status": "ok"` and `"catalogue_verification": "verified"`. A standard 46-tool selection requires its own known seal. The ten-tool Web Code catalogue requires its own seal. A named seal on an incompatible selection fails. Other custom selections with a custom 64-hex digest report `"status": "partial"` and `"catalogue_verification": "unverified-offline"`. Startup always verifies the exact executable catalogue and process schemas.
+The optional `--release` check also compares all three bundle digests with the extracted Windows release. A portable manifest rejects this option.
 
 ### Enable Code Mode
 
-Use a build listing the new editions in `agent-bridge manifest --help`. Keep the current settings and grants intact while evaluating a new selection. Use separate private directories and a separate OAuth issuer for a parallel instance. Follow the same bundle, private-root, protected-root and settings preparation as above.
+Use a build listing the new editions in `agent-bridge manifest --help`. Keep the current settings and grants intact while evaluating a new selection. Use separate private directories and a separate OAuth issuer for a parallel instance. Use the matching portable or bundled preparation above.
 
-- For a dedicated ChatGPT Web or Gemini Web connection, use the same `manifest generate` command with `--edition web-code --file-scope workspace` and start Workstation with `--profile read-only --unified-v1`. The ten-tool catalogue only reads the selected project. It excludes mission actions, processes, writes, browser control, extensions and remote tool calls. The manifest still requires the sealed provider resources.
-- On a unified workstation that also needs the original tools, use `--edition restricted-code-mode` for `read-only`, `workspace-write` or `full-control`. Only an existing `fully-unlocked` startup uses `--edition code-mode`. Both 50-tool editions include the invitation view. The additional SDK has the same restricted project reads even when other tools have broader permissions.
-- Run `manifest check` with the same paths and verify the edition and digest. Start the Windows Workstation with the checked settings, matching profile, `--unified-v1` and fresh private OAuth state. Authorize the new selection through the existing OAuth flow. Keep the HTTPS endpoint and client configuration separate from production during testing. Adding a new seal requires fresh consent only for that selection.
+- For a dedicated ChatGPT Web or Gemini Web connection, use the same `manifest generate` command with `--edition web-code --file-scope workspace` and start Workstation with `--profile read-only --unified-v1`. The ten-tool catalogue only reads the selected project. It excludes mission actions, processes, writes, browser control, extensions and remote tool calls. Only the Windows `--release` selection requires sealed provider resources.
+- On a unified workstation that also needs the original tools, use `--edition restricted-code-mode` for `read-only`, `workspace-write` or `full-control`. Only an existing `fully-unlocked` startup uses `--edition code-mode`. The 43-tool portable editions and the 50-tool Windows bundle editions include the invitation view. The additional SDK has the same restricted project reads even when other tools have broader permissions.
+- Run `manifest check` with the same paths and verify the edition and digest. Start the Workstation with the checked settings, matching profile, `--unified-v1` and fresh private OAuth state. Authorize the new selection through the existing OAuth flow. Keep the HTTPS endpoint and client configuration separate from production during testing. Adding a new seal requires fresh consent only for that selection.
 - Refresh the client tool list. Confirm `agent_bridge_status` and `bridge_describe` before using `bridge_execute` with `{"code":"return 6 * 7"}`. Expect `42`. Try a short read of a known, non-sensitive project document, then compare its result to a direct read. See the [tool reference](TOOLS.md#code-mode) for limits and examples.
 - For rollback, disconnect the test connector, revoke its grant and stop the test instance. When changing a single existing instance, stop it first, restore its previous manifest and matching startup profile, check it, restart it and authorize that selection as needed. An older binary cannot use a new seal.
 
 For a Web smoke test, follow the [ChatGPT and Gemini connection steps](QUICKSTART.md#5-connecting-chatgpt-web-and-gemini-web) with the separate test instance. Select only that connection in a new chat. Try this prompt in each client.
 
-> Use only the selected Agent Bridge connection. Check that `agent_bridge_status` reports `web-code` and ten tools. Stop if it differs. Call `bridge_describe`, then call `bridge_execute` with the code `return 6 * 7`. Report the tool result or the exact refusal.
+> Use only the selected Agent Bridge connection. Check that `agent_bridge_status` reports the selected `web-code` or `portable-web-code` catalogue and ten tools. Stop if it differs. Call `bridge_describe`, then call `bridge_execute` with the code `return 6 * 7`. Report the tool result or the exact refusal.
 
 Check the request history for an actual successful `bridge_execute` call. The answer `42` alone proves nothing about tool use. If the client shows an older tool list, refresh the test connection and retry in a fresh chat. A chat needs no local JavaScript interpreter.
 

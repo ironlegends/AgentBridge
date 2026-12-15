@@ -127,7 +127,8 @@ class PackagingTests(unittest.TestCase):
             for filename in ("Cargo.toml", "Cargo.lock"):
                 pkg.put(workspace / filename, b"fixture")
         for filename, data in (("LICENSE", b"Apache License Version 2.0"),
-                               ("NOTICE", b"fixture"), ("README.md", b"fixture")):
+                               ("NOTICE", b"fixture"), ("README.md", b'<img src="app/ui/agent-bridge.svg">'),
+                               ("app/ui/agent-bridge.svg", b"<svg/>")):
             pkg.put(repo / filename, data)
         for size, filename in ((32, "32x32.png"), (128, "128x128.png"), (256, "128x128@2x.png")):
             pkg.put(app / "icons" / filename,
@@ -214,6 +215,7 @@ class PackagingTests(unittest.TestCase):
                 self.assertIn(f'"release_channel": "{channel}"', stdout.getvalue())
                 extracted = self.root / (channel + "-extracted")
                 real_run("dpkg-deb", "--raw-extract", release / receipt["archive"], extracted)
+                self.assertEqual((extracted / pkg.LINUX_DOC / "app/ui/agent-bridge.svg").read_bytes(), b"<svg/>")
                 for relative in ("notices/index.json", f"{pkg.DESKTOP.INSPECTOR_NOTICE_ROOT}/index.json"):
                     index = json.loads((extracted / pkg.LINUX_DOC / relative).read_text())
                     self.assertEqual(index["build"]["release_channel"], channel)

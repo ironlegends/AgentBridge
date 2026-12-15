@@ -615,6 +615,21 @@ fn check_read_instructions(tools: &[ToolDefinition], handlers: &ToolMapHandler, 
 }
 
 #[test]
+fn portable_seals_preserve_the_shared_code_mode_contracts() {
+    let fix = TempFixture::new("portable-seals");
+    let digests = [DesktopProfile::ReadOnly, DesktopProfile::FullyUnlocked].map(|startup| {
+        let mut tools = build_portable_workstation(&fix, startup, true);
+        tools.retain(|t| !matches!(t.name.as_str(),
+            "desktop_agent_desktop" | "desktop_ui_action" | "desktop_ui_windows" | "desktop_ui_snapshot" |
+            "desktop_browser_session" | "desktop_browser_act" | "desktop_browser_snapshot"));
+        assert_eq!(tools.len(), 43);
+        catalogue_digest(&tools).unwrap()
+    });
+    use crate::capability_manifest::{PORTABLE_RESTRICTED_SHA256, PORTABLE_CODE_SHA256};
+    assert_eq!(digests, [PORTABLE_RESTRICTED_SHA256, PORTABLE_CODE_SHA256]);
+}
+
+#[test]
 fn code_mode_editions_retain_invitation_and_process_contracts() {
     let fix = TempFixture::new("workstation-code-mode");
     let digests = [DesktopProfile::WorkspaceWrite, DesktopProfile::FullyUnlocked].map(|startup| {

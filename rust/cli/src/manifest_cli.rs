@@ -5,6 +5,7 @@ use crate::capability_manifest::{
     RESTRICTED_DOCUMENTED_CATALOGUE_SHA256, RESTRICTED_INVITATIONS_CATALOGUE_SHA256,
     RESTRICTED_ORIGINAL_CATALOGUE_SHA256, WEB_CODE_CATALOGUE_SHA256,
     CODE_MODE_CATALOGUE_SHA256, RESTRICTED_CODE_MODE_CATALOGUE_SHA256,
+    PORTABLE_CODE_SHA256, PORTABLE_RESTRICTED_SHA256,
 };
 use crate::catalogue_selection::CatalogueSelection;
 use crate::runtime::RuntimeError;
@@ -34,9 +35,9 @@ const EDITIONS: &[(&str, &str)] = &[
 ];
 
 pub(crate) const USAGE: &str = "\
-agent-bridge manifest generate <private-settings-directory> --release <extracted-release-directory> --private-root <private-automation-directory> --file-scope <workspace|allowed-roots|os-user> [--allowed-root <directory>]... [--project <absolute-project-directory>] [--protected-root <directory>]... [--edition <original|documented|invitations|restricted-original|restricted-documented|restricted-invitations|web-code|code-mode|restricted-code-mode>]
+agent-bridge manifest generate <private-settings-directory> (--portable | --release <extracted-release-directory>) --private-root <private-automation-directory> --file-scope <workspace|allowed-roots|os-user> [--allowed-root <directory>]... [--project <absolute-project-directory>] [--protected-root <directory>]... [--edition <original|documented|invitations|restricted-original|restricted-documented|restricted-invitations|web-code|code-mode|restricted-code-mode>]
 agent-bridge manifest check <private-settings-directory> [--project <absolute-project-directory>] [--protected-root <directory>]... [--release <extracted-release-directory>]
-Generation defaults to restricted-code-mode. For Code Mode with fully-unlocked startup, specify --edition code-mode.";
+Use --portable on Windows, macOS or Linux with restricted-code-mode, code-mode or web-code. Generation defaults to restricted-code-mode. For Code Mode with fully-unlocked startup, specify --edition code-mode.";
 
 #[derive(Deserialize)]
 struct ReleaseManifest {
@@ -152,11 +153,13 @@ fn generate(settings_dir: &Path, options: &[OsString]) -> Result<(), RuntimeErro
     let mut project: Option<PathBuf> = None;
     let mut protected_roots: Vec<PathBuf> = Vec::new();
     let mut edition = None;
+    let mut portable = false;
 
     let mut iter = options.iter();
     while let Some(flag_os) = iter.next() {
         let flag = flag_os.to_str().ok_or(USAGE)?;
         match flag {
+            "--portable" if !portable => portable = true,
             "--release" if release_dir.is_none() => {
                 release_dir = Some(PathBuf::from(next_flag_value(&mut iter, flag)?));
             }
@@ -188,8 +191,16 @@ fn generate(settings_dir: &Path, options: &[OsString]) -> Result<(), RuntimeErro
         }
     }
 
-    let (edition_name, catalogue_sha256) = generation_edition(edition)?;
-    let release_dir = release_dir.ok_or("Missing required --release <extracted-release-directory>")?;
+    let (edition_name, standard_seal) = generation_edition(edition)?;
+    if portable == release_dir.is_some() {
+        return Err("Choose exactly one of --portable or --release <extracted-release-directory>".into());
+    }
+    let catalogue_sha256 = match (portable, edition_name) {
+        (true, "restricted-code-mode") => PORTABLE_RESTRICTED_SHA256,
+        (true, "code-mode") => PORTABLE_CODE_SHA256,
+        (true, "web-code") | (false, _) => standard_seal,
+        _ => return Err("Portable workstations support restricted-code-mode, code-mode or web-code".into()),
+    };
     let raw_private_root = private_root.ok_or("Missing required --private-root <private-automation-directory>")?;
     let scope_kind = file_scope_kind.ok_or("Missing required --file-scope <workspace|allowed-roots|os-user>")?;
 
@@ -234,21 +245,44 @@ fn generate(settings_dir: &Path, options: &[OsString]) -> Result<(), RuntimeErro
         Err(error) => return Err(error.into()),
     }
 
-    let release = read_release_manifest(&release_dir)?;
     let private_root = bundle::ordinary(&raw_private_root)
         .map_err(|e| format!("Invalid --private-root: {e}"))?;
-    let browser_state = bundle::ordinary(&private_root.join("browser"))
-        .map_err(|e| format!("Missing or invalid private_root child directory browser: {e}"))?;
-    let windows_state = bundle::ordinary(&private_root.join("windows"))
-        .map_err(|e| format!("Missing or invalid private_root child directory windows: {e}"))?;
-    let desktops_state = bundle::ordinary(&private_root.join("desktops"))
-        .map_err(|e| format!("Missing or invalid private_root child directory desktops: {e}"))?;
+    let release = release_dir.as_deref().map(read_release_manifest).transpose()?;
+    let (browser, windows, agent_desktop) = if let Some(release) = &release {
+        let state = |name: &str| bundle::ordinary(&private_root.join(name))
+            .map_err(|e| format!("Missing or invalid private_root child directory {name}: {e}"));
+        (
+            Some(BundleSelection {
+                bundle_root: release.browser_root.clone(),
+                manifest_sha256: release.browser_sha256.clone(),
+                state_root: state("browser")?,
+            }),
+            Some(BundleSelection {
+                bundle_root: release.native_root.clone(),
+                manifest_sha256: release.native_sha256.clone(),
+                state_root: state("windows")?,
+            }),
+            Some(DesktopSelection {
+                bundle_root: release.native_root.clone(),
+                manifest_sha256: release.native_sha256.clone(),
+                state_root: state("desktops")?,
+                desktops: Vec::new(),
+            }),
+        )
+    } else {
+        (None, None, None)
+    };
 
     let selection = UnifiedSelection {
         version: 1,
         policy_version: 1,
         catalogue_sha256: catalogue_sha256.to_owned(),
-        catalogue: if web { CatalogueSelection::WebCode } else { CatalogueSelection::Unified },
+        catalogue: match (portable, web) {
+            (true, true) => CatalogueSelection::PortableWebCode,
+            (true, false) => CatalogueSelection::Portable,
+            (false, true) => CatalogueSelection::WebCode,
+            (false, false) => CatalogueSelection::Unified,
+        },
         focused_mission_id: None,
         private_root,
         file_scope,
@@ -258,22 +292,9 @@ fn generate(settings_dir: &Path, options: &[OsString]) -> Result<(), RuntimeErro
         remote_attempts: None,
         read_batches: code,
         code_mode: code,
-        browser: BundleSelection {
-            bundle_root: release.browser_root,
-            manifest_sha256: release.browser_sha256.clone(),
-            state_root: browser_state,
-        },
-        windows: BundleSelection {
-            bundle_root: release.native_root.clone(),
-            manifest_sha256: release.native_sha256.clone(),
-            state_root: windows_state,
-        },
-        agent_desktop: DesktopSelection {
-            bundle_root: release.native_root,
-            manifest_sha256: release.native_sha256.clone(),
-            state_root: desktops_state,
-            desktops: Vec::new(),
-        },
+        browser,
+        windows,
+        agent_desktop,
     };
 
     let mut bytes = serde_json::to_vec_pretty(&selection)?;
@@ -303,8 +324,9 @@ fn generate(settings_dir: &Path, options: &[OsString]) -> Result<(), RuntimeErro
             "catalogue_sha256": catalogue_sha256,
             "catalogue_edition": edition_name,
             "file_scope": selection.file_scope,
-            "browser_manifest_sha256": release.browser_sha256,
-            "native_manifest_sha256": release.native_sha256,
+            "catalogue": selection.catalogue.name(),
+            "browser_manifest_sha256": release.as_ref().map(|r| &r.browser_sha256),
+            "native_manifest_sha256": release.as_ref().map(|r| &r.native_sha256),
             "workspace_checked": project.is_some(),
         })
     );
@@ -318,6 +340,10 @@ enum CatalogueCheck {
 }
 
 fn check_catalogue_seal(selection: &UnifiedSelection) -> Result<CatalogueCheck, String> {
+    if selection.catalogue.is_portable() {
+        return selection.portable_edition().map(CatalogueCheck::Verified)
+            .ok_or_else(|| "The portable selection does not match its seal.".to_owned());
+    }
     if selection.catalogue == CatalogueSelection::WebCode || selection.catalogue_sha256 == WEB_CODE_CATALOGUE_SHA256 {
         return if selection.catalogue == CatalogueSelection::WebCode && selection.catalogue_sha256 == WEB_CODE_CATALOGUE_SHA256 {
             Ok(CatalogueCheck::Verified("web-code"))
@@ -394,16 +420,17 @@ fn check(settings_dir: &Path, options: &[OsString]) -> Result<(), RuntimeError> 
         violations.push(format!("digest: {error}"));
     }
     if let Some(release_dir) = &release_dir {
+        let bundles = selection.native_bundles()?.ok_or("A portable selection cannot attest --release bundles")?;
         match read_release_manifest(release_dir) {
             Err(error) => violations.push(format!("release-manifest: {error}")),
             Ok(release) => {
-                if selection.browser.manifest_sha256 != release.browser_sha256 {
+                if bundles.browser.manifest_sha256 != release.browser_sha256 {
                     violations.push("digest: browser.manifest_sha256 does not match release-manifest.json".into());
                 }
-                if selection.windows.manifest_sha256 != release.native_sha256 {
+                if bundles.windows.manifest_sha256 != release.native_sha256 {
                     violations.push("digest: windows.manifest_sha256 does not match release-manifest.json".into());
                 }
-                if selection.agent_desktop.manifest_sha256 != release.native_sha256 {
+                if bundles.agent_desktop.manifest_sha256 != release.native_sha256 {
                     violations.push("digest: agent_desktop.manifest_sha256 does not match release-manifest.json".into());
                 }
             }
@@ -431,11 +458,11 @@ fn check(settings_dir: &Path, options: &[OsString]) -> Result<(), RuntimeError> 
             "file_scope": selection.file_scope,
             "workspace_checked": project.is_some(),
             "protected_roots_checked": all_protected.len(),
-            "bundles": {
+            "bundles": selection.native_bundles()?.map(|_| serde_json::json!({
                 "browser": "verified",
                 "windows": "verified",
                 "agent_desktop": "verified",
-            }
+            }))
         })
     );
     Ok(())
@@ -466,14 +493,14 @@ mod tests {
             remote_attempts: None,
             read_batches: false,
             code_mode: false,
-            browser: bundle("browser"),
-            windows: bundle("windows"),
-            agent_desktop: DesktopSelection {
+            browser: Some(bundle("browser")),
+            windows: Some(bundle("windows")),
+            agent_desktop: Some(DesktopSelection {
                 bundle_root: PathBuf::from("C:/qualified/bundle"),
                 manifest_sha256: "b".repeat(64),
                 state_root: PathBuf::from("C:/qualified/private/desktops"),
                 desktops: Vec::new(),
-            },
+            }),
         }
     }
 

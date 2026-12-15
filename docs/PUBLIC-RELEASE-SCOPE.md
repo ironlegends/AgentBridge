@@ -4,7 +4,7 @@ This document defines the minimum supported release boundary, not a claim that t
 
 ## Target
 
-Agent Bridge 2.9.0 targets Windows 10/11 x64, macOS Apple Silicon and Ubuntu 24.04 x64. Each desktop package requires its own native qualification. Version 2.9.0 provides a standalone CLI ZIP for Windows. Unix desktop builds on both release channels also produce `.tar.gz` CLI candidates for both Unix targets. The [Unix packager](../scripts/rust/package-desktop-unix.md) reuses the exact CLI verified in the desktop package. The local Tauri app runs as a standard interactive user and can own the MCP listener and optional secure tunnel. See the [platform matrix](UNIX-PARITY.md#capability-matrix) for the operation-level limits.
+Agent Bridge 2.10.0 targets Windows 10/11 x64, macOS Apple Silicon and Ubuntu 24.04 x64. Qualify the desktop and standalone CLI on each native system. Windows ships ZIPs. The [Unix packager](../scripts/rust/package-desktop-unix.md) reuses the verified desktop companion for each standalone CLI tarball. The local Tauri app runs as a standard interactive user and can own the MCP listener. Only Windows manages a tunnel. See the [platform matrix](UNIX-PARITY.md#capability-matrix) for operation-level limits.
 
 | Capability | Release boundary |
 | --- | --- |
@@ -17,7 +17,7 @@ Agent Bridge 2.9.0 targets Windows 10/11 x64, macOS Apple Silicon and Ubuntu 24.
 | Native capture, Agent Desktop and visible input | Experimental until exact packaged resources, consent and observable effects are qualified. Unsupported operations must explicitly refuse. |
 | Scheduled missions and operator-approved code reviews | Qualify approval, durable emergency stop, restart recovery and unresolved review intent handling; the selected Codex review path requires a pinned, signed Windows executable and compatible read-only handshake. |
 | Desktop Git checkpoints | Qualify current physical repository binding, profile restrictions, redacted diffs, confirmed restore and publication confirmation. |
-| Linux/macOS and updater distribution | Independently qualify each advertised target, including native graphical startup and cleanup for the intended Unix packages; unsupported platforms/features are not release blockers for a Windows-only distribution. |
+| Desktop and CLI distribution | Test all three targets on the final commit. Verify graphical startup and cleanup, the CLI and the selected portable manifest. Check independent OS signing and updater status for each package. |
 
 ## Versioning
 
@@ -36,6 +36,7 @@ Agent Bridge follows Semantic Versioning 2.0.0. The public API is the documented
 | `2.7.0` | Cross-client mission dispatch with worker invitation discovery (opt-in 46-tool `invitations` edition), opt-in late Gemini pickup recovery, Linux and macOS `stdio` mission cancellation, and OAuth metadata without `none` for ChatGPT plugin registration (default 46 tools unchanged); published for Windows x64, macOS ARM64, and Linux x64 graphical packages with qualification evidence recorded on the signed GitHub release. |
 | `2.8.0` | Durable mission Tasks and confirmations, polling and opt-in webhooks, documentary Skills, read-only Apps, outbound `rmcp` 3.13.0, trace context and isolated ChatGPT CIMD. [Upgrade and rollback](RELEASE-v2.8.0.md#upgrade-and-rollback). |
 | `2.9.0` | Pinned CIMD clients with unified Windows profiles, Code Mode and usage history, signed Unix stdio mission actors and service controls. [Upgrade and rollback](RELEASE-v2.9.0.md#upgrade-and-rollback). |
+| `2.10.0` | [Portable Workstations](WORKSTATION-MODES.md#generate-and-check-unified-v1json-locally), standalone CLI downloads for all three targets, approval IDs, recovery and restricted launch fixes. [Upgrade and rollback](../CHANGELOG.md#upgrade-and-rollback). |
 | `3.0.0` | Removals or changes that break the 2.x public API. |
 
 A 2.x minor release adds or deprecates; it does not remove. A deprecated option keeps working and prints a notice on stderr until the next major release. The browser Learn reader options are deprecated in 2.1.0 and reserved for removal in 3.0.0.
