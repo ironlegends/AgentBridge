@@ -46,6 +46,7 @@ _INPUT_FILES: tuple[str, ...] = (
     "rust/core/src/lib.rs",
     "rust/cli/src/capability_manifest.rs",
     "rust/cli/src/manifest_cli.rs",
+    "rust/cli/src/code_mode.rs",
     "rust/cli/src/mission_focus.rs",
     "rust/cli/src/catalogue_selection.rs",
     "docs/TOOLS.md",
@@ -94,6 +95,7 @@ class CheckDocFactsTests(unittest.TestCase):
                 "schema_version": 8,
                 "crate_count": 14,
                 "unified_count": 46,
+                "generated_unified_count": 50,
                 "stdio_count": 22,
                 "mission_focus_count": 10,
                 "specialized_counts": {
@@ -418,6 +420,7 @@ class CheckDocFactsTests(unittest.TestCase):
                 " -p agent-bridge-leases -p agent-bridge-web-launch -- -D warnings"
             ),
             "cargo clippy --locked --manifest-path app/src-tauri/Cargo.toml --all-targets",
+            "cargo clippy --locked --target x86_64-pc-windows-gnu --workspace --all-targets",
         )
         for command in commands:
             line = f"        run: {command}\n"
@@ -580,45 +583,32 @@ class CheckDocFactsTests(unittest.TestCase):
                     ["catalogue_count_mismatch"],
                 )
 
-    def test_unmanaged_edition_digest_outside_canonical_table_fails(self) -> None:
-        with tempfile.TemporaryDirectory() as tmp:
-            repo = _copy_fixture_repo(Path(tmp))
-            wm = repo / "docs/WORKSTATION-MODES.md"
-            text = wm.read_text(encoding="utf-8")
-            wm.write_text(
-                text.replace(
-                    "for the 2.3.0+ documented 46-tool edition",
-                    f"for the 2.3.0+ documented 46-tool edition (`{'0' * 64}`)",
-                    1,
-                ),
-                encoding="utf-8",
-            )
-            report = DOC_FACTS.run_checks(repo)
-            self.assertFalse(report["ok"])
-            self.assertEqual(
-                [d["category"] for d in report["diagnostics"]],
-                ["edition_digest_mismatch"],
-            )
+    def test_unified_counts_distinguish_base_and_generated(self) -> None:
+        for rel, old, new in (
+            ("docs/TOOLS.md", "three 46-tool", "three 50-tool"),
+            ("docs/TOOLS.md", "one 50-tool", "one 46-tool"),
+            ("README.md", "restricted-code-mode` (50 tools)", "restricted-code-mode` (46 tools)"),
+            ("README.md", "previous 46-tool", "previous 50-tool"),
+        ):
+            with self.subTest(rel=rel, old=old), tempfile.TemporaryDirectory() as tmp:
+                repo = _copy_fixture_repo(Path(tmp))
+                doc = repo / rel
+                text = doc.read_text(encoding="utf-8")
+                self.assertIn(old, text)
+                doc.write_text(text.replace(old, new, 1), encoding="utf-8")
+                report = DOC_FACTS.run_checks(repo)
+                self.assertEqual([d["category"] for d in report["diagnostics"]], ["catalogue_count_mismatch"])
 
-        facts = DOC_FACTS._extract_rust_facts(REAL_REPO)
-        orig = facts["editions"]["original"]
-        with tempfile.TemporaryDirectory() as tmp:
-            repo = _copy_fixture_repo(Path(tmp))
-            tools_md = repo / "docs/TOOLS.md"
-            tools_md.write_text(
-                tools_md.read_text(encoding="utf-8").replace(
-                    "Select the desired digest in the operator-owned manifest",
-                    f"Select `{orig}` in the operator-owned manifest",
-                    1,
-                ),
-                encoding="utf-8",
-            )
-            report = DOC_FACTS.run_checks(repo)
-            self.assertFalse(report["ok"])
-            self.assertEqual(
-                [d["category"] for d in report["diagnostics"]],
-                ["edition_digest_mismatch"],
-            )
+    def test_unmanaged_edition_digest_outside_canonical_table_fails(self) -> None:
+        orig = DOC_FACTS._extract_rust_facts(REAL_REPO)["editions"]["original"]
+        for rel, digest in (("docs/WORKSTATION-MODES.md", "0" * 64), ("docs/TOOLS.md", orig)):
+            with self.subTest(rel=rel), tempfile.TemporaryDirectory() as tmp:
+                repo = _copy_fixture_repo(Path(tmp))
+                with (repo / rel).open("a", encoding="utf-8") as doc:
+                    doc.write(f"\n\nUnmanaged `{digest}`\n")
+                report = DOC_FACTS.run_checks(repo)
+                self.assertFalse(report["ok"])
+                self.assertEqual([d["category"] for d in report["diagnostics"]], ["edition_digest_mismatch"])
 
     def test_js_typecheck_ci_commands_enforced(self) -> None:
         for cmd in (

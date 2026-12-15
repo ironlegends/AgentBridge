@@ -35,7 +35,8 @@ const EDITIONS: &[(&str, &str)] = &[
 
 pub(crate) const USAGE: &str = "\
 agent-bridge manifest generate <private-settings-directory> --release <extracted-release-directory> --private-root <private-automation-directory> --file-scope <workspace|allowed-roots|os-user> [--allowed-root <directory>]... [--project <absolute-project-directory>] [--protected-root <directory>]... [--edition <original|documented|invitations|restricted-original|restricted-documented|restricted-invitations|web-code|code-mode|restricted-code-mode>]
-agent-bridge manifest check <private-settings-directory> [--project <absolute-project-directory>] [--protected-root <directory>]... [--release <extracted-release-directory>]";
+agent-bridge manifest check <private-settings-directory> [--project <absolute-project-directory>] [--protected-root <directory>]... [--release <extracted-release-directory>]
+Generation defaults to restricted-code-mode. For Code Mode with fully-unlocked startup, specify --edition code-mode.";
 
 #[derive(Deserialize)]
 struct ReleaseManifest {
@@ -137,6 +138,12 @@ fn next_flag_str<'a>(
         .ok_or_else(|| format!("Invalid UTF-8 value for {flag}").into())
 }
 
+fn generation_edition(name: Option<&str>) -> Result<(&'static str, &'static str), RuntimeError> {
+    let name = name.unwrap_or("restricted-code-mode");
+    EDITIONS.iter().copied().find(|(edition, _)| *edition == name)
+        .ok_or_else(|| format!("Unsupported --edition. {USAGE}").into())
+}
+
 fn generate(settings_dir: &Path, options: &[OsString]) -> Result<(), RuntimeError> {
     let mut release_dir: Option<PathBuf> = None;
     let mut private_root: Option<PathBuf> = None;
@@ -175,14 +182,13 @@ fn generate(settings_dir: &Path, options: &[OsString]) -> Result<(), RuntimeErro
                 protected_roots.push(PathBuf::from(next_flag_value(&mut iter, flag)?));
             }
             "--edition" if edition.is_none() => {
-                let value = next_flag_str(&mut iter, flag)?;
-                edition = Some(*EDITIONS.iter().find(|(name, _)| *name == value)
-                    .ok_or_else(|| format!("Unsupported --edition. {USAGE}"))?);
+                edition = Some(next_flag_str(&mut iter, flag)?);
             }
             _ => return Err(USAGE.into()),
         }
     }
 
+    let (edition_name, catalogue_sha256) = generation_edition(edition)?;
     let release_dir = release_dir.ok_or("Missing required --release <extracted-release-directory>")?;
     let raw_private_root = private_root.ok_or("Missing required --private-root <private-automation-directory>")?;
     let scope_kind = file_scope_kind.ok_or("Missing required --file-scope <workspace|allowed-roots|os-user>")?;
@@ -216,7 +222,6 @@ fn generate(settings_dir: &Path, options: &[OsString]) -> Result<(), RuntimeErro
         _ => return Err("Invalid --file-scope (expected workspace, allowed-roots, or os-user)".into()),
     };
 
-    let (edition_name, catalogue_sha256) = edition.unwrap_or(("original", ORIGINAL_CATALOGUE_SHA256));
     let web = edition_name == "web-code";
     let code = web || matches!(edition_name, "code-mode" | "restricted-code-mode");
 
@@ -469,6 +474,18 @@ mod tests {
                 state_root: PathBuf::from("C:/qualified/private/desktops"),
                 desktops: Vec::new(),
             },
+        }
+    }
+
+    #[test]
+    fn generation_defaults_to_restricted_code_mode_and_respects_explicit_editions() {
+        assert_eq!(generation_edition(None).unwrap(),
+            ("restricted-code-mode", RESTRICTED_CODE_MODE_CATALOGUE_SHA256));
+        for &(name, seal) in EDITIONS {
+            assert_eq!(generation_edition(Some(name)).unwrap(), (name, seal));
+        }
+        for unknown in ["", "restricted", "code-mode "] {
+            assert!(generation_edition(Some(unknown)).is_err());
         }
     }
 

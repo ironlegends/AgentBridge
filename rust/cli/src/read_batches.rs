@@ -1,4 +1,5 @@
 //! Optional, authenticated project reads. This is not a tool dispatcher.
+use crate::audit_history::usage::Program;
 use crate::session_profile::ProfileControl;
 use agent_bridge_desktop::unified::UnifiedFiles;
 use agent_bridge_gateway::{ToolCallResult, ToolDefinition, ToolDispatchError, ToolMapHandler};
@@ -237,6 +238,7 @@ struct RequestAuthority {
     check: Box<dyn Fn(bool) -> Result<(), &'static str>>,
     published: Box<dyn Fn(&str) -> bool>,
     receipts: Vec<ItemReceipt>,
+    program: Option<Program>,
 }
 thread_local! {
     static AUTHORITY: RefCell<Option<RequestAuthority>> = const { RefCell::new(None) };
@@ -250,18 +252,17 @@ pub(crate) fn with_observed_authority<T>(
     check: impl Fn(bool) -> Result<(), &'static str> + 'static,
     published: impl Fn(&str)->bool + 'static,
     dispatch: impl FnOnce() -> T,
-) -> (T,Vec<ItemReceipt>) {
+) -> (T,Vec<ItemReceipt>,Option<Program>) {
     struct Restore(Option<RequestAuthority>);
     impl Drop for Restore {
         fn drop(&mut self) { AUTHORITY.replace(self.0.take()); }
     }
     let _restore=Restore(AUTHORITY.replace(Some(RequestAuthority{
-        cancelled,effects,check:Box::new(check),published:Box::new(published),receipts:Vec::new(),
+        cancelled,effects,check:Box::new(check),published:Box::new(published),receipts:Vec::new(),program:None,
     })));
     let result=dispatch();
-    let receipts=AUTHORITY.with_borrow_mut(|scope|scope.as_mut()
-        .map(|authority|std::mem::take(&mut authority.receipts)).unwrap_or_default());
-    (result,receipts)
+    let scope = AUTHORITY.take().expect("installed read authority");
+    (result, scope.receipts, scope.program)
 }
 
 fn authority(charge:bool) -> Result<(), &'static str> {
@@ -342,7 +343,7 @@ fn checked_batch(
     batch:Batch,
     cancelled:Arc<AtomicBool>,
     deadline:Instant,
-    dispatch:impl Fn(&str,&Value,Instant,Arc<AtomicBool>)->Result<Value,&'static str>,
+    mut dispatch:impl FnMut(&str,&Value,Instant,Arc<AtomicBool>)->Result<Value,&'static str>,
 ) -> Result<Value,&'static str> {
     let mut rows:Vec<_>=batch.steps.iter().enumerate()
         .map(|(index,step)|row(index,step,"skipped",Some("READ_BATCH_NOT_EXECUTED"))).collect();
@@ -447,9 +448,10 @@ type ReadResult = Result<Value, &'static str>;
 // The worker may choose its next read dynamically. A one-item batch shares
 // all path, projection, grant, quota and audit checks with static batches.
 pub(crate) fn program(
+    source: &str,
     dispatch: impl Fn(&str, &Value, Instant, Arc<AtomicBool>) -> ReadResult,
     run: impl FnOnce(Instant, &(dyn Fn() -> bool + Sync), &mut dyn FnMut(Value) -> ReadResult) -> ReadResult,
-) -> ReadResult {
+) -> Result<String, &'static str> {
     authority(false)?;
     let flag = cancellation_flag()?;
     let effects = AUTHORITY.with_borrow(|scope| scope.as_ref().map(|a| a.effects.clone()))
@@ -458,6 +460,8 @@ pub(crate) fn program(
     let deadline = Instant::now() + Duration::from_millis(MAX_TIMEOUT_MS);
     let mut remaining = MAX_OUTPUT;
     let mut count = 0;
+    let mut stats = Program::default();
+    let mut reference = Some(0);
     let result = run(deadline, &cancelled, &mut |args| {
         if count == MAX_STEPS || remaining == 0 || args.to_string().len() > 4096 {
             return Err("CODE_MODE_READ_LIMIT");
@@ -465,16 +469,35 @@ pub(crate) fn program(
         count += 1;
         let step: Step = serde_json::from_value(args).map_err(|_| "CODE_MODE_INVALID_READ")?;
         if !step.valid() { return Err("CODE_MODE_INVALID_READ"); }
+        // A directory may be partial without a truncation flag. Projected values
+        // can omit or repeat fields from the original direct response.
+        if matches!(step, Step::ListDirectory { .. }) || !step.output_options().0.is_empty() {
+            reference = None;
+        }
         let batch = Batch { steps: vec![step], timeout_ms: MAX_TIMEOUT_MS,
             stop_on_error: true, max_output_bytes: MAX_OUTPUT };
-        let mut response = checked_batch(batch, flag.clone(), deadline, &dispatch)?;
+        let started = Instant::now();
+        let mut response = checked_batch(batch, flag.clone(), deadline, |name, args, end, cancel| {
+            // Compare the same explicit arguments and business JSON, never replay the read.
+            let result = dispatch(name, args, end, cancel)?;
+            if result["truncated"] == true {
+                reference = None;
+            } else if let Some(bytes) = &mut reference {
+                *bytes += json!({"name":name,"arguments":args}).to_string().len() as u64;
+            }
+            Ok(result)
+        })?;
+        stats.read_us += started.elapsed().as_micros() as u64;
         let row = &mut response["results"][0];
         if row["status"] != "ok" {
             return Err(AUTHORITY.with_borrow(|scope| scope.as_ref()
                 .and_then(|a| a.receipts.last()?.reason)).unwrap_or("PROJECT_READ_UNAVAILABLE"));
         }
         let value = row["result"].take();
-        remaining = remaining.checked_sub(value.to_string().len()).ok_or("CODE_MODE_READ_LIMIT")?;
+        let bytes = value.to_string().len();
+        remaining = remaining.checked_sub(bytes).ok_or("CODE_MODE_READ_LIMIT")?;
+        stats.reads += 1;
+        stats.intermediate_bytes += bytes as u64;
         Ok(value)
     });
     let result = authority(false).and_then(|_| match stop_reason(deadline, &flag) {
@@ -491,7 +514,14 @@ pub(crate) fn program(
             }
         });
     }
-    result
+    let output = result?.to_string();
+    let request = json!({"name":crate::code_mode::EXECUTE,"arguments":{"code":source}});
+    stats.content_bytes = (request.to_string().len() + output.len()) as u64;
+    stats.reference_bytes = reference.filter(|_| stats.reads > 0).map(|n| n + stats.intermediate_bytes);
+    AUTHORITY.with_borrow_mut(|scope| {
+        if let Some(authority) = scope { authority.program = Some(stats); }
+    });
+    Ok(output)
 }
 
 pub(crate) fn reader<'a>(files: &'a UnifiedFiles, profile: &'a ProfileControl)
@@ -553,14 +583,47 @@ mod tests {
     use std::rc::Rc;
 
     #[test]
+    fn program_measures_content_once_and_skips_incomplete_references() {
+        let source = "return 'é';";
+        for (count, truncated) in [(0, false), (1, true), (2, false)] {
+            let text = json!({"content":"café","truncated":truncated});
+            let (result, receipts, stats) = with_observed_authority(Arc::default(), Default::default(),
+                |_| Ok(()), |_| true, || program(source, |_,_,_,_| Ok(text.clone()), |_,_,read| {
+                    for _ in 0..count {
+                        read(json!({"operation":"read_file","path":"report"}))?;
+                    }
+                    Ok(json!("é"))
+                }));
+            let output = result.unwrap();
+            let stats = stats.unwrap();
+            assert_eq!(receipts.len(), count);
+            assert_eq!(stats.reads, count as u64);
+            assert_eq!(stats.intermediate_bytes, (text.to_string().len() * count) as u64);
+            assert_eq!(stats.content_bytes, (r#"{"name":"bridge_execute","arguments":{"code":"return 'é';"}}"#.len()
+                + output.len()) as u64);
+            let direct = r#"{"name":"desktop_read_file","arguments":{"path":"report","offset":0,"length":128}}"#;
+            assert_eq!(stats.reference_bytes, (count > 0 && !truncated)
+                .then_some(((direct.len() + text.to_string().len()) * count) as u64));
+        }
+        for step in [json!({"operation":"list_directory","path":"."}),
+            json!({"operation":"read_file","path":"report","projection":["","/content"]})] {
+            let (result, _, stats) = with_observed_authority(Arc::default(), Default::default(),
+                |_| Ok(()), |_| true, || program(source, |_,_,_,_| Ok(json!({"content":"a","entries":[]})),
+                    |_,_,read| read(step)));
+            assert!(result.is_ok());
+            assert_eq!(stats.unwrap().reference_bytes, None);
+        }
+    }
+
+    #[test]
     fn program_requires_live_authority_and_withholds_all_data_on_revocation() {
         let dispatch = |_: &str, _: &Value, _, _| Ok(json!({"content":"never export"}));
-        assert_eq!(program(dispatch, |_,_,_| panic!("spawned")), Err("READ_BATCH_AUTHORITY_REQUIRED"));
+        assert_eq!(program("", dispatch, |_,_,_| panic!("spawned")), Err("READ_BATCH_AUTHORITY_REQUIRED"));
         let revoked = Rc::new(Cell::new(false));
         let flag = revoked.clone();
-        let (result, receipts) = with_observed_authority(Arc::default(), Default::default(),
+        let (result, receipts, stats) = with_observed_authority(Arc::default(), Default::default(),
             move |_| if flag.get() { Err("READ_BATCH_AUTHORITY_CHANGED") } else { Ok(()) },
-            |_| true, || program(dispatch, |_,_,read| {
+            |_| true, || program("", dispatch, |_,_,read| {
                 let step = json!({"operation":"read_file","path":"docs/report"});
                 read(step.clone())?;
                 let result = read(step)?;
@@ -568,6 +631,7 @@ mod tests {
                 Ok(result)
             }));
         assert_eq!(result, Err("READ_BATCH_AUTHORITY_CHANGED"));
+        assert!(stats.is_none());
         assert_eq!(receipts.len(), 2);
         assert!(receipts.iter().all(|r| !r.accepted && r.reason == Some("READ_BATCH_AUTHORITY_CHANGED")));
     }
@@ -582,13 +646,13 @@ mod tests {
             let charged = Cell::new(0);
             let reads = Cell::new(0);
             let flag = Arc::<AtomicBool>::default();
-            let (result, receipts) = with_observed_authority(flag.clone(), Default::default(), move |charge| {
+            let (result, receipts, stats) = with_observed_authority(flag.clone(), Default::default(), move |charge| {
                 if charge {
                     if case == "quota" && charged.get() == 1 { return Err("READ_BATCH_QUOTA_EXHAUSTED"); }
                     charged.set(charged.get()+1);
                 }
                 Ok(())
-            }, move |_| case != "unpublished", || program(|_,_,_,_| {
+            }, move |_| case != "unpublished", || program("", |_,_,_,_| {
                 reads.set(reads.get()+1);
                 if case == "cancel" { flag.store(true, Ordering::Release); }
                 Ok(json!({"content":"x".repeat(if case=="size" { 65510 } else { 1 })}))
@@ -599,6 +663,7 @@ mod tests {
                 Ok(Value::Null)
             }));
             assert_eq!(result, Err(expected), "{case}");
+            assert!(stats.is_none());
             assert_eq!(reads.get(), count, "{case}");
             assert!(receipts.iter().all(|r| !r.accepted));
         }
@@ -607,8 +672,8 @@ mod tests {
     #[test]
     fn closing_admission_cancels_computation_even_between_reads() {
         let effects = crate::operation_admission::OperationAdmission::default();
-        let (result, _) = with_observed_authority(Arc::default(), effects.clone(),
-            |_| Ok(()), |_| true, || program(|_,_,_,_| panic!("read"), |_, cancelled, _| {
+        let (result, _, _) = with_observed_authority(Arc::default(), effects.clone(),
+            |_| Ok(()), |_| true, || program("", |_,_,_,_| panic!("read"), |_, cancelled, _| {
                 assert!(!cancelled());
                 effects.close();
                 assert!(cancelled());

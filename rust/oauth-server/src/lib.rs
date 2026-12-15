@@ -158,18 +158,27 @@ impl OAuthServer {
 
     /// Bind a fresh server to one client, on a dedicated Workstation issuer.
     pub fn with_cimd(mut self,pin:CimdClient)->Result<Self>{
-        if self.policy.audience!=Audience::Workstation || !self.capability.is_legacy()
-            || self.policy.cimd.is_some() || !self.provisional.is_empty() || !self.pending.is_empty()
+        if self.policy.audience!=Audience::Workstation
+            || (!self.capability.is_legacy() && !pin.callback().starts_with("https://"))
+            || self.policy.cimd.is_some() || !self.provisional.is_empty() || !self.pending.is_empty() || !self.codes.is_empty()
             || collection(&self.data,"clients")?.iter().any(|(id,value)|id!=pin.id()
                 || Client::from_json(id,value).is_none_or(|c|c.redirects!=[pin.callback()]))
+            || collection(&self.data,"grants")?.values().any(|grant|
+                grant["clientId"]!=pin.id() ||
+                CapabilityIdentity::from_marker(grant.get("capability")).as_ref()!=Ok(&self.capability))
         {return Err(OAuthError::Invalid("cimd_requires_dedicated_workstation"));}
         self.policy.cimd=Some(pin);
         Ok(self)
     }
 
+    fn accepts_capability(&self,identity:&CapabilityIdentity)->bool{
+        // Only DCR supports a retained legacy router alongside a unified one.
+        *identity==self.capability || (self.policy.cimd.is_none() && identity.is_legacy())
+    }
+
     fn grant_capability(&self,grant:&Value)->Option<CapabilityIdentity>{
         let identity=CapabilityIdentity::from_marker(grant.get("capability")).ok()?;
-        (identity.is_legacy() || identity==self.capability).then_some(identity)
+        self.accepts_capability(&identity).then_some(identity)
     }
 
     fn ensure_healthy(&self)->Result<()>{
@@ -207,8 +216,16 @@ impl OAuthServer {
     /// Seal locally qualified public authority metadata under this exclusive
     /// OAuth owner. This never changes registrations, tokens or legacy scope.
     pub fn bind_capability_manifest(&self, canonical_manifest: &[u8]) -> Result<()> {
+        let (hash,manifest)=Self::verified_manifest(&self.capability,canonical_manifest)?;
+        if let Some(pin)=&self.policy.cimd {
+            pin.review_access(&manifest,&self.policy.resource)?;
+        }
+        self.store.bind_manifest(hash,canonical_manifest)
+    }
+
+    fn verified_manifest<'a>(identity:&'a CapabilityIdentity,canonical_manifest:&[u8])->Result<(&'a str,Value)> {
         use sha2::{Digest,Sha256};
-        let CapabilityIdentity::UnifiedV1 {manifest_sha256,catalogue_sha256,policy_version}=&self.capability
+        let CapabilityIdentity::UnifiedV1 {manifest_sha256,catalogue_sha256,policy_version}=identity
             else {return Err(OAuthError::Invalid("legacy_has_no_unified_manifest"));};
         if canonical_manifest.len()>256*1024 {
             return Err(OAuthError::PrivateState("unified_manifest_size_limit"));
@@ -220,7 +237,7 @@ impl OAuthServer {
             || manifest.get("catalogue_sha256").and_then(Value::as_str)!=Some(catalogue_sha256.as_str())
             || serde_json::to_vec(&manifest)?!=canonical_manifest
         {return Err(OAuthError::Invalid("unified_manifest_contract_mismatch"));}
-        self.store.bind_manifest(manifest_sha256,canonical_manifest)
+        Ok((manifest_sha256,manifest))
     }
 
     pub fn authorize_mcp(&self,authorization:Option<&str>)->Result<AuthorizedIdentity>{
@@ -824,7 +841,7 @@ impl OAuthServer {
                 // The code is spent BEFORE any uncertain disk mutation.
                 self.codes.remove(&digest(code));
                 if saved.binding.resource!=self.policy.resource||saved.binding.scope!=SCOPE
-                    || !(saved.binding.capability.is_legacy() || saved.binding.capability==self.capability) {
+                    || !self.accepts_capability(&saved.binding.capability) {
                     return Err(OAuthError::bad("invalid_grant",400))
                 }
                 let grant_id=random_token()?;
@@ -1025,6 +1042,8 @@ pub struct LocalApprovalRequest{
     pub id:String,
     pub client_id:String,
     pub client_name:Option<String>,
+    /// Human-readable scope from the local seal, never the remote client.
+    pub cimd_access:Option<String>,
     pub provider:ConnectorClient,
     pub redirect_uri:String,
     pub resource:String,
@@ -1101,8 +1120,7 @@ impl LocalOwner{
             return Err(OAuthError::bad("expired_or_invalid_request",400));
         };
         if !token_shape(&doc.id)||!token_shape(&doc.binding_hash)
-            || doc.client_id.starts_with("https://") && (self.policy.audience!=Audience::Workstation
-                || !doc.capability.is_legacy())
+            || doc.client_id.starts_with("https://") && self.policy.audience!=Audience::Workstation
             || doc.expires<=now || doc.expires>expiry_ms(now,APPROVAL_TTL_MS)?
             || doc.scope!=SCOPE||doc.resource!=self.policy.resource
             || doc.audience!=self.policy.audience_str()
@@ -1115,8 +1133,14 @@ impl LocalOwner{
         if doc.client_id.starts_with("https://") && client_name.is_none(){
             return Err(OAuthError::bad("expired_or_invalid_request",400));
         }
+        let cimd_access=if doc.client_id.starts_with("https://") && !doc.capability.is_legacy() {
+            let pin=CimdClient::new(&doc.client_id,&doc.redirect)?;
+            let bytes=self.files.manifest(&doc.capability)?;
+            let (_,manifest)=OAuthServer::verified_manifest(&doc.capability,&bytes)?;
+            Some(pin.review_access(&manifest,&self.policy.resource)?)
+        } else {None};
         Ok(LocalApprovalRequest{
-            id:doc.id.clone(),client_id:doc.client_id.clone(),client_name,provider,
+            id:doc.id.clone(),client_id:doc.client_id.clone(),client_name,cimd_access,provider,
             redirect_uri:doc.redirect.clone(),resource:doc.resource.clone(),
             scope:doc.scope.clone(),expires_epoch_ms:doc.expires,
             audience:self.policy.audience,capability:doc.capability.clone(),

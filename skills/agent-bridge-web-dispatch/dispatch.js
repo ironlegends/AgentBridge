@@ -549,8 +549,7 @@
     });
     if (timeouts.length !== 1) return refuse("refused_recovery_ineligible", { marker: workMarker });
     const timeoutCp = timeouts[0];
-    // Un timeout écrit juste après la prise en charge (révision suivante) reste admis : la réservation se fait
-    // alors sur sa révision. Tout autre changement entre les deux bloque la reprise automatique.
+    // After pickup, only the immediately following revision can record the Stage 1 failure.
     if (timeoutCp.rev > pickupMissionRev + 1) return refuse("refused_recovery_ineligible", { marker: workMarker });
     const claimBaseRev = Math.max(pickupMissionRev, timeoutCp.rev);
     if (entries.some(({ rev, obj }) => {

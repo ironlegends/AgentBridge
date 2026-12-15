@@ -72,7 +72,9 @@ Dynamic Client Registration permits public clients (`token_endpoint_auth_method`
 
 A public client is attributed in audit records and enters the authenticated quota only after proving possession of an authorization code with PKCE or a current refresh token. This family never receives the read adapter reserved for ChatGPT. Dynamic registration remains gated by the 10-minute local enrollment window. Local owner approval of each exact request, PKCE `S256`, exact `resource` and `mcp` scope checks, `iss` responses per RFC 9207, and existing rate and state limits remain unchanged.
 
-Only the isolated read-only Workstation issuer advertises Client ID Metadata Documents (CIMD) and `none`. It disables DCR and binds one operator-selected pair to the local authority. The original ChatGPT marker remains valid. No request can select another fetch destination. The gateway reads metadata after admission and outside the OAuth lock. The document must declare its exact HTTPS URL with a path, a printable name, exactly the pinned callback and support for public PKCE. Client secrets and assertion authentication are refused.
+Only a dedicated Workstation issuer advertises Client ID Metadata Documents (CIMD) and `none`. It disables DCR and binds one operator-selected pair to the local authority. The original read-only ChatGPT marker remains valid. No request can select another fetch destination. The gateway reads metadata after admission and outside the OAuth lock. The document must declare its exact HTTPS URL with a path, a printable name, exactly the pinned callback and support for public PKCE. Client secrets and assertion authentication are refused.
+
+The [unified CIMD issuer](QUICKSTART.md#connect-a-pinned-cimd-client) requires an explicit document URL and HTTPS callback. The Workstation seals the pair, resource and startup profile into the manifest and binds its digest to the private startup marker. The owner verifies that seal before showing the maximum profile and file scope or accepting an approval. Authorization codes, access tokens and rotating refresh tokens must match the exact capability. This issuer has no legacy grant fallback. A different startup authority requires new state and new consent. The live profile can restrict the same grant at any time.
 
 | Client | Connector and callback | Public authentication |
 | --- | --- | --- |
@@ -80,7 +82,7 @@ Only the isolated read-only Workstation issuer advertises Client ID Metadata Doc
 | [Claude](https://claude.ai/oauth/mcp-oauth-client-metadata) | Generic, exact Claude pair | The document specifies `none`. |
 | [Antigravity local](https://antigravity.google/oauth/client-metadata.json) | Generic, same-origin HTTPS | The document specifies `none`. Antigravity CLI 1.5.30 also requested `none` on the separate DCR route. Registration succeeded during local enrollment. Hosted sign-in remains unverified. |
 | Gemini Web | Gemini, document on `gemini.google.com` and a production Google redirect | Synthetic `none` fixture only. [Google assigns app-specific callbacks](https://developers.google.com/connected-apps/gpc/perform-the-steps). |
-| Other clients | Generic, same-origin HTTPS or exact HTTP loopback including port | Require explicit support for `none`. |
+| Other clients | Generic, same-origin HTTPS. Only the read-only pilot also accepts exact HTTP loopback including port. | Require explicit support for `none`. |
 
 The supported list takes precedence over the singular method. JWT-only clients cannot enroll. Every new authorization needs enrollment and owner approval bound to the name, client and callback. A refused document or callback never redirects. Success and protocol error redirects return the advertised `iss`. Existing grants can refresh without a new fetch.
 

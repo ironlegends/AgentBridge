@@ -40,9 +40,10 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: clippy
+          targets: x86_64-pc-windows-gnu
       - uses: Swatinem/rust-cache@v2
         with:
-          key: quick-v2
+          key: quick-v3
           workspaces: |
             . -> target
             app/src-tauri -> target
@@ -58,12 +59,32 @@ jobs:
       - name: Install Linux development packages for desktop Clippy
         run: |
           if ! pkg-config --exists gtk+-3.0 webkit2gtk-4.1 ayatana-appindicator3-0.1; then
-            sudo apt-get update -qq
-            sudo apt-get install -y --no-install-recommends \
-              pkg-config libgtk-3-dev libwebkit2gtk-4.1-dev libayatana-appindicator3-dev
+            # The hosted runner's Microsoft feed has returned 403. Preserve other entries.
+            sudo find /etc/apt/sources.list.d -maxdepth 1 -type f -name microsoft-prod.list \
+              -exec sed -Ei '\|^\s*deb(-src)?\s+(\[[^]]+\]\s+)?https?://packages\.microsoft\.com/|d' {} +
+            for attempt in 1 2 3; do
+              sudo apt-get update -qq && sudo apt-get install -y --no-install-recommends \
+                pkg-config libgtk-3-dev libwebkit2gtk-4.1-dev libayatana-appindicator3-dev && break
+              [ "$attempt" -lt 3 ] || exit 1
+              sleep 30
+            done
           fi
       - name: Check standalone desktop targets with Clippy (locked)
         run: cargo clippy --locked --manifest-path app/src-tauri/Cargo.toml --all-targets
+      - name: Install the MinGW-w64 C compiler for the Windows type check
+        run: |
+          if ! command -v x86_64-w64-mingw32-gcc >/dev/null; then
+            # The hosted runner's Microsoft feed has returned 403. Preserve other entries.
+            sudo find /etc/apt/sources.list.d -maxdepth 1 -type f -name microsoft-prod.list \
+              -exec sed -Ei '\|^\s*deb(-src)?\s+(\[[^]]+\]\s+)?https?://packages\.microsoft\.com/|d' {} +
+            for attempt in 1 2 3; do
+              sudo apt-get update -qq && sudo apt-get install -y --no-install-recommends gcc-mingw-w64-x86-64-win32 && break
+              [ "$attempt" -lt 3 ] || exit 1
+              sleep 30
+            done
+          fi
+      - name: Check Windows workspace targets with Clippy (cross, locked, not release qualification)
+        run: cargo clippy --locked --target x86_64-pc-windows-gnu --workspace --all-targets
       - name: Compile workspace tests (locked)
         run: cargo test --no-run --locked --workspace
       - name: Run portable workspace crates (locked, CLI native tests reserved for full qualification)
@@ -121,8 +142,15 @@ jobs:
         shell: bash
         run: |
           if ! command -v Xvfb >/dev/null; then
-            sudo apt-get update -qq
-            sudo apt-get install -y --no-install-recommends xvfb x11-xkb-utils xfonts-base
+            # The hosted runner's Microsoft feed has returned 403. Preserve other entries.
+            sudo find /etc/apt/sources.list.d -maxdepth 1 -type f -name microsoft-prod.list \
+              -exec sed -Ei '\|^\s*deb(-src)?\s+(\[[^]]+\]\s+)?https?://packages\.microsoft\.com/|d' {} +
+            for attempt in 1 2 3; do
+              sudo apt-get update -qq && sudo apt-get install -y --no-install-recommends \
+                xvfb x11-xkb-utils xfonts-base && break
+              [ "$attempt" -lt 3 ] || exit 1
+              sleep 30
+            done
           fi
 
       - name: Inspect system browser prerequisites (Unix)

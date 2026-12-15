@@ -1073,6 +1073,7 @@ async fn handle_oauth_list(State(state): State<Arc<UiState>>, headers: HeaderMap
                         "expires_epoch_ms": req.expires_epoch_ms,
                         "audience": format!("{:?}", req.audience),
                         "capability": req.capability,
+                        "cimd_access": req.cimd_access,
                     })
                 })
                 .collect();
