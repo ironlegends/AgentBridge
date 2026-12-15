@@ -17,7 +17,7 @@ Agent Bridge turns ChatGPT Web, Gemini Web, and other compatible AI chats into l
 - Make better use of your existing AI subscriptions and web usage allowances.
 - Work on your computer from supported AI chats, including on your phone.
 - Collaborate across web and local AI agents, while controlling access on your machine.
-- On builds with [Code Mode](docs/WORKSTATION-MODES.md#enable-code-mode), give a Web chat a separate read-only project connection. It can summarize several documents in one local call. The default catalogue stays unchanged.
+- With [Code Mode](docs/WORKSTATION-MODES.md#enable-code-mode), a chat can filter several project files locally and return a short summary in one call. Choose `web-code` for a separate read-only connection with ten tools.
 
 ### Use your existing AI subscription
 
@@ -72,7 +72,7 @@ Any connected client with mission access can assign or accept work. An idle conv
 4. Connect your AI chat through MCP and approve its access locally.
 5. Start using your web chat as a local agent.
 
-See the [Quick Start Guide](docs/QUICKSTART.md) for the portable release setup, managed Windows activation and rollback in `v2.5.0`, Secure MCP Tunnel for ChatGPT Web, authenticated HTTPS for Gemini Web, and local or generic OAuth MCP client setup. Your AI plan must support custom MCP integrations. To generate or check `<settings-dir>/unified-v1.json` for the unified 46-tool workstation without starting it, use `agent-bridge manifest generate` and `agent-bridge manifest check` ([Permissions and Security](docs/WORKSTATION-MODES.md#unified-capability-explicit-os-user-file-scope)).
+See the [Quick Start Guide](docs/QUICKSTART.md) for the portable release setup, managed Windows activation and rollback in `v2.5.0`, Secure MCP Tunnel for ChatGPT Web, authenticated HTTPS for Gemini Web, and local or generic OAuth MCP client setup. Your AI plan must support custom MCP integrations. To generate or check `<settings-dir>/unified-v1.json` for the unified Windows workstation without starting it, use `agent-bridge manifest generate` and `agent-bridge manifest check` ([Permissions and Security](docs/WORKSTATION-MODES.md#unified-capability-explicit-os-user-file-scope)).
 
 ## Your computer, your permissions
 
@@ -99,7 +99,7 @@ Unix development builds also test [standalone CLI archives](scripts/rust/package
 
 The [Unix panel checks](docs/UNIX-PARITY.md#capability-matrix) cover mode changes, Quit and recovery. Managed activation and Codex review integration remain Windows-only. See the [release scope](docs/PUBLIC-RELEASE-SCOPE.md).
 
-The default Windows unified catalogue exposes 46 MCP tools. Other choices include five specialized views, the 22-tool foreground `stdio` catalogue and the 10-tool Mission Focus catalogue. The Rust CLI and Tauri desktop app run without a separate Node.js, Python or Electron installation. See the [2.8.0 release notes](docs/RELEASE-v2.8.0.md) for bundled versions and upgrade steps.
+In the current Windows source, `manifest generate` defaults to `restricted-code-mode` (50 tools). For a `fully-unlocked` startup, pass `--edition code-mode` or keep the previous 46-tool default with `--edition original`. Existing manifests and connections stay unchanged. Other choices include five specialized views, the 22-tool foreground `stdio` catalogue and the 10-tool Mission Focus catalogue. The Rust CLI and Tauri desktop app run without a separate Node.js, Python or Electron installation. See the [2.8.0 release notes](docs/RELEASE-v2.8.0.md) for bundled versions and upgrade steps.
 
 Verify `SHA256SUMS.sig` with the [release public key](licenses/agent-bridge-release-public.pem) before checking a download. The signed list covers three desktop packages, the Windows CLI, the Rust source archive and the MPL source companion. On Windows, restricted Low-IL project commands remain unavailable. Both one-shot and interactive requests return `PROCESS_LOW_IL_UNQUALIFIED` before creating a process.
 

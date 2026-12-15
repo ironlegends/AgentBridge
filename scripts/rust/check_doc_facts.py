@@ -148,7 +148,13 @@ def _extract_rust_facts(repo: Path) -> dict[str, Any]:
     crate_count = len(members)
 
     complete_names = _extract_string_slice(manifest_rs, "COMPLETE_TOOL_NAMES")
-    default_unified_count = sum(1 for n in complete_names if n != "agent_bridge_mission_handoff")
+    base_unified_count = sum(1 for n in complete_names if n != "agent_bridge_mission_handoff")
+
+    code_tools = re.search(r"const\s+TOOLS:\s*\[&str;\s*(\d+)\]", _read_text(repo, "rust/cli/src/code_mode.rs"))
+    if code_tools is None:
+        raise ValueError("missing TOOLS array in code_mode.rs")
+    # Both unified Code Mode editions add desktop_read_batch and the Code Mode tools.
+    generated_unified_count = base_unified_count + 1 + int(code_tools[1])
 
     stdio_overlay = json.loads(_read_text(repo, "contracts/stdio-workspace-tool-docs.json"))
     if not isinstance(stdio_overlay, dict):
@@ -192,7 +198,8 @@ def _extract_rust_facts(repo: Path) -> dict[str, Any]:
         "editions": editions,
         "schema_version": schema_version,
         "crate_count": crate_count,
-        "unified_count": default_unified_count,
+        "unified_count": base_unified_count,
+        "generated_unified_count": generated_unified_count,
         "stdio_count": stdio_readonly_count,
         "mission_focus_count": mission_focus_count,
         "specialized_counts": specialized_counts,
@@ -376,9 +383,9 @@ def _check_crate_and_catalogue_counts(repo: Path, facts: dict[str, Any]) -> list
 
     tools_md = _read_text(repo, "docs/TOOLS.md")
     checks_tools = (
-        (r"^# MCP Tool Reference \((\d+) Tools\)", facts["unified_count"], "MCP Tool Reference heading", re.MULTILINE),
+        (r"three (\d+)-tool editions", facts["unified_count"], "base unified count", 0),
         (r"foreground workspace `stdio` catalogue declares object output schemas for all (\d+) tools", facts["stdio_count"], "stdio tool count", 0),
-        (r"The unified catalogue contains (\d+) tools with the default options", facts["unified_count"], "unified catalogue default count", 0),
+        (r"one (\d+)-tool Code Mode edition", facts["generated_unified_count"], "Code Mode count", 0),
     )
     for pattern, expected_val, label, flags in checks_tools:
         m = re.search(pattern, tools_md, flags)
@@ -422,7 +429,8 @@ def _check_crate_and_catalogue_counts(repo: Path, facts: dict[str, Any]) -> list
 
     readme_active = _before_heading(_read_text(repo, "README.md"), "### Releases")
     checks_readme = (
-        (r"default Windows unified catalogue exposes (\d+) MCP tools", facts["unified_count"], "active unified count"),
+        (r"defaults to `restricted-code-mode` \((\d+) tools\)", facts["generated_unified_count"], "generated unified count"),
+        (r"previous (\d+)-tool default with `--edition original`", facts["unified_count"], "original unified count"),
         (r"the (\d+)-tool foreground `stdio` catalogue", facts["stdio_count"], "active stdio count"),
         (r"the (\d+)-tool Mission Focus catalogue", facts["mission_focus_count"], "active Mission Focus count"),
     )
@@ -1386,6 +1394,7 @@ def run_checks(repo: Path) -> dict[str, Any]:
             "schema_version": facts["schema_version"],
             "crate_count": facts["crate_count"],
             "unified_count": facts["unified_count"],
+            "generated_unified_count": facts["generated_unified_count"],
             "stdio_count": facts["stdio_count"],
             "mission_focus_count": facts["mission_focus_count"],
             "specialized_counts": facts["specialized_counts"],
@@ -1416,7 +1425,7 @@ def main(argv: list[str] | None = None) -> int:
         print(
             "Doc facts OK: "
             f"editions={len(facts['editions'])}, schema=v{facts['schema_version']}, "
-            f"crates={facts['crate_count']}, unified={facts['unified_count']}, "
+            f"crates={facts['crate_count']}, unified={facts['unified_count']}, generated={facts['generated_unified_count']}, "
             f"stdio={facts['stdio_count']}, focus={facts['mission_focus_count']}"
         )
     else:

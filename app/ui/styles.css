@@ -915,6 +915,38 @@ input[type="checkbox"]:focus-visible {
   padding: 0 var(--s3) var(--s3);
 }
 
+.usage-filters {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--s2);
+}
+
+.usage-filters select { min-width: 0; padding-inline: 6px; }
+.usage-table {
+  width: 100%;
+  margin-block: var(--s2);
+  border-collapse: collapse;
+  font-size: var(--t-body);
+  font-variant-numeric: tabular-nums;
+  user-select: text;
+}
+
+.usage-table :is(th, td) {
+  text-align: right;
+  border-bottom: 1px solid var(--border);
+  padding-block: var(--s1);
+  overflow-wrap: anywhere;
+}
+
+.usage-table th:first-child { text-align: left; }
+.usage-table tbody th { font-weight: 400; color: var(--fg-secondary); }
+.usage-table thead th { font-size: var(--t-meta); color: var(--fg-secondary); }
+.usage-table td:first-of-type { font-weight: 600; }
+.usage-table td + td { color: var(--fg-secondary); }
+.usage-help { font-size: var(--t-body); color: var(--fg-secondary); margin-top: var(--s2); }
+.usage-help summary { cursor: pointer; color: var(--accent-fg); }
+.usage-help p { margin-top: var(--s2); }
+
 .adv-group + .adv-group {
   margin-top: var(--s4);
   padding-top: var(--s3);

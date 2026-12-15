@@ -428,7 +428,7 @@ async fn handle_request(app: Gateway, request: Request, is_mcp: bool, audit: &Re
                             let authorization = auth.map(str::to_owned);
                             let effects = app.effects.clone();
                             let published = Arc::clone(&selected);
-                            let (reply, receipts) = crate::read_batches::with_observed_authority(
+                            let (reply, receipts, program) = crate::read_batches::with_observed_authority(
                                 Arc::clone(&cancelled), effects.clone(),
                                 move |charge| {
                                     if !effects.is_open() { return Err("READ_BATCH_CANCELLED"); }
@@ -452,6 +452,7 @@ async fn handle_request(app: Gateway, request: Request, is_mcp: bool, audit: &Re
                                 || router.handle_str(frame),
                             );
                             read_receipts = receipts;
+                            if let Some(stats) = program { audit.observe_program(stats); }
                             reply
                         } else {
                             router.handle_authenticated(frame, Some(&subject))

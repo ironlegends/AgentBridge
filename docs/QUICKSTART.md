@@ -106,6 +106,8 @@ Prepare the private state directories below, then create a versioned `workstatio
 
 On Windows, use one current-user login task with `--background` and a foreground shortcut to the same executable and config. Close hides the window; explicit Quit stops the managed stack. Existing installations need a controlled handoff from the prior owner before this app starts. Follow [the native configuration and migration guide](UNIFIED-DESKTOP.md).
 
+For a new Windows unified connection, check the default shown in `agent-bridge manifest --help`. Current source generates `restricted-code-mode` (50 tools) for `read-only`, `workspace-write` or `full-control` startup. For `fully-unlocked`, specify `--edition code-mode` or use `--edition original` for the previous 46 tools. A dedicated read-only Web connection uses `--edition web-code` (10 tools). [Generate and check the manifest](WORKSTATION-MODES.md#generate-and-check-unified-v1json-locally) before starting with `--unified-v1`. A changed selection requires fresh OAuth consent. Generation leaves running connections alone.
+
 ### Attach to a Workstation
 
 1. Reuse the existing Workstation or [start one with `--ui-port`](#51-prepare-the-authenticated-workstation-relay). The owner selects the project, startup profile ceiling, database, settings and OAuth roots. Use `--ui-open` only if you want the optional browser console to open automatically.
@@ -389,7 +391,7 @@ Use audience `missions` for its local OAuth commands. Verify `agent_bridge_statu
 
 The unauthenticated `agent-bridge start` / `serve` mission HTTP listener is local-only and is not the upstream for this Web connection guide. Local MCP clients can continue using it without a tunnel.
 
-For coordinating existing Mission subtasks with already-filed ChatGPT Web or Gemini Web worker threads from a trusted local Codex session (without changing the 46-tool catalogue, OAuth, or SQLite schema), see [Web Worker Dispatch (Codex Coordination)](WEB-DISPATCH.md) and [`skills/agent-bridge-web-dispatch/SKILL.md`](../skills/agent-bridge-web-dispatch/SKILL.md).
+For coordinating existing Mission subtasks with already-filed ChatGPT Web or Gemini Web worker threads from a trusted local Codex session (without changing the selected catalogue, OAuth, or SQLite schema), see [Web Worker Dispatch (Codex Coordination)](WEB-DISPATCH.md) and [`skills/agent-bridge-web-dispatch/SKILL.md`](../skills/agent-bridge-web-dispatch/SKILL.md).
 
 ### Connect a local MCP client (Claude Code, Codex)
 
@@ -666,7 +668,8 @@ Usage groups separate boots, sessions, clients, catalogues and methods. Bytes
 measure MCP traffic. Provider tokens and billed cost are unknown for that traffic.
 The Windows Missions panel can show the last provider token counter for a completed
 local review when the ephemeral thread and turn match. It stays in memory, outside
-the mission summary. No estimate or cost is inferred from request duration or size.
+the mission summary. The separate [Code Mode dashboard](WORKSTATION-MODES.md#check-code-mode-usage)
+estimates tool context locally. It does not report provider charges.
 
 If the quota prevents the assigned agent from continuing, the attached
 mission owner can release the subtask through an already authorized client.

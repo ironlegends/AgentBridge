@@ -178,6 +178,36 @@
           <p id="webRelayState" class="set-sub">Checking the web relay…</p>
         </section>
 
+        <details id="codePanel" class="adv-details">
+          <summary class="adv-summary">
+            <span>Code Mode</span>
+            <svg class="chevron" viewBox="0 0 16 16" width="12" height="12" fill="none" aria-hidden="true"><path d="M6 3.5L10.5 8 6 12.5" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>
+          </summary>
+          <div class="adv-body">
+            <div class="usage-filters">
+              <select id="codePeriod" class="text-input" aria-label="Usage period">
+                <option value="live">Live sessions</option>
+                <option value="1">Today</option>
+                <option value="7">Last 7 days</option>
+                <option value="30">Last 30 days</option>
+              </select>
+              <select id="codeProvider" class="text-input" aria-label="Provider">
+                <option value="">All providers</option>
+                <option value="chatgpt">ChatGPT</option>
+                <option value="gemini">Gemini</option>
+                <option value="client">Other OAuth</option>
+                <option value="local">Local app</option>
+              </select>
+            </div>
+            <div id="codeUsage">Loading…</div>
+            <details class="usage-help">
+              <summary>How estimates work</summary>
+              <p>Usage counts Code Mode requests among verified tool calls, including failures. Traffic counts their JSON-RPC bodies. Averages cover measured successes. Time outside reads includes the worker and routing.</p>
+              <p>One estimated token per 4 UTF-8 bytes of tool name, arguments and result text. Savings compare only complete, unprojected reads with equivalent individual calls. Negative means more context. A dash means no measurement. Billing and cache effects are unknown.</p>
+            </details>
+          </div>
+        </details>
+
         <section class="set-card" aria-labelledby="workspaceTitle">
           <div class="set-row">
             <div class="set-col-grow">
