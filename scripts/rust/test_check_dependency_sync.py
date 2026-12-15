@@ -371,7 +371,7 @@ class CheckDependencySyncTests(unittest.TestCase):
         matrix = _real_review_matrix()
         sqlite_sqlcipher = [
             {
-                "package": "libsqlite3-sys@0.40.0",
+                "package": "libsqlite3-sys@0.41.0",
                 "bundled_hint": True,
                 "sqlcipher_hint": True,
             }
