@@ -247,7 +247,7 @@ process.stdin.once('data',()=>{{
  if(reply){{const body=Buffer.from(JSON.stringify(reply)),h=Buffer.alloc(4);h.writeUInt32LE(body.length);process.stdout.write(h);process.stdout.write(body);}}
 }}); setInterval(()=>{{}},1000);"#)).unwrap();
         let spec=ChildSpec { executable:resource.node.clone(),arguments:vec![resources::node_path(&script).unwrap().into_os_string()],cwd:directory.clone(),env_overrides:BTreeMap::new() };
-        let mut worker=worker::Worker::spawn(&spec,&directory,Arc::new(AtomicBool::new(false))).unwrap();
+        let mut worker=worker::Worker::spawn(&spec,&directory,Arc::new(AtomicBool::new(false)),&resource.playwright_version).unwrap();
         let failed=worker.rpc("init",json!({"session_id":"fault-owned"}),Duration::from_millis(1000)).unwrap_err();
         assert!(failed.transport); assert!(worker.revoked());
         if mode=="empty-result" { assert_eq!(failed.error["code"],"WORKER_RESULT_INVALID"); }
@@ -271,6 +271,23 @@ fn immutable_bundle_qualification_rejects_changed_pins_and_holds_resources_again
     assert!(fs::OpenOptions::new().write(true).open(&resources.node).is_err());
     assert!(fs::OpenOptions::new().write(true).open(&resources.chromium).is_err());
     assert!(!config.state_root.exists());
+
+    // A fresh manifest seal must not allow the other release's Chromium.
+    let mut mixed: Value = serde_json::from_slice(&fs::read(config.bundle_root.join("manifest.json")).unwrap()).unwrap();
+    let (version, revision, archive) = if mixed["playwright"]["version"] == "1.66.0" {
+        ("159.0.8154.6", "1255", "3e2514fddb71f6727e2079369e03a6a4e105adcb28f05a6bfd875b782bddc431")
+    } else {
+        ("160.0.8195.19", "1259", "577f8245ed6d21399e7e45b3a0b1c1175cb908520497587f12c5d18bef00d68e")
+    };
+    mixed["browser"]["version"] = json!(version);
+    mixed["browser"]["revision"] = json!(revision);
+    mixed["browser"]["archive_sha256"] = json!(archive);
+    mixed["browser"]["archive_url"] = json!(format!("https://cdn.playwright.dev/builds/cft/{version}/win64/chrome-win64.zip"));
+    let bytes = serde_json::to_vec(&mixed).unwrap();
+    fs::write(root.0.join("manifest.json"), &bytes).unwrap();
+    changed.bundle_root = root.0.clone();
+    changed.manifest_sha256 = hex::encode(Sha256::digest(bytes));
+    assert_eq!(validate_bundle(&changed).unwrap_err().to_string(), "BROWSER_DEPENDENCY_PIN_MISMATCH");
 }
 
 #[test]

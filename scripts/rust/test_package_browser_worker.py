@@ -1,5 +1,6 @@
 import hashlib
 import importlib.util
+import json
 import pathlib
 import tempfile
 import types
@@ -16,6 +17,18 @@ else:
 
 
 class VerifiedArchiveTests(unittest.TestCase):
+    def test_worker_lock_must_match_the_pinned_playwright_archive(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            worker = SCRIPT.parents[2] / 'workers/browser-playwright'
+            package.verify_worker_dependencies(worker)
+            (root / 'package.json').write_bytes((worker / 'package.json').read_bytes())
+            lock = json.loads((worker / 'package-lock.json').read_text(encoding='utf-8'))
+            lock['packages']['node_modules/playwright-core']['integrity'] = 'sha512-wrong'
+            (root / 'package-lock.json').write_text(json.dumps(lock), encoding='utf-8')
+            with self.assertRaisesRegex(ValueError, 'worker dependency'):
+                package.verify_worker_dependencies(root)
+
     def extract(self, *args, **kwargs):
         self.assertTrue(callable(getattr(package, 'extract_verified_archive', None)), 'verified archive extractor is not implemented')
         return package.extract_verified_archive(*args, **kwargs)
