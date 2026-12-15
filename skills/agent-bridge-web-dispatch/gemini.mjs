@@ -27,7 +27,7 @@ const AX_INACTIVE_RE = /\b(?:hidden|invisible|disabled|unavailable|offscreen)\b/
 const SIGN_IN_BTN_RE = /^(?:se connecter|sign in)$/i;
 const CONSENT_BTN_RE = /^(?:toujours autoriser|always allow|autoriser une fois|allow once|autoriser cet outil|allow this tool)$/i;
 const STOP_BTN_RE = /^(?:interrompre la réponse|arrêter la réponse|arrêter la génération|arrêter|stop response|stop generating|stop)$/i;
-// Avis de quota Gemini Web : libellés connus ou plausibles, pas encore relevés sur l'interface réelle.
+// La bannière française du composeur affiche « Limite atteinte » sans rôle alert ou status.
 // `(?<![\p{L}\d])` remplace `\b` (ASCII), pour que « dé|limite » ne compte jamais comme « limite ».
 // Les mots intercalés n'admettent le point que suivi de chiffres (« 2.5 »), jamais en fin de phrase.
 /** @param {string} en @param {string} fr @returns {RegExp} */
@@ -35,14 +35,15 @@ const quotaReachedRe = (en, fr) => new RegExp(`(?<![\\p{L}\\d])(?:you(?:'ve| hav
 // Tour marqué : sa réponse peut contenir de la prose du modèle ou des résultats d'outils, donc seule
 // la tournure possessive adressée à l'utilisateur compte (« You've reached your … limit »).
 const QUOTA_TURN_RE = quotaReachedRe('your', '(?:votre|vos)');
-// Alertes, statuts et snackbars hors du fil : formes supplémentaires admises.
+// Les avis de quota hors du fil admettent des formes supplémentaires.
 const QUOTA_GLOBAL_RES = [
   quotaReachedRe('(?:your|the)', '(?:votre|vos|la|les)'),
   /(?<![\p{L}\d])(?:limits? (?:will )?resets?|(?:usage|daily|message|prompt|rate) limit (?:reached|exceeded)|limite (?:quotidienne |d'utilisation |de messages |de requ[êe]tes )?atteinte)(?![\p{L}\d])/iu,
   /(?<![\p{L}\d])limites? (?:\S+ ){0,6}?r[ée]initialis[ée]/iu,
   /(?<![\p{L}\d_.,])0 (?:(?:prompts?|messages?|requests?|uses?|queries|credits?|requ[êe]tes?|utilisations?|cr[ée]dits?) )?(?:remaining|left|restante?s?)(?![\p{L}\d])/iu,
 ];
-const QUOTA_SNACKBAR = 'mat-snack-bar-container, .mat-mdc-snack-bar-container';
+const QUOTA_CONTAINERS = 'mat-snack-bar-container, .mat-mdc-snack-bar-container, ' +
+  'input-area-v2 .input-area > .inline-upgrade-banner-row';
 const POST_ENTER_ATTEMPTS = 6;
 const POST_ENTER_POLL_MS = 300;
 const MENU_POLL_ATTEMPTS = 27;
@@ -121,7 +122,7 @@ async function findQuotaNotice(getLocators, turn) {
 
 /** @param {GeminiTab} tab @returns {Promise<boolean>} */
 const hasGlobalQuotaNotice = async (tab) => (await findQuotaNotice([
-  () => tab.playwright.getByRole('alert'), () => tab.playwright.getByRole('status'), () => tab.playwright.locator?.(QUOTA_SNACKBAR),
+  () => tab.playwright.getByRole('alert'), () => tab.playwright.getByRole('status'), () => tab.playwright.locator?.(QUOTA_CONTAINERS),
 ], false)) === true;
 
 /** @param {unknown} value @returns {value is InputRecord} */

@@ -1609,8 +1609,9 @@ test("dispatch.js bounds concurrency per provider, isolates providers, and relea
   assert.equal(globalThis[registrySym]?.size ?? 0, 0);
 });
 
-// --- Avis de quota Gemini (libellés non encore relevés sur l'interface réelle) et reprise tardive ---
+// --- Avis de quota Gemini et reprise tardive ---
 
+const QUOTA_INLINE = "Limite atteinte. Réinitialisation\u00a0: 17:47\nLimite atteinte · Réinitialisation\u00a0: 17:47\nVoir l’utilisation\nForfait supérieur";
 const QUOTA_EN = "You’ve reached your limit for 2.5 Pro. Your limit resets at 3:00 PM.";
 const QUOTA_FR = "Vous avez atteint votre limite pour 2.5 Pro. Elle sera réinitialisée le 12 déc. à 15 h.";
 const never = () => new Promise(() => {});
@@ -1625,14 +1626,17 @@ const pageLoc = (items) => ({
     })), arg),
   }),
 });
-// Onglet Chrome simulé : alertes globales (rôle alert/status ou snackbar) et tours DOM avec la réponse du modèle.
+// Onglet Chrome simulé : avis globaux (alerte, statut, snackbar ou bannière du composeur) et tours DOM avec la réponse du modèle.
 function makeQuotaTab({ alerts = () => [], replyFor = () => "", onSend = null, recordSent = true } = {}) {
   const turns = [];
   const tab = makeTab({ snapshotLines: [], recordSent, onSend: (v) => { turns.push({ query: v, reply: replyFor(v) }); onSend?.(v); } });
   const getByRole = tab.playwright.getByRole;
   const zone = (role) => pageLoc(alerts().filter((a) => (a.role ?? "alert") === role));
   tab.playwright.getByRole = (role, opts) => (role === "alert" || role === "status" ? zone(role) : getByRole(role, opts));
-  tab.playwright.locator = (sel) => (sel !== ".conversation-container" ? zone(sel.includes("snack-bar") ? "snackbar" : "none") : {
+  const notices = (sel) => pageLoc(alerts().filter(({ role }) =>
+    (role === "snackbar" && sel.includes("snack-bar")) ||
+    (role === "inline" && sel.includes("input-area-v2 .input-area > .inline-upgrade-banner-row"))));
+  tab.playwright.locator = (sel) => (sel !== ".conversation-container" ? notices(sel) : {
     count: async () => turns.length,
     nth: (i) => ({ locator: (sub) => (sub === ":scope > user-query"
       ? { ...pageLoc([{ text: QUOTA_EN }]), count: async () => 1, first: () => ({ innerText: async () => turns[i].query }) }
@@ -1650,7 +1654,7 @@ const noQuotaText = (store) => { for (const cp of store.rawCheckpoints) assert.e
 test("Gemini quota patterns: anchored EN/FR notices, strict possessive turn subset, no bare limit", () => {
   // [texte, avis global (alerte/statut/snackbar), avis dans la réponse du tour marqué]
   for (const [text, global, turn] of [
-    [QUOTA_EN, true, true], [QUOTA_FR, true, true],
+    [QUOTA_EN, true, true], [QUOTA_FR, true, true], [QUOTA_INLINE, true, false],
     ["You have reached your Pro limit. Try again later.", true, true],
     ["You’ve hit your usage limit for Deep Research.", true, true], ["You've hit your daily cap.", true, true],
     ["Vous avez atteint votre limite d’utilisation", true, true],
@@ -1677,6 +1681,10 @@ test("Gemini quota notice before or after Enter returns quota_exceeded and dispa
     [{ text: QUOTA_EN }, "not_sent:quota_exceeded:0"],
     [{ text: QUOTA_FR, role: "status" }, "not_sent:quota_exceeded:0"],
     [{ text: "Deep Research : 0 restant", role: "snackbar" }, "not_sent:quota_exceeded:0"],
+    [{ text: QUOTA_INLINE, role: "inline" }, "not_sent:quota_exceeded:0"],
+    [{ text: QUOTA_INLINE, role: "inline", visible: false }, "submitted:sent:1"],
+    [{ text: QUOTA_INLINE, role: "inline", inThread: true }, "submitted:sent:1"],
+    [{ text: "Voir l’utilisation\nForfait supérieur", role: "inline" }, "submitted:sent:1"],
     [{ text: QUOTA_EN, visible: false }, "submitted:sent:1"],
     [{ text: QUOTA_EN, inThread: true }, "submitted:sent:1"],
     [{ text: "Your message mentions a limit." }, "submitted:sent:1"],
@@ -1690,14 +1698,17 @@ test("Gemini quota notice before or after Enter returns quota_exceeded and dispa
     const typeText = tab.ax.typeText;
     tab.ax.typeText = (...a) => { typed = true; return typeText(...a); };
     const res = await send(tab);
+    if (res.status === "not_sent") assert.equal(typed, false);
     assert.equal(`${res.status}:${res.reasonCode}:${sends}`, expected, JSON.stringify(alert));
   }
-  let sent = false;
-  const after = await send(makeQuotaTab({ recordSent: false, alerts: () => (sent ? [{ text: QUOTA_EN }] : []), onSend: () => { sent = true; } }));
-  assert.deepEqual([after.status, after.reasonCode], ["uncertain", "quota_exceeded"]);
+  for (const notice of [{ text: QUOTA_EN }, { text: QUOTA_INLINE, role: "inline" }]) {
+    let sent = false;
+    const after = await send(makeQuotaTab({ recordSent: false, alerts: () => (sent ? [notice] : []), onSend: () => { sent = true; } }));
+    assert.deepEqual([after.status, after.reasonCode], ["uncertain", "quota_exceeded"]);
+  }
 
   const dispatch = loadDispatch(), store = makeStore();
-  const tab = makeQuotaTab({ alerts: () => [{ text: QUOTA_FR }] });
+  const tab = makeQuotaTab({ alerts: () => [{ text: QUOTA_INLINE, role: "inline" }] });
   const res = await dispatch(geminiBase, { ...store.tools, mcp__node_repl__js: runRepl(new Map([["t1", { url: URL, tab }]])) });
   assert.deepEqual([res.outcome, res.deliveryStatus, res.failureClass, res.error], ["blocked_before_send", "not_sent", "quota", "quota_exceeded"]);
   noQuotaText(store);
