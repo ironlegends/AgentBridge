@@ -72,10 +72,10 @@ pub(crate) fn attach(
             if value.len() > MAX_SOURCE || value.trim().is_empty() {
                 return Err(ToolDispatchError::invalid_params("CODE_MODE_INVALID_SOURCE"));
             }
-            let result = read_batches::program(read_batches::reader(&files, &profile),
+            let result = read_batches::program(value, read_batches::reader(&files, &profile),
                 |deadline, cancelled, read| worker::run(value, deadline, cancelled, read));
             Ok(match result {
-                Ok(result) => ToolCallResult::text(result.to_string()),
+                Ok(result) => ToolCallResult::text(result),
                 Err(reason) => ToolCallResult::tool_error(reason),
             })
         });

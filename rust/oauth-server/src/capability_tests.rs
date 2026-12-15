@@ -1700,6 +1700,10 @@ fn cimd_rejects_unpinned_callbacks_and_incompatible_documents() {
     }
     let valid = chatgpt_cimd_fixture();
     let root = TemporaryState::new();
+    let unified=OAuthServer::open_with_capability(OAuthConfig {state_dir:root.0.clone(),
+        public_origin:ORIGIN.into(),audience:Audience::Workstation},unified_identity()).unwrap();
+    let loopback=CimdClient::new("https://tools.example.test/client.json","http://127.0.0.1:4477/return").unwrap();
+    assert!(unified.with_cimd(loopback).is_err());
     let server = OAuthServer::open(OAuthConfig { state_dir: root.0.clone(),
         public_origin: ORIGIN.into(), audience: Audience::Workstation }).unwrap().with_cimd(CimdClient::default()).unwrap();
     let patched = |key: &str, value: Value| {
@@ -1743,16 +1747,40 @@ fn pinned_cimd_clients_require_enrollment_and_survive_restart() {
         ("https://tools.example.test/client.json","https://tools.example.test/return",ConnectorClient::Generic,"Example"),
         ("https://tools.example.test/client.json","http://127.0.0.1:4477/return",ConnectorClient::Generic,"Loopback"),
     ] {
-        exercise_cimd(id,callback,provider,name);
+        exercise_cimd(id,callback,provider,name,false);
+        if callback.starts_with("https://") {
+            exercise_cimd(id,callback,provider,name,true);
+        }
     }
 }
 
-fn exercise_cimd(id:&str,callback_uri:&str,provider:ConnectorClient,name:&str) {
+fn exercise_cimd(id:&str,callback_uri:&str,provider:ConnectorClient,name:&str,unified:bool) {
+    use sha2::{Digest,Sha256};
     let pin=CimdClient::new(id,callback_uri).unwrap();
     let root = TemporaryState::new();
     let config = OAuthConfig { state_dir: root.0.clone(), public_origin: ORIGIN.into(),
         audience: Audience::Workstation };
-    let mut server = OAuthServer::open(config.clone()).unwrap().with_cimd(pin.clone()).unwrap();
+    let catalogue="cd".repeat(32);
+    let seal=serde_json::to_vec(&json!({
+        "purpose":"agent-bridge.unified-v1.exact-authority","policy_version":1,
+        "catalogue_sha256":catalogue,"selection":{"file_scope":{"kind":"os-user"}},
+        "legacy_physical_authority":{"profile":"fully-unlocked","oauth_resource":RESOURCE,
+            "oauth_client_registration":{"cimd":id,"callback":callback_uri,"mode":"unified-v1"}}
+    })).unwrap();
+    let hash=hex::encode(Sha256::digest(&seal));
+    let capability=if unified {
+        CapabilityIdentity::UnifiedV1{manifest_sha256:hash.clone(),catalogue_sha256:catalogue,policy_version:1}
+    } else {CapabilityIdentity::Legacy};
+    let open=||OAuthServer::open_with_capability(config.clone(),capability.clone()).unwrap()
+        .with_cimd(pin.clone()).unwrap();
+    let mut server=open();
+    if unified {
+        server.bind_capability_manifest(&seal).unwrap();
+        assert!(pin.review_access(&serde_json::from_slice(&seal).unwrap(),"https://other.example.test/mcp").is_err());
+        if name=="Claude" {
+            assert!(CimdClient::default().review_access(&serde_json::from_slice(&seal).unwrap(),RESOURCE).is_err());
+        }
+    }
     let owner = LocalOwner::open(config.clone()).unwrap();
     let metadata=|server:&mut OAuthServer,target|serde_json::from_slice::<Value>(
         &send_http(server,HttpRequest {method:"GET",target,origin:None,authorization:None,
@@ -1831,9 +1859,28 @@ fn exercise_cimd(id:&str,callback_uri:&str,provider:ConnectorClient,name:&str) {
     let notice=String::from_utf8(waiting.body).unwrap();
     assert!(notice.contains(name) && notice.contains(url::Url::parse(callback_uri).unwrap().host_str().unwrap()));
     let pending=owner.pending_requests().unwrap();
+    assert_eq!(pending.len(),1);
+    assert_eq!(pending[0].capability,capability);
+    assert_eq!(pending[0].cimd_access.as_deref(),unified.then_some(
+        "CIMD · Maximum profile: fully-unlocked · Files: os-user (your Windows account when fully unlocked)"));
     assert_eq!(pending[0].client_name.as_deref(),Some(name));
     assert_eq!(pending[0].redirect_uri,callback_uri);
     let expiry=pending[0].expires_epoch_ms;
+    if unified {
+        let requests=root.0.join("requests-workstation");
+        let original=requests.join(format!("{}.json",pending[0].id));
+        let other=random_token().unwrap();
+        let mismatched=requests.join(format!("{other}.json"));
+        fs::rename(&original,&mismatched).unwrap();
+        assert!(owner.pending_requests().unwrap().is_empty(),"request ID must match its file");
+        assert!(owner.approve_request(&other,|_|panic!("wrong request ID")).is_err());
+        fs::rename(&mismatched,&original).unwrap();
+        let path=root.0.join(format!("unified-v1-{hash}.json"));
+        fs::write(&path,b"{}").unwrap();
+        assert!(owner.pending_requests().unwrap().is_empty());
+        assert!(owner.approve_request(&pending[0].id,|_|panic!("unsealed approval")).is_err());
+        fs::write(&path,&seal).unwrap();
+    }
 
     let mut admitted = admit(&mut server);
     assert_eq!(server.client_metadata_to_fetch(&mut admitted),Some(id),"no-store requires a new read");
@@ -1898,19 +1945,38 @@ fn exercise_cimd(id:&str,callback_uri:&str,provider:ConnectorClient,name:&str) {
     drop(dcr);
     if name=="Example" {
         let changed=CimdClient::new(id,"https://tools.example.test/new").unwrap();
-        assert!(OAuthServer::open(config.clone()).unwrap().with_cimd(changed).is_err());
+        assert!(OAuthServer::open_with_capability(config.clone(),capability.clone()).unwrap().with_cimd(changed).is_err());
     }
-    let mut server = OAuthServer::open(config).unwrap().with_cimd(pin).unwrap();
+    if unified {
+        assert!(OAuthServer::open(config.clone()).unwrap().with_cimd(pin.clone()).is_err(),
+            "a unified grant cannot reopen as a pilot");
+        assert!(OAuthServer::open_with_capability(config.clone(),unified_identity()).unwrap()
+            .with_cimd(pin.clone()).is_err(),"a different manifest requires fresh state");
+    } else {
+        assert!(OAuthServer::open_with_capability(config.clone(),unified_identity()).unwrap()
+            .with_cimd(pin.clone()).is_err(),"never carry a pilot grant into unified CIMD");
+    }
+    let mut server=open();
     let HttpAction::McpAuthorized(identity) = mcp_call(&mut server, &access) else { panic!("bearer refused") };
+    assert_eq!(identity.capability,capability);
     assert_eq!((identity.client_id.as_str(), identity.provider), (id, provider));
     assert_eq!(identity.resource,RESOURCE);
     let refreshed = form_post(&mut server, "/oauth/token", None, &[("grant_type", "refresh_token"),
         ("client_id", id), ("refresh_token", token["refresh_token"].as_str().unwrap())]);
     assert_eq!(refreshed.status, 200);
+    let rotated:Value=serde_json::from_slice(&refreshed.body).unwrap();
+    let rotated_access=rotated["access_token"].as_str().unwrap();
+    let HttpAction::McpAuthorized(after) = mcp_call(&mut server,rotated_access) else { panic!("refresh refused") };
+    assert_eq!(after,identity);
+    if unified && name=="Claude" {
+        assert_eq!(form_post(&mut server,"/oauth/revoke",None,&[("client_id",id),
+            ("token",rotated["refresh_token"].as_str().unwrap())]).status,200);
+        assert!(!matches!(mcp_call(&mut server,&access),HttpAction::McpAuthorized(_)));
+        assert!(!matches!(mcp_call(&mut server,rotated_access),HttpAction::McpAuthorized(_)));
+    }
     let replay=form_post(&mut server, "/oauth/token", None, &[("grant_type", "refresh_token"),
         ("client_id", id), ("refresh_token", token["refresh_token"].as_str().unwrap())]);
     assert_eq!(replay.status,400);
-    let rotated:Value=serde_json::from_slice(&refreshed.body).unwrap();
     assert!(!matches!(mcp_call(&mut server,rotated["access_token"].as_str().unwrap()),HttpAction::McpAuthorized(_)));
 
     owner.enable_enrollment(|| true).unwrap();

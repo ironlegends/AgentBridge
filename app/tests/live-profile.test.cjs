@@ -1382,6 +1382,56 @@ test("Approvals refreshes automatically without granting consent or losing draft
   assert.equal(ui.calls.filter((call) => /^(approve_oauth_request|decide_extension_request)$/.test(call.command)).length, 0);
 });
 
+test("Code Mode compares adjacent UTC periods, distinguishes unknown savings and counts only outer calls", async () => {
+  const ui = await ready();
+  await ui.el("settingsNavBtn").fire("click");
+  const totals = { calls: 4, programs: 2, succeeded: 1, reads: 3, duration_ms: 116, read_us: 24000,
+    wire_calls: 2, request_bytes: 201, response_bytes: 130, measured: 1, intermediate_bytes: 1912,
+    content_bytes: 420, comparable: 1, reference_bytes: 2020, compared_bytes: 420 };
+  const today = { day: 100, provider: "gemini", totals };
+  const days = [today, { ...today, day: 99, totals: { ...totals, reference_bytes: 380 } },
+    { ...today, day: 93, provider: "chatgpt", totals: { ...totals, comparable: 0, reference_bytes: 0, compared_bytes: 0 } }];
+  const call = { outer: true, method: "tools/call", tool_name: "bridge_execute", outcome: "success",
+    provider: "gemini", client_id_sha256: "a".repeat(64), session_id: "b".repeat(32) };
+  const records = [call, { ...call, tool_name: "bridge_search" }, { ...call, outer: false, tool_name: "desktop_read_file" }];
+  const report = { today: 100, days, live: [today], incomplete: false };
+  await ui.settle(ui.pending("get_diagnostics"), { mcpRequestAudit: { records, code_mode: report },
+    auditHistory: { available: true, records: [call] } });
+  await ui.settle(ui.pending("get_skills_overview"), { skills: [] });
+  const body = ui.el("codeUsage");
+  const period = ui.el("codePeriod");
+  const provider = ui.el("codeProvider");
+  assert.equal((ui.el("skillsAndDiagBox").innerHTML.match(/>Code Mode</g) || []).length, 2);
+  assert.equal(body.innerHTML, "");
+  const panel = ui.el("codePanel");
+  panel.open = true;
+  await panel.fire("toggle");
+  assert.match(body.innerHTML, /79\.2%/);
+  for (const [span, saved, previous] of [["1", "400", "-10"], ["7", "390", "—"], ["30", "390", "—"]]) {
+    period.value = span;
+    await period.fire("change");
+    assert.ok(body.innerHTML.includes("Est. tokens saved</th><td>" + saved + "</td><td>" + previous + "</td>"));
+    assert.match(body.innerHTML, /92 ms/);
+  }
+  provider.value = "chatgpt";
+  await provider.fire("change");
+  assert.match(body.innerHTML, /Est. tokens saved<\/th><td>—/);
+  provider.value = "gemini";
+  period.value = "live";
+  await period.fire("change");
+  assert.match(body.innerHTML, /aaaaaaaa.*bbbbbbbb/s);
+  assert.match(body.innerHTML, /1 \/ 2/);
+  assert.doesNotMatch(body.innerHTML, /a{9}|b{9}|NaN|Infinity/);
+  totals.wire_calls = 1;
+  totals.reference_bytes = 419;
+  await provider.fire("change");
+  assert.match(body.innerHTML, /partial/i);
+  assert.match(body.innerHTML, /-0\.25/);
+  totals.succeeded = 5;
+  await provider.fire("change");
+  assert.match(body.textContent, /Cannot read usage totals/);
+});
+
 test("Settings diagnostics refresh while open and stop polling after leaving", async () => {
   const ui = await ready();
   await ui.el("settingsNavBtn").fire("click");
@@ -2420,6 +2470,32 @@ test("Approvals distinguish simultaneous requests for the same CIMD client", asy
     assert.match(card, /&lt;Example&gt; review/);
     assert.ok(card.includes('<code>' + pending[i].redirectUri + '</code>'));
   });
+});
+
+test("Approvals require a visible escaped access summary for unified CIMD only", async () => {
+  const data = panel("read-only");
+  const ui = await ready(data);
+  const common = { provider: "client", clientId: "https://example.invalid/client",
+    redirectUri: "https://example.invalid/cb", capability: { kind: "unified-v1", policy_version: 1 } };
+  const pending = [
+    { ...common, id: "verified", cimdAccess: "Read <workspace> & files" },
+    { ...common, id: "missing" },
+    { ...common, id: "blank", cimdAccess: "   " },
+    { ...common, id: "dcr", clientId: "client_example" },
+    { ...common, id: "legacy", capability: { kind: "legacy" }, cimdAccess: "Unexpected access" },
+  ];
+  await showApprovals(ui, data, { configured: true, pending });
+  const cards = ui.el("approvalsBody").innerHTML.split('<div class="request-block">').slice(1);
+  assert.match(cards[0], /Read &lt;workspace&gt; &amp; files/);
+  for (const card of cards.slice(1, 3)) {
+    assert.match(card, /access summary is unavailable/i);
+    assert.match(card, /<button[^>]*disabled/);
+    assert.doesNotMatch(card, /data-oauth-approve/);
+  }
+  assert.doesNotMatch(cards[4], /Unexpected access/);
+  for (const id of ["verified", "dcr", "legacy"]) {
+    assert.equal(ui.select('[data-oauth-approve="' + id + '"]')[0].disabled, false);
+  }
 });
 
 test("Approvals names generic OAuth clients and marks declared names as not verified", async () => {

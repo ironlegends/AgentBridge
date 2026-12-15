@@ -12,7 +12,7 @@
 ## Verification
 
 - [ ] `cargo test --locked --workspace` passes locally
-- [ ] Locked Clippy checks pass for the workspace, strict portable crates and, if affected, standalone desktop (see `CONTRIBUTING.md`)
+- [ ] Locked Clippy checks pass for the workspace, its Windows target, strict portable crates and, if affected, standalone desktop (see `CONTRIBUTING.md`)
 - [ ] `cargo build --locked --release -p agent-bridge` succeeds
 - [ ] Native desktop tests pass on Windows (`cargo test --locked --manifest-path app/src-tauri/Cargo.toml`), if affected
 - [ ] Desktop frontend tests pass (`node --test app/tests/live-profile.test.cjs`), if affected

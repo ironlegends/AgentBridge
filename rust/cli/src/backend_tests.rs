@@ -115,7 +115,7 @@ fn capability_local_unified_flag_is_explicit_and_preserves_legacy_arguments() {
 }
 
 #[tokio::test]
-async fn cimd_issuer_requires_distinct_read_only_configuration_and_state() {
+async fn cimd_issuer_requires_distinct_state_and_an_explicit_unified_client() {
     let _serial = BACKEND_TEST_OWNER.lock().unwrap_or_else(|p|p.into_inner());
     let fixture = Fixture::new();
     let mut legacy = fixture.args();
@@ -140,6 +140,27 @@ async fn cimd_issuer_requires_distinct_read_only_configuration_and_state() {
     selected=pilot.clone();
     selected.extend(pin.clone());
     assert!(WorkstationConfig::from_cli_args(&selected).is_ok(), "accept a pinned Claude client");
+    let mut unified=selected.clone();
+    unified.push("--unified-v1".into());
+    for profile in ["read-only","workspace-write","full-control","fully-unlocked"] {
+        unified[9]=profile.into();
+        let parsed=WorkstationConfig::from_cli_args(&unified).expect("explicit unified CIMD");
+        assert_eq!(parsed.permitted.profile,profile.parse().unwrap());
+        assert!(parsed.unified_v1);
+        assert!(parse_app_config(&serde_json::to_vec(&serde_json::json!({
+            "version":1,"arguments":unified
+        })).unwrap()).is_ok());
+    }
+    unified[19]=ORIGIN.into();
+    assert!(WorkstationConfig::from_cli_args(&unified).is_err(),"never share the DCR origin");
+    unified[19]=pilot[19].clone();
+    unified[21]="https://tools.example.test/client.json".into();
+    unified[22]="http://127.0.0.1:4477/return".into();
+    assert!(WorkstationConfig::from_cli_args(&unified).is_err(),"no loopback for unified CIMD");
+    unified.pop();
+    assert!(WorkstationConfig::from_cli_args(&unified).is_err(),"no expanded legacy CIMD");
+    unified[9]="read-only".into();
+    assert!(WorkstationConfig::from_cli_args(&unified).is_ok(),"preserve legacy loopback");
     selected.extend(pin.clone());
     assert!(WorkstationConfig::from_cli_args(&selected).is_err(), "ambiguous client");
 
@@ -392,19 +413,38 @@ async fn capability_fix_cli_failed_cleanup_retains_collective_authority() {
 }
 
 fn backend_access(server:&mut agent_bridge_oauth_server::OAuthServer,state:&std::path::Path)->String {
+    backend_access_for(server,state,None)
+}
+
+fn backend_access_for(server:&mut agent_bridge_oauth_server::OAuthServer,state:&std::path::Path,
+    cimd:Option<(&str,&str)>)->String {
     use agent_bridge_oauth_server::{Audience,OAuthConfig,LocalOwner,HttpAction,HttpRequest};
     use sha2::{Digest,Sha256};
     let owner=LocalOwner::open(OAuthConfig{state_dir:state.into(),public_origin:ORIGIN.into(),audience:Audience::Workstation}).unwrap();
     owner.enable_enrollment(||true).unwrap();
-    let callback="https://oauth-redirect.googleusercontent.com/r/backend-stop-fixture";
+    let callback=cimd.map_or("https://oauth-redirect.googleusercontent.com/r/backend-stop-fixture",|(_,cb)|cb);
     let invoke=|server:&mut agent_bridge_oauth_server::OAuthServer,method:&str,target:&str,body:&[u8],content_type:Option<&str>| {
-        match server.handle_http(HttpRequest{method,target,body,content_type,origin:None,authorization:None}) {
+        let request=HttpRequest{method,target,body,content_type,origin:None,authorization:None};
+        let action=if let Some((id,_))=cimd.filter(|_|method=="GET") {
+            let mut admitted=server.admit_http_request(request).unwrap_or_else(|r|panic!("admission {}",r.status));
+            assert_eq!(server.client_metadata_to_fetch(&mut admitted),Some(id));
+            let doc=serde_json::to_vec(&serde_json::json!({"client_id":id,"client_name":"Fixture",
+                "redirect_uris":[callback],"token_endpoint_auth_method":"none"})).unwrap();
+            server.accept_client_metadata(&mut admitted,Some((&doc,None))).unwrap();
+            server.handle_admitted_http_observed(admitted,|_|{})
+        } else {server.handle_http(request)};
+        match action {
             HttpAction::Reply(reply)=>reply,_=>panic!("synthetic OAuth request unexpectedly dispatched")
         }
     };
-    let registration=serde_json::json!({"redirect_uris":[callback],"token_endpoint_auth_method":"client_secret_post"}).to_string();
-    let client:Value=serde_json::from_slice(&invoke(server,"POST","/oauth/register",registration.as_bytes(),Some("application/json")).body).unwrap();
-    let id=client["client_id"].as_str().unwrap();let secret=client["client_secret"].as_str().unwrap();
+    let client=if let Some((id,_))=cimd {
+        serde_json::json!({"client_id":id})
+    }else{
+        let registration=serde_json::json!({"redirect_uris":[callback],"token_endpoint_auth_method":"client_secret_post"}).to_string();
+        serde_json::from_slice(&invoke(server,"POST","/oauth/register",registration.as_bytes(),Some("application/json")).body).unwrap()
+    };
+    let id=client["client_id"].as_str().unwrap();
+    let secret=client["client_secret"].as_str().map(|v|format!("&client_secret={v}")).unwrap_or_default();
     let verifier="V".repeat(43);
     let alphabet=b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
     let mut challenge=String::new();
@@ -417,13 +457,87 @@ fn backend_access(server:&mut agent_bridge_oauth_server::OAuthServer,state:&std:
     let target=format!("/oauth/authorize?response_type=code&client_id={id}&redirect_uri={callback}&code_challenge_method=S256&code_challenge={challenge}&state=late-body");
     assert_eq!(invoke(server,"GET",&target,b"",None).status,200);
     let pending=owner.pending_requests().unwrap().into_iter().find(|request|request.client_id==id).unwrap();
-    owner.approve_request(&pending.id,|_|true).unwrap();
+    owner.approve_request(&pending.id,|r|r.id==pending.id && r.client_id==id && r.redirect_uri==callback
+        && (cimd.is_none() || r.cimd_access.as_ref().is_some_and(|s|s.contains("fully-unlocked") && s.contains("os-user")))).unwrap();
     let accepted=invoke(server,"GET",&target,b"",None);
     let location=&accepted.headers.iter().find(|(name,_)|name=="location").unwrap().1;
     let code=location.split_once('?').unwrap().1.split('&').find_map(|part|part.strip_prefix("code=")).unwrap();
-    let form=format!("grant_type=authorization_code&client_id={id}&client_secret={secret}&redirect_uri={callback}&code={code}&code_verifier={verifier}");
+    let form=format!("grant_type=authorization_code&client_id={id}{secret}&redirect_uri={callback}&code={code}&code_verifier={verifier}");
     let tokens:Value=serde_json::from_slice(&invoke(server,"POST","/oauth/token",form.as_bytes(),Some("application/x-www-form-urlencoded")).body).unwrap();
     tokens["access_token"].as_str().unwrap().to_owned()
+}
+
+#[cfg(all(windows,feature="qualification"))]
+#[tokio::test]
+async fn cimd_unified_bearer_obeys_local_file_scope_and_live_downgrade() {
+    use serde_json::json;
+    use std::io::Read;
+    let _serial=BACKEND_TEST_OWNER.lock().unwrap_or_else(|p|p.into_inner());
+    let fixture=Fixture::new();
+    let private=fixture.root.join("private");
+    agent_bridge_lifecycle::initialize_operator_settings(&private).unwrap();
+    for p in ["browser","windows","desktops"] { fs::create_dir(private.join(p)).unwrap(); }
+    let env=|name:&str|std::env::var(name).unwrap();
+    let native=env("AGENT_BRIDGE_NATIVE_TEST_BUNDLE");
+    let seal=env("AGENT_BRIDGE_NATIVE_TEST_MANIFEST_SHA256");
+    let mut selection=json!({"version":1,"policy_version":1,"private_root":private,
+        "catalogue_sha256":crate::capability_manifest::CODE_MODE_CATALOGUE_SHA256,
+        "file_scope":{"kind":"os-user"},"allow_import":false,"read_batches":true,"code_mode":true,
+        "browser":{"bundle_root":env("AGENT_BRIDGE_BROWSER_BUNDLE"),"manifest_sha256":env("AGENT_BRIDGE_BROWSER_MANIFEST_SHA256"),
+            "state_root":private.join("browser")},
+        "windows":{"bundle_root":native,"manifest_sha256":seal,"state_root":private.join("windows")},
+        "agent_desktop":{"bundle_root":native,"manifest_sha256":seal,"state_root":private.join("desktops"),"desktops":[]}});
+    let manifest=fixture.root.join("settings/unified-v1.json");
+    crate::write_private(&manifest,selection.to_string());
+    let external=fixture.root.join("marker.txt");
+    fs::write(&external,"initial").unwrap();
+    let id="https://claude.ai/oauth/mcp-oauth-client-metadata";
+    let callback="https://claude.ai/api/mcp/auth_callback";
+    let mut args=fixture.args();
+    args[9]="fully-unlocked".into();
+    args.truncate(19);
+    args.extend(["--enable-settings-tools","--enable-processes","--unified-v1","--cimd-separate-from",
+        "https://dcr.example.invalid","--cimd-client",id,callback].map(str::to_owned));
+    let config=||WorkstationConfig::from_cli_args(&args).unwrap();
+    let mut running=start_backend(config()).await.unwrap();
+    let owner=running.owner.as_ref().unwrap();
+    let token=backend_access_for(&mut owner._oauth.lock().unwrap(),&fixture.root.join("oauth-workstation"),Some((id,callback)));
+    let port=fixture.port;
+    let call=|name:&str,arguments:Value| {
+        let body=json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":name,"arguments":arguments}}).to_string();
+        let request=format!("POST /mcp HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nAuthorization: Bearer {token}\r\n\
+            Content-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",body.len());
+        tokio::task::spawn_blocking(move || {
+            let mut socket=TcpStream::connect((Ipv4Addr::LOCALHOST,port)).unwrap();
+            socket.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+            socket.write_all(request.as_bytes()).unwrap();
+            let mut response=String::new();
+            socket.read_to_string(&mut response).unwrap();
+            assert!(response.starts_with("HTTP/1.1 200 "));
+            let rpc:Value=serde_json::from_str(response.split_once("\r\n\r\n").unwrap().1).unwrap();
+            assert!(rpc.get("error").is_none(),"{rpc}");
+            rpc["result"].clone()
+        })
+    };
+    let read=call("desktop_read_file",json!({"path":external})).await.unwrap();
+    let observed:Value=serde_json::from_str(read["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(observed["content"],"initial");
+    let write=call("desktop_write_file",json!({"path":external,"content":"updated","mode":"rewrite",
+        "observation_id":observed["observation_id"]})).await.unwrap();
+    assert_ne!(write["isError"],true);
+    assert_eq!(fs::read_to_string(&external).unwrap(),"updated");
+    assert_eq!(call("desktop_read_file",json!({"path":manifest})).await.unwrap()["isError"],true);
+    owner.profile.set(DesktopProfile::FullControl).unwrap();
+    assert_eq!(call("desktop_read_file",json!({"path":external})).await.unwrap()["isError"],true);
+    assert!(running.shutdown().await.unwrap().clean);
+    let mut running=start_backend(config()).await.unwrap();
+    assert!(call("desktop_read_file",json!({"path":external})).await.unwrap().to_string().contains("updated"));
+    assert!(running.shutdown().await.unwrap().clean);
+    selection["file_scope"]=json!({"kind":"workspace"});
+    fs::write(&manifest,selection.to_string()).unwrap();
+    let refusal=start_backend(config()).await.err().unwrap();
+    assert!(refusal.to_string().contains("cimd_requires_dedicated_workstation"));
+    assert!(TcpListener::bind((Ipv4Addr::LOCALHOST,port)).is_ok());
 }
 
 #[tokio::test]

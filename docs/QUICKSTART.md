@@ -2,7 +2,7 @@
 
 Use ChatGPT Web or Gemini Web as a local agent with Agent Bridge. Your AI stays in its web chat and uses your provider's applicable subscription allowance; Agent Bridge runs authorized local tools without a separate model API key. Quotas are provider-controlled and may be shared with other products.
 
-For a desktop installation, choose the [signed release](https://github.com/ironlegends/AgentBridge/releases/latest) for [Windows x64](#install-the-windows-release-portable-zip), macOS Apple Silicon or Ubuntu 24.04 x64. [Release notes](RELEASE-v2.8.0.md) cover verification and rollback. For just the Windows CLI, verify and extract `agent-bridge-2.8.0-x86_64-pc-windows-msvc.zip` and run `.\agent-bridge.exe --version`.
+For a desktop installation, choose the [signed release](https://github.com/ironlegends/AgentBridge/releases/latest) for [Windows x64](#install-the-windows-release-portable-zip), macOS Apple Silicon or Ubuntu 24.04 x64. [Release notes](RELEASE-v2.9.0.md) cover verification and rollback. For just the Windows CLI, verify and extract `agent-bridge-2.9.0-x86_64-pc-windows-msvc.zip` and run `.\agent-bridge.exe --version`.
 
 ---
 
@@ -56,7 +56,7 @@ Run `app/src-tauri/target/debug/agent-bridge-desktop-app` from the repository or
 3. Extract the archive into a new, user-writable versioned directory, for example `%LOCALAPPDATA%\Programs\AgentBridge\<version>`. Do not extract over a previous version. `release-manifest.json` lists every member with its SHA-256.
 4. Point the native configuration (below) at the bundled resources under `resources/automation/` and start `agent-bridge-desktop-app.exe --config <absolute-path>`.
 
-**Update.** Extract into a new directory and quit the running application. Back up the settings, database and private `audit-history` with all writers stopped. Keep the selected automation directories in place. Run the new CLI with `manifest check <private-settings-directory> --project <absolute-project-directory>` for an existing unified selection. Add `--release <extracted-directory>` only to check that selection against those exact bundled resources. The 2.8.0 browser worker has a new digest. Changing the selection requires new consent. Follow the [offline migration steps](#3-directory-layout-three-disjoint-roots) if the schema changes, then update the login task and shortcut.
+**Update.** Extract into a new directory and quit the running application. Back up the settings, database and private `audit-history` with all writers stopped. Keep the selected automation directories in place. Run the new CLI with `manifest check <private-settings-directory> --project <absolute-project-directory>` for an existing unified selection. Add `--release <extracted-directory>` only to check that selection against those exact bundled resources. Changing the selection requires new consent. Follow the [offline migration steps](#3-directory-layout-three-disjoint-roots) if the schema changes, then update the login task and shortcut.
 
 **Rollback.** Quit the new version. Preserve its private history separately and restore the previous history before starting an older writer. Version 2.7 can permanently discard [traced records and entries for new MCP methods](MCP-MODERNIZATION.md#trace-context-sep-414). After a schema change follow the [offline restore instructions](#3-directory-layout-three-disjoint-roots). Restore the previous task, shortcut and authorized selection. See [unified desktop](UNIFIED-DESKTOP.md).
 
@@ -96,15 +96,17 @@ Keep the staging directory produced by `package-desktop.py` beside the ZIP with 
 pwsh -NoProfile -File scripts/windows/install-release.ps1 -Action VerifySetup -Archive <desktop.zip> -Checksums <SHA256SUMS> -Signature <SHA256SUMS.sig>
 ```
 
-This read-only check requires [valid embedded Authenticode signatures](https://learn.microsoft.com/en-us/powershell/module/microsoft.powershell.security/get-authenticodesignature) and timestamp certificates on all Windows images. A catalog signature alone fails. Keep staging paths short enough for Windows signature verification. The 2.8.0 portable ZIP uses detached signing and does not pass this additional check.
+This read-only check requires [valid embedded Authenticode signatures](https://learn.microsoft.com/en-us/powershell/module/microsoft.powershell.security/get-authenticodesignature) and timestamp certificates on all Windows images. A catalog signature alone fails. Keep staging paths short enough for Windows signature verification. The 2.9.0 portable ZIP uses detached signing and does not pass this additional check.
 
-The source-only NSIS recipe repeats the check at build time. Supply absolute paths for `AB_PWSH`, `AB_ARCHIVE`, `AB_SUMS`, `AB_SIGNATURE` and `AB_SETUP`. Set `AB_ARCHIVE_NAME` to the ZIP filename and `AB_ARCHIVE_SHA256` to its lowercase signed digest. Use the Windows compiler with `/NOCONFIG`. The embedded installer checks that same digest and requires interactive consent. Review and sign the finished installer separately before distribution. No setup executable, automatic login registration or automatic updater ships in 2.8.0.
+The source-only NSIS recipe repeats the check at build time. Supply absolute paths for `AB_PWSH`, `AB_ARCHIVE`, `AB_SUMS`, `AB_SIGNATURE` and `AB_SETUP`. Set `AB_ARCHIVE_NAME` to the ZIP filename and `AB_ARCHIVE_SHA256` to its lowercase signed digest. Use the Windows compiler with `/NOCONFIG`. The embedded installer checks that same digest and requires interactive consent. Review and sign the finished installer separately before distribution. No setup executable, automatic login registration or automatic updater ships in 2.9.0.
 
 ### Run a unified native Workstation
 
 Prepare the private state directories below, then create a versioned `workstation-app.json` with the existing workstation arguments. Launch the desktop executable with `--config <absolute-path>`. The app owns the embedded Rust runtime and uses native IPC for operator controls. Only Windows manages an optional tunnel. On macOS and Linux, keep `"tunnel": null` and see [Unix service controls](UNIX-PARITY.md#capability-matrix).
 
 On Windows, use one current-user login task with `--background` and a foreground shortcut to the same executable and config. Close hides the window; explicit Quit stops the managed stack. Existing installations need a controlled handoff from the prior owner before this app starts. Follow [the native configuration and migration guide](UNIFIED-DESKTOP.md).
+
+For a new Windows unified connection, check the default shown in `agent-bridge manifest --help`. Version 2.9.0 generates `restricted-code-mode` (50 tools) for `read-only`, `workspace-write` or `full-control` startup. For `fully-unlocked`, specify `--edition code-mode` or use `--edition original` for the previous 46 tools. A dedicated read-only Web connection uses `--edition web-code` (10 tools). [Generate and check the manifest](WORKSTATION-MODES.md#generate-and-check-unified-v1json-locally) before starting with `--unified-v1`. A changed selection requires fresh OAuth consent. Generation leaves running connections alone.
 
 ### Attach to a Workstation
 
@@ -219,6 +221,8 @@ These connections use your existing web chat, not a separate model API. Where pr
 | Local MCP harness | `stdio`, or the local mission HTTP service | No Secure MCP Tunnel account or runtime key is required. |
 
 ### 5.1 Prepare the authenticated Workstation relay
+
+For the [first read-only task](../README.md#getting-started), point `--project` at the folder containing only `PLAN.txt`. In the example below, replace `--profile workspace-write` with `--profile read-only` and omit `--enable-task-rooms` and `--enable-settings-tools`. Keep the operator panel on loopback. Only the authenticated Workstation port belongs behind your HTTPS proxy.
 
 Reuse an already running relay with the intended project, startup profile, private state and HTTPS origin. Do not launch a second owner against its OAuth directory. For a new installation, initialize the database and settings as described above, then start this process in its own terminal or operating-system supervisor:
 
@@ -352,22 +356,33 @@ Mode changes in the attached Tauri panel stay within the startup ceiling and pre
 | Native file result is `{}` | Use a current Agent Bridge build and test `desktop_read_file` itself; a process-based fallback does not prove the native path. |
 
 <a id="optional-isolated-chatgpt-cimd-pilot"></a>
+<a id="optional-isolated-cimd-pilot"></a>
 
-### Optional isolated CIMD pilot
+### Connect a pinned CIMD client
 
-Keep the existing DCR listener and tunnel unchanged. For local qualification, select `--profile read-only` on a separate `gemini workstation` listener and add `--cimd-separate-from <https-existing-dcr-origin>`. The pilot rejects `--unified-v1`. Give it a different HTTPS origin, loopback port and new owner-private OAuth state. Use a disposable project and separate database, settings and lifecycle directories. The reference DCR origin is operator-declared, not a check for DNS or tunnel aliases. Do not repoint an existing connector or reuse its state.
+Keep the current DCR listener and tunnel running. Create a separate `gemini workstation` listener with its own HTTPS origin, loopback port, empty owner-private OAuth state, database, settings and lifecycle directories. Start with a disposable project. Check the tunnel routing yourself. Agent Bridge compares the declared DCR origin with the CIMD issuer and cannot detect DNS or tunnel aliases.
 
-The flag alone selects the [ChatGPT document](https://chatgpt.com/oauth/client.json) and its stable callback, as in 2.8.0. In the current source, add `--cimd-client <https-document> <exact-callback>` to pin another client. Use a fresh state directory per pair. For [Claude](https://claude.ai/oauth/mcp-oauth-client-metadata), append these arguments to the isolated listener command.
+**Choose the access before connecting.**
+
+- For the original read-only pilot, use `--profile read-only --cimd-separate-from <https-existing-dcr-origin>`. This defaults to the [ChatGPT document](https://chatgpt.com/oauth/client.json) and its stable callback. Add `--cimd-client <https-document> <exact-callback>` for a different pair.
+- For a unified Windows Workstation, [generate and check a new manifest](WORKSTATION-MODES.md#generate-and-check-unified-v1json-locally). Match the edition to the startup profile. Start with `--file-scope workspace`. The listener requires `--unified-v1`, `--cimd-separate-from` and an explicit `--cimd-client` with an HTTPS callback.
+- **Fully Unlocked can run programs with your Windows account's permissions.** Selecting `--edition code-mode --file-scope os-user` during generation and `--profile fully-unlocked` at startup also lets file tools reach personal files outside the project. Lowering the live profile restores the workspace boundary for these tools. Use new OAuth state and fresh consent for any change of client, callback, startup profile or manifest.
+
+For [Claude](https://claude.ai/oauth/mcp-oauth-client-metadata), use the following options with the unified listener. Replace the example DCR origin with your existing one.
 
 ```text
---cimd-client https://claude.ai/oauth/mcp-oauth-client-metadata https://claude.ai/api/mcp/auth_callback
+--unified-v1 --cimd-separate-from https://dcr.example.org --cimd-client https://claude.ai/oauth/mcp-oauth-client-metadata https://claude.ai/api/mcp/auth_callback
 ```
 
-Use interactive enrollment for this issuer. Compare the full request ID with the one on the authorization page, especially when two requests use the same client. Verify the document URL and exact callback. The client declares its own name. Only public clients offering `none` with `S256` PKCE qualify. During enrollment a mismatched callback returns HTTP 400 without a redirect or document fetch. HTTP 503 can indicate an unavailable document for a matching callback. This issuer rejects DCR, client secrets and JWT assertions. The advertised HTTPS OAuth endpoints must be independently reachable even with a Secure MCP Tunnel. Existing DCR clients need no change.
+1. Enable the ten-minute enrollment window on the new issuer. In [Claude Connectors](https://claude.ai/customize/connectors), add its HTTPS `/mcp` URL and select Claude's OAuth client (CIMD).
+2. Compare the **full request ID** on the authorization page with the local approval request. Check the client document URL, resource, maximum profile, file scope and tool contract. The client supplies its own display name.
+3. Paste the exact callback `https://claude.ai/api/mcp/auth_callback`. Approve only the matching request, then refresh the same authorization page. For a unified connection, check `desktop_policy_status` for the active profile and file scope before using files.
+
+Only public clients offering `none` with `S256` PKCE qualify. During enrollment a mismatched callback returns HTTP 400 without a redirect or document fetch. HTTP 503 can indicate an unavailable document for a matching callback. This issuer rejects DCR, client secrets and JWT assertions. The advertised HTTPS OAuth endpoints must be independently reachable even with a Secure MCP Tunnel.
 
 For [local Antigravity clients](https://antigravity.google/docs/mcp/), use `--cimd-client https://antigravity.google/oauth/client-metadata.json https://antigravity.google/oauth-callback`. This pair excludes Remote Agents.
 
-Local tests used public ChatGPT, Claude and Antigravity documents. Hosted sign-in remains unverified. Keep Gemini Web on DCR until its own document and exact app-specific callback are verified. See [client restrictions](ARCHITECTURE.md#any-client-oauth-trust-boundary).
+Local tests used public ChatGPT, Claude and Antigravity documents. Hosted sign-in with unified access remains unverified. Keep Gemini Web on DCR until its own document and exact app-specific callback are verified. See [client restrictions](ARCHITECTURE.md#any-client-oauth-trust-boundary).
 
 ### 5.5 Gemini Web and optional Missions-only connections
 
@@ -389,7 +404,7 @@ Use audience `missions` for its local OAuth commands. Verify `agent_bridge_statu
 
 The unauthenticated `agent-bridge start` / `serve` mission HTTP listener is local-only and is not the upstream for this Web connection guide. Local MCP clients can continue using it without a tunnel.
 
-For coordinating existing Mission subtasks with already-filed ChatGPT Web or Gemini Web worker threads from a trusted local Codex session (without changing the 46-tool catalogue, OAuth, or SQLite schema), see [Web Worker Dispatch (Codex Coordination)](WEB-DISPATCH.md) and [`skills/agent-bridge-web-dispatch/SKILL.md`](../skills/agent-bridge-web-dispatch/SKILL.md).
+For coordinating existing Mission subtasks with already-filed ChatGPT Web or Gemini Web worker threads from a trusted local Codex session (without changing the selected catalogue, OAuth, or SQLite schema), see [Web Worker Dispatch (Codex Coordination)](WEB-DISPATCH.md) and [`skills/agent-bridge-web-dispatch/SKILL.md`](../skills/agent-bridge-web-dispatch/SKILL.md).
 
 ### Connect a local MCP client (Claude Code, Codex)
 
@@ -666,7 +681,8 @@ Usage groups separate boots, sessions, clients, catalogues and methods. Bytes
 measure MCP traffic. Provider tokens and billed cost are unknown for that traffic.
 The Windows Missions panel can show the last provider token counter for a completed
 local review when the ephemeral thread and turn match. It stays in memory, outside
-the mission summary. No estimate or cost is inferred from request duration or size.
+the mission summary. The separate [Code Mode dashboard](WORKSTATION-MODES.md#check-code-mode-usage)
+estimates tool context locally. It does not report provider charges.
 
 If the quota prevents the assigned agent from continuing, the attached
 mission owner can release the subtask through an already authorized client.

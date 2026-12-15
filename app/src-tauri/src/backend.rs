@@ -422,6 +422,7 @@ fn map_attached_oauth(value: Value) -> Value {
         "id": row["id"], "clientId": row["client_id"], "clientName": row["client_name"], "provider": row["provider"],
         "redirectUri": row["redirect_uri"], "resource": row["resource"], "scope": row["scope"],
         "expiresEpochMs": row["expires_epoch_ms"], "audience": row["audience"],
+        "cimdAccess": row["cimd_access"],
         "capability": row.get("capability").cloned().unwrap_or_else(|| json!({"kind":"legacy"})),
     })).collect::<Vec<_>>()).unwrap_or_default();
     json!({
@@ -980,6 +981,7 @@ pub fn get_oauth_pending(runtime: &AppRuntime) -> Result<Value, String> {
                         "expiresEpochMs": req.expires_epoch_ms,
                         "audience": format!("{:?}", req.audience),
                         "capability": req.capability,
+                        "cimdAccess": req.cimd_access,
                     })
                 })
                 .collect();

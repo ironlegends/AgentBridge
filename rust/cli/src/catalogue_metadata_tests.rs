@@ -334,7 +334,12 @@ fn build_portable_workstation(fix: &TempFixture, startup: DesktopProfile, code: 
         crate::read_batches::attach(files.clone(), live.clone(), &mut catalogue, &mut handlers);
         crate::code_mode::attach(files, live, &mut catalogue, &mut handlers);
         crate::compact::attach(&mut catalogue, &mut handlers);
+        check_read_instructions(&catalogue, &handlers, true, true);
+        handlers.remove("desktop_read_batch");
+        check_read_instructions(&catalogue, &handlers, true, false);
+        handlers.remove("bridge_execute");
     }
+    check_read_instructions(&catalogue, &handlers, false, false);
     catalogue
 }
 
@@ -584,6 +589,27 @@ fn stdio_workspace_write_assembled_catalogue_adds_exact_five_tool_delta() {
         }
         if let Some(annotations) = &tool.annotations {
             validate_annotations(&tool.name, annotations).unwrap();
+        }
+    }
+}
+
+fn check_read_instructions(tools: &[ToolDefinition], handlers: &ToolMapHandler, code: bool, batch: bool) {
+    use agent_bridge_gateway::modern::{CAPABILITIES_KEY, VERSION, VERSION_KEY};
+    let config = super::unified::workstation_config(tools, handlers);
+    let router = McpGateway::new(config, tools.to_vec(), handlers.clone());
+    for (method, params) in [
+        ("initialize", json!({"protocolVersion":"2025-11-25"})),
+        ("server/discover", json!({"_meta":{(VERSION_KEY):VERSION, (CAPABILITIES_KEY):{}}})),
+    ] {
+        let frame = json!({"jsonrpc":"2.0","id":1,"method":method,"params":params});
+        let reply: Value = serde_json::from_str(&router.handle_str(&frame.to_string()).unwrap()).unwrap();
+        let result = reply.get("result").unwrap();
+        if code {
+            let instructions = result["instructions"].as_str().expect("missing Code Mode guidance");
+            assert!(instructions.contains("bridge_execute"));
+            assert_eq!(instructions.contains("desktop_read_batch"), batch);
+        } else {
+            assert!(result.get("instructions").is_none());
         }
     }
 }
