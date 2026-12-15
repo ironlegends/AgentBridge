@@ -1,5 +1,4 @@
 [workspace]
-exclude = ["patches/glib-0.18.5"]
 
 [package]
 name = "agent-bridge-desktop-app"
@@ -19,7 +18,7 @@ tauri-build = { version = "2.7", features = [] }
 [dependencies]
 # custom-protocol selects Tauri's production context. Without it, the
 # generated context embeds the checkout directory (dev-mode config_parent).
-tauri = { version = "2.12", features = ["tray-icon", "image-png", "custom-protocol"] }
+tauri = { version = "2.13", features = ["tray-icon", "image-png", "custom-protocol"] }
 tauri-plugin-single-instance = "2"
 tauri-plugin-dialog = "2.8"
 tauri-plugin-opener = "2.7"
@@ -50,9 +49,6 @@ systemd-user-fixture = []
 
 [dev-dependencies]
 glob = "0.3"
-
-[patch.crates-io]
-glib = { path = "patches/glib-0.18.5" }
 
 [lints.clippy]
 dbg_macro = "deny"

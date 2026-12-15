@@ -4,7 +4,7 @@ This document defines the minimum supported release boundary, not a claim that t
 
 ## Target
 
-Agent Bridge 2.9.0 targets Windows 10/11 x64, macOS Apple Silicon and Ubuntu 24.04 x64. Each desktop package requires its own native qualification. Version 2.9.0 provides a standalone CLI ZIP for Windows. Development builds also produce `.tar.gz` candidates for both Unix targets. The [Unix packager](../scripts/rust/package-desktop-unix.md) reuses the exact CLI verified in the desktop package. The local Tauri app runs as a standard interactive user and can own the MCP listener and optional secure tunnel. See the [platform matrix](UNIX-PARITY.md#capability-matrix) for the operation-level limits.
+Agent Bridge 2.9.0 targets Windows 10/11 x64, macOS Apple Silicon and Ubuntu 24.04 x64. Each desktop package requires its own native qualification. Version 2.9.0 provides a standalone CLI ZIP for Windows. Unix desktop builds on both release channels also produce `.tar.gz` CLI candidates for both Unix targets. The [Unix packager](../scripts/rust/package-desktop-unix.md) reuses the exact CLI verified in the desktop package. The local Tauri app runs as a standard interactive user and can own the MCP listener and optional secure tunnel. See the [platform matrix](UNIX-PARITY.md#capability-matrix) for the operation-level limits.
 
 | Capability | Release boundary |
 | --- | --- |
@@ -13,7 +13,7 @@ Agent Bridge 2.9.0 targets Windows 10/11 x64, macOS Apple Silicon and Ubuntu 24.
 | Fully Unlocked terminal and fixed diagnostics | Required at the normal account's authority, owned processes, hidden console by default, bounded outputs and verified shutdown. No implicit elevation. |
 | Explicit os-user file scope | Required for the selected Fully Unlocked configuration. Confirm read, create, rewrite, append, edit, move, revocation and protected boundaries using real fixtures. |
 | Browser | Qualify each supported action with isolated fixtures; persistent-profile reopen and resource cleanup are release-relevant. Any remaining experimental operation must be clearly marked and fail safely. |
-| Restricted process execution | A known unsupported Low-IL configuration must refuse explicitly, never fall back to current-user execution. This does not constitute functional Low-IL support. |
+| Restricted process execution | Required on Windows for a pinned project command under the Low-IL restricted token. On a standard account, confirm the child starts and is denied writes outside the project and to the registry. A failed check must refuse explicitly, never fall back to current-user execution. |
 | Native capture, Agent Desktop and visible input | Experimental until exact packaged resources, consent and observable effects are qualified. Unsupported operations must explicitly refuse. |
 | Scheduled missions and operator-approved code reviews | Qualify approval, durable emergency stop, restart recovery and unresolved review intent handling; the selected Codex review path requires a pinned, signed Windows executable and compatible read-only handshake. |
 | Desktop Git checkpoints | Qualify current physical repository binding, profile restrictions, redacted diffs, confirmed restore and publication confirmation. |

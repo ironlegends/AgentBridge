@@ -7,21 +7,6 @@ use std::io::Write;
 
 const MAX_STDIN_TOTAL: usize = 2048;
 
-/// Compatibility decision #96: the exact approved public echo image passes
-/// the access/identity preflight but exits in loader initialization with
-/// STATUS_DLL_INIT_FAILED (0xC0000142). Access to required system DLLs is
-/// denied by the unchanged restricted token. No safe compatible launcher
-/// has been qualified. This is a capability refusal, not a permission grant
-/// or an uncertain command outcome. A local command approval is insufficient.
-pub const PROJECT_LOW_IL_UNQUALIFIED: &str =
-    "PROCESS_LOW_IL_UNQUALIFIED: Windows restricted project startup is not qualified; no process started";
-
-/// No runtime toggle, request parameter, token replacement or fallback.
-/// Reopening requires a reviewed product change and actual launch qualification.
-pub fn require_project_launch_qualification() -> Result<()> {
-    Err(refused(PROJECT_LOW_IL_UNQUALIFIED))
-}
-
 
 /// Output and status observed from this exact owned Job, never an external PID.
 pub struct ProjectProcessSnapshot {
@@ -51,9 +36,6 @@ unsafe impl Send for RestrictedProjectProcess {}
 
 impl PreparedProjectCommand {
     pub fn start(self) -> Result<RestrictedProjectProcess> {
-        // Enforce even for a direct lifecycle caller with a fully prepared,
-        // locally authorized command. No Job, pipe or child is created.
-        require_project_launch_qualification()?;
         self.start_impl(
             #[cfg(all(test, feature = "low-il-specimen"))]
             false,
@@ -256,12 +238,6 @@ impl RestrictedProjectProcess {
             thread::sleep(Duration::from_millis(10));
         }
     }
-}
-#[cfg(test)]
-#[test]
-fn unqualified_project_launch_has_a_deterministic_pre_start_refusal() {
-    assert!(matches!(require_project_launch_qualification(),
-        Err(GitRevisionError::Refused(reason)) if reason==PROJECT_LOW_IL_UNQUALIFIED));
 }
 
 // Test-only passive observation of Windows launch-time debug events. No
