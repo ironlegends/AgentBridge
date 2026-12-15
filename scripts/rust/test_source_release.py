@@ -35,6 +35,7 @@ DESKTOP_INPUTS = {
     "app/src-tauri/icons/icon.png": b"tracked primary icon",
     "app/src-tauri/icons/icon.ico": b"tracked Windows icon",
     "app/ui/index.html": b"<html><script src='app.js'></script></html>\n",
+    "app/ui/agent-bridge.svg": b"<svg/>\n",
     "app/ui/app.js": b"document.title = 'fixture';\n",
     "app/ui/styles.css": b"body { margin: 0; }\n",
     "app/tests/live-profile.test.cjs": b"require('node:test')('fixture', () => {});\n",
@@ -164,6 +165,7 @@ class DesktopSourceArchiveTests(unittest.TestCase):
 
     def test_archive_retains_exact_readme_images_and_excludes_unrelated_images(self):
         images = {
+            "docs/architecture-overview.svg": b"<svg/>\n",
             "docs/images/desktop-guide.png": b"indexed guide image",
             "docs/images/desktop-views.png": b"indexed views image",
         }
@@ -171,7 +173,7 @@ class DesktopSourceArchiveTests(unittest.TestCase):
             self.write(name, expected)
         unrelated = "docs/images/unrelated.png"
         self.write(unrelated, b"unrelated tracked image")
-        self.git("add", "--", "docs/images")
+        self.git("add", "--", "docs")
         contents = self.entries(self.archive("documentation.zip"))
         for name, expected in images.items():
             with self.subTest(path=name):
@@ -179,10 +181,14 @@ class DesktopSourceArchiveTests(unittest.TestCase):
                 self.assertEqual(contents[name], expected)
         self.assertNotIn(unrelated, contents)
 
-    def test_missing_indexed_desktop_lockfile_refuses_an_incomplete_release(self):
-        self.git("rm", "--cached", "app/src-tauri/Cargo.lock")
-        with self.assertRaisesRegex(ValueError, r"missing required index files: .*app/src-tauri/Cargo.lock"):
-            self.archive("incomplete.zip")
+    def test_missing_desktop_input_refuses_an_incomplete_release(self):
+        for name in ("app/src-tauri/Cargo.lock", "app/ui/agent-bridge.svg"):
+            with self.subTest(path=name):
+                self.git("rm", "--cached", name)
+                with self.assertRaisesRegex(ValueError, "missing required index files") as error:
+                    self.archive("incomplete.zip")
+                self.assertIn(name, str(error.exception))
+                self.git("add", "--", name)
 
     def test_unified_source_archive_contains_real_runtime_build_inputs_without_private_state(self):
         for name, contents in UNIFIED_INPUTS.items():

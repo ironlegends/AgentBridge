@@ -185,6 +185,27 @@ impl CimdClient {
     pub fn id(&self) -> &str { &self.id }
     pub fn callback(&self) -> &str { &self.callback }
     pub fn provider(&self) -> ConnectorClient { self.provider }
+    /// Exact local registration included in the unified Workstation manifest.
+    pub fn unified_registration(&self) -> Value {
+        json!({"mode":"unified-v1","cimd":self.id,"callback":self.callback})
+    }
+
+    pub(crate) fn review_access(&self,manifest:&Value,resource:&str)->Result<String>{
+        let base=&manifest["legacy_physical_authority"];
+        let invalid=OAuthError::Invalid("cimd_manifest_authority_mismatch");
+        if !self.callback.starts_with("https://") || manifest["purpose"]!="agent-bridge.unified-v1.exact-authority"
+            || base["oauth_resource"]!=resource || base["oauth_client_registration"]!=self.unified_registration()
+        {return Err(invalid);}
+        let Some(profile @ ("read-only"|"workspace-write"|"full-control"|"fully-unlocked"))=base["profile"].as_str()
+            else {return Err(invalid);};
+        let scope=match manifest["selection"]["file_scope"]["kind"].as_str() {
+            Some("workspace")=>"workspace",
+            Some("allowed-roots")=>"allowed folders",
+            Some("os-user")=>"os-user (your Windows account when fully unlocked)",
+            _=>return Err(invalid),
+        };
+        Ok(format!("CIMD · Maximum profile: {profile} · Files: {scope}"))
+    }
 }
 impl Default for CimdClient {
     fn default() -> Self {

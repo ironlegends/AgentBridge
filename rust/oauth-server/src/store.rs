@@ -371,6 +371,15 @@ pub(crate) struct LocalFiles {
     enrollment: PathBuf,
 }
 impl LocalFiles {
+    pub fn manifest(&self,identity:&CapabilityIdentity)->Result<Vec<u8>>{
+        let CapabilityIdentity::UnifiedV1 {manifest_sha256,..}=identity
+            else {return Err(OAuthError::Invalid("legacy_has_no_unified_manifest"));};
+        if !identity.validate(){return Err(OAuthError::Invalid("invalid_local_capability"));}
+        let root=self.requests.parent().ok_or(OAuthError::PrivateState("missing_state_parent"))?;
+        read_private(&root.join(format!("unified-v1-{manifest_sha256}.json")),256*1024)?
+            .ok_or(OAuthError::PrivateState("missing_unified_manifest"))
+    }
+
     pub fn open(root:&Path,policy:&Policy)->Result<Self>{
         let root=platform::root(root)?;
         let workstation=policy.audience==Audience::Workstation;
@@ -383,8 +392,11 @@ impl LocalFiles {
         if !token_shape(id){return Err(OAuthError::Invalid("invalid_request_id"));}
         let path=self.requests.join(format!("{id}.json"));
         match read_private(&path,MAX_SMALL)?{
-            Some(bytes)=>Ok(Some(serde_json::from_slice(&bytes)
-                .map_err(|_|OAuthError::Incompatible("local_request_invalid"))?)),
+            Some(bytes)=>{
+                let request:ApprovalRequest=serde_json::from_slice(&bytes)
+                    .map_err(|_|OAuthError::Incompatible("local_request_invalid"))?;
+                Ok((request.id==id).then_some(request))
+            }
             None=>Ok(None)
         }
     }

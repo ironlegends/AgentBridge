@@ -22,7 +22,8 @@ DESKTOP_BUILD_INPUTS = {
     "app/src-tauri/src/lib.rs", "app/src-tauri/src/main.rs",
     "app/src-tauri/icons/32x32.png", "app/src-tauri/icons/128x128.png",
     "app/src-tauri/icons/128x128@2x.png", "app/src-tauri/icons/icon.png",
-    "app/src-tauri/icons/icon.ico", "app/ui/index.html", "app/ui/app.js", "app/ui/styles.css",
+    "app/src-tauri/icons/icon.ico", "app/ui/index.html", "app/ui/agent-bridge.svg",
+    "app/ui/app.js", "app/ui/styles.css",
 }
 DESKTOP_EXCLUDED_DIRS = {"target", "vendor", "node_modules", "__pycache__", "cache", "caches"}
 DESKTOP_PRIVATE_FILES = {
@@ -187,7 +188,7 @@ WEB_DISPATCH_SKILL_FILES = {
 EXACT = {*REVIEWED_RELEASE_INPUTS, "Cargo.toml", "Cargo.lock", "LICENSE", "NOTICE", "README.md", "CHANGELOG.md", "CONTRIBUTING.md", "SECURITY.md", "contracts/mission-tools-v1.json",
          "contracts/stdio-workspace-tool-docs.json", "contracts/workstation-tool-docs.json",
          "contracts/task-room-v1.json",
-         "docs/images/desktop-guide.png", "docs/images/desktop-views.png",
+         "docs/architecture-overview.svg", "docs/images/desktop-guide.png", "docs/images/desktop-views.png",
          "rust/cli/windows/agent-bridge.manifest",
          "rust/cli/src/browser_docs/interaction_fixture.html",
          "rust/cli/src/browser_docs/transfer_witness.txt", "rust/cli/src/ui_assets.html",
