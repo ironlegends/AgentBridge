@@ -970,8 +970,7 @@ fn project_start_with_snapshot(settings:&Path,root:&Path,database:&Path,
     ->ProcessResult<(String,LiveProject,bool)>
 {
     use agent_bridge_lifecycle::git_revision_windows::{
-        prepare_project_command,ProjectCommandSpec,GitRevisionError,
-        require_project_launch_qualification,PROJECT_LOW_IL_UNQUALIFIED,
+        prepare_project_command,ProjectCommandSpec,
     };
     let executable=PathBuf::from(str_field(a,"executable")?);
     let cwd=PathBuf::from(str_field(a,"cwd")?);
@@ -1009,11 +1008,6 @@ fn project_start_with_snapshot(settings:&Path,root:&Path,database:&Path,
             return Err("PROCESS_INPUT_POLICY_DENIED: unknown private stdin protocol");
         }
     }
-    // Keep local catalogue denials above. Compatibility is not a local
-    // consent question: even an exact predefined grant cannot admit an
-    // unqualified Low-IL launcher. Refuse before policy verification, a
-    // pending confirmation, one-use permit or creation of an owned process.
-    require_project_launch_qualification().map_err(|_|PROJECT_LOW_IL_UNQUALIFIED)?;
     let verifier=FsEnvironmentVerifier;
     let limits=EngineLimits::default();
     let builder=OperatorPolicy::builder(root);
@@ -1093,12 +1087,6 @@ fn project_start_with_snapshot(settings:&Path,root:&Path,database:&Path,
     let id=session_uuid(&request_id)?;
     let native=match prepared.start() {
         Ok(child)=>child,
-        Err(GitRevisionError::Refused(reason)) if reason==PROJECT_LOW_IL_UNQUALIFIED=>{
-            let _=gate.finish(permit,ExecutionOutcome::FailedBeforeStart{
-                reason_code:"restricted_project_startup_unqualified".into(),
-            });
-            return Err(PROJECT_LOW_IL_UNQUALIFIED);
-        },
         Err(_)=>{
             let _=gate.finish(permit,ExecutionOutcome::Uncertain{
                 reason_code:"restricted_launch_unavailable".into(),

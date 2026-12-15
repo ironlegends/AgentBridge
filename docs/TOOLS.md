@@ -241,10 +241,12 @@ Used by full-control workstations and the existing `stdio` path:
 
 | Tool | Purpose |
 | --- | --- |
-| `desktop_start_process` | Requires a SHA-256 pin in `<settings>/commands.json` and refuses arbitrary shells. On Windows, restricted project requests return `PROCESS_LOW_IL_UNQUALIFIED` before job or process creation. Both `PreparedProjectCommand::run` and `start` enforce this refusal. Neither retries with the current account. |
+| `desktop_start_process` | Refuses arbitrary shells. A Windows project program requires either an exact SHA-256 pin and arguments in `<settings>/commands.json` or a one-use local confirmation. An explicit denial takes precedence. On Windows, restricted project requests start suspended under a Low-IL token limited to Restricted Code and the project SID. The workspace must grant that SID read and execute; `agent-bridge workspace inspect <project>` reports it as `project_sid`. `PreparedProjectCommand::run` and `start` check the child token before resume and never retry with the current account. |
 | `desktop_read_process` | Reads bounded stdout/stderr chunks from an owned process session. |
 | `desktop_interact_process` | Sends bounded input to a compatible owned process session. |
 | `desktop_terminate_process` | Terminates only a process session started by this gateway. |
+
+On Windows, the executable and working directory must be inside the selected project. The working directory may be the project root. A private path inside the project is allowed only if it contains neither target and the restricted token fails every access probe. The terminal includes the root `.git` file or directory in those checks. Windows can expose a direct child's attributes through the right to list its parent, even with a protected child ACL. If the token can read those attributes, the launcher refuses the command. It never changes ACLs.
 
 ### Direct provider
 

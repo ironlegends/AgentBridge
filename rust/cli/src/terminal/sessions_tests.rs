@@ -307,12 +307,10 @@ fn prune_retains_deadline_job_until_a_later_prune_confirms_termination() {
 }
 
 
-// A deliberately nonexistent image is safe even on the pre-fix path:
-// it cannot reach confirmation or process creation. The new compatibility
-// decision must take precedence over executable verification for otherwise
-// valid catalog policy, without ignoring explicit local denials.
+// A deliberately nonexistent image cannot reach confirmation or process
+// creation. Explicit local denials precede executable verification.
 #[test]
-fn project_low_il_admission_refuses_before_permit_or_launch() {
+fn project_local_denials_refuse_before_permit_or_launch() {
     let base=std::fs::canonicalize(std::env::temp_dir()).unwrap();
     let base=base.to_str().and_then(|value|value.strip_prefix(r"\\?\"))
         .map(PathBuf::from).unwrap_or(base);
@@ -330,11 +328,7 @@ fn project_low_il_admission_refuses_before_permit_or_launch() {
     let registry=Arc::new(Mutex::new(Registry::default()));
     let request=json!({"command":"project-program","executable":image,
         "arguments":[],"cwd":project});
-    let expected="PROCESS_LOW_IL_UNQUALIFIED: Windows restricted project startup is not qualified; no process started";
     for (policy,reason) in [
-        (json!({}),expected),
-        (json!({"project-program":{"executable":image,"sha256":"0".repeat(64),
-            "preapproved":true,"arguments":[],"cwd":project,"stdin_protocol":"public-echo-v1"}}),expected),
         (json!({"project-program":{"executable":image,"sha256":"0".repeat(64),
             "preapproved":false,"arguments":[],"cwd":project}}),
             "PROCESS_NOT_LOCALLY_APPROVED: preapproved:false expressly denies this project command"),
@@ -356,5 +350,5 @@ fn project_low_il_admission_refuses_before_permit_or_launch() {
         }
     }
     assert!(!image.exists());
-    println!("LOW_IL_ADMISSION_REFUSAL verified_legacy_and_bound_catalog=true session_count=0");
+    println!("LOCAL_DENIAL_REFUSAL verified_legacy_and_bound_catalog=true session_count=0");
 }
