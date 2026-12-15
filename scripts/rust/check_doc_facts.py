@@ -956,6 +956,7 @@ QUICK_CLIPPY_COMMANDS = (
         " -p agent-bridge-leases -p agent-bridge-web-launch -- -D warnings"
     ),
     "cargo clippy --locked --manifest-path app/src-tauri/Cargo.toml --all-targets",
+    "cargo clippy --locked --target x86_64-pc-windows-gnu --workspace --all-targets",
 )
 QUICK_CARGO_PREREQUISITES = (
     "cargo test --no-run --locked --workspace",
@@ -1169,6 +1170,7 @@ def _check_ci_and_docs(repo: Path) -> list[dict[str, Any]]:
                 "skills/agent-bridge-web-dispatch/portable-contract.test.mjs",
                 "cargo clippy --locked --workspace --all-targets",
                 "cargo clippy --locked --manifest-path app/src-tauri/Cargo.toml --all-targets",
+                "cargo clippy --locked --target x86_64-pc-windows-gnu --workspace --all-targets",
                 "-D warnings",
                 *PORTABLE_CLI_FILTERS,
                 "scripts/rust/check_dependency_sync.py",
@@ -1196,6 +1198,7 @@ def _check_ci_and_docs(repo: Path) -> list[dict[str, Any]]:
                 "check_dependency_sync.py",
                 "cargo clippy --locked --workspace --all-targets",
                 "cargo clippy --locked --manifest-path app/src-tauri/Cargo.toml --all-targets",
+                "cargo clippy --locked --target x86_64-pc-windows-gnu --workspace --all-targets",
                 "-D warnings",
                 *PORTABLE_CLI_FILTERS,
                 "portable-contract.test.mjs",
