@@ -7,14 +7,16 @@ import { createHash } from 'node:crypto';
 
 const CONNECTOR = 'Agent Bridge Workstation';
 const THREAD_URL_RE = /^https:\/\/gemini\.google\.com(?:\/u\/\d+)?\/app\/([A-Za-z0-9_-]+)$/;
-const MODEL_RE = /^(?:Ouvrir le s[eé]lecteur de mode,\s*actuellement\s+Neon\s+[EÉ]lev[eé]|Open mode picker,\s*currently\s+Neon\s+High)$/i;
+const MODEL_RE = /^(?:Ouvrir le s[eé]lecteur de mode,\s*actuellement\s+Neon\s+[EÉ]lev[eé]|Open mode picker,\s*currently\s+Neon\s+High|Modèle sélectionné\s*:\s*Neon\s+Élevé)$/i;
 const NEON_PICKER_BTN_RE = /^(?:Ouvrir le sélecteur de mode,\s*actuellement\s+Neon(?:\s+(?:Faible|Bas|Moyen))?|Open mode picker,\s*currently\s+Neon(?:\s+(?:Low|Medium))?)$/i;
 const NEON_RADIO_RE = /\b4\s+Neon\b/i;
 const EFFORT_MENU_RE = /^(?:Niveau de réflexion|Thinking level|Reasoning level)$/i;
 const HIGH_EFFORT_RADIO_RE = /^(?:Élevé(?:\s+Très poussé)?|High(?:\s+.*)?)$/i;
 const RESTORE_WAIT_MS = 3000;
-const COMPOSER_RE = /text entry area \(settable\) Description: (Saisissez un prompt pour Gemini|Enter a prompt for Gemini|Enter a prompt here|Ask Gemini)\b/;
+const COMPOSER_RE = /text entry area \(settable\) Description: (Saisissez un prompt pour Gemini|Demandez à Gemini|Enter a prompt for Gemini|Enter a prompt here|Ask Gemini)\b/;
 const CHIP_VALUE_RE = /^@?Agent Bridge Workstation(?:\s|$)/;
+const USER_SECTION = 'section[data-test-id="user-query"]';
+const PROMPT_CONTENT = '[data-testid="user-prompt-content"]';
 const USER_HEADING_RE = /^\s*(?:-\s+)?['"]?heading\b.*(?:Vous avez dit|You said)/i;
 const TURN_EXIT_RE = /^\s*(?:-\s+)?['"]?(?:heading\b|textbox\b|text entry area\b|navigation\b|contentinfo\b|complementary\b)/i;
 const DIFF_MODEL_BANNER_RE = /(?:Un autre mod[eè]le a [eé]t[eé] utilis[eé] pour cette r[eé]ponse(?:\.\s*Cela n['’]a pas [eé]t[eé] comptabilis[eé] dans votre limite\.?)?|(?:A different|Another) model was used for this response(?:\.\s*(?:This|It) (?:didn['’]t|did not|was not) count(?:ed)? toward your limit\.?)?)/i;
@@ -22,11 +24,11 @@ const DEMAND_BANNER_RE = /(?:Pro est actuellement tr[eè]s demand[eé]|Pro is cu
 const HYDROGEN_HIGH_RE = /^(?:Ouvrir le s[eé]lecteur de mode,\s*actuellement\s+Hydrogen\s+[EÉ]lev[eé]|Open mode picker,\s*currently\s+Hydrogen\s+High)$/i;
 const HYDROGEN_ANY_RE = /^(?:Ouvrir le s[eé]lecteur de mode,\s*actuellement\s+Hydrogen(?:\s+.+)?|Open mode picker,\s*currently\s+Hydrogen(?:\s+.+)?)$/i;
 const ANY_PICKER_BTN_RE = /^(?:Ouvrir le s[eé]lecteur de mode,\s*actuellement\b|Open mode picker,\s*currently\b)/i;
-const AX_PICKER_LINE_RE = /^\s*\d+\s+(?:pop\s+up\s+)?button((?:\s+\([^)]*\))*)\s+(?:Description:\s*(.+?)(?:,\s*(?:Secondary Actions|Actions|Value|Role Description):.*)?|"([^"]+)")\s*$/i;
+const AX_PICKER_LINE_RE = /^\s*\d+\s+(?:pop\s+up\s+)?button((?:\s+\([^)]*\))*)\s+(?:Description:\s*(.+?)(?:,\s*(?:Secondary Actions|Actions|Value|ID|Role Description):.*)?|"([^"]+)")\s*$/i;
 const AX_INACTIVE_RE = /\b(?:hidden|invisible|disabled|unavailable|offscreen)\b/i;
 const SIGN_IN_BTN_RE = /^(?:se connecter|sign in)$/i;
 const CONSENT_BTN_RE = /^(?:toujours autoriser|always allow|autoriser une fois|allow once|autoriser cet outil|allow this tool)$/i;
-const STOP_BTN_RE = /^(?:interrompre la réponse|arrêter la réponse|arrêter la génération|arrêter|stop response|stop generating|stop)$/i;
+const STOP_BTN_RE = /^(?:interrompre la réponse|arrête de répondre|arrêter la réponse|arrêter la génération|arrêter|stop response|stop generating|stop)$/i;
 // La bannière française du composeur affiche « Limite atteinte » sans rôle alert ou status.
 // `(?<![\p{L}\d])` remplace `\b` (ASCII), pour que « dé|limite » ne compte jamais comme « limite ».
 // Les mots intercalés n'admettent le point que suivi de chiffres (« 2.5 »), jamais en fin de phrase.
@@ -91,7 +93,9 @@ const readVisibleTexts = (els, skipThread) => {
       const r = el.getBoundingClientRect?.();
       if (el.checkVisibility?.({ visibilityProperty: true, opacityProperty: true }) === false || !r || r.width <= 0 || r.height <= 0) continue;
       // Hors du fil : ni dans un tour, ni englobant un tour.
-      if (skipThread && (el.closest?.('.conversation-container') || el.querySelector?.('.conversation-container, user-query, model-response'))) continue;
+      const sections = 'section[data-test-id="user-query"], section[data-test-id="model-response"]';
+      if (skipThread && (el.closest?.('.conversation-container') || el.closest?.(sections) ||
+          el.querySelector?.('.conversation-container, user-query, model-response, ' + sections))) continue;
       const text = String(el.innerText ?? el.textContent ?? '');
       out.push(text.length > 8000 ? false : text);
     } catch {}
@@ -206,7 +210,7 @@ async function matchesUrl(tab, threadUrl) {
 }
 
 /** @param {GeminiTab} tab */
-async function readComposer(tab) {
+async function readComposer(tab, verifyMention = false) {
   try {
     const ax = await tab.ax.get('state', { disableDiffing: true });
     if (typeof ax !== 'string' || !ax) return null;
@@ -224,11 +228,15 @@ async function readComposer(tab) {
     if (!name || !idx) return { ax, value: '', idx: null };
     // AX may put the rest of a multiline draft on unlabelled lines.
     const box = tab.playwright.getByRole('textbox', { name, exact: true });
-    const value = await box.evaluateAll?.(els => {
+    const value = await box.evaluateAll?.((els, check) => {
       if (els.length !== 1) return null;
       const [el] = els;
+      if (check && (check.section || el.getAttribute?.('data-lexical-editor') === 'true')) {
+        const chips = el.querySelectorAll?.('[data-at-mention-chip="true"]');
+        if (chips?.length !== 1 || chips[0].innerText?.trim() !== check.connector) return null;
+      }
       return el.tagName === 'TEXTAREA' || el.tagName === 'INPUT' ? el.value : el.innerText;
-    }, null);
+    }, verifyMention ? { section: name === 'Demandez à Gemini', connector: CONNECTOR } : null);
     return typeof value === 'string' ? { ax, value: normalizeWs(value), idx: Number(idx) } : null;
   } catch { return null; }
 }
@@ -375,21 +383,55 @@ function parseUserTurnLines(snap) {
   return lines;
 }
 
-/** @param {GeminiTab} tab @param {string} marker @returns {Promise<boolean>} */
+/** @param {GeminiTab} tab @param {string} snap @returns {Promise<string[] | null>} */
+async function snapshotUserTurns(tab, snap) {
+  const lines = snap.split(/\r?\n/);
+  const regions = lines.flatMap(line => line.match(/^\s*- region "((?:Vous|Gemini)(?: \(tour \d+\))?)":\s*$/)?.slice(1) ?? []);
+  // Cross-check the rendered sections even while the accessibility tree is loading.
+  // A missing, mixed or partially virtualized history cannot establish absence of work.
+  try {
+    const parts = tab.playwright.locator?.('main article ' + USER_SECTION + ', main article section[data-test-id="model-response"]');
+    const rows = await parts?.evaluateAll?.((els, selector) => els.map(el => {
+      const kind = el.getAttribute?.('data-test-id');
+      const label = el.getAttribute?.('aria-label');
+      const prompts = kind === 'user-query' ? el.querySelectorAll?.(selector) : null;
+      return { kind, label, prompt: prompts?.length === 1 ? prompts[0].innerText : null };
+    }), PROMPT_CONTENT);
+    if (!regions.length && !rows?.length && !lines.some(line => /^\s*- textbox "Demandez à Gemini"/.test(line))) {
+      return parseUserTurnLines(snap);
+    }
+    if (!regions.length || !Array.isArray(rows) || rows.length !== regions.length || lines.some(line => USER_HEADING_RE.test(line))) return null;
+    const turns = [];
+    for (const [i, row] of rows.entries()) {
+      const user = i % 2 === 0;
+      const number = Math.floor(i / 2) + 1;
+      const expected = (user ? 'Vous' : 'Gemini') + (number === 1 ? '' : ' (tour ' + number + ')');
+      if (regions[i] !== expected || row.label !== expected || row.kind !== (user ? 'user-query' : 'model-response')) return null;
+      if (user) {
+        if (typeof row.prompt !== 'string' || !row.prompt.trim()) return null;
+        turns.push(row.prompt);
+      }
+    }
+    return turns;
+  } catch { return null; }
+}
+
+/** @param {GeminiTab} tab @param {string} marker @returns {Promise<boolean | null>} */
 async function hasUserTurnWithMarker(tab, marker) {
   const token = makeMarkerTokenRe(marker);
   if (typeof tab.playwright.domSnapshot === 'function') {
     try {
       const snap = await tab.playwright.domSnapshot();
-      if (typeof snap === 'string') {
-        return parseUserTurnLines(snap).some((line) => token.test(line));
-      }
-    } catch {}
+      if (typeof snap !== 'string') return null;
+      const turns = await snapshotUserTurns(tab, snap);
+      return turns ? turns.some((line) => token.test(line)) : null;
+    } catch { return null; }
   }
+  if (tab.playwright.domSnapshot !== undefined || await snapshotUserTurns(tab, '') === null) return null;
   try {
     const loc = tab.playwright.locator?.('user-query')?.filter?.({ hasText: token });
-    return Boolean(loc && typeof loc.count === 'function' && (await loc.count()) > 0);
-  } catch { return false; }
+    return typeof loc?.count === 'function' ? (await loc.count()) > 0 : null;
+  } catch { return null; }
 }
 
 /** @param {GeminiTab} tab @returns {Promise<string[] | null>} */
@@ -398,10 +440,10 @@ async function readRecoveryUserTurns(tab) {
     try {
       const snap = await tab.playwright.domSnapshot();
       if (typeof snap !== 'string' || !snap.trim()) return null;
-      return parseUserTurnLines(snap);
+      return snapshotUserTurns(tab, snap);
     } catch { return null; }
   }
-  if (tab.playwright.domSnapshot !== undefined) return null;
+  if (tab.playwright.domSnapshot !== undefined || await snapshotUserTurns(tab, '') === null) return null;
   try {
     const loc = tab.playwright.locator?.('user-query');
     const texts = typeof loc?.allInnerTexts === 'function' ? await loc.allInnerTexts()
@@ -447,8 +489,6 @@ export async function sendGeminiAssignment(input) {
 
   const urlErr = await checkUrl(tab, threadUrl);
   if (urlErr) return outcome('not_sent', urlErr);
-  if (await hasUserTurnWithMarker(tab, marker)) return outcome('submitted', 'deduped', { deduped: true, threadHash });
-
   const idleDeadline = nowFn() + waitForIdleMs;
   /** @type {Awaited<ReturnType<typeof readComposer>>} */
   let initial = null;
@@ -456,8 +496,10 @@ export async function sendGeminiAssignment(input) {
     if (attempt > 0) {
       const loopUrlErr = await checkUrl(tab, threadUrl);
       if (loopUrlErr) return outcome('not_sent', loopUrlErr);
-      if (await hasUserTurnWithMarker(tab, marker)) return outcome('submitted', 'deduped', { deduped: true, threadHash });
     }
+    const known = await hasUserTurnWithMarker(tab, marker);
+    if (known === null) return outcome('not_sent', 'user_turns_unavailable');
+    if (known) return outcome('submitted', 'deduped', { deduped: true, threadHash });
     initial = await readComposer(tab);
     if (!initial) return outcome('not_sent', 'ax_unavailable');
 
@@ -536,7 +578,7 @@ export async function sendGeminiAssignment(input) {
     const chipRes = await pollUntil(async () => {
       const chipUrlErr = await checkUrl(tab, threadUrl);
       if (chipUrlErr) return { err: chipUrlErr };
-      const chip = await readComposer(tab);
+      const chip = await readComposer(tab, true);
       return chip && chip.idx !== null && CHIP_VALUE_RE.test(chip.value) ? { ok: true } : null;
     }, 6, 250, sleepFn);
     if (!chipRes) return outcome('not_sent', 'connector_not_selected');
@@ -552,7 +594,7 @@ export async function sendGeminiAssignment(input) {
 
     const iabChipUrlErr = await checkUrl(tab, threadUrl);
     if (iabChipUrlErr) return outcome('not_sent', iabChipUrlErr);
-    const chip = await readComposer(tab);
+    const chip = await readComposer(tab, true);
     if (!chip || chip.idx === null || !CHIP_VALUE_RE.test(chip.value)) return outcome('not_sent', 'connector_not_selected');
 
     try { await iabAx.paste(chip.idx, singleLineBody); } catch { return outcome('not_sent', 'paste_failed'); }
@@ -562,7 +604,7 @@ export async function sendGeminiAssignment(input) {
   const bodyRes = await pollUntil(async () => {
     const bodyUrlErr = await checkUrl(tab, threadUrl);
     if (bodyUrlErr) return { err: bodyUrlErr };
-    const ready = await readComposer(tab);
+    const ready = await readComposer(tab, true);
     if (!ready || ready.idx === null || !CHIP_VALUE_RE.test(ready.value)) {
       missingBodyReason = 'connector_not_selected';
       return null;
@@ -605,15 +647,20 @@ export async function observeGeminiModelEvidence(input) {
   if (!(await matchesUrl(tab, threadUrl))) return unknownModelEvidence();
 
   try {
-    const containers = tab.playwright.locator?.('.conversation-container');
-    const total = containers && typeof containers.count === 'function' ? await containers.count() : 0;
+    let containers = tab.playwright.locator?.('.conversation-container');
+    let total = await containers?.count?.() ?? 0;
+    const sections = total === 0;
+    if (sections) {
+      containers = tab.playwright.locator?.('main article div:has(> ' + USER_SECTION + ')');
+      total = await containers?.count?.() ?? 0;
+    }
     if (!Number.isSafeInteger(total) || total < 1 || !containers) return unknownModelEvidence();
 
     const token = makeMarkerTokenRe(marker);
     const matches = [];
     for (let i = 0; i < total; i += 1) {
       const turn = containers.nth(i);
-      const uq = turn?.locator?.(':scope > user-query');
+      const uq = turn?.locator?.(sections ? ':scope > ' + USER_SECTION + ' ' + PROMPT_CONTENT : ':scope > user-query');
       if (!uq || typeof uq.count !== 'function' || (await uq.count()) !== 1) continue;
       const uqEl = typeof uq.first === 'function' ? uq.first() : uq;
       const uqText = typeof uqEl.innerText === 'function' ? await uqEl.innerText() : await uqEl.textContent?.();
@@ -624,8 +671,15 @@ export async function observeGeminiModelEvidence(input) {
     const idx = matches[0];
     const turn = containers.nth(idx);
     // Quota : seulement la réponse visible et les bandeaux de ce tour, jamais `user-query`.
-    const quotaNotice = await findQuotaNotice([':scope > model-response', ':scope > model-response-disclaimers']
+    const targets = sections ? [':scope > section[data-test-id="model-response"]']
+      : [':scope > model-response', ':scope > model-response-disclaimers'];
+    const quotaNotice = await findQuotaNotice(targets
       .map((sel) => () => turn?.locator?.(sel)), true);
+    if (sections) {
+      const isLastTurn = idx === total - 1;
+      const subsequentSelector = isLastTurn ? await observePickerMode(tab) : 'unknown';
+      return { ...unknownModelEvidence(), turnMatched: true, isLastTurn, subsequentSelector, quotaNotice };
+    }
     const disclaimers = turn?.locator?.(':scope > model-response-disclaimers');
     const dCount = disclaimers && typeof disclaimers.count === 'function' ? await disclaimers.count() : 0;
     if (!Number.isSafeInteger(dCount) || dCount < 1 || !disclaimers) return { ...unknownModelEvidence(), quotaNotice };

@@ -1654,6 +1654,109 @@ const geminiBase = {
 };
 const noQuotaText = (store) => { for (const cp of store.rawCheckpoints) assert.equal(/reached|atteint|remaining|limit/i.test(cp.summary), false, cp.summary); };
 
+test("Gemini section layout uses prompt content, the selected model and a real connector mention", async () => {
+  const marker = "ab-dispatch:v2:start:" + SUB + ":r2", work = "ab-dispatch:v2:work:" + SUB + ":r3";
+  const high = "Modèle sélectionné : Neon Élevé";
+  const queries = ["Earlier prompt"], replies = ["Quoted [" + marker + "]"];
+  let picker = high, busy = false, mention = true, incomplete = false, sends = 0, gap = 0;
+  const tab = makeTab({ snapshotLines: [], onSend: (body) => {
+    sends++;
+    queries.push(body);
+    replies.push("Quoted [" + work + "]");
+  } });
+  const ax = tab.ax.get, role = tab.playwright.getByRole;
+  tab.ax.get = async () => {
+    const row = (await ax()).split("\n").at(-1).replace("Enter a prompt for Gemini", "Demandez à Gemini,");
+    return row + "\nThe focused UI element is " + row;
+  };
+  tab.playwright.getByRole = (kind, opts = {}) => {
+    const matches = kind === "button" && (opts.name?.test(picker) || (busy && opts.name?.test("Arrête de répondre")));
+    if (kind === "button") return { count: async () => Number(matches), nth: () => ({ isVisible: async () => true }) };
+    const el = role(kind, opts);
+    if (kind !== "textbox") return el;
+    assert.equal(opts.name, "Demandez à Gemini");
+    return { evaluateAll: (fn, arg) => el.evaluateAll(([editor]) => fn([{ ...editor, querySelectorAll: (selector) => {
+        assert.equal(selector, '[data-at-mention-chip="true"]');
+        return mention && editor.innerText ? [{ innerText: "Agent Bridge Workstation" }] : [];
+      },
+    }], arg)) };
+  };
+  const label = (name, i) => name + (i + gap ? " (tour " + (i + gap + 1) + ")" : "");
+  const snapshot = async () => queries.map((q, i) =>
+    '  - region "' + label("Vous", i) + '":\n    - paragraph: ' + q +
+    '\n  - region "' + label("Gemini", i) + '":\n    - paragraph: ' + replies[i]).join("\n");
+  tab.playwright.domSnapshot = snapshot;
+  tab.playwright.locator = (sel) => {
+    if (sel.includes(":has(")) return {
+      count: async () => queries.length,
+      nth: (i) => ({ locator: (sub) => sub.includes("user-prompt-content")
+        ? { count: async () => 1, innerText: async () => queries[i] }
+        : pageLoc(sub.includes("model-response") ? [{ text: replies[i] }] : []) }),
+    };
+    if (sel.includes("user-query")) return {
+      evaluateAll: async (fn, arg) => fn(queries.flatMap((q, i) => [
+        {
+          getAttribute: (key) => key === "aria-label" ? label("Vous", i) : "user-query",
+          querySelectorAll: (selector) => {
+            assert.equal(selector, '[data-testid="user-prompt-content"]');
+            return incomplete ? [] : [{ innerText: q }];
+          },
+        },
+        ...(sel.includes("model-response") ? [{
+          getAttribute: (key) => key === "aria-label" ? label("Gemini", i) : "model-response",
+        }] : []),
+      ]), arg),
+    };
+    return pageLoc([]);
+  };
+  const send = () => sendGeminiAssignment({ tab, threadUrl: URL, browserId: "chrome", marker, message: "[" + marker + "] Test", sleep: async () => {} });
+  busy = true;
+  assert.equal((await send()).reasonCode, "response_in_progress");
+  busy = false;
+  picker = "Modèle sélectionné : Neon";
+  assert.equal((await send()).reasonCode, "wrong_model");
+  picker = high;
+  const first = await send();
+  assert.equal(first.reasonCode, "sent");
+  assert.equal((await send()).reasonCode, "deduped");
+  const verify = () => verifyGeminiRecoveryThread({ tab, threadUrl: URL, startMarker: marker, workMarker: work, expectedThreadHash: first.threadHash });
+  const match = await verify();
+  assert.equal(match.reasonCode, "verified");
+  assert.equal(match.uiModelEvidence.subsequentSelector, "neon_high");
+  assert.equal(match.uiModelEvidence.turnMatched, true);
+  for (const fragment of [
+    "", '  - region "Gemini":\n    - heading "Vous avez dit [' + marker + ']"',
+    '  - heading "Vous avez dit [' + work + ']"\n' + await snapshot(),
+  ]) {
+    tab.playwright.domSnapshot = async () => fragment;
+    assert.equal((await send()).reasonCode, "user_turns_unavailable", fragment);
+    assert.equal((await verify()).reasonCode, "user_turns_unavailable", fragment);
+  }
+  tab.playwright.domSnapshot = undefined;
+  assert.equal((await send()).reasonCode, "user_turns_unavailable");
+  tab.playwright.domSnapshot = async () => { throw new Error("snapshot unavailable"); };
+  assert.equal((await send()).reasonCode, "user_turns_unavailable");
+  tab.playwright.domSnapshot = snapshot;
+  gap = 1;
+  assert.equal((await verify()).reasonCode, "user_turns_unavailable");
+  assert.equal((await send()).reasonCode, "user_turns_unavailable");
+  gap = 0;
+  replies[replies.length - 1] = "You've reached your limit for Neon.";
+  assert.equal((await verify()).uiModelEvidence.quotaNotice, true);
+  queries.push("[" + work + "]");
+  replies.push("Done");
+  assert.equal((await verify()).reasonCode, "work_already_in_thread");
+  incomplete = true;
+  assert.equal((await verify()).reasonCode, "user_turns_unavailable");
+  assert.equal((await send()).reasonCode, "user_turns_unavailable");
+  incomplete = false;
+  mention = false;
+  queries.splice(1);
+  replies.splice(1);
+  assert.equal((await send()).reasonCode, "connector_not_selected");
+  assert.equal(sends, 1);
+});
+
 test("Gemini quota patterns: anchored EN/FR notices, strict possessive turn subset, no bare limit", () => {
   // [texte, avis global (alerte/statut/snackbar), avis dans la réponse du tour marqué]
   for (const [text, global, turn] of [
