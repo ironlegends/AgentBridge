@@ -151,7 +151,7 @@ test("Chrome accepts an exact focus reminder but refuses an ambiguous editor", a
       const row = state.split("\n").at(-1);
       const focus = "The focused UI element is " + row;
       switch (scenario) {
-        case "indented CRLF": return state.replace("\n", "\r\n    ") + "\r\n" + focus + "\r\n";
+        case "indented CRLF": return state.replaceAll("\n", "\r\n    ") + "\r\n" + focus + "\r\n";
         case "reversed": return focus + "\n" + state;
         case "multiline draft": return state + "\nExisting draft\n" + focus + "\nExisting draft";
         case "different index": return state + "\n" + focus.replace("42 text", "43 text");
