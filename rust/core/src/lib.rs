@@ -341,10 +341,13 @@ impl CoreDatabase {
     fn verify_unix_authority(&self, expected: &str) -> Result<()> {
         use std::os::unix::fs::MetadataExt;
         let changed = CoreError::UnsafeHistory("DATABASE_AUTHORITY_CHANGED: opened SQLite file differs");
+        // A replacement connection can have no backing file at all.
+        if self.connection.path().map(Path::new) != Some(self.path.as_path()) {
+            return Err(changed);
+        }
         let opened = unix_database_stat(&self.connection)?;
         let current = fs::symlink_metadata(qualified_path(&self.path)?)?;
-        if self.connection.path().map(Path::new) != Some(self.path.as_path())
-            || !current.is_file() || current.nlink() != 1 || opened.st_nlink != 1
+        if !current.is_file() || current.nlink() != 1 || opened.st_nlink != 1
             || format!("unix:{}:{}", current.dev(), current.ino()) != expected
             || opened.st_dev as u64 != current.dev()
             || opened.st_ino as u64 != current.ino()
@@ -372,6 +375,7 @@ impl CoreDatabase {
 fn unix_database_stat(connection: &Connection) -> Result<libc::stat> {
     use rusqlite::ffi;
     use std::ffi::{c_int, c_void, CStr};
+    use std::ptr::NonNull;
 
     #[repr(C)]
     struct UnixFilePrefix {
@@ -380,33 +384,44 @@ fn unix_database_stat(connection: &Connection) -> Result<libc::stat> {
         inode: *mut c_void,
         fd: c_int,
     }
-    let unavailable = CoreError::UnsafeHistory("UNIFIED_DATABASE_HANDLE_IDENTITY_UNAVAILABLE");
+    let unavailable = || CoreError::UnsafeHistory("UNIFIED_DATABASE_HANDLE_IDENTITY_UNAVAILABLE");
     let mut vfs: *mut ffi::sqlite3_vfs = std::ptr::null_mut();
     let mut file: *mut ffi::sqlite3_file = std::ptr::null_mut();
     let mut moved: c_int = -1;
-    // SAFETY: this connection exclusively owns the live main file during
-    // the borrow. Check the bundled source and native VFS before reading
-    // the prefix. fstat borrows SQLite's fd without assuming ownership.
+    // SAFETY: SQLite owns the registered VFS and the connection's main file.
+    // Keep both borrows local and validate each file-control output before use.
     unsafe {
         let control = |op, arg| ffi::sqlite3_file_control(connection.handle(), c"main".as_ptr(), op, arg);
         if ffi::SQLITE_VERSION_NUMBER != 3_055_000
             || CStr::from_ptr(ffi::sqlite3_sourceid()) != ffi::SQLITE_SOURCE_ID
             || control(ffi::SQLITE_FCNTL_VFS_POINTER, (&raw mut vfs).cast()) != ffi::SQLITE_OK
-            || vfs.is_null() || vfs != ffi::sqlite3_vfs_find(c"unix".as_ptr())
-            || (*vfs).szOsFile < std::mem::size_of::<UnixFilePrefix>() as c_int
-            || control(ffi::SQLITE_FCNTL_FILE_POINTER, (&raw mut file).cast()) != ffi::SQLITE_OK
-            || file.is_null()
+        {
+            return Err(unavailable());
+        }
+        let unix = NonNull::new(ffi::sqlite3_vfs_find(c"unix".as_ptr())).ok_or_else(unavailable)?;
+        if vfs != unix.as_ptr()
+            || unix.as_ref().szOsFile < std::mem::size_of::<UnixFilePrefix>() as c_int
             || control(ffi::SQLITE_FCNTL_HAS_MOVED, (&raw mut moved).cast()) != ffi::SQLITE_OK
         {
-            return Err(unavailable);
+            return Err(unavailable());
         }
         if moved != 0 {
             return Err(CoreError::UnsafeHistory("DATABASE_AUTHORITY_CHANGED: SQLite file moved"));
         }
-        let opened = file.cast::<UnixFilePrefix>();
+        if control(ffi::SQLITE_FCNTL_FILE_POINTER, (&raw mut file).cast()) != ffi::SQLITE_OK {
+            return Err(unavailable());
+        }
+        // Only the pinned native Unix implementation has this audited prefix.
+        let prefix = NonNull::new(file).ok_or_else(unavailable)?.cast::<UnixFilePrefix>();
+        if !prefix.is_aligned() {
+            return Err(unavailable());
+        }
+        let opened = prefix.as_ref();
         let mut stat = std::mem::MaybeUninit::uninit();
-        if (*opened).vfs != vfs || (*opened).fd < 0 || libc::fstat((*opened).fd, stat.as_mut_ptr()) != 0 {
-            return Err(unavailable);
+        if opened.methods.is_null() || opened.vfs != vfs || opened.fd < 0
+            || libc::fstat(opened.fd, stat.as_mut_ptr()) != 0
+        {
+            return Err(unavailable());
         }
         Ok(stat.assume_init())
     }

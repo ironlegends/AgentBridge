@@ -109,6 +109,11 @@ fn unix_authority_requires_both_the_sqlite_descriptor_and_the_physical_path() {
         &path, rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE, "unix-excl",
     ).unwrap();
     assert!(core.bind_authority_file(&expected).is_err(), "unqualified VFS");
+    *core.connection_mut() = rusqlite::Connection::open_in_memory().unwrap();
+    assert!(matches!(
+        core.bind_authority_file(&expected),
+        Err(CoreError::UnsafeHistory(reason)) if reason.starts_with("DATABASE_AUTHORITY_CHANGED")
+    ), "a replacement without a backing file must fail the path check");
 }
 
 #[test]
