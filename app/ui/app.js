@@ -545,6 +545,8 @@
 
   /** @param {string} pageId */
   function showPage(pageId) {
+    usageSnapshot = null;
+    reqEl("codeUsage").textContent = "Loading…";
     activePage = pageId;
     pageEpoch++;
     missionsRead++;
@@ -1321,7 +1323,7 @@
       const source = row.provider && ["local", "chatgpt", "gemini", "client"].includes(row.provider) ? row.provider : "";
       const meta = [when, source, duration, ...auditReferences(row)].filter(Boolean).join(" · ");
       return '<li class="audit-row"><div class="audit-main"><code>' + escapeHtml(label(row.tool_name) || label(row.method) || "other") +
-        '</code> <span class="pill' + (row.outcome === "success" ? " ok" : " warn") + '">' +
+        '</code>' + codeBadge(row.tool_name) + ' <span class="pill' + (row.outcome === "success" ? " ok" : " warn") + '">' +
         escapeHtml(label(row.outcome) || "unknown") + '</span></div><div class="audit-meta">' + escapeHtml(meta) + '</div></li>';
     }).join("") + '</ol>';
   }
@@ -1371,7 +1373,7 @@
       ).join("") + "</ol>" : '<div class="item-meta">No commands run.</div>') + "</section>";
     html += '<section class="set-card"><h3 class="set-title">Recent tool calls</h3>' +
       (calls.length ? '<ol class="audit-list">' + calls.map((t) =>
-        '<li class="audit-row"><div class="audit-main"><code>' + escapeHtml(t.toolName) + '</code> <span class="pill' + (t.outcome === "success" ? " ok" : " warn") + '">' + escapeHtml(t.outcome || "-") + "</span></div>" +
+        '<li class="audit-row"><div class="audit-main"><code>' + escapeHtml(t.toolName) + '</code>' + codeBadge(t.toolName) + ' <span class="pill' + (t.outcome === "success" ? " ok" : " warn") + '">' + escapeHtml(t.outcome || "-") + "</span></div>" +
         '<div class="audit-meta">' + escapeHtml(t.time || "-") + "</div></li>"
       ).join("") + "</ol>" : '<div class="item-meta">No tool calls yet.</div>') + "</section>";
     const selected = selectedAuditSession();
@@ -1793,7 +1795,10 @@
         } else {
           html += pending.map((req) => {
             const provider = String((req && req.provider) || "").toLowerCase();
-            const declaredNotice = String(req.clientId).startsWith("https://")
+            const cimd = String(req.clientId).startsWith("https://");
+            const unifiedCimd = cimd && req.capability?.kind === "unified-v1";
+            const access = unifiedCimd && typeof req.cimdAccess === "string" ? req.cimdAccess.trim() : "";
+            const declaredNotice = cimd
               ? '<div class="item-meta">Declared name (unverified) <code>' + escapeHtml(req.clientName) +
                 '</code><br>Match this request ID with the authorization page before approving<br><code>' + escapeHtml(req.id) + '</code></div>'
               : provider === "chatgpt" || provider === "gemini" ? ""
@@ -1806,9 +1811,13 @@
               "<dt>Resource</dt><dd><code>" + escapeHtml(req.resource) + "</code></dd></dl>" +
               renderCapabilitySelection(oauth.capabilitySelection, req.capability || { kind: "legacy" }) +
               renderCapability(req.capability) +
-              '<label class="field"><span class="field-label">To approve, paste the callback link shown by the client</span>' +
-              '<input class="text-input" data-oauth-cb="' + escapeHtml(req.id) + '" type="text" placeholder="https://…"></label>' +
-              '<button class="action-btn full-w" data-oauth-approve="' + escapeHtml(req.id) + '" type="button">Approve connection</button>' +
+              (unifiedCimd && !access
+                ? '<div class="set-title">The access summary is unavailable. Refresh before approving.</div>' +
+                  '<button class="action-btn full-w" type="button" disabled>Approve connection</button>'
+                : (access ? '<div class="set-title">' + escapeHtml(access) + '</div>' : "") +
+                  '<label class="field"><span class="field-label">To approve, paste the callback link shown by the client</span>' +
+                  '<input class="text-input" data-oauth-cb="' + escapeHtml(req.id) + '" type="text" placeholder="https://…"></label>' +
+                  '<button class="action-btn full-w" data-oauth-approve="' + escapeHtml(req.id) + '" type="button">Approve connection</button>') +
             "</div>";
           }).join("");
         }
@@ -2008,6 +2017,123 @@
     ];
   }
 
+  /** @param {string | undefined} name */
+  const codeBadge = (name) => name === "bridge_execute" ? ' <span class="pill accent">Code Mode</span>' : "";
+
+  /** @param {number} programs @param {number} calls */
+  const usageRate = (programs, calls) => calls ? (100 * programs / calls).toFixed(1) + "%" : "—";
+  const usageCount = new Intl.NumberFormat("en").format;
+
+  /** @param {AgentBridgeUI.CodeUsageRow[]} rows */
+  function usageMetrics(rows) {
+    /** @param {keyof AgentBridgeUI.CodeUsageRow["totals"]} key */
+    const sum = key => {
+      const value = rows.reduce((total, row) => total + row.totals[key], 0);
+      if (!Number.isSafeInteger(value) || value < 0) throw new Error("Invalid usage totals");
+      return value;
+    };
+    const calls = sum("calls"), programs = sum("programs"), succeeded = sum("succeeded");
+    const measured = sum("measured"), comparable = sum("comparable"), wire = sum("wire_calls");
+    const duration = sum("duration_ms");
+    const baseline = sum("reference_bytes"), saved = baseline - sum("compared_bytes");
+    if (programs > calls || succeeded > programs || measured > succeeded || wire > programs ||
+        comparable > measured || (comparable && !baseline)) throw new Error("Inconsistent usage totals");
+    /** @param {number} value */
+    const bytes = value => value < 1024 ? value + " B" : value < 1048576
+      ? (value / 1024).toFixed(1) + " KiB" : (value / 1048576).toFixed(1) + " MiB";
+    return { partial: wire < programs || measured < succeeded, values: [
+      ["Usage", usageRate(programs, calls)],
+      ["Programs / calls", calls ? usageCount(programs) + " / " + usageCount(calls) : "—"],
+      ["Succeeded", calls ? usageCount(succeeded) : "—"],
+      ["Failed or refused", calls ? usageCount(programs - succeeded) : "—"],
+      ["Est. tokens used", measured ? usageCount(Math.ceil(sum("content_bytes") / 4)) : "—"],
+      ["Est. tokens saved", comparable ? usageCount(Math.abs(saved) < 4 ? saved / 4 : Math.round(saved / 4)) : "—"],
+      ["Est. reduction", comparable ? usageRate(saved, baseline) : "—"],
+      ["Comparable", succeeded ? usageCount(comparable) + " / " + usageCount(succeeded) : "—"],
+      ["Reads / run", measured ? (sum("reads") / measured).toFixed(1) : "—"],
+      ["Sent to Bridge", wire ? bytes(sum("request_bytes")) : "—"],
+      ["Returned to AI", wire ? bytes(sum("response_bytes")) : "—"],
+      ["Read internally", measured ? bytes(sum("intermediate_bytes")) : "—"],
+      ["Avg. duration", measured ? Math.round(duration / measured) + " ms" : "—"],
+      ["Outside reads", measured ? Math.round(Math.max(0, duration - sum("read_us") / 1000) / measured) + " ms" : "—"],
+    ] };
+  }
+
+  /** @param {AgentBridgeUI.McpRequestAuditRecord[]} records @param {string} provider */
+  function usageSessions(records, provider) {
+    /** @type {Map<string, { label: string, calls: number, programs: number }>} */
+    const rates = new Map();
+    for (const row of records) {
+      if (row?.outer !== true || !row.provider || (provider && provider !== row.provider)) continue;
+      const client = row.client_id_sha256 || "";
+      const name = SESSION_PROVIDERS[row.provider] || "Other";
+      const label = name + (/^[a-f0-9]{64}$/.test(client) ? " " + client.slice(0, 8) : "");
+      const key = row.provider + ":" + client;
+      const session = row.session_id || "";
+      const groups = [[key, label]];
+      if (/^[a-f0-9]{32}$/.test(session)) groups.push([key + ":" + session, "Session " + session.slice(0, 8)]);
+      for (const [id, title] of groups) {
+        const rate = rates.get(id) || { label: title, calls: 0, programs: 0 };
+        rate.calls++;
+        if (row.tool_name === "bridge_execute") rate.programs++;
+        rates.set(id, rate);
+      }
+    }
+    if (!rates.size) return "";
+    return '<table class="usage-table"><thead><tr><th>Client / session</th><th>Programs</th><th>Usage</th></tr></thead><tbody>' +
+      [...rates].sort(([a], [b]) => a.localeCompare(b)).map(([, row]) =>
+        '<tr><th scope="row">' + escapeHtml(row.label) + "</th><td>" + row.programs + " / " + row.calls +
+        "</td><td>" + usageRate(row.programs, row.calls) + "</td></tr>").join("") + "</tbody></table>";
+  }
+
+  /** @type {AgentBridgeUI.DiagnosticsSnapshot["mcpRequestAudit"]} */
+  let usageSnapshot;
+  const codePanel = /** @type {HTMLDetailsElement} */ (reqEl("codePanel"));
+  function renderCodeUsage() {
+    if (!codePanel.open) return;
+    const box = reqEl("codeUsage");
+    const report = usageSnapshot?.code_mode;
+    if (!report) {
+      box.textContent = "Usage unavailable. Connect a Bridge with Code Mode diagnostics.";
+      return;
+    }
+    const provider = reqControl("codeProvider").value;
+    const span = Number(reqControl("codePeriod").value);
+    const live = ![1, 7, 30].includes(span);
+    try {
+      const rows = live ? report.live : report.days;
+      if (!rows) {
+        box.textContent = "Daily history unavailable. Choose Live sessions for recent calls.";
+        return;
+      }
+      /** @param {number} offset */
+      const period = offset => rows.filter(row => (!provider || row.provider === provider) &&
+        (live || (report.today - row.day >= offset && report.today - row.day < offset + span)));
+      const current = period(0), previous = live ? [] : period(span);
+      const labels = live ? "<th>Recent</th>" : "<th>Current</th><th>Previous</th>";
+      let html = '<p class="item-meta">' + (live ? "Since restart, up to 24 hours of retained calls." :
+        "UTC through today vs the preceding " + (span === 1 ? "day." : span + " days.")) + "</p>";
+      if (!live && report.incomplete) html += '<p class="item-meta notice-warn">Daily totals may be incomplete.</p>';
+      if (!current.length && !previous.length) {
+        html += '<p class="set-sub">No verified tool calls for this selection.</p>';
+      } else {
+        const now = usageMetrics(current), before = usageMetrics(previous);
+        if (now.partial || before.partial) html += '<p class="item-meta notice-warn">Some measurements are partial.</p>';
+        html += '<table class="usage-table"><thead><tr><th>Code Mode</th>' + labels + "</tr></thead><tbody>" +
+          now.values.map(([name, value], i) => '<tr><th scope="row">' + name + "</th><td>" + value +
+            (live ? "" : "</td><td>" + before.values[i][1]) + "</td></tr>").join("") + "</tbody></table>";
+        if (live) html += usageSessions(usageSnapshot?.records || [], provider);
+      }
+      if (box.innerHTML !== html) box.innerHTML = html;
+    } catch (_) {
+      box.textContent = "Cannot read usage totals.";
+    }
+  }
+
+  codePanel.addEventListener("toggle", renderCodeUsage);
+  reqControl("codePeriod").addEventListener("change", renderCodeUsage);
+  reqControl("codeProvider").addEventListener("change", renderCodeUsage);
+
   /** @param {AgentBridgeUI.DiagnosticsSnapshot["mcpRequestAudit"]} audit @returns {string} */
   function renderRequestAudit(audit) {
     const heading = '<h3 class="list-heading">MCP request log</h3>';
@@ -2048,7 +2174,7 @@
         ].filter((part) => part !== null);
         return '<li class="audit-row"><div class="audit-main"><strong>' + escapeHtml(text(record.method)) + "</strong>" +
           (typeof record.tool_name === "string" && record.tool_name ? " <code>" + escapeHtml(record.tool_name) + "</code>" : "") +
-          ' <span class="pill' + tone + '">' + escapeHtml(outcome) + "</span></div>" +
+          codeBadge(record.tool_name) + ' <span class="pill' + tone + '">' + escapeHtml(outcome) + "</span></div>" +
           '<div class="audit-meta">' + escapeHtml(details.join(" · ")) + "</div></li>";
       }).join("") + "</ol>";
     } catch (_) {
@@ -2099,6 +2225,8 @@
         invoke("get_skills_overview"),
       ]);
       if (!current()) return;
+      usageSnapshot = diag.mcpRequestAudit;
+      renderCodeUsage();
       const skillList = (skills && skills.skills) || [];
       const profiles = diag && Array.isArray(diag.mcpBrowserProfiles) ? diag.mcpBrowserProfiles : [];
       let html = '<dl class="kv kv-compact"><dt>Token storage</dt><dd>' + escapeHtml(diag.oauthKeystore) + "</dd>" +
@@ -2143,7 +2271,11 @@
         });
       });
     } catch (err) {
-      if (current()) box.textContent = String(err);
+      if (current()) {
+        usageSnapshot = null;
+        renderCodeUsage();
+        box.textContent = String(err);
+      }
     } finally {
       diagnosticsInFlight--;
     }
