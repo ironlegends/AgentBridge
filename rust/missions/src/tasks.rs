@@ -30,6 +30,7 @@ struct Binding {
 }
 
 fn refused() -> BridgeError { denied("Unknown, expired or unauthorized continuation.") }
+fn form_required() -> BridgeError { BridgeError::new("FORM_REQUIRED", "Form elicitation capability required.") }
 
 fn prompts() -> Value {
     json!({"confirm":{"method":"elicitation/create","params":{"mode":"form",
@@ -162,7 +163,7 @@ impl Execution {
         if !detail { task["resultType"] = json!("task"); }
         match self.state.as_str() {
             "input_required" => {
-                if !form { return Err(invalid("Form elicitation capability required.")); }
+                if !form { return Err(form_required()); }
                 task["ttlMs"] = json!(MAX_TTL.as_millis());
                 if detail { task["inputRequests"] = prompts(); }
             }
@@ -238,7 +239,7 @@ pub fn dispatch(conn: &mut Connection, access: Access<'_>, method: &str, params:
             "tasks/update" => {
                 let map = inputs.and_then(Value::as_object).ok_or_else(|| invalid("Expected inputResponses."))?;
                 if let Some(value) = map.get("confirm").filter(|_| execution.state == "input_required") {
-                    if !access.form { return Err(refused()); }
+                    if !access.form { return Err(form_required()); }
                     execution.consume(tx, answer(value)?)?;
                 }
                 json!({})
