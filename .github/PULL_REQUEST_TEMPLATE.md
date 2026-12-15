@@ -11,6 +11,7 @@
 
 ## Verification
 
+- [ ] Describe the behavior and test evidence on Windows, macOS and Linux. Identify any native checks still pending.
 - [ ] `cargo test --locked --workspace` passes locally
 - [ ] Locked Clippy checks pass for the workspace, its Windows target, strict portable crates and, if affected, standalone desktop (see `CONTRIBUTING.md`)
 - [ ] `cargo build --locked --release -p agent-bridge` succeeds

@@ -288,7 +288,7 @@
   const isInProgressAtRevision = (value, revision) => typeof value.revision === "number" && value.revision === revision;
   const readSubtask = async () => {
     const page = asRecord(await callMcp(listTool, { mission_id: missionId, actor_context_handle: handle, subtask_id: subtaskId }, "subtask_list", true));
-    if (!Array.isArray(page.subtasks)) return null;
+    if (!Array.isArray(page.subtasks)) throw new Error("subtask_list:invalid_page");
     const subtasks = /** @type {unknown[]} */ (page.subtasks);
     return subtasks.find(isMatchingSubtask) || null;
   };
@@ -299,10 +299,10 @@
     let latest = initial;
     for (let i = 0; i < pollAttempts; i++) {
       if (i > 0 || delayFirst) await sleep(pollIntervalMs);
-      latest = await readSubtask();
+      try { latest = await readSubtask(); } catch (err) { return { subtask: latest, error: redact(errorMessage(err)) }; }
       if (!latest || latest.status !== "pending" || latest.assignee_context_id !== assigneeContextId) break;
     }
-    return latest;
+    return { subtask: latest };
   };
 
   /** @param {WebDispatch.JsonObject} payload @param {string} callLines @param {number} timeoutMs @param {string} label @param {boolean} [classifyUrlMismatch] */
@@ -412,8 +412,8 @@
     return { transport, sendErr, deliveryStatus, failureError };
   };
 
-  /** @param {WebDispatch.JsonObject} summaryObj */
-  const recordCheckpoint = async (summaryObj) => {
+  /** @param {WebDispatch.JsonObject} summaryObj @param {boolean} [retry] @returns {Promise<string | null>} */
+  const recordCheckpoint = async (summaryObj, retry = true) => {
     try {
       const observeTool = tools?.mcp__codex_apps__agent_bridge_agent_bridge_mission_observe;
       const checkpointTool = tools?.mcp__codex_apps__agent_bridge_agent_bridge_mission_checkpoint;
@@ -426,7 +426,9 @@
       }, "mission_checkpoint", true);
       return null;
     } catch (cpErr) {
-      return redact(errorMessage(cpErr));
+      const message = redact(errorMessage(cpErr));
+      // A refused compare-and-swap stores nothing. If a host resend had stored it, the duplicate only makes recovery refuse.
+      return retry && /^mission_checkpoint:(?:CORE_)?CONFLICT_REVISION\b/.test(message) ? recordCheckpoint(summaryObj, false) : message;
     }
   };
 
@@ -491,7 +493,7 @@
   const legacyMarker = `ab-dispatch:v1:${missionId}:${subtaskId}:${assigneeContextId}`;
   if (currentAssignee === assigneeContextId && !recoverWorkStage) {
     return reply(true, "polled_existing_assignment", {
-      assigned: true, marker: legacyMarker, ...(mode === "two_stage" ? { mode } : {}), subtask: await pollReceipt(current, false),
+      assigned: true, marker: legacyMarker, ...(mode === "two_stage" ? { mode } : {}), ...(await pollReceipt(current, false)),
     });
   }
 
@@ -537,14 +539,17 @@
     const starts = entries.filter(({ rev, obj }) => rev < pickupMissionRev && obj.provider === "gemini" && obj.mode === "two_stage" && obj.stage === "start" && obj.marker === startMarker && obj.delivery_state === "submitted" && typeof obj.thread_hash === "string" && /^[0-9a-f]{64}$/.test(obj.thread_hash));
     if (starts.length !== 1) return refuse("refused_recovery_ineligible", { marker: workMarker });
     const startCp = starts[0];
+    // Stage 1 stopped without sending work: a timeout, or a failed readback before or after the pickup.
     const timeouts = entries.filter(({ rev, obj }) => {
       const subtask = asRecord(obj.subtask);
-      return rev > startCp.rev && obj.provider === "gemini" && obj.mode === "two_stage" && obj.phase === "final" && obj.outcome === "timed_out_waiting_in_progress" && subtask.subtask_id === subtaskId && subtask.revision === assignedRev && subtask.status === "pending" && subtask.receipt_state === "pending_unacknowledged";
+      const pending = subtask.revision === assignedRev && subtask.status === "pending" && subtask.receipt_state === "pending_unacknowledged";
+      const pickedUp = subtask.revision === assignedRev + 1 && subtask.status === "in_progress" && subtask.receipt_state === "server_in_progress";
+      return rev > startCp.rev && obj.provider === "gemini" && obj.mode === "two_stage" && obj.phase === "final" && subtask.subtask_id === subtaskId &&
+        (obj.outcome === "timed_out_waiting_in_progress" ? pending : obj.outcome === "receipt_poll_failed" && obj.stage === "start" && (pending || pickedUp));
     });
     if (timeouts.length !== 1) return refuse("refused_recovery_ineligible", { marker: workMarker });
     const timeoutCp = timeouts[0];
-    // Un timeout écrit juste après la prise en charge (révision suivante) reste admis : la réservation se fait
-    // alors sur sa révision. Tout autre changement entre les deux bloque la reprise automatique.
+    // After pickup, only the immediately following revision can record the Stage 1 failure.
     if (timeoutCp.rev > pickupMissionRev + 1) return refuse("refused_recovery_ineligible", { marker: workMarker });
     const claimBaseRev = Math.max(pickupMissionRev, timeoutCp.rev);
     if (entries.some(({ rev, obj }) => {
@@ -608,7 +613,7 @@
   }
   if (assignRes.replayed !== false) {
     return reply(true, "polled_replayed_assignment", {
-      assigned: true, replayed: true, marker: legacyMarker, ...(mode === "two_stage" ? { mode } : {}), subtask: await pollReceipt(assigned, false),
+      assigned: true, replayed: true, marker: legacyMarker, ...(mode === "two_stage" ? { mode } : {}), ...(await pollReceipt(assigned, false)),
     });
   }
   if (assigned.status !== "pending" || typeof assigned.revision !== "number" || !Number.isSafeInteger(assigned.revision) || assigned.revision <= Number(current.revision)) {
@@ -634,7 +639,7 @@
     }
     return reply(true, "dispatched", {
       sent: true, deliveryStatus: delivery.deliveryStatus, assigned: true, marker: legacyMarker,
-      subtask: await pollReceipt(assigned, true), transport: delivery.transport, checkpointError,
+      ...(await pollReceipt(assigned, true)), transport: delivery.transport, checkpointError,
     });
   }
 
@@ -643,7 +648,7 @@
     let cpErr = opts.checkpointError ?? null;
     if (isGemini) {
       const finalCpErr = await recordCheckpoint({
-        provider, mode: "two_stage", phase: "final", outcome,
+        provider, mode: "two_stage", phase: "final", stage: opts.stage, outcome,
         ...(recoverWorkStage ? { recovered: true } : {}),
         model_requested: geminiRequestedModelLabel,
         ui_model_evidence: { start: startEv, work: workEv },
