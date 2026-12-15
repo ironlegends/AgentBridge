@@ -4,7 +4,7 @@ This document defines the minimum supported release boundary, not a claim that t
 
 ## Target
 
-Agent Bridge 2.9.0 targets Windows 10/11 x64, macOS Apple Silicon and Ubuntu 24.04 x64. Each desktop package requires its own native qualification. Version 2.9.0 provides a standalone CLI ZIP for Windows. Development builds also produce `.tar.gz` candidates for both Unix targets. The [Unix packager](../scripts/rust/package-desktop-unix.md) reuses the exact CLI verified in the desktop package. The local Tauri app runs as a standard interactive user and can own the MCP listener and optional secure tunnel. See the [platform matrix](UNIX-PARITY.md#capability-matrix) for the operation-level limits.
+Agent Bridge 2.9.0 targets Windows 10/11 x64, macOS Apple Silicon and Ubuntu 24.04 x64. Each desktop package requires its own native qualification. Version 2.9.0 provides a standalone CLI ZIP for Windows. Unix desktop builds on both release channels also produce `.tar.gz` CLI candidates for both Unix targets. The [Unix packager](../scripts/rust/package-desktop-unix.md) reuses the exact CLI verified in the desktop package. The local Tauri app runs as a standard interactive user and can own the MCP listener and optional secure tunnel. See the [platform matrix](UNIX-PARITY.md#capability-matrix) for the operation-level limits.
 
 | Capability | Release boundary |
 | --- | --- |

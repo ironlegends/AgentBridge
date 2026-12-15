@@ -48,6 +48,8 @@ UNIFIED_BUILD_INPUTS = {
     "scripts/rust/package-desktop-unix.md",
     "scripts/rust/package-desktop-unix.py",
     "scripts/rust/test_package_desktop_unix.py",
+    "scripts/rust/verify-release-downloads.py",
+    "scripts/rust/test_verify_release_downloads.py",
     "scripts/rust/test_package_desktop.py", "scripts/rust/test_release_components.py",
     "scripts/rust/test_desktop_notices.py",
     "scripts/rust/repository_hygiene.py", "scripts/rust/test_repository_hygiene.py",

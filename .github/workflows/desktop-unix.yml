@@ -129,10 +129,9 @@ jobs:
           fi
           # Both PR and dispatch use the tracked exact-record notice review matrix.
           # The packager owns the sole private Xvfb/D-Bus/Openbox layer on Linux.
-          args=()
-          if [[ "$RELEASE_CHANNEL" == development ]]; then args+=(--standalone-cli); fi
+          # Both channels write the standalone CLI candidate beside the desktop archive.
           python3 scripts/rust/package-desktop-unix.py --repo . --out-dir "$out_dir" \
-            --release-channel "$RELEASE_CHANNEL" "${args[@]}"
+            --release-channel "$RELEASE_CHANNEL" --standalone-cli
 
       - name: Run desktop tests and exercise the native panel
         shell: bash
