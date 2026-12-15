@@ -80,6 +80,7 @@ fn admitted_mutation(params: &Value) -> Option<Option<Mutation>> {
 #[cfg(windows)]
 pub(super) struct Worker {
     child: OwnedChild,
+    playwright_version: String,
     next: u64,
     session_id: Option<String>,
     reservation: Option<Reservation>,
@@ -94,10 +95,10 @@ pub(super) struct Worker {
 
 #[cfg(windows)]
 impl Worker {
-    pub(super) fn spawn(spec: &ChildSpec, directory: &Path, cancel: Arc<AtomicBool>) -> Result<Self, RuntimeError> {
+    pub(super) fn spawn(spec: &ChildSpec, directory: &Path, cancel: Arc<AtomicBool>, playwright_version: &str) -> Result<Self, RuntimeError> {
         let diagnostics = OpenOptions::new().create_new(true).write(true).open(directory.join("diagnostic.jsonl"))?;
         let child = OwnedChild::spawn(spec)?;
-        let mut value = Self { child, next: 0, session_id: None, reservation: None, revoked: false, cancel, diagnostics,
+        let mut value = Self { child, playwright_version: playwright_version.to_owned(), next: 0, session_id: None, reservation: None, revoked: false, cancel, diagnostics,
             diagnostic_bytes: 0, stderr: Vec::new(), dropped_stderr: 0, exit: None };
         value.log(json!({"event":"worker_spawned","pid":value.child.root_pid()}));
         Ok(value)
@@ -186,7 +187,7 @@ impl Worker {
                         if written != frame.len() { return Err(Failure::transport("WORKER_UNSOLICITED_REPLY")); }
                         if let Some(bytes) = decoder.push(&buffer[..count]).map_err(|_| Failure::transport("WORKER_FRAME_INVALID"))? {
                             let value: Value = serde_json::from_slice(&bytes).map_err(|_| Failure::transport("WORKER_JSON_INVALID"))?;
-                            return validate_reply(value, &id, method, &params, self.session_id.as_deref(), reservation.as_ref());
+                            return validate_reply(value, &id, method, &params, self.session_id.as_deref(), reservation.as_ref(), &self.playwright_version);
                         }
                     }
                     Err(error) if error.kind() == io::ErrorKind::WouldBlock => {},
@@ -338,7 +339,7 @@ fn valid_receipt(value: &Value, method: &str, session_id: &str, reservation: Opt
     true
 }
 fn validate_reply(value: Value, expected_id: &str, method: &str, params: &Value,
-    expected_session: Option<&str>, reservation: Option<&Reservation>) -> Result<Reply, Failure>
+    expected_session: Option<&str>, reservation: Option<&Reservation>, playwright_version: &str) -> Result<Reply, Failure>
 {
     let object = value.as_object().ok_or_else(|| Failure::transport("WORKER_ENVELOPE_INVALID"))?;
     if value["v"] != 2 || value["id"] != expected_id || !value["ok"].is_boolean() || object.len() != 5
@@ -359,7 +360,7 @@ fn validate_reply(value: Value, expected_id: &str, method: &str, params: &Value,
     if value["ok"] == true {
         let result = &value["result"];
         let valid = result.is_object() && !object.contains_key("error") && match method {
-            "init" => summary(result,session_id) && result["protocol_version"] == 2 && result["playwright_version"] == "1.65.2"
+            "init" => summary(result,session_id) && result["protocol_version"] == 2 && result["playwright_version"] == playwright_version
                 && result["node_version"] == "26.14.0" && result["worker_pid"].as_u64().is_some_and(|pid|pid > 0)
                 && result["session_usable"] == true && receipt["session_usable"] == true,
             "start" | "session" => summary(result,session_id) && receipt["session_usable"] == true
@@ -398,7 +399,20 @@ mod tests {
     use super::*;
     fn receipt(method: &str) -> Value { json!({"operation":method,"session_id":"s1","phase":"action","completed_actions":1,
         "failed_action_index":1,"effect_uncertain":false,"session_usable":true,"upload_effect_started":false}) }
-    fn validate(value: Value, method: &str) -> Result<Reply,Failure> { validate_reply(value,"r7",method,&json!({}),Some("s1"),None) }
+    fn validate(value: Value, method: &str) -> Result<Reply,Failure> { validate_reply(value,"r7",method,&json!({}),Some("s1"),None,"1.66.0") }
+    #[test]
+    fn init_requires_the_playwright_release_of_the_verified_bundle() {
+        let reply = |version: &str| json!({"v":2,"id":"r7","ok":true,"receipt":receipt("init"),
+            "result":{"session_id":"s1","active":true,"headless":true,"pages":[],"protocol_version":2,
+                "playwright_version":version,"node_version":"26.14.0","worker_pid":123,"session_usable":true}});
+        for expected in ["1.66.0", "1.65.2"] {
+            for actual in ["1.66.0", "1.65.2"] {
+                let result = validate_reply(reply(actual),"r7","init",&json!({}),Some("s1"),None,expected);
+                if actual == expected { assert!(result.is_ok()); }
+                else { assert!(result.unwrap_err().transport); }
+            }
+        }
+    }
     #[test]
     fn review_empty_success_is_not_a_browser_observation() {
         for method in ["snapshot","act","session","start","reserve_act","cancel_act","close"] {
@@ -453,18 +467,18 @@ mod tests {
     #[test]
     fn round2_download_descriptor_is_not_authority_for_an_unrequested_transfer() {
         let mut r=round2_receipt("snapshot","p1"); r["download"]=round2_download();
-        let reply=validate_reply(json!({"v":2,"id":"r7","ok":true,"result":round2_view("p1"),"receipt":r}),"r7","snapshot",&json!({"screenshot":false}),Some("s1"),None);
+        let reply=validate_reply(json!({"v":2,"id":"r7","ok":true,"result":round2_view("p1"),"receipt":r}),"r7","snapshot",&json!({"screenshot":false}),Some("s1"),None,"1.66.0");
         assert!(reply.is_err(),"snapshot cannot authorize artifact publication");
         let failure=reply.unwrap_err(); assert!(failure.receipt.is_none(),"unauthorized download must not survive as a publishable receipt");
         assert!(failure.download.is_none());
         let reserved=round2_reservation(); let mut r=round2_receipt("act","p1"); r["download"]=round2_download();
-        let failure=validate_reply(json!({"v":2,"id":"r7","ok":true,"result":{},"receipt":r}),"r7","act",&json!({"reservation_id":"wrong-reservation"}),Some("s1"),Some(&reserved)).unwrap_err();
+        let failure=validate_reply(json!({"v":2,"id":"r7","ok":true,"result":{},"receipt":r}),"r7","act",&json!({"reservation_id":"wrong-reservation"}),Some("s1"),Some(&reserved),"1.66.0").unwrap_err();
         assert!(failure.download.is_none(),"a reply cannot borrow authority from a different reservation");
     }
     #[test]
     fn round2_successful_download_requires_its_completed_descriptor() {
         let reserved=round2_reservation();
-        let reply=validate_reply(json!({"v":2,"id":"r7","ok":true,"result":round2_view("p1"),"receipt":round2_receipt("act","p1")}),"r7","act",&json!({"reservation_id":reserved.id}),Some("s1"),Some(&reserved));
+        let reply=validate_reply(json!({"v":2,"id":"r7","ok":true,"result":round2_view("p1"),"receipt":round2_receipt("act","p1")}),"r7","act",&json!({"reservation_id":reserved.id}),Some("s1"),Some(&reserved),"1.66.0");
         assert!(reply.is_err(),"a completed admitted download without descriptor cannot be successful");
 
         let descriptor = round2_download();
@@ -473,7 +487,7 @@ mod tests {
         receipt["download"] = descriptor.clone();
         let reply = validate_reply(
             json!({"v":2,"id":"r7","ok":true,"result":result,"receipt":receipt}),
-            "r7", "act", &json!({"reservation_id":reserved.id}), Some("s1"), Some(&reserved),
+            "r7", "act", &json!({"reservation_id":reserved.id}), Some("s1"), Some(&reserved), "1.66.0",
         ).unwrap();
         assert_eq!(reply.result, result);
         assert_eq!(reply.receipt, receipt);
@@ -482,7 +496,7 @@ mod tests {
     #[test]
     fn round2_snapshot_checks_the_requested_page_and_image_policy() {
         for (params,page) in [(json!({"page_id":"p1","screenshot":false}),"p2"),(json!({"page_id":"p1","screenshot":true}),"p1"),(json!({"page_id":"p1"}),"p1")] {
-            assert!(validate_reply(json!({"v":2,"id":"r7","ok":true,"result":round2_view(page),"receipt":round2_receipt("snapshot",page)}),"r7","snapshot",&params,Some("s1"),None).is_err());
+            assert!(validate_reply(json!({"v":2,"id":"r7","ok":true,"result":round2_view(page),"receipt":round2_receipt("snapshot",page)}),"r7","snapshot",&params,Some("s1"),None,"1.66.0").is_err());
         }
     }
     #[test]
@@ -500,12 +514,12 @@ mod tests {
     #[test]
     fn round2_view_policy_keeps_compact_find_and_after_action_popup_semantics() {
         let view=round2_view("p1"); let r=round2_receipt("snapshot","p1");
-        assert!(validate_reply(json!({"v":2,"id":"r7","ok":true,"result":view,"receipt":r}),"r7","snapshot",&json!({"page_id":"p1","screenshot":false}),Some("s1"),None).is_ok());
+        assert!(validate_reply(json!({"v":2,"id":"r7","ok":true,"result":view,"receipt":r}),"r7","snapshot",&json!({"page_id":"p1","screenshot":false}),Some("s1"),None,"1.66.0").is_ok());
         let mut found=round2_view("p1"); found["matches"]=json!([]);
-        assert!(validate_reply(json!({"v":2,"id":"r7","ok":true,"result":found,"receipt":r}),"r7","snapshot",&json!({"page_id":"p1","mode":"find","find_query":"witness"}),Some("s1"),None).is_ok(),"compact find never requires a screenshot");
+        assert!(validate_reply(json!({"v":2,"id":"r7","ok":true,"result":found,"receipt":r}),"r7","snapshot",&json!({"page_id":"p1","mode":"find","find_query":"witness"}),Some("s1"),None,"1.66.0").is_ok(),"compact find never requires a screenshot");
         let reserved=Reservation { id:round2_reservation().id,page_id:"p1".into(),action_count:1,mutation:Some(Mutation{kind:"click".into(),index:0}),view:ViewRequest::from_params(&json!({"screenshot":false}),false) };
         let mut receipt=round2_receipt("act","p1"); receipt["observation_page_id"]=json!("p2");
-        assert!(validate_reply(json!({"v":2,"id":"r7","ok":true,"result":round2_view("p2"),"receipt":receipt}),"r7","act",&json!({"reservation_id":reserved.id}),Some("s1"),Some(&reserved)).is_ok(),"an after-action popup is a fresh observation, not the mutation target");
+        assert!(validate_reply(json!({"v":2,"id":"r7","ok":true,"result":round2_view("p2"),"receipt":receipt}),"r7","act",&json!({"reservation_id":reserved.id}),Some("s1"),Some(&reserved),"1.66.0").is_ok(),"an after-action popup is a fresh observation, not the mutation target");
     }
 
 }

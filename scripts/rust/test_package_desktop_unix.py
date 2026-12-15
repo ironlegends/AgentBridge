@@ -372,7 +372,7 @@ class PackagingTests(unittest.TestCase):
         mac, linux = "aarch64-apple-darwin", "x86_64-unknown-linux-gnu"
         common = self.matrix_records(mac, pkg.CLI)
         ring = next(r for r in common if r["package"] == "ring@0.17.14")
-        sqlite = next(r for r in common if r["package"] == "libsqlite3-sys@0.40.0")
+        sqlite = next(r for r in common if r["package"] == "libsqlite3-sys@0.41.0")
         llvm = next(r for r in common if r["package"] == "rustix@1.1.6")
         gtk = next(r for r in self.matrix_records(linux, pkg.APP) if r["package"] == "gtk-sys@0.19.0")
         objc = {"code": "native_links_check", "package": "objc2-exception-helper@0.1.1",
@@ -382,6 +382,7 @@ class PackagingTests(unittest.TestCase):
             (mac, pkg.APP, [ring, dict(ring, links="changed")]),
             (mac, pkg.APP, [ring, ring]),
             (mac, pkg.CLI, [dict(ring, package="ring@0.17.15")]),
+            (mac, pkg.CLI, [dict(sqlite, package="libsqlite3-sys@0.40.0")]),
             (mac, pkg.CLI, [dict(llvm, license="MIT")]),
             (mac, pkg.CLI, [dict(sqlite, bundled_hint=False)]),
             (mac, pkg.CLI, [dict(sqlite, bundled_hint=1)]),
@@ -412,7 +413,7 @@ class PackagingTests(unittest.TestCase):
                     {"code": code, "package": "objc2-exception-helper@0.1.1"}]))
         with patch.object(pkg, "committed_files", return_value={pkg.REVIEW_MATRIX}), self.assertRaises(ValueError):
             self.collect_fixture(self.notice_fixture(target, pkg.APP, records, sqlite=[
-                {"package": "libsqlite3-sys@0.40.0", "bundled_hint": True, "sqlcipher_hint": True}]))
+                {"package": "libsqlite3-sys@0.41.0", "bundled_hint": True, "sqlcipher_hint": True}]))
 
     def test_matrix_must_be_tracked_and_cannot_admit_blocking_codes(self):
         target = "aarch64-apple-darwin"

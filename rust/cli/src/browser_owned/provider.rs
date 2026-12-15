@@ -402,14 +402,14 @@ impl Provider {
         let mut init = json!({"session_id":id,"executable_path":node_path(&resources.chromium)?,"session_dir":node_path(&paths.session)?,
             "profile_dir":node_path(&paths.profile)?,"headless":headless,"timeout_ms":limit});
         if let Some(viewport) = arguments.get("viewport") { init["viewport"] = viewport.clone(); }
-        let worker = match Worker::spawn(&spec, &paths.session, Arc::clone(&self.cancel)) { Ok(worker) => worker,
+        let worker = match Worker::spawn(&spec, &paths.session, Arc::clone(&self.cancel), &resources.playwright_version) { Ok(worker) => worker,
             Err(error) => { let _ = Profiles::retire(&paths); return Err(error); } };
         state.sessions.insert(id.clone(), Session { id:id.clone(), cleanup_error:None, worker, paths, profile_id:persistent, lease_id, headless, timeout_ms:limit });
         let session = state.sessions.get_mut(&id).expect("registered owner before initialization");
         let result = (|| {
             let reply = session.worker.rpc("init", init, Duration::from_millis(limit + 15_000))?;
             let value = &reply.result;
-            if value["protocol_version"] != 2 || value["playwright_version"] != "1.65.2" || value["node_version"] != "26.14.0"
+            if value["protocol_version"] != 2 || value["playwright_version"] != resources.playwright_version || value["node_version"] != "26.14.0"
                 || value["worker_pid"].as_u64() != Some(u64::from(session.worker.child().root_pid())) || value["session_id"] != id {
                 return Err(Failure { error:json!({"code":"BROWSER_WORKER_HANDSHAKE_MISMATCH","message":"Owned browser handshake failed"}), transport:true,receipt:Some(reply.receipt),download:reply.download });
             }
@@ -738,6 +738,7 @@ mod tests {
         let bundle=PathBuf::from(std::env::var_os("AGENT_BRIDGE_BROWSER_BUNDLE").unwrap());
         let hash=std::env::var("AGENT_BRIDGE_BROWSER_MANIFEST_SHA256").unwrap();
         let resources=Resources::verify(&bundle,&hash).unwrap();
+        let playwright_version = resources.playwright_version.clone();
         let node=resources.node.clone(); let protocol=node_path(&resources.root.join("protocol.mjs")).unwrap();
         let publications=Arc::new(AtomicUsize::new(0)); let count=Arc::clone(&publications);
         let provider=Arc::new(Provider { state:Mutex::new(State { resources:Some(resources),profiles:Some(Profiles::open(&root).unwrap()),sessions:HashMap::new() }),
@@ -760,7 +761,7 @@ mod tests {
             let paths=provider.state.lock().unwrap().profiles.as_ref().unwrap().prepare(&id,None).unwrap();
             let private=paths.session.join("downloads/witness.bin"); fs::write(&private,b"download witness\n").unwrap();
             let mut file=fs::File::open(&private).unwrap(); let (_,sha)=digest(&mut file,64*1024*1024).unwrap(); drop(file);
-            let config=json!({"case":case,"id":id,"protocol":protocol,"download":{"path":node_path(&private).unwrap(),"suggested_filename":"witness.txt","bytes":17,"sha256":sha}});
+            let config=json!({"case":case,"id":id,"protocol":protocol,"playwright_version":playwright_version,"download":{"path":node_path(&private).unwrap(),"suggested_filename":"witness.txt","bytes":17,"sha256":sha}});
             let script=paths.session.join("reply-fixture.mjs");
             fs::write(&script,r#"import {pathToFileURL} from 'node:url';
 const cfg=__CONFIG__;
@@ -770,7 +771,7 @@ const summary={session_id:cfg.id,headless:true,active:true,page_id:'p1',url:'abo
 for await(const req of readFrames(process.stdin)) {
  const receipt={operation:req.method,session_id:cfg.id,phase:'complete',completed_actions:0,failed_action_index:null,effect_uncertain:false,session_usable:true,upload_effect_started:false};
  let result,ok=true,error;
- if(req.method==='init')result={...summary,protocol_version:2,playwright_version:'1.65.2',node_version:process.versions.node,worker_pid:process.pid,session_usable:true};
+ if(req.method==='init')result={...summary,protocol_version:2,playwright_version:cfg.playwright_version,node_version:process.versions.node,worker_pid:process.pid,session_usable:true};
  if(req.method==='reserve_act'){result={session_id:cfg.id,page_id:'p1',reservation_id:reservation,action_count:req.params.actions.length,upload_file_count:0};receipt.page_id='p1';receipt.reservation_id=reservation;}
  if(req.method==='snapshot'||req.method==='act'){
    Object.assign(receipt,{page_id:'p1',observation_page_id:'p1',browser_observation_id:observation});
@@ -788,7 +789,7 @@ for await(const req of readFrames(process.stdin)) {
 process.stdin.destroy();
 "#.replace("__CONFIG__",&config.to_string())).unwrap();
             let spec=ChildSpec { executable:node.clone(),arguments:vec![node_path(&script).unwrap().into_os_string()],cwd:paths.session.clone(),env_overrides:child_environment().unwrap() };
-            let mut worker=Worker::spawn(&spec,&paths.session,Arc::clone(&provider.cancel)).unwrap();
+            let mut worker=Worker::spawn(&spec,&paths.session,Arc::clone(&provider.cancel),&playwright_version).unwrap();
             worker.rpc("init",json!({"session_id":id}),Duration::from_secs(5)).unwrap();
             provider.state.lock().unwrap().sessions.insert(id.clone(),Session { id:id.clone(),cleanup_error:None,worker,paths,profile_id:None,lease_id:None,headless:true,timeout_ms:1000 });
             let (name,args)=if case.starts_with("snapshot") { ("desktop_browser_snapshot",json!({"session_id":id,"page_id":"p1","screenshot":case=="snapshot_missing_image"})) }

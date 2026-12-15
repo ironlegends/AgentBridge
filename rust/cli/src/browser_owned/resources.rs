@@ -12,14 +12,36 @@ struct Entry { path: String, bytes: u64, sha256: String }
 #[derive(Deserialize)]
 struct Node { version: String, path: String, sha256: String }
 #[derive(Deserialize)]
-struct Playwright { version: String, sri: String }
+struct Playwright { version: String, sri: String, url: String }
 #[derive(Deserialize)]
-struct Browser { version: String, revision: String, executable: String }
+struct Browser { version: String, revision: String, executable: String, archive_sha256: String, archive_url: String }
 #[derive(Deserialize)]
 struct Manifest { schema_version: u32, protocol_version: u32, worker: String,
     node: Node, playwright: Playwright, browser: Browser, files: Vec<Entry> }
 
+impl Manifest {
+    fn chromium_executable_sha256(&self) -> Result<&'static str, RuntimeError> {
+        let (pw, chrome) = (&self.playwright, &self.browser);
+        if pw.url != format!("https://registry.npmjs.org/playwright-core/-/playwright-core-{}.tgz", pw.version)
+            || chrome.archive_url != format!("https://cdn.playwright.dev/builds/cft/{}/win64/chrome-win64.zip", chrome.version) {
+            return Err("BROWSER_DEPENDENCY_PIN_MISMATCH".into());
+        }
+        // Keep the previous sealed bundle usable without admitting mixed releases.
+        match (pw.version.as_str(), pw.sri.as_str(), chrome.version.as_str(), chrome.revision.as_str(), chrome.archive_sha256.as_str()) {
+            ("1.66.0", "sha512-VjAtmvoI0E5oNYeas7l4sVNybr2Q0fW67YLQGdXQgYvG4YV2DivtSDRaKnVuJuRYhqE6lBs/Mbq7B0FELupSjA==",
+             "160.0.8195.19", "1259", "577f8245ed6d21399e7e45b3a0b1c1175cb908520497587f12c5d18bef00d68e")
+                => Ok("3afe8d8c797bff8a5de8135086d3380504c6846c64ed61664289d4b0f1e373d1"),
+            ("1.65.2", "sha512-aHu9F46Mx5ha9iiB+VLZMUUtex3PBw4am9MHptc0IXaJhz++6YXsH96eEyThwCwMkIUiB8TdZcwXqnb3xKDzmA==",
+             "159.0.8154.6", "1255", "3e2514fddb71f6727e2079369e03a6a4e105adcb28f05a6bfd875b782bddc431")
+                => Ok("9b5b0b9d91b08bc432f53ddf9946aaec7ab100b3f887819656c2ee63cde1757e"),
+            _ => Err("BROWSER_DEPENDENCY_PIN_MISMATCH".into()),
+        }
+    }
+}
+
 pub(super) struct Resources {
+    #[cfg(windows)]
+    pub playwright_version: String,
     #[cfg(windows)]
     pub root: PathBuf,
     #[cfg(windows)]
@@ -137,12 +159,10 @@ impl Resources {
         if Sha256::digest(&bytes).iter().map(|b| format!("{b:02x}")).collect::<String>() != expected_manifest.to_ascii_lowercase() { return Err("BROWSER_MANIFEST_CHANGED".into()); }
         let manifest: Manifest = serde_json::from_slice(&bytes)?;
         if manifest.schema_version != 1 || manifest.protocol_version != 2 || manifest.node.version != "26.14.0"
-            || manifest.node.sha256 != "14c768f33959dd5678c37be4d8c31784f6821dedd3b7fe49831858d6d1345623"
-            || manifest.playwright.version != "1.65.2"
-            || manifest.playwright.sri != "sha512-aHu9F46Mx5ha9iiB+VLZMUUtex3PBw4am9MHptc0IXaJhz++6YXsH96eEyThwCwMkIUiB8TdZcwXqnb3xKDzmA=="
-            || manifest.browser.version != "159.0.8154.6" || manifest.browser.revision != "1255" {
+            || manifest.node.sha256 != "14c768f33959dd5678c37be4d8c31784f6821dedd3b7fe49831858d6d1345623" {
             return Err("BROWSER_DEPENDENCY_PIN_MISMATCH".into());
         }
+        let chrome_sha256 = manifest.chromium_executable_sha256()?;
         if manifest.files.is_empty() || manifest.files.len() > 50_000 { return Err("BROWSER_MANIFEST_ENTRY_LIMIT".into()); }
         let mut expected = BTreeMap::new();
         let mut names = BTreeSet::new();
@@ -163,6 +183,7 @@ impl Resources {
             if !expected.contains_key(required) { return Err("BROWSER_REQUIRED_RESOURCE_UNPINNED".into()); }
         }
         if expected[&node_relative].sha256 != manifest.node.sha256 { return Err("BROWSER_NODE_EXECUTABLE_MISMATCH".into()); }
+        if expected[&chrome_relative].sha256 != chrome_sha256 { return Err("BROWSER_CHROMIUM_EXECUTABLE_MISMATCH".into()); }
         validate_diagnostic_guard(&expected, &chrome_relative)?;
         let mut pending = vec![root.clone()];
         let mut seen = BTreeSet::new();
@@ -185,6 +206,8 @@ impl Resources {
         if seen.len() != expected.len() { return Err("BROWSER_RESOURCE_MISSING".into()); }
         pins.push(manifest_file);
         Ok(Self {
+            #[cfg(windows)]
+            playwright_version:manifest.playwright.version,
             #[cfg(windows)]
             node:root.join(node_relative),
             #[cfg(windows)]

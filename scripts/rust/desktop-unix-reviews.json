@@ -9,9 +9,9 @@
     {"code": "license_exception_present", "license": "Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT", "package": "io-lifetimes@2.0.4"},
     {"code": "license_exception_present", "license": "Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT", "package": "io-lifetimes@3.0.1"},
     {"code": "license_exception_present", "license": "Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT", "package": "wasmparser@0.228.0"},
-    {"bundled_hint": true, "code": "sqlite_native_check", "package": "libsqlite3-sys@0.40.0"},
+    {"bundled_hint": true, "code": "sqlite_native_check", "package": "libsqlite3-sys@0.41.0"},
     {"code": "native_links_check", "links": "ring_core_0_17_14_", "package": "ring@0.17.14"},
-    {"bundled_hint": true, "code": "sqlite_native_check", "package": "rusqlite@0.43.0"},
+    {"bundled_hint": true, "code": "sqlite_native_check", "package": "rusqlite@0.44.0"},
     {"code": "license_exception_present", "license": "Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT", "package": "rustix@1.1.6"}
   ],
   "app": [
