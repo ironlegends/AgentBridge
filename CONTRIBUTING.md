@@ -25,6 +25,7 @@ external fixtures behind explicit Cargo features:
 
 - `cargo test --locked -p agent-bridge --features qualification` enables Windows release qualification tests.
 - `cargo test --locked -p agent-bridge-lifecycle --features low-il-specimen` enables the Windows diagnostics that require an approved Low-IL specimen.
+- `cargo test --locked --manifest-path app/src-tauri/Cargo.toml --features systemd-user-fixture` drives the Linux panel supervisor against a disposable unit in a live `systemd --user` manager. It writes and removes `~/.config/systemd/user/agent-bridge-fixture-<pid>.service`; run it only on a disposable account.
 
 Run the independent native desktop application tests (separate Cargo workspace) and the Node.js unit suites (`node --test`):
 

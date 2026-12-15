@@ -106,6 +106,64 @@ fn unix_manager_client_rejects_excessive_output_and_timeouts() {
     assert!(unix_supervisor::invoke(sleep).is_err());
 }
 
+// Drives the real adapter against a disposable unit in this account's live manager.
+#[cfg(all(target_os = "linux", feature = "systemd-user-fixture"))]
+#[test]
+fn systemd_user_fixture_starts_and_rechecks_a_real_manual_unit() {
+    use std::process::Command;
+    struct Unit { name: String, path: std::path::PathBuf }
+    impl Unit {
+        fn systemctl(&self, args: &[&str]) -> bool {
+            Command::new("/usr/bin/systemctl").args(["--user", "--no-ask-password"]).args(args)
+                .status().is_ok_and(|status| status.success())
+        }
+        fn write(&self, service: &str) {
+            std::fs::write(&self.path, format!("[Service]\nExecStart={service}\n")).unwrap();
+            assert!(self.systemctl(&["daemon-reload"]));
+        }
+        fn wait(&self, owner: &mut Box<dyn TaskOwner>, done: impl Fn(Result<TaskState, String>) -> bool) {
+            let deadline = Instant::now() + Duration::from_secs(10);
+            while !done(owner.state()) {
+                assert!(Instant::now() < deadline, "{} did not settle", self.name);
+                std::thread::sleep(Duration::from_millis(100));
+            }
+        }
+    }
+    impl Drop for Unit {
+        fn drop(&mut self) {
+            self.systemctl(&["stop", &self.name]);
+            self.systemctl(&["reset-failed", &self.name]);
+            let _ = std::fs::remove_file(&self.path);
+            self.systemctl(&["daemon-reload"]);
+        }
+    }
+    let name = format!("agent-bridge-fixture-{}.service", std::process::id());
+    let dir = std::path::PathBuf::from(std::env::var_os("HOME").unwrap()).join(".config/systemd/user");
+    std::fs::create_dir_all(&dir).unwrap();
+    let unit = Unit { path: dir.join(&name), name };
+    unit.write("/bin/sleep 300");
+    let mut owner = unix_supervisor::open(&unit.name).unwrap();
+    assert!(owner.state().is_ok_and(|state| state == TaskState::Ready));
+    assert!(owner.run(Some(Instant::now())).is_err(), "an expired deadline must not start the unit");
+    assert!(owner.state().is_ok_and(|state| state == TaskState::Ready));
+    owner.run(None).unwrap();
+    unit.wait(&mut owner, |state| state.is_ok_and(|state| state == TaskState::Running));
+    assert!(owner.run(None).is_err(), "a running unit must not be started twice");
+    // The panel only starts; an external stop returns the same unit to Ready.
+    assert!(unit.systemctl(&["stop", &unit.name]));
+    assert!(owner.state().is_ok_and(|state| state == TaskState::Ready));
+    // A failed run stays refused until its operator resets it; the panel never recovers it.
+    unit.write("/bin/false");
+    owner.run(None).unwrap();
+    unit.wait(&mut owner, |state| state.is_err());
+    assert!(owner.run(None).is_err());
+    assert!(unit.systemctl(&["reset-failed", &unit.name]));
+    assert!(owner.state().is_ok_and(|state| state == TaskState::Ready));
+    // Manager-driven restarts are not a manual unit.
+    unit.write("/bin/sleep 300\nRestart=on-failure");
+    assert!(owner.state().is_err() && owner.run(None).is_err());
+}
+
 #[test]
 fn launchd_requires_matching_gui_domain_loaded_agent_and_manual_policy() {
     let label = "org.example.fixture";
