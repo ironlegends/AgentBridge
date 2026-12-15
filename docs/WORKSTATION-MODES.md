@@ -218,7 +218,7 @@ agent-bridge manifest generate /path/to/private/settings \
 
 `generate` reads `release-manifest.json` from `--release`, verifies the bundle resource seals and directory disjointness, and creates `<settings-dir>/unified-v1.json` only if absent. It refuses to overwrite an existing manifest. It does not deploy a selection, restart a listener or change OAuth grants.
 
-Check `agent-bridge manifest --help` on the installed build. With the current source, the example above generates `restricted-code-mode` (50 tools) for Windows. The generator does not detect the startup profile. Pin the edition in scripts that need consistent behavior across versions.
+Check `agent-bridge manifest --help` on the installed build. With version 2.9.0, the example above generates `restricted-code-mode` (50 tools) for Windows. The generator does not detect the startup profile. Pin the edition in scripts that need consistent behavior across versions.
 
 - For `read-only`, `workspace-write` or `full-control`, omit `--edition` or specify `--edition restricted-code-mode`. To keep 46 tools, choose `restricted-original`, `restricted-documented` or `restricted-invitations`.
 - For `fully-unlocked`, pass `--edition code-mode` for 50 tools. Pass `--edition original` to retain the previous 46-tool default, compatible across 2.x releases. The `documented` edition adds parameter descriptions and MCP annotations from 2.3.0 onward.
@@ -270,6 +270,8 @@ For a Web smoke test, follow the [ChatGPT and Gemini connection steps](QUICKSTAR
 Check the request history for an actual successful `bridge_execute` call. The answer `42` alone proves nothing about tool use. If the client shows an older tool list, refresh the test connection and retry in a fresh chat. A chat needs no local JavaScript interpreter.
 
 The selection is bound into new OAuth grants. When you first enable `--unified-v1`, or change any field later, use a fresh private OAuth state directory and authorize the client again. Grants are bound to the exact capability and are never transplanted.
+
+The same edition and profile rules apply to a [pinned CIMD client](QUICKSTART.md#connect-a-pinned-cimd-client). Use a dedicated HTTPS issuer, an explicit client document and an exact HTTPS callback. A read-only pilot grant cannot become a unified grant. Verify the maximum profile and file scope in the local approval panel before approving the individual request.
 
 For a deliberately unlocked workstation, select the startup profile `fully-unlocked` and set `"file_scope": {"kind": "os-user"}`. OS-user scope applies only while Fully Unlocked is active; lower modes revert to the workspace policy. File tools continue to enforce protected authority roots, fresh write observations and filesystem identity checks. Direct programs operate under normal OS-user permissions rather than a restricted Low-IL token.
 

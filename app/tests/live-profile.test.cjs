@@ -2472,6 +2472,32 @@ test("Approvals distinguish simultaneous requests for the same CIMD client", asy
   });
 });
 
+test("Approvals require a visible escaped access summary for unified CIMD only", async () => {
+  const data = panel("read-only");
+  const ui = await ready(data);
+  const common = { provider: "client", clientId: "https://example.invalid/client",
+    redirectUri: "https://example.invalid/cb", capability: { kind: "unified-v1", policy_version: 1 } };
+  const pending = [
+    { ...common, id: "verified", cimdAccess: "Read <workspace> & files" },
+    { ...common, id: "missing" },
+    { ...common, id: "blank", cimdAccess: "   " },
+    { ...common, id: "dcr", clientId: "client_example" },
+    { ...common, id: "legacy", capability: { kind: "legacy" }, cimdAccess: "Unexpected access" },
+  ];
+  await showApprovals(ui, data, { configured: true, pending });
+  const cards = ui.el("approvalsBody").innerHTML.split('<div class="request-block">').slice(1);
+  assert.match(cards[0], /Read &lt;workspace&gt; &amp; files/);
+  for (const card of cards.slice(1, 3)) {
+    assert.match(card, /access summary is unavailable/i);
+    assert.match(card, /<button[^>]*disabled/);
+    assert.doesNotMatch(card, /data-oauth-approve/);
+  }
+  assert.doesNotMatch(cards[4], /Unexpected access/);
+  for (const id of ["verified", "dcr", "legacy"]) {
+    assert.equal(ui.select('[data-oauth-approve="' + id + '"]')[0].disabled, false);
+  }
+});
+
 test("Approvals names generic OAuth clients and marks declared names as not verified", async () => {
   const data = panel("read-only");
   const oauth = {

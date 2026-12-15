@@ -23,7 +23,7 @@ This guide covers the CLI's Unix browser transport, workspace handles and scoped
 | Tauri operator panel | Native build and test evidence on Windows | WKWebView on Apple Silicon, native tests and panel controls exercised in CI. | WebKitGTK on Ubuntu 24.04 x64, native tests and panel controls exercised under private Xvfb and D-Bus. |
 | Attached panel Start / Restart | Requires an existing validated current-user Windows task. Authenticated Stop remains available if the supervisor is unavailable. | Explicit, validated GUI LaunchAgent with manual startup. Authenticated Stop remains independent. | Explicit, validated `systemd --user` service with manual startup. Authenticated Stop remains independent. |
 | [MCP extensions](MCP-MODERNIZATION.md) | Tasks and MRTR, Events, Skills, Apps and trace context on eligible routes. Webhooks require a reusable member handle. | Same routes and requirements | Same routes and requirements |
-| [2.8.0 packages](RELEASE-v2.8.0.md) | Portable desktop and standalone CLI ZIPs | Apple Silicon desktop ZIP and companion CLI | Ubuntu 24.04 x64 desktop `.deb` and companion CLI |
+| [2.9.0 packages](RELEASE-v2.9.0.md) | Portable desktop and standalone CLI ZIPs | Apple Silicon desktop ZIP and companion CLI | Ubuntu 24.04 x64 desktop `.deb` and companion CLI |
 
 The Unix panel check switches an owned workstation to read-only, quits, then relaunches against the same state. It also checks that an attached workstation stays running after Quit. Operators manage any external `launchd` agent or `systemd --user` unit. See the [panel lifecycle contract](WORKSTATION-MODES.md).
 

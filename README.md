@@ -33,7 +33,7 @@ Web chats use your existing subscription and provider limits. No separate model 
 | Coordinate agents | Assign [missions](docs/TOOLS.md#1-missions--shared-subtasks-16-tools), track subtasks or [schedule a read-only Codex review on Windows](docs/SCHEDULES-AND-REVIEWS.md). |
 | Connect more tools | Add [documentary skills](docs/MCP-MODERNIZATION.md#skills-over-mcp-129) or locally approved MCP servers over HTTP or `stdio`. |
 
-**Building from source on Windows?** [Code Mode](docs/WORKSTATION-MODES.md#enable-code-mode) can filter several files locally and return a short summary in one call. The v2.8.0 packages predate Code Mode and the new logo.
+**Using Windows?** [Code Mode](docs/WORKSTATION-MODES.md#enable-code-mode) can filter several files locally and return a short summary in one call.
 
 ## Your computer, your permissions
 
@@ -61,12 +61,12 @@ Agent Bridge checks a tool request against your local permissions before reading
 
 | Client | Connection | Availability |
 |---|---|---|
-| ChatGPT Web | Secure MCP Tunnel and authenticated OAuth 2.1 HTTPS route | `v2.8.0`, `v2.7.0`, `v2.6.0`, `v2.5.0`, `v2.4.0`, and `main` |
-| Gemini Web | Authenticated HTTPS / OAuth 2.1 route | `v2.8.0`, `v2.7.0`, `v2.6.0`, `v2.5.0`, `v2.4.0`, and `main` |
-| Other compatible OAuth MCP clients (e.g., Claude Code, Codex CLI, Cursor, VS Code, web connectors) | Generic OAuth 2.1 `AI client` family (public clients, PKCE `S256`, rotating refresh tokens, local consent) | `v2.8.0`, `v2.7.0`, `v2.6.0`, `v2.5.0`, and `main` (protocol-compatible; not all external clients tested) |
-| Local MCP harnesses (Claude Code, Codex CLI, Cursor, custom tools) | Local MCP over `stdio` (22 foreground workspace tools; declared output schemas since `v2.5.0`) or loopback HTTP | `v2.8.0`, `v2.7.0`, `v2.6.0`, `v2.5.0`, `v2.4.0`, Glama (read-only `stdio`), and `main` |
+| ChatGPT Web | Secure MCP Tunnel and authenticated OAuth 2.1 HTTPS route | `v2.9.0`, `v2.8.0`, `v2.7.0`, `v2.6.0`, `v2.5.0`, `v2.4.0`, and `main` |
+| Gemini Web | Authenticated HTTPS / OAuth 2.1 route | `v2.9.0`, `v2.8.0`, `v2.7.0`, `v2.6.0`, `v2.5.0`, `v2.4.0`, and `main` |
+| Other compatible OAuth MCP clients (e.g., Claude Code, Codex CLI, Cursor, VS Code, web connectors) | Generic OAuth 2.1 `AI client` family (public clients, PKCE `S256`, rotating refresh tokens, local consent) | `v2.9.0`, `v2.8.0`, `v2.7.0`, `v2.6.0`, `v2.5.0`, and `main` (protocol-compatible; not all external clients tested) |
+| Local MCP harnesses (Claude Code, Codex CLI, Cursor, custom tools) | Local MCP over `stdio` (22 foreground workspace tools; declared output schemas since `v2.5.0`) or loopback HTTP | `v2.9.0`, `v2.8.0`, `v2.7.0`, `v2.6.0`, `v2.5.0`, `v2.4.0`, Glama (read-only `stdio`), and `main` |
 
-Dynamic Client Registration remains the default. The [isolated CIMD pilot](docs/QUICKSTART.md#optional-isolated-cimd-pilot) keeps existing hosted connections unchanged. The current source also accepts an operator-pinned client and callback.
+Dynamic Client Registration remains the default. For Claude or another [pinned CIMD client](docs/QUICKSTART.md#connect-a-pinned-cimd-client), use a dedicated issuer. On Windows, choose the same unified profiles and file scopes as DCR. Existing grants keep their original permissions.
 
 Since v2.7.0, foreground workspace `stdio` supports mission-owner cancellation on Windows, macOS, and Linux, even when project files are read-only. See [mission tools](docs/TOOLS.md#1-missions--shared-subtasks-16-tools).
 
@@ -86,11 +86,11 @@ Any connected client with mission access can assign or accept work. An idle conv
 | macOS Apple Silicon (ARM64) | Desktop ZIP | Ad-hoc signed, unnotarized (no Apple notarization), and covered by `SHA256SUMS.sig`. Check the signed GitHub release for native qualification receipts. |
 | Linux x64 (Ubuntu 24.04) | Debian `.deb` package (Glama also publishes a read-only `stdio` image) | Covered by `SHA256SUMS.sig`. Check the signed GitHub release for native qualification receipts. |
 
-Unix development builds also test [standalone CLI archives](scripts/rust/package-desktop-unix.md). For version 2.8.0, use the CLI included in the desktop package.
+Unix development builds also test [standalone CLI archives](scripts/rust/package-desktop-unix.md). For version 2.9.0, use the CLI included in the desktop package.
 
 The [Unix panel checks](docs/UNIX-PARITY.md#capability-matrix) cover mode changes, Quit and recovery. Managed activation and Codex review integration remain Windows-only. See the [release scope](docs/PUBLIC-RELEASE-SCOPE.md).
 
-In the current Windows source, `manifest generate` defaults to `restricted-code-mode` (50 tools). For a `fully-unlocked` startup, pass `--edition code-mode` or keep the previous 46-tool default with `--edition original`. Existing manifests and connections stay unchanged. Other choices include five specialized views, the 22-tool foreground `stdio` catalogue and the 10-tool Mission Focus catalogue. The Rust CLI and Tauri desktop app run without a separate Node.js, Python or Electron installation. Use [manifest generate and check](docs/WORKSTATION-MODES.md#unified-capability-explicit-os-user-file-scope) for the unified Windows workstation. See the [2.8.0 release notes](docs/RELEASE-v2.8.0.md) for bundled versions and upgrade steps.
+On Windows, `manifest generate` defaults to `restricted-code-mode` (50 tools). For a `fully-unlocked` startup, pass `--edition code-mode` or keep the previous 46-tool default with `--edition original`. Existing manifests and connections stay unchanged. Other choices include five specialized views, the 22-tool foreground `stdio` catalogue and the 10-tool Mission Focus catalogue. The Rust CLI and Tauri desktop app run without a separate Node.js, Python or Electron installation. Use [manifest generate and check](docs/WORKSTATION-MODES.md#unified-capability-explicit-os-user-file-scope) for the unified Windows workstation. See the [2.9.0 release notes](docs/RELEASE-v2.9.0.md) for bundled versions and upgrade steps.
 
 Verify `SHA256SUMS.sig` with the [release public key](licenses/agent-bridge-release-public.pem) before checking a download. The signed list covers three desktop packages, the Windows CLI, the Rust source archive and the MPL source companion. On Windows, restricted Low-IL project commands remain unavailable. Both one-shot and interactive requests return `PROCESS_LOW_IL_UNQUALIFIED` before creating a process.
 
@@ -98,7 +98,7 @@ For [Windows UI automation](docs/TOOLS.md#9-scoped-desktop-ui-up-to-4-tools), us
 
 ### Releases
 
-**[v2.8.0](docs/RELEASE-v2.8.0.md)** adds durable Tasks and confirmations, Events, Skills, Apps, trace context and an isolated ChatGPT CIMD pilot. Back up audit history before downgrading. [Downloads](https://github.com/ironlegends/AgentBridge/releases/tag/v2.8.0) · [Changelog](CHANGELOG.md)
+**[v2.9.0](docs/RELEASE-v2.9.0.md)** adds unified CIMD access, Code Mode and its usage dashboard on Windows, plus signed mission actors over Unix stdio. Back up audit history before downgrading. [Downloads](https://github.com/ironlegends/AgentBridge/releases/tag/v2.9.0) · [Changelog](CHANGELOG.md)
 
 For [upgrades and rollback](docs/QUICKSTART.md#managed-windows-x64-installation-from-a-signed-archive), check the notes for your version. [v2.7.0](docs/RELEASE-v2.7.0.md) updated worker invitations, [v2.6.0](docs/RELEASE-v2.6.0.md) added manifest commands and [v2.5.0](docs/RELEASE-v2.5.0.md) introduced Git checkpoints. [v2.4.0](docs/RELEASE-v2.4.0.md) and the [Glama-only v2.4.1 patch](docs/RELEASE-v2.4.1.md) share SQLite schema 8.
 
