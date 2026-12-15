@@ -1799,14 +1799,14 @@
             const unifiedCimd = cimd && req.capability?.kind === "unified-v1";
             const access = unifiedCimd && typeof req.cimdAccess === "string" ? req.cimdAccess.trim() : "";
             const declaredNotice = cimd
-              ? '<div class="item-meta">Declared name (unverified) <code>' + escapeHtml(req.clientName) +
-                '</code><br>Match this request ID with the authorization page before approving<br><code>' + escapeHtml(req.id) + '</code></div>'
+              ? '<div class="item-meta">Declared name (unverified) <code>' + escapeHtml(req.clientName) + '</code></div>'
               : provider === "chatgpt" || provider === "gemini" ? ""
                 : '<div class="item-meta">Name declared by the client, not verified.</div>';
             return '<div class="request-block">' +
               '<div class="set-row request-head"><span class="set-title">' + escapeHtml(requestClientLabel(req)) +
                 '</span><span class="pill accent" title="Client ID">' + escapeHtml(req.clientId) + "</span></div>" +
               declaredNotice +
+              '<div class="item-meta">Match this request ID with the authorization page before approving<br><code>' + escapeHtml(req.id) + '</code></div>' +
               '<dl class="kv"><dt>Callback</dt><dd><code>' + escapeHtml(req.redirectUri) + "</code></dd>" +
               "<dt>Resource</dt><dd><code>" + escapeHtml(req.resource) + "</code></dd></dl>" +
               renderCapabilitySelection(oauth.capabilitySelection, req.capability || { kind: "legacy" }) +

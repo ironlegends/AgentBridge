@@ -2556,5 +2556,6 @@ test("Approvals names generic OAuth clients and marks declared names as not veri
       expected[i].notice,
       "Unexpected notice state for " + expected[i].label,
     );
+    assert.ok(blocks[i].includes("<code>" + oauth.pending[i].id + "</code>"), "Missing request ID for " + expected[i].label);
   }
 });
