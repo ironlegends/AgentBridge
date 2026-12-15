@@ -4,6 +4,10 @@ User-visible changes are grouped by version and dated using the UTC publication 
 
 ## [Unreleased]
 
+### Added
+
+- Stable-channel Unix desktop qualifications also produce standalone CLI archive candidates. [`verify-release-downloads.py`](scripts/rust/package-desktop-unix.md#verify-downloaded-cli-archives) checks signed downloads and each CLI archive on Linux or macOS. [#1](https://github.com/ironlegends/AgentBridge/issues/1)
+
 ## [2.9.0] - 2026-12-15
 
 See the [release notes](docs/RELEASE-v2.9.0.md) for package verification, access choices and rollback.
