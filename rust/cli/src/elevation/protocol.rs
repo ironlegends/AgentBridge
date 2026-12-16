@@ -113,6 +113,48 @@ impl Payload {
     }
 }
 
+/// Variables of a Windows environment block ("name=value\0...\0\0"). Entries
+/// whose name starts with '=' hold per-drive directories and are dropped.
+/// None for an unterminated block or text that is not valid UTF-16.
+pub(super) fn environment_entries(block: &[u16]) -> Option<Vec<(String, String)>> {
+    let body = block.strip_suffix(&[0, 0])?;
+    let mut entries = Vec::new();
+    for entry in body.split(|unit| *unit == 0).filter(|entry| !entry.is_empty()) {
+        let text = String::from_utf16(entry).ok()?;
+        if let Some((name, value)) = text.split_once('=').filter(|(name, _)| !name.is_empty()) {
+            entries.push((name.to_owned(), value.to_owned()));
+        }
+    }
+    Some(entries)
+}
+
+/// The whole environment of an elevated command: the machine variables that
+/// Windows builds without any user profile, TEMP and TMP under the Windows
+/// directory, and no current-directory search for programs. Nothing comes
+/// from the user's registry variables or from the workstation process.
+/// A block built without a token can point USERPROFILE at the default
+/// profile, the template of new accounts, so that variable is dropped.
+pub(super) fn command_environment(machine: Vec<(String, String)>, windows: &str) -> Vec<(String, String)> {
+    const NO_CWD_SEARCH: &str = "NoDefaultCurrentDirectoryInExePath";
+    let temp = format!("{}\\Temp", windows.trim_end_matches('\\'));
+    let mut environment: Vec<_> = machine.into_iter()
+        .filter(|(name, _)| ![NO_CWD_SEARCH, "TEMP", "TMP", "USERPROFILE"].iter()
+            .any(|fixed| fixed.eq_ignore_ascii_case(name)))
+        .collect();
+    environment.extend([(NO_CWD_SEARCH.to_owned(), "1".to_owned()),
+        ("TEMP".to_owned(), temp.clone()), ("TMP".to_owned(), temp)]);
+    environment
+}
+
+/// Absolute ordinary directories of a PATH value, in order. Relative, quoted,
+/// UNC, device or unexpanded entries are skipped, never resolved.
+pub(super) fn path_directories(value: &str) -> Vec<String> {
+    value.split(';').filter_map(|entry| {
+        let entry = entry.strip_suffix('\\').filter(|rest| rest.len() > 2).unwrap_or(entry);
+        ordinary_local_path(&entry.encode_utf16().collect::<Vec<_>>()).then(|| entry.to_owned())
+    }).collect()
+}
+
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(tag = "event", rename_all = "snake_case", deny_unknown_fields)]
 pub(super) enum Receipt {
@@ -571,6 +613,30 @@ mod tests {
         decoder.eof().unwrap();
         assert!(decoder.feed(&output_frame(b"unexpected").unwrap()).is_err());
         assert!(decoder.eof().is_err());
+    }
+
+    #[test]
+    fn elevated_environment_keeps_only_machine_variables_and_fixed_overrides() {
+        let block: Vec<u16> = "=C:=C:\\work\0Path=C:\\Windows\\system32\0temp=C:\\Users\\a\\Temp\0\
+            NODEFAULTCURRENTDIRECTORYINEXEPATH=0\0UserProfile=C:\\Users\\Default\0SystemRoot=C:\\Windows\0\0"
+            .encode_utf16().collect();
+        let machine = environment_entries(&block).unwrap();
+        assert_eq!(machine, [("Path", r"C:\Windows\system32"), ("temp", r"C:\Users\a\Temp"),
+            ("NODEFAULTCURRENTDIRECTORYINEXEPATH", "0"), ("UserProfile", r"C:\Users\Default"), ("SystemRoot", r"C:\Windows")]
+            .map(|(name, value)| (name.to_owned(), value.to_owned())));
+        let environment = command_environment(machine, "C:\\Windows\\");
+        assert_eq!(environment, [("Path", r"C:\Windows\system32"), ("SystemRoot", r"C:\Windows"),
+            ("NoDefaultCurrentDirectoryInExePath", "1"), ("TEMP", r"C:\Windows\Temp"), ("TMP", r"C:\Windows\Temp")]
+            .map(|(name, value)| (name.to_owned(), value.to_owned())));
+        assert!(environment_entries(&[0, 0]).unwrap().is_empty());
+        assert!(environment_entries(&"Path=C:\\\0".encode_utf16().collect::<Vec<_>>()).is_none(), "unterminated");
+        assert!(environment_entries(&[0xd800, 61, 0, 0]).is_none(), "unpaired surrogate");
+    }
+
+    #[test]
+    fn machine_path_lookup_skips_entries_that_are_not_absolute() {
+        let value = r"C:\Windows\system32;;relative\bin;.;\\server\share;%SystemRoot%\x;C:\Program Files\PowerShell\7\;C:\;C:tools;\\?\C:\x";
+        assert_eq!(path_directories(value), [r"C:\Windows\system32", r"C:\Program Files\PowerShell\7", r"C:\"]);
     }
 
     #[test]

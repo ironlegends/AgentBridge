@@ -6,30 +6,40 @@
 //! the helper parameters: the request and target image digests, the working
 //! directory and the exact command line. Nothing else approves a command.
 //! The elevated helper authenticates its broker, recomputes the request
-//! digest, rebuilds the parameters it was started with, runs the command in
-//! a kill-on-close Job and relays receipts, stdout and stderr over the pipe.
-//! Closing the pipe is the only cancel: the helper then ends its own Job.
+//! digest, rebuilds the parameters it was started with, runs the command with
+//! the machine environment in a kill-on-close Job and relays receipts, stdout
+//! and stderr over the pipe. The broker accepts the pipe client only when the
+//! token Windows captured for it is the elevated token of this account in this
+//! session. Closing the pipe is the only cancel: the helper then ends its Job.
 use super::protocol::{self, HelperFields, Payload, Progress, Receipt, Request, MAX_REQUEST};
 use crate::runtime::RuntimeError;
 use agent_bridge_lifecycle::workspace_access::PinnedProjectDirectory;
 use crate::windows_tools::bundle;
 use sha2::{Digest, Sha256};
-use std::{fs::File, io::{self, Read, Write}, mem::size_of, path::{Path, PathBuf}, ptr};
+use std::{collections::BTreeMap, ffi::OsString, fs::File, io::{self, Read, Write}, mem::size_of, path::{Path, PathBuf}, ptr};
 use std::os::windows::{ffi::{OsStrExt, OsStringExt}, io::{AsRawHandle, FromRawHandle, OwnedHandle}};
 use std::sync::{atomic::{AtomicBool, Ordering}, mpsc, Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use windows_sys::Win32::{
     Foundation::{HANDLE, INVALID_HANDLE_VALUE, ERROR_PIPE_CONNECTED, ERROR_PIPE_LISTENING,
         FILETIME, WAIT_OBJECT_0, WAIT_TIMEOUT, LocalFree},
-    Security::{SECURITY_ATTRIBUTES, TOKEN_ELEVATION, TOKEN_QUERY, TokenElevation, GetTokenInformation},
+    Security::{SECURITY_ATTRIBUTES, TOKEN_ELEVATION, TOKEN_INFORMATION_CLASS, TOKEN_QUERY, TOKEN_USER,
+        TokenElevation, TokenSessionId, TokenUser, EqualSid, GetTokenInformation, RevertToSelf},
     Security::Authorization::ConvertStringSecurityDescriptorToSecurityDescriptorW,
     Storage::FileSystem::{FILE_FLAG_FIRST_PIPE_INSTANCE, PIPE_ACCESS_DUPLEX, ReadFile, WriteFile},
     System::{Pipes::{CreateNamedPipeW, ConnectNamedPipe, GetNamedPipeClientProcessId, GetNamedPipeServerProcessId,
-        PeekNamedPipe, PIPE_NOWAIT, PIPE_READMODE_BYTE, PIPE_REJECT_REMOTE_CLIENTS, PIPE_TYPE_BYTE},
-        Threading::{GetCurrentProcess, GetProcessId, GetProcessTimes, OpenProcess, OpenProcessToken,
-            QueryFullProcessImageNameW, WaitForSingleObject, PROCESS_QUERY_LIMITED_INFORMATION,
-            PROCESS_SYNCHRONIZE}},
+        ImpersonateNamedPipeClient, PeekNamedPipe, PIPE_NOWAIT, PIPE_READMODE_BYTE, PIPE_REJECT_REMOTE_CLIENTS,
+        PIPE_TYPE_BYTE},
+        Threading::{GetCurrentProcess, GetCurrentThread, GetProcessId, GetProcessTimes, OpenProcess,
+            OpenProcessToken, OpenThreadToken, QueryFullProcessImageNameW, WaitForSingleObject,
+            PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE}},
 };
+#[link(name = "kernel32")]
+extern "system" {
+    fn GetSystemDirectoryW(buffer: *mut u16, size: u32) -> u32;
+    fn GetSystemWindowsDirectoryW(buffer: *mut u16, size: u32) -> u32;
+    fn SetDefaultDllDirectories(flags: u32) -> i32;
+}
 
 const IMAGE_LIMIT: u64 = 512 * 1024 * 1024;
 // The helper hashes its own image before it connects.
@@ -54,18 +64,89 @@ fn os_handle(handle: HANDLE) -> io::Result<OwnedHandle> {
     // SAFETY: newly returned Win32 handle, transferred exactly once.
     Ok(unsafe { OwnedHandle::from_raw_handle(handle) })
 }
-fn elevated(process: HANDLE) -> io::Result<bool> {
+fn process_token(process: HANDLE) -> io::Result<OwnedHandle> {
     let mut token = ptr::null_mut();
     if unsafe { OpenProcessToken(process, TOKEN_QUERY, &mut token) } == 0 { return Err(io::Error::last_os_error()); }
-    let token = os_handle(token)?;
-    let mut result = TOKEN_ELEVATION { TokenIsElevated: 0 };
+    os_handle(token)
+}
+// Only for fixed-size, plain-data classes such as TokenElevation and TokenSessionId.
+fn token_value<T: Default>(token: HANDLE, class: TOKEN_INFORMATION_CLASS) -> io::Result<T> {
+    let mut value = T::default();
     let mut bytes = 0u32;
-    if unsafe { GetTokenInformation(token.as_raw_handle(), TokenElevation,
-        (&mut result as *mut TOKEN_ELEVATION).cast(), size_of::<TOKEN_ELEVATION>() as u32, &mut bytes) } == 0
-        || bytes != size_of::<TOKEN_ELEVATION>() as u32 {
+    if unsafe { GetTokenInformation(token, class, (&mut value as *mut T).cast(), size_of::<T>() as u32, &mut bytes) } == 0
+        || bytes != size_of::<T>() as u32 {
         return Err(io::Error::last_os_error());
     }
-    Ok(result.TokenIsElevated != 0)
+    Ok(value)
+}
+fn token_elevated(token: HANDLE) -> io::Result<bool> {
+    Ok(token_value::<TOKEN_ELEVATION>(token, TokenElevation)?.TokenIsElevated != 0)
+}
+fn elevated(process: HANDLE) -> io::Result<bool> {
+    token_elevated(process_token(process)?.as_raw_handle())
+}
+// Aligned storage for TOKEN_USER, whose SID pointer refers into the same buffer.
+fn token_user(token: HANDLE) -> io::Result<Vec<usize>> {
+    let mut needed = 0u32;
+    unsafe { GetTokenInformation(token, TokenUser, ptr::null_mut(), 0, &mut needed) };
+    if needed < size_of::<TOKEN_USER>() as u32 || needed > 4096 { return Err(io::Error::last_os_error()); }
+    let mut storage = vec![0usize; (needed as usize).div_ceil(size_of::<usize>())];
+    if unsafe { GetTokenInformation(token, TokenUser, storage.as_mut_ptr().cast(), needed, &mut needed) } == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(storage)
+}
+fn same_user(first: HANDLE, second: HANDLE) -> io::Result<bool> {
+    let (first, second) = (token_user(first)?, token_user(second)?);
+    // SAFETY: each buffer holds a TOKEN_USER whose SID lives in that buffer.
+    let sid = |storage: &[usize]| unsafe { (*storage.as_ptr().cast::<TOKEN_USER>()).User.Sid };
+    Ok(unsafe { EqualSid(sid(&first), sid(&second)) } != 0)
+}
+fn system_path(read: unsafe extern "system" fn(*mut u16, u32) -> u32) -> io::Result<PathBuf> {
+    let mut units = vec![0u16; 32_768];
+    let length = unsafe { read(units.as_mut_ptr(), units.len() as u32) } as usize;
+    if length == 0 || length >= units.len() { return Err(io::Error::last_os_error()); }
+    Ok(path_units(&units[..length]))
+}
+/// The Windows system directory (System32).
+pub(crate) fn system_directory() -> io::Result<PathBuf> { system_path(GetSystemDirectoryW) }
+
+/// The machine environment: the system variables that Windows builds without
+/// a user token, so no variable from the account's registry or this process.
+fn machine_environment() -> io::Result<Vec<(String, String)>> {
+    use windows_sys::Win32::System::Environment::{CreateEnvironmentBlock, DestroyEnvironmentBlock};
+    const LIMIT: usize = 1 << 20;
+    let mut block = ptr::null_mut();
+    // SAFETY: a null token and no inheritance select the system variables only.
+    if unsafe { CreateEnvironmentBlock(&mut block, ptr::null_mut(), 0) } == 0 || block.is_null() {
+        return Err(io::Error::last_os_error());
+    }
+    let units = block.cast::<u16>();
+    let mut length = 0usize;
+    // SAFETY: the block ends with two NUL units; a second unit is read only after a NUL.
+    while length < LIMIT && unsafe { *units.add(length) != 0 || *units.add(length + 1) != 0 } { length += 1; }
+    let entries = (length < LIMIT)
+        .then(|| protocol::environment_entries(unsafe { std::slice::from_raw_parts(units, length + 2) }))
+        .flatten();
+    unsafe { DestroyEnvironmentBlock(block) };
+    entries.ok_or_else(|| io::Error::other("ELEVATION_MACHINE_ENVIRONMENT_INVALID"))
+}
+
+/// Absolute directories of the machine PATH, in order.
+pub(crate) fn machine_path() -> io::Result<Vec<PathBuf>> {
+    let machine = machine_environment()?;
+    let value = machine.iter().find(|(name, _)| name.eq_ignore_ascii_case("Path")).map_or("", |(_, value)| value.as_str());
+    Ok(protocol::path_directories(value).into_iter().map(PathBuf::from).collect())
+}
+
+/// The elevated command's whole environment. The helper's own variables are
+/// the user's, which UAC does not display, so none of them is inherited.
+fn command_environment() -> io::Result<BTreeMap<OsString, OsString>> {
+    // The shared Windows directory, never a per-user Terminal Services copy.
+    let windows = system_path(GetSystemWindowsDirectoryW)?.into_os_string().into_string()
+        .map_err(|_| io::Error::other("ELEVATION_WINDOWS_DIRECTORY_INVALID"))?;
+    Ok(protocol::command_environment(machine_environment()?, &windows).into_iter()
+        .map(|(name, value)| (OsString::from(name), OsString::from(value))).collect())
 }
 fn image_path(process: HANDLE) -> io::Result<PathBuf> {
     let mut units = vec![0u16; 32_768];
@@ -203,7 +284,7 @@ impl PreparedBroker {
     /// No prompt, process creation, network, credential read, or elevation.
     fn prepare(mut payload:Payload) -> Result<Self,RuntimeError> {
         if elevated(unsafe {GetCurrentProcess()})? {return Err("ELEVATION_ALREADY_ELEVATED_REFUSED".into());}
-        // The command inherits the helper's environment; nothing is injected.
+        // The helper gives the command the machine environment; nothing is injected.
         if payload.environment != [0, 0] {return Err("ELEVATION_ENVIRONMENT_UNSUPPORTED".into());}
         let mut entropy = [0u8; 16];
         getrandom::fill(&mut entropy).map_err(|_| "ELEVATION_NONCE_UNAVAILABLE")?;
@@ -314,9 +395,11 @@ impl AuthenticatedServer {
         let pipe=std::fs::OpenOptions::new().read(true).write(true)
             .security_qos_flags(0x0001_0000).open(name)?;
         let pin=PeerPin::open(expected,image)?;
-        let owner=Self{pipe,pin};
-        // The broker may already have written the one request.
+        let mut owner=Self{pipe,pin};
         owner.available()?;
+        // The broker reads these bytes before it checks the token Windows
+        // captured for this client, and only then writes the one request.
+        owner.send(nonce.as_bytes())?;
         Ok(owner)
     }
     fn available(&self)->Result<u32,RuntimeError>{
@@ -526,6 +609,12 @@ fn own_command_line()->Result<String,RuntimeError>{
 /// Elevated helper entry. It runs only the request whose digests and exact
 /// text UAC displayed as its own parameters, for its authenticated broker.
 pub(crate) fn serve_helper()->Result<i32,RuntimeError>{
+    // First, so that no later library load searches the application, current
+    // or PATH directories: only System32 and explicitly named files remain.
+    const LOAD_LIBRARY_SEARCH_SYSTEM32:u32=0x0800;
+    if unsafe{SetDefaultDllDirectories(LOAD_LIBRARY_SEARCH_SYSTEM32)}==0 {
+        return Err("ELEVATION_HELPER_DLL_SEARCH".into());
+    }
     let line=own_command_line()?;
     let parameters=protocol::parameters_after_program(&line).ok_or(HELPER_ARGUMENTS_REFUSED)?;
     let fields=protocol::parse_helper_fields(parameters).map_err(|_| HELPER_ARGUMENTS_REFUSED)?;
@@ -540,11 +629,18 @@ pub(crate) fn serve_helper()->Result<i32,RuntimeError>{
         Ok(admitted)=>admitted,
         Err(stage)=>{ let _=channel.send(&failed(stage,None)?); return Err(stage.into()); }
     };
+    let environment=match command_environment() {
+        Ok(environment)=>environment,
+        Err(error)=>{
+            let _=channel.send(&failed("COMMAND_ENVIRONMENT",error.raw_os_error().map(|code| code as u32))?);
+            return Err(error.into());
+        }
+    };
     channel.verify()?;
     let request=&admitted.request;
     let mut command=request.command.clone();
-    let child=crate::owned_children::OwnedChild::spawn_terminal_configured(&path_units(&request.executable),
-        &mut command,&path_units(&request.cwd),&Default::default(),request.visible);
+    let child=crate::owned_children::OwnedChild::spawn_terminal_exact(&path_units(&request.executable),
+        &mut command,&path_units(&request.cwd),&environment,request.visible);
     let mut child=match child {
         Ok(child)=>child,
         Err(error)=>{
@@ -566,6 +662,60 @@ pub(crate) fn serve_helper()->Result<i32,RuntimeError>{
     result.and(cleanup).map(|()| 0)
 }
 
+/// The token Windows captured when the client opened its end of the pipe.
+/// The helper opens it with static tracking, so this is the opener's token
+/// even if the handle later moves to another process. Impersonation is per
+/// thread and exists only on this short thread, which ends even if the
+/// revert fails.
+fn pipe_client_token(pipe:&OwnedHandle)->io::Result<OwnedHandle>{
+    std::thread::scope(|scope| {
+        let worker=std::thread::Builder::new().name("agent-bridge-pipe-client-token".into()).spawn_scoped(scope,|| {
+            // SAFETY: the borrowed pipe handle outlives this scoped thread.
+            if unsafe{ImpersonateNamedPipeClient(pipe.as_raw_handle())}==0 {return Err(io::Error::last_os_error());}
+            let mut raw=ptr::null_mut();
+            // OpenAsSelf: an identification-level token cannot open objects itself.
+            let opened=unsafe{OpenThreadToken(GetCurrentThread(),TOKEN_QUERY,1,&mut raw)}!=0;
+            let token=if opened {os_handle(raw)} else {Err(io::Error::last_os_error())};
+            if unsafe{RevertToSelf()}==0 {return Err(io::Error::last_os_error());}
+            token
+        })?;
+        worker.join().unwrap_or_else(|_| Err(io::Error::other("ELEVATION_PIPE_TOKEN_THREAD")))
+    })
+}
+
+/// Only the elevated token of this account, in this Windows session, may hold
+/// the helper's end of the pipe. A credential prompt that names another
+/// account yields another user SID and is refused here.
+fn helper_token_admitted(pipe:&OwnedHandle)->io::Result<bool>{
+    let client=pipe_client_token(pipe)?;
+    let own=process_token(unsafe{GetCurrentProcess()})?;
+    let (client,own)=(client.as_raw_handle(),own.as_raw_handle());
+    Ok(token_elevated(client)? && same_user(client,own)?
+        && token_value::<u32>(client,TokenSessionId)?==token_value::<u32>(own,TokenSessionId)?)
+}
+
+/// Collects the helper's first bytes, which repeat the nonce. Windows lets a
+/// pipe server inspect its client's token only after reading from it.
+fn read_hello(pipe:&LocalPipe, nonce:&str, hello:&mut Vec<u8>)->Result<bool,(&'static str,Option<u32>)>{
+    let handle=pipe.handle.as_raw_handle();
+    let mut available=0u32;
+    if unsafe{PeekNamedPipe(handle,ptr::null_mut(),0,ptr::null_mut(),&mut available,ptr::null_mut())}==0 {
+        return Err(("HELPER_HELLO",last_error()));
+    }
+    let wanted=nonce.len().saturating_sub(hello.len());
+    if available>0 && wanted>0 {
+        let mut chunk=vec![0u8;wanted.min(available as usize)];
+        let mut read=0u32;
+        // SAFETY: a live buffer and the owned nonblocking pipe.
+        if unsafe{ReadFile(handle,chunk.as_mut_ptr(),chunk.len() as u32,&mut read,ptr::null_mut())}==0 || read==0 {
+            return Err(("HELPER_HELLO",last_error()));
+        }
+        hello.extend_from_slice(&chunk[..read as usize]);
+    }
+    if !nonce.as_bytes().starts_with(hello) {return Err(("HELPER_HELLO_MISMATCH",None));}
+    Ok(hello.len()==nonce.len())
+}
+
 /// One pending UAC prompt per process. Its launch thread blocks until the
 /// operator answers, and further administrator requests are refused meanwhile.
 static CONSENT_IN_FLIGHT: AtomicBool = AtomicBool::new(false);
@@ -583,16 +733,19 @@ impl Drop for ConsentSlot {
 /// The operator's UAC answer: the elevated helper process, or a Win32 error.
 type Consent=Result<OwnedHandle,Option<u32>>;
 
-fn request_consent(helper:&Path, parameters:&str)->Consent{
+fn request_consent(helper:&Path, directory:&Path, parameters:&str)->Consent{
     use windows_sys::Win32::System::Com::{CoInitializeEx, CoUninitialize, COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE};
     use windows_sys::Win32::UI::Shell::{SEE_MASK_FLAG_NO_UI, SEE_MASK_NOASYNC, SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW};
     let verb=wide(std::ffi::OsStr::new("runas"));
     let file=wide(helper.as_os_str());
     let parameters=wide(std::ffi::OsStr::new(parameters));
+    // The helper starts in System32, which only administrators can change.
+    let directory=wide(directory.as_os_str());
     // nShow stays 0 (SW_HIDE): the helper owns no window.
     let mut info=SHELLEXECUTEINFOW{cbSize:size_of::<SHELLEXECUTEINFOW>() as u32,
         fMask:SEE_MASK_NOCLOSEPROCESS|SEE_MASK_NOASYNC|SEE_MASK_FLAG_NO_UI,
-        lpVerb:verb.as_ptr(),lpFile:file.as_ptr(),lpParameters:parameters.as_ptr(),..Default::default()};
+        lpVerb:verb.as_ptr(),lpFile:file.as_ptr(),lpParameters:parameters.as_ptr(),
+        lpDirectory:directory.as_ptr(),..Default::default()};
     // Shell execution may load COM extensions; this thread owns its apartment.
     let apartment=unsafe{CoInitializeEx(ptr::null(),(COINIT_APARTMENTTHREADED|COINIT_DISABLE_OLE1DDE) as u32)}>=0;
     // SAFETY: every pointer refers to a live NUL-terminated buffer above.
@@ -619,6 +772,8 @@ pub(crate) struct ElevatedRelay {
     helper_pid: u32,
     connected_at: Option<u64>,
     connect_until: Option<Instant>,
+    hello: Vec<u8>,
+    helper_token: fn(&OwnedHandle)->io::Result<bool>,
     authenticated: bool,
     written: usize,
     delivered: bool,
@@ -638,6 +793,13 @@ impl ElevatedRelay {
         let request=Request{version:1,nonce:String::new(),executable:executable.as_os_str().encode_wide().collect(),
             command,cwd:cwd.as_os_str().encode_wide().collect(),visible};
         let prepared=PreparedBroker::prepare(Payload{request,environment:vec![0,0]}).map_err(refused)?;
+        // UAC shows the image digests, not the libraries Windows loads beside
+        // them. The pins held by `prepared` keep both paths in place meanwhile.
+        for (role,image) in [("Agent Bridge",&prepared.helper.path),("the target program",&prepared.target.path)] {
+            super::policy::require_admin_only(image).map_err(|reason| io::Error::other(format!(
+                "PROCESS_ADMIN_INSTALL_WRITABLE: {role}: {reason}; install it in a directory that only administrators can change, such as under C:\\Program Files")))?;
+        }
+        let directory=system_directory()?;
         // The launch thread keeps the helper image pinned until UAC answers,
         // even if this relay is cancelled and dropped meanwhile.
         let launch=prepared.helper.share().map_err(refused)?;
@@ -647,7 +809,7 @@ impl ElevatedRelay {
         let relay=Self::open(prepared,status,consent)?;
         std::thread::Builder::new().name("agent-bridge-uac-consent".into()).spawn(move||{
             let _slot=slot;
-            let answer=request_consent(&launch.path,&shown);
+            let answer=request_consent(&launch.path,&directory,&shown);
             drop(launch);
             let _=sender.send(answer);
         })?;
@@ -662,6 +824,7 @@ impl ElevatedRelay {
         let relay=Self{status,decoder,nonce:prepared.nonce.clone(),request_sha256:prepared.payload_sha256.clone(),
             parameters:prepared.parameters.clone(),prepared:Some(prepared),pipe:None,
             consent:Some(consent),helper:None,helper_pid:0,connected_at:None,connect_until:None,
+            hello:Vec::new(),helper_token:helper_token_admitted,
             authenticated:false,written:0,delivered:false,stdout:Vec::new(),stderr:Vec::new()};
         relay.publish();
         Ok(relay)
@@ -728,6 +891,12 @@ impl ElevatedRelay {
             if pid!=self.helper_pid || !running(raw) || connected_at<born || prepared.helper.matches_process(raw).is_err() {
                 return Err(("HELPER_PEER_MISMATCH",None));
             }
+            if !read_hello(&prepared.pipe,&prepared.nonce,&mut self.hello)? {return Ok(());}
+            // The PID names whoever opened the client end. The token Windows
+            // captured at that open decides whether it is the elevated helper.
+            let admitted=(self.helper_token)(&prepared.pipe.handle)
+                .map_err(|error| ("HELPER_TOKEN_UNAVAILABLE",error.raw_os_error().map(|code| code as u32)))?;
+            if !admitted {return Err(("HELPER_TOKEN_MISMATCH",None));}
             prepared.verify().map_err(|_| ("BROKER_REQUEST_CHANGED",None))?;
             self.authenticated=true;
             return Ok(());
@@ -1048,8 +1217,8 @@ mod tests {
         let mut p=request();
         p.environment="SystemRoot=C:\\Windows\0TEMP=C:\\temp\0\0".encode_utf16().collect();
         assert!(p.validate(&p.request.nonce).is_ok());
-        // Even an approved block is refused: the command inherits the
-        // helper's environment and UAC does not display one.
+        // Even an approved block is refused: the helper gives the command
+        // the machine environment and UAC does not display one.
         assert_eq!(PreparedBroker::prepare(p).err().unwrap().to_string(),"ELEVATION_ENVIRONMENT_UNSUPPORTED");
     }
 
@@ -1144,13 +1313,68 @@ mod tests {
     }
 
     #[test]
+    fn elevated_command_environment_holds_machine_variables_only() {
+        // Cargo sets this for the test process; the machine block never holds it.
+        assert!(std::env::var_os("CARGO_MANIFEST_DIR").is_some());
+        let environment=command_environment().unwrap();
+        let value=|name:&str| environment.iter().find(|(key,_)| key.eq_ignore_ascii_case(name)).map(|(_,value)| value.clone());
+        assert_eq!(value("CARGO_MANIFEST_DIR"),None);
+        assert_eq!(value("USERPROFILE"),None);
+        assert_eq!(value("NoDefaultCurrentDirectoryInExePath"),Some("1".into()));
+        let windows=system_path(GetSystemWindowsDirectoryW).unwrap();
+        for temp in ["TEMP","TMP"] { assert_eq!(value(temp),Some(windows.join("Temp").into_os_string())); }
+        assert!(value("Path").is_some() && value("windir").is_some());
+    }
+
+    #[test]
+    fn helper_hello_must_repeat_the_nonce() {
+        let server=PreparedBroker::prepare(request()).unwrap();
+        let mut client=std::fs::OpenOptions::new().read(true).write(true).open(&server.pipe.name).unwrap();
+        assert_eq!(server.pipe.peer_pid().unwrap(),Some(std::process::id()));
+        let mut hello=Vec::new();
+        assert_eq!(read_hello(&server.pipe,&server.nonce,&mut hello),Ok(false),"nothing written yet");
+        client.write_all(&server.nonce.as_bytes()[..5]).unwrap();
+        assert_eq!(read_hello(&server.pipe,&server.nonce,&mut hello),Ok(false));
+        client.write_all(b"g").unwrap();
+        assert_eq!(read_hello(&server.pipe,&server.nonce,&mut hello).unwrap_err().0,"HELPER_HELLO_MISMATCH");
+    }
+
+    #[test]
+    fn pipe_token_check_reads_the_opener_token_after_its_hello() {
+        let server=PreparedBroker::prepare(request()).unwrap();
+        let _client=connect(&server);
+        assert_eq!(read_hello(&server.pipe,&server.nonce,&mut Vec::new()),Ok(true));
+        let client=pipe_client_token(&server.pipe.handle).unwrap();
+        let own=process_token(unsafe{GetCurrentProcess()}).unwrap();
+        // This test process is the client: the same account and session, not elevated.
+        assert!(same_user(client.as_raw_handle(),own.as_raw_handle()).unwrap());
+        assert!(!token_elevated(client.as_raw_handle()).unwrap());
+        assert!(!helper_token_admitted(&server.pipe.handle).unwrap());
+    }
+
+    #[test]
+    fn a_pipe_client_without_the_elevated_token_receives_no_request() {
+        let server=PreparedBroker::prepare(request()).unwrap();
+        // Same PID, image and account as the expected helper, but not elevated.
+        let _client=connect(&server);
+        let (mut relay,sender,status)=pending_relay(server);
+        sender.send(Ok(process(std::process::id()))).unwrap();
+        let error=relay.try_exit().unwrap_err().to_string();
+        assert!(error.contains("stage=HELPER_TOKEN_MISMATCH"),"{error}");
+        assert!(!relay.delivered && relay.written==0);
+        assert_eq!(status.lock().unwrap()["command_may_have_run"],false);
+    }
+
+    #[test]
     fn verified_relay_keeps_streams_apart_and_reports_the_exit_code() {
         let server=PreparedBroker::prepare(request()).unwrap();
         let parameters=server.parameters.clone();
         let fields=protocol::parse_helper_fields(&parameters).unwrap();
         // This test process stands in for the helper: it is the pipe client.
+        // Its token is not elevated; the token check has its own tests.
         let mut channel=connect(&server);
         let (mut relay,sender,status)=pending_relay(server);
+        relay.helper_token=|_| Ok(true);
         sender.send(Ok(process(std::process::id()))).unwrap();
         for _ in 0..3 { assert_eq!(relay.try_exit().unwrap(),None); }
         assert!(relay.delivered && relay.prepared.is_none(),"only the pipe outlives delivery");
@@ -1182,6 +1406,7 @@ mod tests {
         let server=PreparedBroker::prepare(request()).unwrap();
         let channel=connect(&server);
         let (mut relay,sender,status)=pending_relay(server);
+        relay.helper_token=|_| Ok(true);
         sender.send(Ok(process(std::process::id()))).unwrap();
         for _ in 0..3 { assert_eq!(relay.try_exit().unwrap(),None); }
         assert!(relay.delivered);

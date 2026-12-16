@@ -6,7 +6,11 @@ User-visible changes are grouped by version and dated using the UTC publication 
 
 ### Added
 
-- On Windows, the local operator can select `terminal_admin` in `unified-v1.json` to run a unified terminal command as administrator after [UAC consent for each command](docs/WORKSTATION-MODES.md#opt-in-to-one-uac-consent-per-administrator-command). The prompt shows the request digest and exact command line. The helper relays stdout, stderr and the exit code from an owned Job. Declined, unverified or interrupted requests are reported as such and never retried. Off by default; manual qualification is pending. macOS and Linux still refuse. [#52](https://github.com/ironlegends/AgentBridge/issues/52)
+- On Windows, the local operator can select `terminal_admin` in `unified-v1.json` to run a unified terminal command as administrator after [UAC consent for each command](docs/WORKSTATION-MODES.md#opt-in-to-one-uac-consent-per-administrator-command). The prompt shows the request digest and exact command line. The helper relays stdout, stderr and the exit code from an owned Job. Declined, unverified or interrupted requests are reported as such and never retried. Agent Bridge and the target program must be installed in directories that only administrators can change, for example under `C:\Program Files`; a per-user installation returns `PROCESS_ADMIN_INSTALL_WRITABLE`. The command receives only the machine environment, and a program that is not an absolute path comes from System32 or the machine `PATH`, never from the working directory. The workstation checks the helper's elevated token before it sends the request. Off by default; manual qualification is pending. macOS and Linux still refuse. [#52](https://github.com/ironlegends/AgentBridge/issues/52)
+
+### Changed
+
+- The Windows CLI (`agent-bridge.exe`) loads the libraries it links at startup only from System32, never from its own directory, the current directory or `PATH`. Install the Microsoft Visual C++ runtime system-wide; a copy beside the executable is no longer used. [#52](https://github.com/ironlegends/AgentBridge/issues/52)
 
 ## [2.10.0] - 2026-12-15
 

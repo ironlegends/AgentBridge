@@ -9,9 +9,9 @@ mod protocol;
 mod broker;
 
 #[cfg(windows)]
-pub(crate) use broker::{serve_helper, ElevatedRelay};
+pub(crate) use broker::{machine_path, serve_helper, system_directory, ElevatedRelay};
 #[cfg(windows)]
-pub(crate) use policy::preflight;
+pub(crate) use policy::{admin_program, preflight, AdminProgram};
 
 #[cfg(test)]
 mod tests {

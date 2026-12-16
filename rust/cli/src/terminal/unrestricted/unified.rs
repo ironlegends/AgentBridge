@@ -118,8 +118,8 @@ impl Configuration {
         let visible = option(args, "window_mode", "hidden", &["hidden", "visible"])? == "visible";
         let admin = option(args, "elevation", "standard", &["standard", "admin"])? == "admin";
         let cwd_requested = args.contains_key("cwd");
-        // An elevated command inherits the environment Windows gives the
-        // consented helper, so it cannot receive a private TEMP directory.
+        // An elevated command receives the machine environment, with TEMP and
+        // TMP under the Windows directory, never a private TEMP directory.
         let temp_default = if cfg!(windows) && cwd_requested && !admin { "short" } else { "inherit" };
         let short = option(args, "temp_mode", temp_default, &["short", "inherit"])? == "short";
         let lease_id = args.contains_key("agent_desktop_lease_id")
@@ -133,7 +133,7 @@ impl Configuration {
                 return Err("PROCESS_ADMIN_UNAVAILABLE: the local operator has not enabled terminal_admin".into());
             }
             if short {
-                return Err("PROCESS_ADMIN_TEMP_UNSUPPORTED: an elevated command keeps the helper environment; use temp_mode inherit".into());
+                return Err("PROCESS_ADMIN_TEMP_UNSUPPORTED: an elevated command receives the machine environment; use temp_mode inherit".into());
             }
             #[cfg(windows)]
             crate::elevation::preflight().map_err(|reason| format!("PROCESS_ADMIN_UAC_POLICY_REFUSED: {reason}"))?;
