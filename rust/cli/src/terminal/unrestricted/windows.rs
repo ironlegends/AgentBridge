@@ -2,6 +2,7 @@
 //! Kernel handles, Job assignment and pipes live in the shared child owner.
 use super::{unified, LaunchSpec};
 use std::collections::BTreeMap;
+use crate::elevation::ElevatedRelay;
 use crate::owned_children::{OwnedChild, quote_argument};
 use std::ffi::{OsStr, OsString};
 use std::io;
@@ -171,7 +172,21 @@ pub(super) fn launch_directory(selected: &Path, cmd_shell: bool) -> io::Result<P
 }
 
 
-pub(super) struct Process(OwnedChild);
+/// UAC displays, and the elevated helper re-pins, only the canonical spelling
+/// of the program and directory, so `C:/dir` becomes `C:\dir` before consent.
+fn elevated_launch(executable: &Path, cwd: &Path, specification: &LaunchSpec) -> io::Result<(PathBuf, Vec<u16>, PathBuf)> {
+    let canonical = |path: &Path| crate::windows_tools::bundle::ordinary(path).map_err(|error|
+        io::Error::new(io::ErrorKind::InvalidInput, format!("PROCESS_ADMIN_PATH_UNAVAILABLE: {error}")));
+    let executable = canonical(executable)?;
+    let command = command_line(&executable, specification)?;
+    Ok((executable, command, canonical(cwd)?))
+}
+
+pub(super) enum Process {
+    Owned(OwnedChild),
+    // The command runs in the consented helper's Job. Only its relay is here.
+    Elevated(Box<ElevatedRelay>),
+}
 impl Process {
     pub(super) fn spawn(specification: &LaunchSpec) -> io::Result<Self> {
         Self::spawn_with_presentation(specification, None)
@@ -192,31 +207,62 @@ impl Process {
             return Err(invalid("cmd.exe command line exceeds 8191 UTF-16 units"));
         }
         let Some(presentation) = presentation else {
-            return Ok(Self(OwnedChild::spawn_terminal(&executable, &mut command, &cwd)?));
+            return Ok(Self::Owned(OwnedChild::spawn_terminal(&executable, &mut command, &cwd)?));
         };
+        if let Some(status) = &presentation.admin {
+            if presentation.temp.is_some() {
+                return Err(invalid("An elevated command cannot receive a private TEMP directory"));
+            }
+            let (executable, command, cwd) = elevated_launch(&executable, &cwd, specification)?;
+            return Ok(Self::Elevated(Box::new(ElevatedRelay::start(
+                &executable, command, &cwd, presentation.visible, std::sync::Arc::clone(status),
+            )?)));
+        }
         let mut environment = BTreeMap::new();
         if let Some(temp) = &presentation.temp {
             let temp = launch_directory(temp.path(), false)?.into_os_string();
             environment.insert(OsString::from("TEMP"), Some(temp.clone()));
             environment.insert(OsString::from("TMP"), Some(temp));
         }
-        Ok(Self(OwnedChild::spawn_terminal_configured(
+        Ok(Self::Owned(OwnedChild::spawn_terminal_configured(
             &executable, &mut command, &cwd, &environment, presentation.visible,
         )?))
     }
 
-    pub(super) fn owned_child(&self) -> &OwnedChild { &self.0 }
-
-    pub(super) fn read_stdout(&mut self, buf: &mut [u8]) -> io::Result<usize> { self.0.read_stdout(buf) }
-    pub(super) fn read_stderr(&mut self, buf: &mut [u8]) -> io::Result<usize> { self.0.read_stderr(buf) }
-    pub(super) fn write_stdin(&mut self, buf: &[u8]) -> io::Result<usize> { self.0.write_stdin(buf) }
-    pub(super) fn close_stdin(&mut self) { self.0.close_stdin(); }
-    pub(super) fn try_exit(&mut self) -> io::Result<Option<Option<i32>>> {
-        self.0.try_exit().map(|exit| exit.map(|exit| exit.code))
+    /// None for an elevated relay: its command tree is not in this process's Job.
+    pub(super) fn owned_child(&self) -> Option<&OwnedChild> {
+        match self { Self::Owned(child) => Some(child), Self::Elevated(_) => None }
     }
-    pub(super) fn terminate(&mut self) -> io::Result<()> { self.0.terminate() }
+
+    pub(super) fn read_stdout(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        match self { Self::Owned(child) => child.read_stdout(buf), Self::Elevated(relay) => relay.read_stdout(buf) }
+    }
+    pub(super) fn read_stderr(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        match self { Self::Owned(child) => child.read_stderr(buf), Self::Elevated(relay) => relay.read_stderr(buf) }
+    }
+    pub(super) fn write_stdin(&mut self, buf: &[u8]) -> io::Result<usize> {
+        match self {
+            Self::Owned(child) => child.write_stdin(buf),
+            Self::Elevated(_) => Err(io::Error::new(io::ErrorKind::Unsupported, "An elevated command receives no stdin")),
+        }
+    }
+    pub(super) fn close_stdin(&mut self) {
+        if let Self::Owned(child) = self { child.close_stdin(); }
+    }
+    pub(super) fn try_exit(&mut self) -> io::Result<Option<Option<i32>>> {
+        match self {
+            Self::Owned(child) => child.try_exit().map(|exit| exit.map(|exit| exit.code)),
+            Self::Elevated(relay) => relay.try_exit(),
+        }
+    }
+    pub(super) fn terminate(&mut self) -> io::Result<()> {
+        match self { Self::Owned(child) => child.terminate(), Self::Elevated(relay) => relay.terminate() }
+    }
     pub(super) fn finish(&mut self) -> io::Result<Option<Option<i32>>> {
-        self.0.finish().map(|exit| exit.map(|exit| exit.code))
+        match self {
+            Self::Owned(child) => child.finish().map(|exit| exit.map(|exit| exit.code)),
+            Self::Elevated(relay) => relay.finish(),
+        }
     }
 }
 
@@ -252,6 +298,25 @@ mod tests {
             String::from_utf16(&line[..line.len() - 1]).unwrap(),
             r#""C:\Windows\System32\cmd.exe" /D /S /C ""C:\space dir\tool.exe" "argument value"""#,
         );
+    }
+
+    #[test]
+    fn elevated_launch_shows_only_canonical_spellings() {
+        let ordinary = |path: &Path| crate::windows_tools::bundle::ordinary(path).unwrap();
+        let slashed = |path: &Path| PathBuf::from(path.to_str().unwrap().replace('\\', "/"));
+        let executable = ordinary(&std::env::current_exe().unwrap());
+        let directory = executable.parent().unwrap().to_path_buf();
+        let specification = LaunchSpec {
+            program: slashed(&executable).to_str().unwrap().to_owned(),
+            arguments: vec!["--help".into()],
+            cwd: slashed(&directory),
+            cmd_command: None,
+        };
+        let (program, command, cwd) =
+            elevated_launch(&slashed(&executable), &slashed(&directory), &specification).unwrap();
+        assert_eq!((program.as_path(), cwd.as_path()), (executable.as_path(), directory.as_path()));
+        let line = String::from_utf16(&command[..command.len() - 1]).unwrap();
+        assert_eq!(line, format!("\"{}\" --help", executable.display()));
     }
 
     #[test]

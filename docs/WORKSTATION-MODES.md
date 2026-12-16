@@ -138,7 +138,7 @@ The legacy workstation only publishes process tools with `--enable-processes`. T
 
 When adapting the startup example for `read-only` or `workspace-write`, omit `--enable-processes`. For `read-only` also omit `--enable-task-rooms` and `--enable-settings-tools`.
 
-Direct programs can access resources outside the project wherever the current OS account has permission. They do not request elevation, obtain a different user token, or change UAC settings. This authority is an explicit local startup choice.
+Direct programs can access resources outside the project wherever the current OS account has permission. They do not request elevation or obtain a different user token unless the operator selects the Windows-only [`terminal_admin`](#opt-in-to-one-uac-consent-per-administrator-command) opt-in, and then only after UAC consent for each command. No mode changes UAC settings. This authority is an explicit local startup choice.
 
 ### Unified capability: explicit OS-user file scope
 
@@ -178,6 +178,7 @@ Field rules:
 - Starting from the 46-tool catalogue, `mission_handoff: true` adds `agent_bridge_mission_handoff` (47 tools). Selecting `attempt_maintenance` as well adds `agent_bridge_mission_attempt` (48 tools). Both options are disabled by default. The operator binds a mission ID, subtask ID and base commit in the local manifest. Authorized members can claim the check, report progress and request independent review. Verification reads the Git revision of that approved worktree. Alternatively, `remote_attempts` (requires `mission_handoff`, exclusive with `attempt_maintenance`) binds a mission ID and 1 to 8 approved worker conversations to the same tool (48 tools) under the closed `worker_conversation_v1` mandate: only a fresh `commit` authorizes one send, a committed attempt holds its conversation, and keeps its subtask and mission open, until the owner reconciles or reviews it, and account and conversation references never leave the local manifest. Each changed selection requires its own catalogue fingerprint and fresh OAuth consent. The [local supervised handoff](WEB-DISPATCH.md#supervised-remote-attempts) also checks the live worker membership and host session. The built-in Web adapters still refuse supervised sends.
 - `read_batches: true` optionally enables `desktop_read_batch` on `unified` or `code` and is required on `web-code`. When enabled, it adds one bounded documentary batch tool (`1..8` fixed project-relative read steps checked and charged individually) and requires its own catalogue seal and fresh OAuth consent.
 - `code_mode: true` enables compact output options and three Code Mode tools. Omitting either flag in a handwritten manifest leaves that option off. The generator sets both flags for all three Code Mode editions.
+- `terminal_admin: true` is a Windows-only opt-in that is off by default and never generated. It lets the unified terminal relay `"elevation": "admin"` commands, each behind its own [UAC consent prompt](#opt-in-to-one-uac-consent-per-administrator-command). It requires a catalogue with `desktop_start_process`, changes the authority seal and needs fresh OAuth consent. macOS and Linux reject it.
 - `file_scope` is one of `{"kind": "workspace"}`, `{"kind": "allowed-roots", "roots": ["<absolute directory>", ...]}` (1 to 32 distinct directories, none inside `private_root`, a protected root or a bundle) or `{"kind": "os-user"}`.
 - `allow_import` enables the historical `agent_bridge_task_import` tool; keep it `false` unless you need it. Import still requires an active write-capable mode.
 - Each `manifest_sha256` comes from the `release-manifest.json` at the root of the extracted desktop ZIP: `components.browser.manifest_sha256` for `browser`, and `components.native.manifest_sha256` for `windows` and `agent_desktop`.
@@ -307,7 +308,7 @@ The same edition and profile rules apply to a [pinned CIMD client](QUICKSTART.md
 
 For a deliberately unlocked workstation, select the startup profile `fully-unlocked` and set `"file_scope": {"kind": "os-user"}`. OS-user scope applies only while Fully Unlocked is active; lower modes revert to the workspace policy. File tools continue to enforce protected authority roots, fresh write observations and filesystem identity checks. Direct programs operate under normal OS-user permissions rather than a restricted Low-IL token.
 
-The fixed Windows `git-revision` diagnostic in active Fully Unlocked uses the pinned executable and fixed argument vector with an owned, hidden current-user process, bounded output and verified Job cleanup. Lower profiles retain the restricted diagnostic provider; a secure Low-IL refusal is not a successful functional run. No automatic fallback widens a restricted profile. Neither path bypasses UAC or runs as SYSTEM. The unified terminal still refuses administrator requests.
+The fixed Windows `git-revision` diagnostic in active Fully Unlocked uses the pinned executable and fixed argument vector with an owned, hidden current-user process, bounded output and verified Job cleanup. Lower profiles retain the restricted diagnostic provider; a secure Low-IL refusal is not a successful functional run. No automatic fallback widens a restricted profile. Neither path bypasses UAC or runs as SYSTEM. The unified terminal refuses administrator requests unless the operator selected `terminal_admin`, and then each request waits for its own UAC consent.
 
 Changing a workspace-scoped capability to OS-user scope changes the unified authority seal. Qualify the new manifest and enroll the client with a new private OAuth state when required; do not transplant old grants or change the running legacy service in place. Keep the previous selection and state for rollback.
 
@@ -345,13 +346,43 @@ The console's OAuth page provides the same local enrollment and approval workflo
 
 ### Windows consent and terminal ownership
 
-A unified terminal uses the current account. Both hidden and visible requests with `"elevation": "admin"` return `PROCESS_ADMIN_UNAVAILABLE` before a command or UAC prompt can start. With a desktop lease they return `PROCESS_ADMIN_AGENT_DESKTOP_UNSUPPORTED`. Private helper roles also refuse admission. No MCP click, terminal input or profile change can grant consent.
+A unified terminal uses the current account. By default, hidden and visible requests with `"elevation": "admin"` return `PROCESS_ADMIN_UNAVAILABLE` before a command or UAC prompt can start. With a desktop lease they return `PROCESS_ADMIN_AGENT_DESKTOP_UNSUPPORTED`. macOS and Linux always refuse. The private helper role refuses any request that a waiting workstation did not prepare. No MCP click, terminal input or profile change can grant consent.
 
-Interactive qualification is still pending. Use a disposable Windows desktop and a separately reviewed build that supports native consent. Keep Windows UAC enabled throughout.
+#### Opt in to one UAC consent per administrator command
 
-1. Review the pinned executable, arguments, directory, environment and display mode locally. Only the operator may answer the [Windows consent prompt](https://learn.microsoft.com/en-us/windows/security/application-security/application-control/user-account-control/how-it-works). Verify that declining or cancelling produces no command and preserves the native reason, including [error 1223](https://learn.microsoft.com/en-us/windows/win32/debug/system-error-codes--1000-1299-) when reported.
-2. For an approved test, distinguish pending consent from a verified start. Correlate the command identity and exit code with the same request and a complete relay stream. Check both output streams in hidden mode. A visible console must never report complete capture when its streams belong to the console.
-3. Cancel, revoke access and disconnect the relay in separate trials. Check that the owned job and descendants exit, an unrelated process survives and an interrupted stream stays incomplete. Never retry a command with an uncertain outcome. A PID alone gives no right to stop a process.
+Only the local operator can enable administrator commands, by adding `"terminal_admin": true` to `unified-v1.json` on Windows. The selection needs a catalogue with `desktop_start_process` and applies only while Fully Unlocked is active. It changes the authority seal: run `manifest check`, restart the workstation and authorize the client again with fresh private OAuth state. MCP clients can neither read nor change it. Install Agent Bridge and the target programs in directories that only administrators can change, because the consented helper runs them with the administrator token.
+
+Each administrator request then goes through three steps.
+
+1. **Preflight.** Under `HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System`, `EnableLUA` and `PromptOnSecureDesktop` must be 1, `ConsentPromptBehaviorAdmin` must prompt (1 to 5) and `EnableUIADesktopToggle` must be 0 or absent. The workstation must run with the filtered token of an administrator in Admin Approval Mode. Any other value, an unreadable value, an elevated workstation or a standard user returns `PROCESS_ADMIN_UAC_POLICY_REFUSED` before a prompt appears. `temp_mode: "short"` returns `PROCESS_ADMIN_TEMP_UNSUPPORTED`, because the command keeps the environment that Windows gives the elevated helper.
+2. **Consent.** The workstation pins the target program, its directory and its own image, then asks Windows to elevate its private helper role. Only one prompt can wait per workstation process (`PROCESS_ADMIN_CONSENT_BUSY`). If the prompt only flashes on the taskbar, select it there. On the secure desktop, choose **Show more details** before approving. The helper's parameters show the role, a one-time nonce, the workstation's process ID and start time, the SHA-256 of the prepared request and of the target program, the display mode, the quoted directory and, after `--`, the exact command line. They must match `elevation_relay.uac_parameters` in the start receipt. Both paths are shown in their canonical spelling, so `C:/dir` appears as `C:\dir`. A path through a junction or symbolic link is refused, and the parameters must be printable ASCII of at most 2048 characters.
+3. **Verified start.** The elevated helper and the workstation authenticate each other over an owner-only local pipe. The helper recomputes the digest, checks the program image and rebuilds the displayed parameters from the request. Any difference ends the request before a command starts. The helper then starts the exact command in its own kill-on-close Job and relays stdout, stderr and the exit code.
+
+Start and read receipts report `"elevation": "admin"`, `"stdin_available": false` and `elevation_relay`, whose `state` is one of the following. Input requests return `PROCESS_STDIN_UNAVAILABLE`.
+
+| `state` | Meaning |
+| --- | --- |
+| `consent_pending` | No command started. The prompt may still be open. |
+| `consent_approved` | Windows started the helper. The request is not verified yet. |
+| `started` | The helper verified the request and started the command. |
+| `completed` | The command exited and the relay delivered its output and exit code. |
+| `completed_with_relay_error` | The command exited, but its output or cleanup is incomplete (`PROCESS_ADMIN_OUTPUT_INCOMPLETE`). |
+| `consent_declined` | UAC returned [error 1223](https://learn.microsoft.com/en-us/windows/win32/debug/system-error-codes--1000-1299-). No command ran (`PROCESS_ADMIN_CONSENT_DECLINED`). |
+| `not_started` | A check failed, or the helper refused the request or could not start the command. No command ran (`PROCESS_ADMIN_NOT_STARTED`). |
+| `incomplete` | The relay ended after the request reached the helper. The command may have run and its result is unknown (`PROCESS_ADMIN_RELAY_INCOMPLETE`). |
+
+`command_may_have_run` becomes `true` once the request reaches the helper, unless the helper then reports that no command started. Agent Bridge never retries an administrator request. Stopping the session, lowering the active mode or losing the relay ends the helper's Job, with the command and its descendants. Nothing is stopped by PID. An administrator command can still change the system beyond its Job, for example by starting a service or a scheduled task. A visible console keeps both streams and never reports complete capture.
+
+To disable administrator commands, stop the workstation, remove `terminal_admin` or restore the saved manifest, run `manifest check`, restart and authorize the client again.
+
+#### Qualify the UAC relay manually
+
+Interactive qualification is still pending. Use a disposable Windows desktop, a non-elevated administrator account in Admin Approval Mode and the opt-in above. Keep UAC enabled throughout. Only the operator may answer the [consent prompt](https://learn.microsoft.com/en-us/windows/security/application-security/application-control/user-account-control/how-it-works).
+
+1. **Accept.** In hidden mode, run a command that writes one line to stdout and one to stderr, then exits with code 7. Compare the prompt details with `uac_parameters` before approving. Check `completed`, both streams kept apart, exit code 7 and complete output.
+2. **Decline.** Repeat with a command that would create a marker file, and choose **No**. Check `consent_declined`, error 1223 and the missing marker file.
+3. **Visible.** Approve a `"window_mode": "visible"` request. Check that its console stays with the operator and that `output_complete` stays `false`.
+4. **Cancel, revoke and disconnect.** In separate trials, start a long-running command that starts a child process, then stop the session, lower the active mode or end the workstation process. Check that the command and its child exit and that an unrelated elevated process with the same image survives. A receipt that remains readable must never report `completed`. Also stop a request while its prompt is open, then approve the prompt. No command may run.
 
 ### Run a shell command
 

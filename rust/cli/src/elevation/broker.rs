@@ -1,22 +1,29 @@
-//! Private, not yet admitted, Windows UAC broker primitives.
-//! This module prepares requests and authenticates local IPC peers only.
-//! There is intentionally no transition from a review display to approval.
-//! An ordinary interactive dialog is automatable by same-account MCP tools.
-//! Neither helper role nor public admin admission may launch until a separate,
-//! trusted operator control and elevated Job/relay are qualified.
-use super::protocol::{self, Payload, MAX_REQUEST};
+//! Windows UAC broker and elevated helper for one unified-terminal command.
+//!
+//! The unprivileged broker pins the helper image, the target image and the
+//! working directory, then asks UAC to start this same pinned image as the
+//! helper with the runas verb. The consent prompt on the secure desktop shows
+//! the helper parameters: the request and target image digests, the working
+//! directory and the exact command line. Nothing else approves a command.
+//! The elevated helper authenticates its broker, recomputes the request
+//! digest, rebuilds the parameters it was started with, runs the command in
+//! a kill-on-close Job and relays receipts, stdout and stderr over the pipe.
+//! Closing the pipe is the only cancel: the helper then ends its own Job.
+use super::protocol::{self, HelperFields, Payload, Progress, Receipt, Request, MAX_REQUEST};
 use crate::runtime::RuntimeError;
 use agent_bridge_lifecycle::workspace_access::PinnedProjectDirectory;
 use crate::windows_tools::bundle;
 use sha2::{Digest, Sha256};
-use std::{fs::File, io::{self, Read}, mem::size_of, path::{Path, PathBuf}, ptr};
+use std::{fs::File, io::{self, Read, Write}, mem::size_of, path::{Path, PathBuf}, ptr};
 use std::os::windows::{ffi::{OsStrExt, OsStringExt}, io::{AsRawHandle, FromRawHandle, OwnedHandle}};
+use std::sync::{atomic::{AtomicBool, Ordering}, mpsc, Arc, Mutex};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use windows_sys::Win32::{
     Foundation::{HANDLE, INVALID_HANDLE_VALUE, ERROR_PIPE_CONNECTED, ERROR_PIPE_LISTENING,
-        FILETIME, WAIT_TIMEOUT, LocalFree},
+        FILETIME, WAIT_OBJECT_0, WAIT_TIMEOUT, LocalFree},
     Security::{SECURITY_ATTRIBUTES, TOKEN_ELEVATION, TOKEN_QUERY, TokenElevation, GetTokenInformation},
     Security::Authorization::ConvertStringSecurityDescriptorToSecurityDescriptorW,
-    Storage::FileSystem::{FILE_FLAG_FIRST_PIPE_INSTANCE, PIPE_ACCESS_DUPLEX},
+    Storage::FileSystem::{FILE_FLAG_FIRST_PIPE_INSTANCE, PIPE_ACCESS_DUPLEX, ReadFile, WriteFile},
     System::{Pipes::{CreateNamedPipeW, ConnectNamedPipe, GetNamedPipeClientProcessId, GetNamedPipeServerProcessId,
         PeekNamedPipe, PIPE_NOWAIT, PIPE_READMODE_BYTE, PIPE_REJECT_REMOTE_CLIENTS, PIPE_TYPE_BYTE},
         Threading::{GetCurrentProcess, GetProcessId, GetProcessTimes, OpenProcess, OpenProcessToken,
@@ -25,7 +32,15 @@ use windows_sys::Win32::{
 };
 
 const IMAGE_LIMIT: u64 = 512 * 1024 * 1024;
-const DISPLAY_LIMIT: usize = 10_000;
+// The helper hashes its own image before it connects.
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(60);
+const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
+const CONTROL_INTERVAL: Duration = Duration::from_millis(100);
+const DRAIN_TIMEOUT: Duration = Duration::from_secs(2);
+const RELAY_TICK: Duration = Duration::from_millis(10);
+// Per stream. Reading pauses until the terminal drains, which backpressures the helper.
+const RELAY_BUFFER: usize = 4 * protocol::MAX_OUTPUT;
+const HELPER_ARGUMENTS_REFUSED: &str = "ELEVATION_HELPER_ARGUMENTS_REFUSED";
 
 fn wide(value: &std::ffi::OsStr) -> Vec<u16> {
     value.encode_wide().chain(Some(0)).collect()
@@ -59,6 +74,23 @@ fn image_path(process: HANDLE) -> io::Result<PathBuf> {
         || length == 0 || length as usize >= units.len() { return Err(io::Error::last_os_error()); }
     Ok(path_units(&units[..length as usize]))
 }
+fn last_error() -> Option<u32> {
+    io::Error::last_os_error().raw_os_error().map(|code| code as u32)
+}
+fn running(process: HANDLE) -> bool {
+    (unsafe { WaitForSingleObject(process, 0) }) == WAIT_TIMEOUT
+}
+// FILETIME units, comparable with process creation times.
+fn filetime_now() -> u64 {
+    const UNIX_EPOCH_AS_FILETIME: u64 = 116_444_736_000_000_000;
+    let since = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default();
+    UNIX_EPOCH_AS_FILETIME + since.as_secs() * 10_000_000 + u64::from(since.subsec_nanos() / 100)
+}
+// CreateProcessW resolves the displayed spelling, so it must name the pinned
+// object itself: a junction or link in it could be retargeted after the pin.
+fn same_spelling(displayed: &[u16], pinned: &Path) -> bool {
+    String::from_utf16(displayed).is_ok_and(|text| pinned.to_str().is_some_and(|path| path.eq_ignore_ascii_case(&text)))
+}
 
 struct ImagePin {
     path: PathBuf,
@@ -89,6 +121,14 @@ impl ImagePin {
         }
         if count != metadata.len() {return Err("ELEVATION_IMAGE_CHANGED".into());}
         Ok(Self {path, file, identity, sha256:hex::encode(hash.finalize()), _parent:parent})
+    }
+    /// A second holder of the same pinned file, opened while this pin holds it.
+    fn share(&self) -> Result<Self, RuntimeError> {
+        let parent = PinnedProjectDirectory::open(self.path.parent().ok_or("ELEVATION_IMAGE_PARENT")?)?;
+        let file = bundle::pin(&self.path, false)?;
+        if agent_bridge_core::physical_file_identity(&file)? != self.identity { return Err("ELEVATION_IMAGE_CHANGED".into()); }
+        self.verify()?;
+        Ok(Self {path:self.path.clone(), file, identity:self.identity.clone(), sha256:self.sha256.clone(), _parent:parent})
     }
     fn verify(&self) -> Result<(), RuntimeError> {
         if agent_bridge_core::physical_file_identity(&self.file)? != self.identity
@@ -146,9 +186,6 @@ impl LocalPipe {
     }
 }
 
-fn escaped(units:&[u16]) -> Result<String,RuntimeError> {
-    Ok(String::from_utf16(units)?.chars().flat_map(char::escape_default).collect())
-}
 struct PreparedBroker {
     payload: Vec<u8>,
     payload_sha256: String,
@@ -160,12 +197,14 @@ struct PreparedBroker {
     cwd_pin: PinnedProjectDirectory,
     cwd_identity: String,
     pipe: LocalPipe,
-    display: String,
+    parameters: String,
 }
 impl PreparedBroker {
     /// No prompt, process creation, network, credential read, or elevation.
     fn prepare(mut payload:Payload) -> Result<Self,RuntimeError> {
         if elevated(unsafe {GetCurrentProcess()})? {return Err("ELEVATION_ALREADY_ELEVATED_REFUSED".into());}
+        // The command inherits the helper's environment; nothing is injected.
+        if payload.environment != [0, 0] {return Err("ELEVATION_ENVIRONMENT_UNSUPPORTED".into());}
         let mut entropy = [0u8; 16];
         getrandom::fill(&mut entropy).map_err(|_| "ELEVATION_NONCE_UNAVAILABLE")?;
         let nonce = hex::encode(entropy);
@@ -175,19 +214,21 @@ impl PreparedBroker {
         let server_identity=observe_peer(unsafe{GetCurrentProcess()},&helper)?;
         let target=ImagePin::open(&path_units(&payload.request.executable))?;
         let cwd_path=bundle::ordinary(&path_units(&payload.request.cwd))?;
+        if !same_spelling(&payload.request.executable,&target.path) || !same_spelling(&payload.request.cwd,&cwd_path) {
+            return Err("ELEVATION_PATH_NOT_CANONICAL".into());
+        }
         let cwd_pin=PinnedProjectDirectory::open(&cwd_path)?;
         let cwd_identity=agent_bridge_core::physical_file_identity(&bundle::pin(&cwd_path,true)?)?;
-        // Display exactly what is authorized, including escaped Unicode/control
-        // characters. Never truncate a long command or a private environment.
         let payload_bytes=protocol::frame(&payload,MAX_REQUEST)?;
         let payload_sha256=digest(&payload_bytes);
-        let display=format!("LOCAL APPROVAL — one administrator command\n\nExecutable: {}\nImage SHA-256: {}\nCommand line: {}\nWorking directory: {}\nVisible: {}\nEnvironment UTF-16 block: {}\nRequest SHA-256: {}\n\nReview only. Administrator admission remains closed.",
-            escaped(&payload.request.executable)?,target.sha256,
-            escaped(&payload.request.command[..payload.request.command.len()-1])?,
-            escaped(&payload.request.cwd)?,payload.request.visible,escaped(&payload.environment)?,payload_sha256);
-        if display.encode_utf16().count()>DISPLAY_LIMIT {return Err("ELEVATION_EXACT_DISPLAY_TOO_LONG".into());}
+        // UAC shows exactly these parameters. Their printable ASCII form is
+        // checked and never truncated; an unsafe display refuses the request.
+        let parameters=protocol::helper_parameters(&HelperFields{nonce:nonce.clone(),
+            broker_pid:server_identity.pid,broker_birth:server_identity.birth,
+            request_sha256:payload_sha256.clone(),image_sha256:target.sha256.clone(),
+            visible:payload.request.visible},&payload.request)?;
         let pipe=LocalPipe::create(&nonce)?;
-        Ok(Self{payload:payload_bytes,payload_sha256,nonce,helper,server_identity,target,cwd_path,cwd_pin,cwd_identity,pipe,display})
+        Ok(Self{payload:payload_bytes,payload_sha256,nonce,helper,server_identity,target,cwd_path,cwd_pin,cwd_identity,pipe,parameters})
     }
     fn verify(&self)->Result<(),RuntimeError>{
         self.helper.verify()?;self.target.verify()?;
@@ -201,9 +242,6 @@ impl PreparedBroker {
         }
         Ok(())
     }
-    // No consent-returning method is provided. The review text and digest are
-    // inert. Real operator consent must come from a separately qualified
-    // trusted surface, not an ordinary window or terminal input.
 }
 
 // The expected incarnation is captured by an existing trusted process owner,
@@ -277,28 +315,58 @@ impl AuthenticatedServer {
             .security_qos_flags(0x0001_0000).open(name)?;
         let pin=PeerPin::open(expected,image)?;
         let owner=Self{pipe,pin};
-        owner.verify()?;
+        // The broker may already have written the one request.
+        owner.available()?;
         Ok(owner)
     }
-    pub(super) fn verify(&self)->Result<(),RuntimeError>{
+    fn available(&self)->Result<u32,RuntimeError>{
         let handle=self.pipe.as_raw_handle();
         self.pin.verify_endpoint(handle,true)?;
         let mut available=0;
         if unsafe{PeekNamedPipe(handle,ptr::null_mut(),0,ptr::null_mut(),&mut available,ptr::null_mut())}==0 {
             return Err("ELEVATION_CONTROL_CHANNEL_LOST".into());
         }
-        // Until an independently qualified control-message protocol exists,
-        // the connected server channel is only a lifetime witness. Any byte
-        // is unexpected, never consent, input or a command.
-        if available!=0{return Err("ELEVATION_UNEXPECTED_CONTROL_DATA".into());}
+        Ok(available)
+    }
+    pub(super) fn verify(&self)->Result<(),RuntimeError>{
+        // After the single request, the connected server channel is only a
+        // lifetime witness. Any byte is unexpected, never consent, input or
+        // a command.
+        if self.available()?!=0{return Err("ELEVATION_UNEXPECTED_CONTROL_DATA".into());}
+        Ok(())
+    }
+    /// The one framed request, read without blocking past its deadline.
+    fn read_request(&mut self)->Result<Vec<u8>,RuntimeError>{
+        let deadline=Instant::now()+REQUEST_TIMEOUT;
+        let (mut framed,mut expected)=(Vec::new(),4usize);
+        while framed.len()<expected {
+            let available=self.available()? as usize;
+            if available==0 {
+                if Instant::now()>=deadline {return Err("ELEVATION_REQUEST_TIMEOUT".into());}
+                std::thread::sleep(RELAY_TICK);
+                continue;
+            }
+            let mut chunk=vec![0u8;available.min(expected-framed.len())];
+            let read=self.pipe.read(&mut chunk)?;
+            if read==0 {return Err("ELEVATION_CONTROL_CHANNEL_LOST".into());}
+            framed.extend_from_slice(&chunk[..read]);
+            if framed.len()==4 {
+                let size=u32::from_be_bytes(framed[..4].try_into().expect("four-byte length")) as usize;
+                if size==0 || size>MAX_REQUEST {return Err("ELEVATION_REQUEST_SIZE".into());}
+                expected=4+size;
+            }
+        }
+        Ok(framed)
+    }
+    fn send(&mut self, frame:&[u8])->Result<(),RuntimeError>{
+        self.pipe.write_all(frame)?;
         Ok(())
     }
 }
 
-// Future helper-side command ownership. The command must already be created
-// by OwnedChild's atomic JOB_LIST launch, never adopted by a supplied PID.
-// This does not create, elevate, or admit a helper. A relay loop must call
-// poll_control before effects and at bounded intervals.
+// Helper-side command ownership. The command is created by OwnedChild's
+// atomic JOB_LIST launch, never adopted by a supplied PID. A relay loop must
+// call poll_control before effects and at bounded intervals.
 struct RelayState {
     control: Option<AuthenticatedServer>,
     child: Option<crate::owned_children::OwnedChild>,
@@ -365,10 +433,447 @@ impl RelayOwner {
     fn cancel(&mut self)->Result<(),RuntimeError>{self.lifecycle.shutdown()}
 }
 
+// Relays the started command until it exits, then reports its exit code.
+fn relay_command(relay:&mut RelayOwner, nonce:&str)->Result<(),RuntimeError>{
+    let mut buffer=vec![0u8;protocol::MAX_OUTPUT];
+    let mut ended=[false;2];
+    let mut root_exit=None;
+    let mut next_control=Instant::now();
+    loop {
+        if Instant::now()>=next_control {
+            relay.poll_control()?;
+            next_control=Instant::now()+CONTROL_INTERVAL;
+        }
+        let mut state=relay.state.lock().map_err(|_| "ELEVATION_RELAY_STATE_UNAVAILABLE")?;
+        let RelayState{control,child,..}=&mut *state;
+        let (Some(control),Some(child))=(control.as_mut(),child.as_mut()) else {
+            return Err("ELEVATION_RELAY_CLOSED".into());
+        };
+        for (index,stdout) in [(0,true),(1,false)] {
+            for _ in 0..16 {
+                if ended[index] {break;}
+                let read=if stdout {child.read_stdout(&mut buffer)} else {child.read_stderr(&mut buffer)};
+                match read {
+                    Ok(0)=>ended[index]=true,
+                    Ok(count)=>control.send(&if stdout {protocol::output_frame(&buffer[..count])?}
+                        else {protocol::error_frame(&buffer[..count])?})?,
+                    Err(error) if error.kind()==io::ErrorKind::WouldBlock=>break,
+                    Err(error) if error.kind()==io::ErrorKind::Interrupted=>{},
+                    Err(error)=>return Err(error.into()),
+                }
+            }
+        }
+        if root_exit.is_none() {
+            if let Some(exit)=child.try_exit()? {
+                // The command ends with its root program; descendants stop too.
+                child.terminate()?;
+                root_exit=Some((exit.code,Instant::now()+DRAIN_TIMEOUT));
+            }
+        }
+        if let Some((exit_code,drain_until))=root_exit {
+            let drained=ended==[true,true];
+            let finished=drained && child.finish()?.is_some();
+            if finished || Instant::now()>=drain_until {
+                let error=if !drained {Some("OUTPUT_INCOMPLETE")} else if !finished {Some("JOB_CLEANUP_PENDING")}
+                    else if exit_code.is_none() {Some("EXIT_CODE_UNAVAILABLE")} else {None};
+                let receipt=Receipt::Completed{version:1,nonce:nonce.to_owned(),command_pid:child.root_pid(),
+                    exit_code,error:error.map(str::to_owned),win32_error:None};
+                return control.send(&protocol::receipt_frame(&receipt)?);
+            }
+        }
+        drop(state);
+        std::thread::sleep(RELAY_TICK);
+    }
+}
+
+/// The digest-verified request a helper may start, with its pins held.
+struct Admitted { request: Request, _target: ImagePin, _cwd: PinnedProjectDirectory }
+
+// Every refusal here happens before a process exists, so it is reported as a
+// failure to start. The stage names what did not match the UAC display.
+fn admit_request(channel:&mut AuthenticatedServer, fields:&HelperFields, parameters:&str)
+    ->Result<Admitted,&'static str>
+{
+    let framed=channel.read_request().map_err(|_| "REQUEST_READ")?;
+    if digest(&framed)!=fields.request_sha256 {return Err("REQUEST_DIGEST_MISMATCH");}
+    let payload:Payload=serde_json::from_slice(&framed[4..]).map_err(|_| "REQUEST_MALFORMED")?;
+    payload.validate(&fields.nonce).map_err(|_| "REQUEST_INVALID")?;
+    if payload.environment!=[0,0] {return Err("REQUEST_ENVIRONMENT");}
+    if protocol::helper_parameters(fields,&payload.request).ok().as_deref()!=Some(parameters) {
+        return Err("REQUEST_DISPLAY_MISMATCH");
+    }
+    let target=ImagePin::open(&path_units(&payload.request.executable)).map_err(|_| "TARGET_PIN")?;
+    if target.sha256!=fields.image_sha256 {return Err("TARGET_IMAGE_MISMATCH");}
+    let cwd=bundle::ordinary(&path_units(&payload.request.cwd)).map_err(|_| "CWD_PIN")?;
+    if !same_spelling(&payload.request.executable,&target.path) || !same_spelling(&payload.request.cwd,&cwd) {
+        return Err("PATH_NOT_CANONICAL");
+    }
+    let cwd=PinnedProjectDirectory::open(&cwd).map_err(|_| "CWD_PIN")?;
+    Ok(Admitted{request:payload.request,_target:target,_cwd:cwd})
+}
+
+fn own_command_line()->Result<String,RuntimeError>{
+    use windows_sys::Win32::System::Environment::GetCommandLineW;
+    // SAFETY: the process command line is NUL-terminated and lives as long as the process.
+    let raw=unsafe{GetCommandLineW()};
+    if raw.is_null() {return Err(HELPER_ARGUMENTS_REFUSED.into());}
+    let mut length=0usize;
+    while length<32_768 && unsafe{*raw.add(length)}!=0 {length+=1;}
+    let units=unsafe{std::slice::from_raw_parts(raw,length)};
+    String::from_utf16(units).map_err(|_| HELPER_ARGUMENTS_REFUSED.into())
+}
+
+/// Elevated helper entry. It runs only the request whose digests and exact
+/// text UAC displayed as its own parameters, for its authenticated broker.
+pub(crate) fn serve_helper()->Result<i32,RuntimeError>{
+    let line=own_command_line()?;
+    let parameters=protocol::parameters_after_program(&line).ok_or(HELPER_ARGUMENTS_REFUSED)?;
+    let fields=protocol::parse_helper_fields(parameters).map_err(|_| HELPER_ARGUMENTS_REFUSED)?;
+    if !elevated(unsafe{GetCurrentProcess()})? {return Err("ELEVATION_HELPER_NOT_ELEVATED".into());}
+    let image=ImagePin::open(&std::env::current_exe()?)?;
+    let broker=PeerIdentity{pid:fields.broker_pid,birth:fields.broker_birth,
+        image_identity:image.identity.clone(),image_sha256:image.sha256.clone(),elevated:false};
+    let mut channel=AuthenticatedServer::connect(&fields.nonce,broker,image)?;
+    let failed=|stage:&str,win32_error:Option<u32>| protocol::receipt_frame(&Receipt::Failed{version:1,
+        nonce:fields.nonce.clone(),stage:stage.to_owned(),win32_error});
+    let admitted=match admit_request(&mut channel,&fields,parameters) {
+        Ok(admitted)=>admitted,
+        Err(stage)=>{ let _=channel.send(&failed(stage,None)?); return Err(stage.into()); }
+    };
+    channel.verify()?;
+    let request=&admitted.request;
+    let mut command=request.command.clone();
+    let child=crate::owned_children::OwnedChild::spawn_terminal_configured(&path_units(&request.executable),
+        &mut command,&path_units(&request.cwd),&Default::default(),request.visible);
+    let mut child=match child {
+        Ok(child)=>child,
+        Err(error)=>{
+            let code=error.raw_os_error().map(|code| code as u32);
+            let _=channel.send(&failed("COMMAND_CREATE",code)?);
+            return Err(error.into());
+        }
+    };
+    // The elevated command may now rename or delete its image and directory.
+    drop(admitted);
+    child.close_stdin();
+    let started=protocol::receipt_frame(&Receipt::Started{version:1,nonce:fields.nonce.clone(),
+        command_pid:child.root_pid(),elevated:true})?;
+    let sent=channel.send(&started);
+    let mut relay=RelayOwner::new(child,channel);
+    let result=sent.and_then(|()| relay_command(&mut relay,&fields.nonce));
+    // Closing the channel and the Job happens on every path.
+    let cleanup=relay.cancel();
+    result.and(cleanup).map(|()| 0)
+}
+
+/// One pending UAC prompt per process. Its launch thread blocks until the
+/// operator answers, and further administrator requests are refused meanwhile.
+static CONSENT_IN_FLIGHT: AtomicBool = AtomicBool::new(false);
+struct ConsentSlot;
+impl ConsentSlot {
+    fn claim()->io::Result<Self>{
+        CONSENT_IN_FLIGHT.compare_exchange(false,true,Ordering::AcqRel,Ordering::Acquire).map(|_| Self)
+            .map_err(|_| io::Error::other("PROCESS_ADMIN_CONSENT_BUSY: another administrator request is awaiting UAC consent"))
+    }
+}
+impl Drop for ConsentSlot {
+    fn drop(&mut self){ CONSENT_IN_FLIGHT.store(false,Ordering::Release); }
+}
+
+/// The operator's UAC answer: the elevated helper process, or a Win32 error.
+type Consent=Result<OwnedHandle,Option<u32>>;
+
+fn request_consent(helper:&Path, parameters:&str)->Consent{
+    use windows_sys::Win32::System::Com::{CoInitializeEx, CoUninitialize, COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE};
+    use windows_sys::Win32::UI::Shell::{SEE_MASK_FLAG_NO_UI, SEE_MASK_NOASYNC, SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW};
+    let verb=wide(std::ffi::OsStr::new("runas"));
+    let file=wide(helper.as_os_str());
+    let parameters=wide(std::ffi::OsStr::new(parameters));
+    // nShow stays 0 (SW_HIDE): the helper owns no window.
+    let mut info=SHELLEXECUTEINFOW{cbSize:size_of::<SHELLEXECUTEINFOW>() as u32,
+        fMask:SEE_MASK_NOCLOSEPROCESS|SEE_MASK_NOASYNC|SEE_MASK_FLAG_NO_UI,
+        lpVerb:verb.as_ptr(),lpFile:file.as_ptr(),lpParameters:parameters.as_ptr(),..Default::default()};
+    // Shell execution may load COM extensions; this thread owns its apartment.
+    let apartment=unsafe{CoInitializeEx(ptr::null(),(COINIT_APARTMENTTHREADED|COINIT_DISABLE_OLE1DDE) as u32)}>=0;
+    // SAFETY: every pointer refers to a live NUL-terminated buffer above.
+    let launched=unsafe{windows_sys::Win32::UI::Shell::ShellExecuteExW(&mut info)}!=0;
+    let error=last_error();
+    if apartment {unsafe{CoUninitialize()};}
+    if !launched {return Err(error);}
+    os_handle(info.hProcess).map_err(|error| error.raw_os_error().map(|code| code as u32))
+}
+
+/// Broker side of one elevated command, driven by the terminal worker. A
+/// PID grants nothing here: cancel closes the pipe, and the helper then ends
+/// the Job that holds the command and its descendants.
+pub(crate) struct ElevatedRelay {
+    status: Arc<Mutex<serde_json::Value>>,
+    decoder: protocol::Decoder,
+    nonce: String,
+    request_sha256: String,
+    parameters: String,
+    prepared: Option<PreparedBroker>,
+    pipe: Option<LocalPipe>,
+    consent: Option<mpsc::Receiver<Consent>>,
+    helper: Option<OwnedHandle>,
+    helper_pid: u32,
+    connected_at: Option<u64>,
+    connect_until: Option<Instant>,
+    authenticated: bool,
+    written: usize,
+    delivered: bool,
+    stdout: Vec<u8>,
+    stderr: Vec<u8>,
+}
+impl ElevatedRelay {
+    /// Refuses unless the UAC preflight passes, then requests consent on a
+    /// detached thread. The terminal never blocks on the prompt.
+    pub(crate) fn start(executable:&Path, command:Vec<u16>, cwd:&Path, visible:bool,
+        status:Arc<Mutex<serde_json::Value>>)->io::Result<Self>
+    {
+        super::policy::preflight()
+            .map_err(|reason| io::Error::other(format!("PROCESS_ADMIN_UAC_POLICY_REFUSED: {reason}")))?;
+        let slot=ConsentSlot::claim()?;
+        let refused=|error:RuntimeError| io::Error::other(format!("PROCESS_ADMIN_REQUEST_REFUSED: {error}"));
+        let request=Request{version:1,nonce:String::new(),executable:executable.as_os_str().encode_wide().collect(),
+            command,cwd:cwd.as_os_str().encode_wide().collect(),visible};
+        let prepared=PreparedBroker::prepare(Payload{request,environment:vec![0,0]}).map_err(refused)?;
+        // The launch thread keeps the helper image pinned until UAC answers,
+        // even if this relay is cancelled and dropped meanwhile.
+        let launch=prepared.helper.share().map_err(refused)?;
+        prepared.verify().map_err(refused)?;
+        let shown=prepared.parameters.clone();
+        let (sender,consent)=mpsc::sync_channel(1);
+        let relay=Self::open(prepared,status,consent)?;
+        std::thread::Builder::new().name("agent-bridge-uac-consent".into()).spawn(move||{
+            let _slot=slot;
+            let answer=request_consent(&launch.path,&shown);
+            drop(launch);
+            let _=sender.send(answer);
+        })?;
+        Ok(relay)
+    }
+
+    fn open(prepared:PreparedBroker, status:Arc<Mutex<serde_json::Value>>,
+        consent:mpsc::Receiver<Consent>)->io::Result<Self>
+    {
+        let mut decoder=protocol::Decoder::new(prepared.nonce.clone())?;
+        decoder.feed(&protocol::receipt_frame(&Receipt::ConsentPending{version:1,nonce:prepared.nonce.clone()})?)?;
+        let relay=Self{status,decoder,nonce:prepared.nonce.clone(),request_sha256:prepared.payload_sha256.clone(),
+            parameters:prepared.parameters.clone(),prepared:Some(prepared),pipe:None,
+            consent:Some(consent),helper:None,helper_pid:0,connected_at:None,connect_until:None,
+            authenticated:false,written:0,delivered:false,stdout:Vec::new(),stderr:Vec::new()};
+        relay.publish();
+        Ok(relay)
+    }
+
+    fn closed(&self)->bool { self.prepared.is_none() && self.pipe.is_none() }
+    fn terminal(&self)->bool {
+        matches!(self.decoder.progress, Progress::Completed{..} | Progress::Failed{..} | Progress::Incomplete{..})
+    }
+    fn close(&mut self) { self.prepared=None; self.pipe=None; self.consent=None; }
+
+    // Before the whole request reaches the pipe the helper cannot start it,
+    // so this is a failure to start. Afterwards the outcome is uncertain.
+    fn fail(&mut self, stage:&str, win32_error:Option<u32>) {
+        let receipt=Receipt::Failed{version:1,nonce:self.nonce.clone(),stage:stage.to_owned(),win32_error};
+        if self.delivered || protocol::receipt_frame(&receipt).and_then(|frame| self.decoder.feed(&frame)).is_err() {
+            let _=self.decoder.eof();
+        }
+        self.close();
+    }
+
+    fn pump(&mut self) {
+        if !self.closed() {
+            if let Err((stage,win32_error))=self.advance() { self.fail(stage,win32_error); }
+            // A terminal receipt ends the relay; frames before it are buffered.
+            if self.terminal() { self.close(); }
+        }
+        self.publish();
+    }
+
+    fn advance(&mut self)->Result<(),(&'static str,Option<u32>)> {
+        if let Some(consent)=&self.consent {
+            match consent.try_recv() {
+                Ok(Ok(helper))=>{
+                    self.helper_pid=unsafe{GetProcessId(helper.as_raw_handle())};
+                    self.helper=Some(helper);
+                    self.consent=None;
+                    self.connect_until=Some(Instant::now()+CONNECT_TIMEOUT);
+                    if self.helper_pid==0 {return Err(("HELPER_IDENTITY",last_error()));}
+                }
+                Ok(Err(error))=>{ self.consent=None; return Err(("UAC_REQUEST",error)); }
+                Err(mpsc::TryRecvError::Empty)=>{}
+                Err(mpsc::TryRecvError::Disconnected)=>{ self.consent=None; return Err(("UAC_REQUEST",None)); }
+            }
+        }
+        if !self.delivered && self.connect_until.is_some_and(|until| Instant::now()>=until) {
+            return Err(("HELPER_CONNECT_TIMEOUT",None));
+        }
+        if !self.authenticated { return self.authenticate(); }
+        if !self.delivered { return self.deliver(); }
+        self.receive();
+        Ok(())
+    }
+
+    fn authenticate(&mut self)->Result<(),(&'static str,Option<u32>)> {
+        let Some(prepared)=&self.prepared else {return Ok(());};
+        if let Some(pid)=prepared.pipe.peer_pid().map_err(|_| ("HELPER_CONNECT",None))? {
+            // A connection already present before the helper process existed
+            // cannot be the helper, even if a later process reuses its PID.
+            let connected_at=*self.connected_at.get_or_insert_with(filetime_now);
+            let Some(helper)=&self.helper else {return Ok(());};
+            let raw=helper.as_raw_handle();
+            let born=process_birth(raw).map_err(|error| ("HELPER_IDENTITY",error.raw_os_error().map(|code| code as u32)))?;
+            if pid!=self.helper_pid || !running(raw) || connected_at<born || prepared.helper.matches_process(raw).is_err() {
+                return Err(("HELPER_PEER_MISMATCH",None));
+            }
+            prepared.verify().map_err(|_| ("BROKER_REQUEST_CHANGED",None))?;
+            self.authenticated=true;
+            return Ok(());
+        }
+        if self.helper.as_ref().is_some_and(|helper| !running(helper.as_raw_handle())) {
+            return Err(("HELPER_EXITED_BEFORE_CONNECT",None));
+        }
+        Ok(())
+    }
+
+    fn deliver(&mut self)->Result<(),(&'static str,Option<u32>)> {
+        let Some(prepared)=&self.prepared else {return Ok(());};
+        let remaining=&prepared.payload[self.written..];
+        let mut count=0u32;
+        // SAFETY: a live buffer and the owned nonblocking pipe; partial writes are expected.
+        if unsafe{WriteFile(prepared.pipe.handle.as_raw_handle(),remaining.as_ptr(),
+            remaining.len().min(protocol::MAX_OUTPUT) as u32,&mut count,ptr::null_mut())}==0 {
+            return Err(("REQUEST_WRITE",last_error()));
+        }
+        self.written+=count as usize;
+        if self.written==prepared.payload.len() {
+            // From here the command may run. Keep only the pipe: the helper
+            // re-pins the request, and the command may change those files.
+            let PreparedBroker{pipe,..}=self.prepared.take().expect("prepared broker");
+            self.pipe=Some(pipe);
+            self.delivered=true;
+        }
+        Ok(())
+    }
+
+    fn receive(&mut self) {
+        let Some(pipe)=&self.pipe else {return;};
+        let handle=pipe.handle.as_raw_handle();
+        for _ in 0..16 {
+            if self.stdout.len()>=RELAY_BUFFER || self.stderr.len()>=RELAY_BUFFER {return;}
+            let mut available=0u32;
+            if unsafe{PeekNamedPipe(handle,ptr::null_mut(),0,ptr::null_mut(),&mut available,ptr::null_mut())}==0 {
+                // The helper closed its end: only a terminal receipt completes the stream.
+                let _=self.decoder.eof();
+                self.close();
+                return;
+            }
+            if available==0 {return;}
+            let mut buffer=vec![0u8;(available as usize).min(protocol::MAX_OUTPUT)];
+            let mut read=0u32;
+            if unsafe{ReadFile(handle,buffer.as_mut_ptr(),buffer.len() as u32,&mut read,ptr::null_mut())}==0 || read==0 {
+                let _=self.decoder.eof();
+                self.close();
+                return;
+            }
+            match self.decoder.feed(&buffer[..read as usize]) {
+                Ok(output)=>{ self.stdout.extend(output.stdout); self.stderr.extend(output.stderr); }
+                Err(_)=>{ self.close(); return; }
+            }
+        }
+    }
+
+    fn publish(&self) {
+        let state=match &self.decoder.progress {
+            Progress::Preparing=>"preparing",
+            Progress::AwaitingConsent if self.helper.is_some()=>"consent_approved",
+            Progress::AwaitingConsent=>"consent_pending",
+            Progress::Started{..}=>"started",
+            Progress::Completed{error:None,..}=>"completed",
+            Progress::Completed{..}=>"completed_with_relay_error",
+            Progress::Failed{stage,win32_error:Some(1223)} if stage=="UAC_REQUEST"=>"consent_declined",
+            Progress::Failed{..}=>"not_started",
+            Progress::Incomplete{..}=>"incomplete",
+        };
+        let may_have_run=self.delivered && !matches!(self.decoder.progress, Progress::Failed{..});
+        let value=serde_json::json!({"state":state,"request_sha256":self.request_sha256,
+            "uac_parameters":self.parameters,"command_may_have_run":may_have_run,
+            "progress":self.decoder.progress});
+        *self.status.lock().unwrap_or_else(|error| error.into_inner())=value;
+    }
+
+    fn outcome(&self)->String {
+        match &self.decoder.progress {
+            Progress::Completed{error:Some(error),..}=>format!(
+                "PROCESS_ADMIN_OUTPUT_INCOMPLETE: the elevated command exited but its relay reported {error}"),
+            Progress::Failed{stage,win32_error:Some(1223)} if stage=="UAC_REQUEST"=>
+                "PROCESS_ADMIN_CONSENT_DECLINED: UAC consent was declined or cancelled (Win32 error 1223); no command ran".into(),
+            Progress::Failed{stage,win32_error}=>format!("PROCESS_ADMIN_NOT_STARTED: stage={stage}, win32_error={}; no command ran",
+                win32_error.map_or_else(|| "none".to_owned(),|code| code.to_string())),
+            Progress::Incomplete{command_pid:Some(_)}=>"PROCESS_ADMIN_RELAY_INCOMPLETE: the elevated command started but its relay ended without a completion receipt; its result is unknown and it will not be retried".into(),
+            _=>"PROCESS_ADMIN_RELAY_INCOMPLETE: the elevated command may have run; its result is unknown and it will not be retried".into(),
+        }
+    }
+
+    fn read(&mut self, stdout:bool, buffer:&mut [u8])->io::Result<usize> {
+        self.pump();
+        let source=if stdout {&mut self.stdout} else {&mut self.stderr};
+        if !source.is_empty() {
+            let count=buffer.len().min(source.len());
+            buffer[..count].copy_from_slice(&source[..count]);
+            source.drain(..count);
+            return Ok(count);
+        }
+        if !self.closed() && !self.terminal() {return Err(io::ErrorKind::WouldBlock.into());}
+        match self.decoder.progress {
+            // Only a verified completion receipt ends a complete stream.
+            Progress::Completed{error:None,..}=>Ok(0),
+            _=>Err(io::Error::other(self.outcome())),
+        }
+    }
+    pub(crate) fn read_stdout(&mut self, buffer:&mut [u8])->io::Result<usize> { self.read(true,buffer) }
+    pub(crate) fn read_stderr(&mut self, buffer:&mut [u8])->io::Result<usize> { self.read(false,buffer) }
+
+    pub(crate) fn try_exit(&mut self)->io::Result<Option<Option<i32>>> {
+        self.pump();
+        match &self.decoder.progress {
+            Progress::Completed{exit_code,error:None,..}=>Ok(Some(*exit_code)),
+            Progress::Preparing | Progress::AwaitingConsent | Progress::Started{..}=>Ok(None),
+            _=>Err(io::Error::other(self.outcome())),
+        }
+    }
+
+    /// Never retries and never stops a process by PID: it closes the pipe.
+    pub(crate) fn terminate(&mut self)->io::Result<()> {
+        self.pump();
+        if !self.closed() {
+            if !self.terminal() { self.fail("CANCELLED_BEFORE_START",None); }
+            self.close();
+            self.publish();
+        }
+        Ok(())
+    }
+
+    /// Confirms cleanup only after the helper exited, which closes its Job.
+    pub(crate) fn finish(&mut self)->io::Result<Option<Option<i32>>> {
+        self.pump();
+        if !self.closed() {return Ok(None);}
+        if let Some(helper)=&self.helper {
+            match unsafe{WaitForSingleObject(helper.as_raw_handle(),0)} {
+                WAIT_OBJECT_0=>{}
+                WAIT_TIMEOUT=>return Ok(None),
+                _=>return Err(io::Error::last_os_error()),
+            }
+        }
+        Ok(Some(match self.decoder.progress { Progress::Completed{exit_code,..}=>exit_code, _=>None }))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use super::protocol::Request;
     fn request()->Payload{
         let path=bundle::ordinary(&std::env::current_exe().unwrap()).unwrap();
         let cwd=path.parent().unwrap().to_path_buf();
@@ -381,22 +886,16 @@ mod tests {
     fn broker_preparation_pins_exact_bytes_without_consent_or_launch(){
         let prepared=PreparedBroker::prepare(request()).unwrap();
         assert_eq!(prepared.payload_sha256,digest(&prepared.payload));
-        assert!(prepared.display.contains(&prepared.target.sha256));
-        assert!(prepared.display.contains(&prepared.payload_sha256));
+        // UAC displays the digests and the broker incarnation the helper checks.
+        let fields=protocol::parse_helper_fields(&prepared.parameters).unwrap();
+        assert_eq!((fields.request_sha256.as_str(),fields.image_sha256.as_str(),fields.nonce.as_str()),
+            (prepared.payload_sha256.as_str(),prepared.target.sha256.as_str(),prepared.nonce.as_str()));
+        assert_eq!((fields.broker_pid,fields.broker_birth),(prepared.server_identity.pid,prepared.server_identity.birth));
+        assert!(prepared.parameters.ends_with(" --help"));
         assert!(prepared.pipe.name.ends_with(&prepared.nonce));
         assert_eq!(prepared.pipe.peer_pid().unwrap(),None);
         prepared.verify().unwrap();
     }
-    #[test]
-    fn local_review_cannot_use_a_mcp_clickable_dialog() {
-        // A source guard, not consent simulation. Never invoke the former
-        // MessageBox path, nor ShellExecuteExW, even in a test.
-        let source=include_str!("broker.rs").split("#[cfg(test)]").next().unwrap();
-        for forbidden in ["MessageBoxW", "IDYES", "ShellExecuteExW"] {
-            assert!(!source.contains(forbidden),"unqualified local approval or launch primitive: {forbidden}");
-        }
-    }
-
 
     fn server_image()->ImagePin {ImagePin::open(&std::env::current_exe().unwrap()).unwrap()}
     fn connect(server:&PreparedBroker)->AuthenticatedServer {
@@ -549,5 +1048,149 @@ mod tests {
         let mut p=request();
         p.environment="SystemRoot=C:\\Windows\0TEMP=C:\\temp\0\0".encode_utf16().collect();
         assert!(p.validate(&p.request.nonce).is_ok());
+        // Even an approved block is refused: the command inherits the
+        // helper's environment and UAC does not display one.
+        assert_eq!(PreparedBroker::prepare(p).err().unwrap().to_string(),"ELEVATION_ENVIRONMENT_UNSUPPORTED");
+    }
+
+
+    fn delivered(server:&PreparedBroker)->AuthenticatedServer {
+        let channel=connect(server);
+        let mut written=0;
+        assert_ne!(unsafe{WriteFile(server.pipe.handle.as_raw_handle(),server.payload.as_ptr(),
+            server.payload.len() as u32,&mut written,ptr::null_mut())},0);
+        assert_eq!(written as usize,server.payload.len());
+        channel
+    }
+
+    #[test]
+    fn helper_admits_only_the_request_uac_displayed() {
+        let server=PreparedBroker::prepare(request()).unwrap();
+        let fields=protocol::parse_helper_fields(&server.parameters).unwrap();
+        let admitted=admit_request(&mut delivered(&server),&fields,&server.parameters).unwrap();
+        assert_eq!(admitted.request.command,request().request.command);
+
+        let server=PreparedBroker::prepare(request()).unwrap();
+        let mut wrong=protocol::parse_helper_fields(&server.parameters).unwrap();
+        wrong.request_sha256="0".repeat(64);
+        assert_eq!(admit_request(&mut delivered(&server),&wrong,&server.parameters).err(),Some("REQUEST_DIGEST_MISMATCH"));
+
+        let server=PreparedBroker::prepare(request()).unwrap();
+        let fields=protocol::parse_helper_fields(&server.parameters).unwrap();
+        let shown=server.parameters.replace(" --help"," --version");
+        assert_eq!(admit_request(&mut delivered(&server),&fields,&shown).err(),Some("REQUEST_DISPLAY_MISMATCH"));
+
+        // A consistent display that names another image digest.
+        let server=PreparedBroker::prepare(request()).unwrap();
+        let mut fields=protocol::parse_helper_fields(&server.parameters).unwrap();
+        fields.image_sha256="0".repeat(64);
+        let payload:Payload=serde_json::from_slice(&server.payload[4..]).unwrap();
+        let shown=protocol::helper_parameters(&fields,&payload.request).unwrap();
+        assert_eq!(admit_request(&mut delivered(&server),&fields,&shown).err(),Some("TARGET_IMAGE_MISMATCH"));
+    }
+
+    fn pending_relay(prepared:PreparedBroker)->(ElevatedRelay,mpsc::SyncSender<Consent>,Arc<Mutex<serde_json::Value>>) {
+        let status=Arc::new(Mutex::new(serde_json::Value::Null));
+        let (sender,consent)=mpsc::sync_channel(1);
+        let relay=ElevatedRelay::open(prepared,Arc::clone(&status),consent).unwrap();
+        assert_eq!(status.lock().unwrap()["state"],"consent_pending");
+        (relay,sender,status)
+    }
+    fn process(pid:u32)->OwnedHandle {
+        os_handle(unsafe{OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION|PROCESS_SYNCHRONIZE,0,pid)}).unwrap()
+    }
+
+    #[test]
+    fn declined_consent_keeps_win32_1223_and_runs_nothing() {
+        let (mut relay,sender,status)=pending_relay(PreparedBroker::prepare(request()).unwrap());
+        assert_eq!(relay.try_exit().unwrap(),None,"pending consent is not an exit");
+        let mut buffer=[0u8;16];
+        assert_eq!(relay.read_stdout(&mut buffer).unwrap_err().kind(),io::ErrorKind::WouldBlock);
+        sender.send(Err(Some(1223))).unwrap();
+        let error=relay.try_exit().unwrap_err().to_string();
+        assert!(error.starts_with("PROCESS_ADMIN_CONSENT_DECLINED") && error.contains("1223"),"{error}");
+        assert_eq!(relay.read_stderr(&mut buffer).unwrap_err().to_string(),error,"no stream is complete");
+        assert_eq!(relay.finish().unwrap(),Some(None));
+        let status=status.lock().unwrap();
+        assert_eq!((status["state"].as_str(),status["command_may_have_run"].as_bool()),(Some("consent_declined"),Some(false)));
+        assert_eq!(status["progress"]["win32_error"],1223);
+    }
+
+    #[test]
+    fn cancel_while_consent_is_pending_starts_nothing() {
+        let (mut relay,sender,status)=pending_relay(PreparedBroker::prepare(request()).unwrap());
+        relay.terminate().unwrap();
+        relay.terminate().unwrap();
+        let error=relay.try_exit().unwrap_err().to_string();
+        assert!(error.contains("stage=CANCELLED_BEFORE_START") && error.ends_with("no command ran"),"{error}");
+        assert_eq!(relay.finish().unwrap(),Some(None));
+        assert_eq!(status.lock().unwrap()["command_may_have_run"],false);
+        // A later approval finds no relay and no pipe to deliver a request.
+        assert!(sender.send(Err(None)).is_err());
+    }
+
+    #[test]
+    fn helper_identity_must_match_the_pipe_client() {
+        let mut other=normal_child();
+        let server=PreparedBroker::prepare(request()).unwrap();
+        let _client=connect(&server);
+        let (mut relay,sender,status)=pending_relay(server);
+        sender.send(Ok(process(other.root_pid()))).unwrap();
+        let error=relay.try_exit().unwrap_err().to_string();
+        assert!(error.contains("stage=HELPER_PEER_MISMATCH"),"{error}");
+        assert!(!relay.delivered);
+        assert_eq!(status.lock().unwrap()["command_may_have_run"],false);
+        other.terminate().unwrap();
+    }
+
+    #[test]
+    fn verified_relay_keeps_streams_apart_and_reports_the_exit_code() {
+        let server=PreparedBroker::prepare(request()).unwrap();
+        let parameters=server.parameters.clone();
+        let fields=protocol::parse_helper_fields(&parameters).unwrap();
+        // This test process stands in for the helper: it is the pipe client.
+        let mut channel=connect(&server);
+        let (mut relay,sender,status)=pending_relay(server);
+        sender.send(Ok(process(std::process::id()))).unwrap();
+        for _ in 0..3 { assert_eq!(relay.try_exit().unwrap(),None); }
+        assert!(relay.delivered && relay.prepared.is_none(),"only the pipe outlives delivery");
+        assert_eq!(status.lock().unwrap()["state"],"consent_approved");
+        assert_eq!(status.lock().unwrap()["command_may_have_run"],true);
+        admit_request(&mut channel,&fields,&parameters).unwrap();
+        let nonce=fields.nonce.clone();
+        channel.send(&protocol::receipt_frame(&Receipt::Started{version:1,nonce:nonce.clone(),command_pid:42,elevated:true}).unwrap()).unwrap();
+        channel.send(&protocol::output_frame(b"out").unwrap()).unwrap();
+        channel.send(&protocol::error_frame(b"err").unwrap()).unwrap();
+        assert_eq!(relay.try_exit().unwrap(),None);
+        assert_eq!(status.lock().unwrap()["state"],"started");
+        channel.send(&protocol::receipt_frame(&Receipt::Completed{version:1,nonce,command_pid:42,
+            exit_code:Some(7),error:None,win32_error:None}).unwrap()).unwrap();
+        assert_eq!(relay.try_exit().unwrap(),Some(Some(7)));
+        let mut buffer=[0u8;16];
+        let count=relay.read_stdout(&mut buffer).unwrap();
+        assert_eq!(&buffer[..count],b"out");
+        assert_eq!(relay.read_stdout(&mut buffer).unwrap(),0);
+        let count=relay.read_stderr(&mut buffer).unwrap();
+        assert_eq!(&buffer[..count],b"err");
+        assert_eq!(relay.read_stderr(&mut buffer).unwrap(),0);
+        assert_eq!(relay.finish().unwrap(),None,"cleanup waits for the helper to exit");
+        assert_eq!(status.lock().unwrap()["state"],"completed");
+    }
+
+    #[test]
+    fn relay_loss_after_delivery_is_incomplete_and_never_complete() {
+        let server=PreparedBroker::prepare(request()).unwrap();
+        let channel=connect(&server);
+        let (mut relay,sender,status)=pending_relay(server);
+        sender.send(Ok(process(std::process::id()))).unwrap();
+        for _ in 0..3 { assert_eq!(relay.try_exit().unwrap(),None); }
+        assert!(relay.delivered);
+        drop(channel);
+        let error=relay.try_exit().unwrap_err().to_string();
+        assert!(error.starts_with("PROCESS_ADMIN_RELAY_INCOMPLETE") && error.contains("will not be retried"),"{error}");
+        let mut buffer=[0u8;16];
+        assert!(relay.read_stdout(&mut buffer).is_err());
+        let status=status.lock().unwrap();
+        assert_eq!((status["state"].as_str(),status["command_may_have_run"].as_bool()),(Some("incomplete"),Some(true)));
     }
 }

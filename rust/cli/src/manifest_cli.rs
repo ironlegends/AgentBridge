@@ -292,6 +292,7 @@ fn generate(settings_dir: &Path, options: &[OsString]) -> Result<(), RuntimeErro
         remote_attempts: None,
         read_batches: code,
         code_mode: code,
+        terminal_admin: false,
         browser,
         windows,
         agent_desktop,
@@ -493,6 +494,7 @@ mod tests {
             remote_attempts: None,
             read_batches: false,
             code_mode: false,
+            terminal_admin: false,
             browser: Some(bundle("browser")),
             windows: Some(bundle("windows")),
             agent_desktop: Some(DesktopSelection {

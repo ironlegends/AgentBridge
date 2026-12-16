@@ -58,6 +58,10 @@ pub(crate) struct UnifiedSelection {
     pub read_batches: bool,
     #[serde(default, skip_serializing_if = "is_false")]
     pub code_mode: bool,
+    /// Local opt-in: the unified terminal may ask Windows UAC to run one
+    /// command elevated. Each command still needs operator consent.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub terminal_admin: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub browser: Option<BundleSelection>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -181,6 +185,9 @@ pub(crate) fn decode_selection(bytes: &[u8]) -> Result<UnifiedSelection, Runtime
     }
     if selected.code_mode && !selected.catalogue.allows(crate::code_mode::EXECUTE) {
         return Err("Code Mode requires the unified, code or web-code catalogue".into());
+    }
+    if selected.terminal_admin && !(cfg!(windows) && selected.catalogue.allows("desktop_start_process")) {
+        return Err("Terminal admin elevation requires Windows and a catalogue with desktop_start_process".into());
     }
     if selected.catalogue.is_web_code() &&
         !(selected.code_mode && selected.read_batches && !selected.allow_import && !selected.mission_handoff
@@ -369,6 +376,13 @@ impl QualifiedManifest {
         if self.selection.code_mode {
             summary["components"]["code_mode"] = serde_json::json!({
                 "implementation":"quickjs-wasm", "availability":"authenticated-bounded-project-reads"
+            });
+        }
+        if self.selection.terminal_admin {
+            summary["components"]["terminal_admin"] = serde_json::json!({
+                "implementation": "attached",
+                "qualification": "pending-local-qualification",
+                "availability": "windows-uac-consent-per-command"
             });
         }
         if self.selection.read_batches {
@@ -887,6 +901,35 @@ mod tests {
         let mut native = selection();
         native["catalogue_sha256"] = json!(PORTABLE_CODE_SHA256);
         assert!(parse(&native).is_err(), "portable seals must not attest native bundles");
+    }
+
+    #[test]
+    fn terminal_admin_is_a_windows_local_opt_in_that_changes_the_seal() {
+        let original = selection();
+        let parse = |v: &Value| decode_selection(&serde_json::to_vec(v).unwrap());
+        let legacy = parse(&original).unwrap();
+        assert!(!legacy.terminal_admin);
+        assert_eq!(serde_json::to_value(&legacy).unwrap(), original, "existing seals keep their bytes");
+        let mut admin = original.clone();
+        admin["terminal_admin"] = json!(true);
+        assert_ne!(canonical_digest(&original).unwrap(), canonical_digest(&admin).unwrap());
+        if cfg!(windows) {
+            let selected = parse(&admin).unwrap();
+            assert!(selected.terminal_admin);
+            assert_eq!(serde_json::to_value(&selected).unwrap(), admin);
+        } else {
+            assert!(parse(&admin).is_err(), "UAC elevation is refused outside Windows");
+        }
+        for catalogue in ["core", "desktop", "extensions"] {
+            let mut narrow = admin.clone();
+            narrow["catalogue"] = json!(catalogue);
+            assert!(parse(&narrow).is_err(), "{catalogue} has no terminal to elevate");
+        }
+        for invalid in [json!("true"), json!(1), json!(null)] {
+            let mut bad = original.clone();
+            bad["terminal_admin"] = invalid;
+            assert!(parse(&bad).is_err());
+        }
     }
 
     #[test]

@@ -7,6 +7,7 @@ use crate::agent_desktop::DesktopLease;
 use crate::owned_children::OwnedChild;
 use serde_json::{Map, Value};
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
 #[cfg(windows)]
 use std::time::Duration;
 
@@ -14,6 +15,8 @@ use std::time::Duration;
 pub(super) struct Configuration {
     pub(super) desktops: AgentDesktopHandle,
     pub(super) private_root: PathBuf,
+    /// The local operator's `terminal_admin` selection. No MCP argument sets it.
+    pub(super) admin_elevation: bool,
 }
 
 pub(super) struct Launch {
@@ -26,6 +29,8 @@ pub(super) struct Presentation {
     pub(super) visible: bool,
     pub(super) temp: Option<TemporaryDirectory>,
     pub(super) cwd_warning: Option<String>,
+    /// Present only for a UAC request: the relay's latest published status.
+    pub(super) admin: Option<Arc<Mutex<Value>>>,
 }
 
 pub(super) struct TemporaryDirectory(PathBuf);
@@ -111,15 +116,27 @@ fn private_temp(root: &Path, id: &str) -> ProcessResult<TemporaryDirectory> {
 impl Configuration {
     pub(super) fn prepare(&self, args: &Map<String, Value>, cwd: &Path, id: &str) -> ProcessResult<Launch> {
         let visible = option(args, "window_mode", "hidden", &["hidden", "visible"])? == "visible";
-        let elevation = option(args, "elevation", "standard", &["standard", "admin"])?;
+        let admin = option(args, "elevation", "standard", &["standard", "admin"])? == "admin";
         let cwd_requested = args.contains_key("cwd");
-        let temp_default = if cfg!(windows) && cwd_requested { "short" } else { "inherit" };
+        // An elevated command inherits the environment Windows gives the
+        // consented helper, so it cannot receive a private TEMP directory.
+        let temp_default = if cfg!(windows) && cwd_requested && !admin { "short" } else { "inherit" };
         let short = option(args, "temp_mode", temp_default, &["short", "inherit"])? == "short";
         let lease_id = args.contains_key("agent_desktop_lease_id")
             .then(|| string(args, "agent_desktop_lease_id", 36)).transpose()?;
-        if elevation == "admin" {
+        if admin {
             if lease_id.is_some() { return Err("PROCESS_ADMIN_AGENT_DESKTOP_UNSUPPORTED".into()); }
-            return Err("PROCESS_ADMIN_UNAVAILABLE: normal UAC launch is not qualified".into());
+            if !cfg!(windows) {
+                return Err("PROCESS_ADMIN_UNAVAILABLE: administrator elevation exists only through Windows UAC".into());
+            }
+            if !self.admin_elevation {
+                return Err("PROCESS_ADMIN_UNAVAILABLE: the local operator has not enabled terminal_admin".into());
+            }
+            if short {
+                return Err("PROCESS_ADMIN_TEMP_UNSUPPORTED: an elevated command keeps the helper environment; use temp_mode inherit".into());
+            }
+            #[cfg(windows)]
+            crate::elevation::preflight().map_err(|reason| format!("PROCESS_ADMIN_UAC_POLICY_REFUSED: {reason}"))?;
         }
         if !cfg!(windows) && (visible || short || lease_id.is_some()) {
             return Err("PROCESS_PRESENTATION_UNAVAILABLE: visible, short TEMP, and Agent Desktop require Windows".into());
@@ -145,7 +162,8 @@ impl Configuration {
         let temp = if short { Some(private_temp(&self.private_root, id)?) } else { None };
         #[cfg(not(windows))]
         let (cwd_warning, temp) = { let _ = (&self.private_root, cwd, id); (None, None) };
-        Ok(Launch { presentation: Presentation { visible, temp, cwd_warning }, lease })
+        let admin = admin.then(|| Arc::new(Mutex::new(Value::Null)));
+        Ok(Launch { presentation: Presentation { visible, temp, cwd_warning, admin }, lease })
     }
 }
 
@@ -181,5 +199,33 @@ pub(super) fn describe(tools: &mut [agent_bridge_gateway::ToolDefinition]) {
             _ => continue,
         };
         tool.description = Some(description.into());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn admin_elevation_opens_only_through_the_local_windows_opt_in() {
+        let root = std::env::temp_dir();
+        let prepare = |admin_elevation: bool, args: Value| Configuration {
+            desktops: AgentDesktopHandle::disabled(), private_root: root.clone(), admin_elevation,
+        }.prepare(args.as_object().unwrap(), &root, "admin-gate").err().unwrap_or_default();
+        let admin = json!({"elevation":"admin"});
+        assert!(prepare(false, admin.clone()).contains("has not enabled terminal_admin") || !cfg!(windows));
+        assert!(prepare(false, admin.clone()).starts_with("PROCESS_ADMIN_UNAVAILABLE"));
+        let lease = json!({"elevation":"admin","agent_desktop_lease_id":"b32609af-7166-43dc-ab4d-13f37a3abd0e"});
+        assert!(prepare(true, lease).starts_with("PROCESS_ADMIN_AGENT_DESKTOP_UNSUPPORTED"));
+        let opted_in = prepare(true, admin);
+        if cfg!(windows) {
+            // From here the live UAC policy decides; the opt-in is no longer the refusal.
+            assert!(opted_in.is_empty() || opted_in.starts_with("PROCESS_ADMIN_UAC_POLICY_REFUSED"), "{opted_in}");
+            let short = prepare(true, json!({"elevation":"admin","temp_mode":"short"}));
+            assert!(short.starts_with("PROCESS_ADMIN_TEMP_UNSUPPORTED"), "{short}");
+        } else {
+            assert!(opted_in.contains("only through Windows UAC"), "{opted_in}");
+        }
     }
 }
