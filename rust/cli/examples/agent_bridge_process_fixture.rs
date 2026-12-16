@@ -78,6 +78,10 @@ pub(super) fn codex_review_fixture() {
     #[link(name="kernel32")]
     extern "system" {fn GetConsoleWindow()->*mut std::ffi::c_void;}
     assert!(unsafe{GetConsoleWindow().is_null()});
+    // Like Codex 0.177: state, logs and temporary files appear on every start.
+    std::fs::create_dir_all(Path::new(&home).join("tmp")).unwrap();
+    std::fs::write(Path::new(&home).join("state_5.sqlite"),b"fixture").unwrap();
+    std::fs::write(Path::new(&std::env::var("TEMP").unwrap()).join("codex.tmp"),b"fixture").unwrap();
     let cwd=cwd.to_string_lossy().into_owned();
     let mut input=std::io::stdin().lock();
     let mut output=std::io::stdout().lock();

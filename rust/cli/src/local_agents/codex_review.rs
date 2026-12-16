@@ -583,6 +583,7 @@ impl Protocol {
                 }
             }
             "thread/status/changed"
+            | "account/updated"
             | "account/rateLimits/updated"
             | "serverRequest/resolved" => {}
             "turn/started" if matches!(self.phase, Phase::Turn | Phase::Review) => {
@@ -814,6 +815,30 @@ pub(super) mod windows {
             _pins: pins,
         })
     }
+
+    /// Return a review home to its pre-run state after confirmed Job cleanup.
+    /// Codex writes state, logs and caches on every start; keep only the
+    /// dedicated login. Links are removed, never followed. A failure leaves
+    /// the next launch refused as AGENT_CODEX_HOME_NOT_CLEAN.
+    pub(in crate::local_agents) fn reset(settings: &Path, name: &str) -> Result<(), RuntimeError> {
+        let roots = agent_bridge_lifecycle::operator_review_directories(settings, name, false)?;
+        for (index, root) in roots.iter().enumerate() {
+            let _pin = PinnedProjectDirectory::open(root)?;
+            for entry in std::fs::read_dir(root)? {
+                let entry = entry?;
+                if index == 0 && entry.file_name() == "auth.json" {
+                    continue;
+                }
+                let path = entry.path();
+                if entry.file_type()?.is_dir() {
+                    std::fs::remove_dir_all(&path)?;
+                } else {
+                    std::fs::remove_file(&path).or_else(|_| std::fs::remove_dir(&path))?;
+                }
+            }
+        }
+        Ok(())
+    }
 }
 
 #[cfg(test)]
@@ -952,6 +977,8 @@ mod tests {
         p.accept(usage("thread-1", "turn-2", 80)).unwrap();
         p.accept(usage("thread-2", "turn-1", 90)).unwrap();
         p.accept(usage("thread-1", "turn-1", -1)).unwrap();
+        // Codex 0.177 reports ChatGPT workspace routing during every turn.
+        p.accept(json!({"method": "account/updated", "params": {"authMode": "chatgpt"}})).unwrap();
         p.accept(report(
             r#"{"findings":[{"file":0,"line":2,"severity":"medium","category":"logic"}]}"#,
         ))

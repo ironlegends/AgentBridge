@@ -4,6 +4,10 @@ User-visible changes are grouped by version and dated using the UTC publication 
 
 ## [Unreleased]
 
+### Fixed
+
+- Codex source reviews now return their dedicated home to its pre-run state after each run. A second review is no longer refused with `AGENT_CODEX_HOME_NOT_CLEAN`. Bridge also accepts the `account/updated` notice that Codex 0.177 sends during each turn. [#58](https://github.com/ironlegends/AgentBridge/issues/58)
+
 ## [2.10.0] - 2026-12-15
 
 [Downloads and native test results](https://github.com/ironlegends/AgentBridge/releases/tag/v2.10.0) · [Changes since 2.9.0](https://github.com/ironlegends/AgentBridge/compare/v2.9.0...v2.10.0)
