@@ -28,7 +28,9 @@ mod tests {
             if path.is_dir() {
                 sources(&path, found);
             } else if path.extension().is_some_and(|extension| extension == "rs") {
-                found.push((path.clone(), std::fs::read_to_string(&path).unwrap()));
+                // Windows checkouts may use CRLF; the scan expects LF line ends.
+                let text = std::fs::read_to_string(&path).unwrap().replace("\r\n", "\n");
+                found.push((path.clone(), text));
             }
         }
     }
