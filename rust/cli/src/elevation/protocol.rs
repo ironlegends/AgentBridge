@@ -723,7 +723,7 @@ mod tests {
         for field in ["nonce", "pid", "birth", "sha"] {
             let mut bad = fields();
             match field {
-                "nonce" => bad.nonce.truncate(1),
+                "nonce" => { bad.nonce.pop(); }
                 "pid" => bad.broker_pid = 0,
                 "birth" => bad.broker_birth = 0,
                 _ => bad.request_sha256 = "A".repeat(64),
