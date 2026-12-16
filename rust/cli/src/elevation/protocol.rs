@@ -720,13 +720,13 @@ mod tests {
         let mut long = request();
         long.command = format!("\"C:\\Windows\\System32\\cmd.exe\" /C echo {}\0", "x".repeat(2048)).encode_utf16().collect();
         assert!(helper_parameters(&fields(), &long).is_err());
-        for (field, value) in [("nonce", "x"), ("pid", "0"), ("birth", "0"), ("sha", "A")] {
+        for field in ["nonce", "pid", "birth", "sha"] {
             let mut bad = fields();
             match field {
-                "nonce" => bad.nonce = value.into(),
+                "nonce" => bad.nonce.truncate(1),
                 "pid" => bad.broker_pid = 0,
                 "birth" => bad.broker_birth = 0,
-                _ => bad.request_sha256 = value.repeat(64),
+                _ => bad.request_sha256 = "A".repeat(64),
             }
             assert!(helper_parameters(&bad, &request()).is_err(), "{field}");
         }
