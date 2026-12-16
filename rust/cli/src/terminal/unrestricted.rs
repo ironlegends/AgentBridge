@@ -238,6 +238,8 @@ struct LaunchReceipt {
     short_temp: bool,
     cwd_warning: Option<String>,
     lease_id: Option<String>,
+    // UAC relay status. Its output is relayed, and its stdin stays closed.
+    admin: Option<Arc<Mutex<Value>>>,
 }
 
 struct OwnedLaunch {
@@ -279,8 +281,9 @@ impl Session {
             short_temp: launch.presentation.temp.is_some(),
             cwd_warning: launch.presentation.cwd_warning.clone(),
             lease_id: launch.lease.as_ref().map(|lease| lease.id.clone()),
+            admin: launch.presentation.admin.clone(),
         });
-        let stdin_closed = launch_receipt.as_ref().is_some_and(|launch| launch.visible);
+        let stdin_closed = launch_receipt.as_ref().is_some_and(|launch| launch.visible || launch.admin.is_some());
         let state = Capture {
             history: retain_history.then(history::History::default),
             launch: launch_receipt, stdin_closed, ..Capture::default()
@@ -316,7 +319,10 @@ impl Session {
 
             #[cfg(windows)]
             if let Some(lease) = lease.as_ref() {
-                let placement = lease.place(owned.process.owned_child(), wait);
+                let placement = match owned.process.owned_child() {
+                    Some(child) => lease.place(child, wait),
+                    None => Err("PROCESS_ADMIN_AGENT_DESKTOP_UNSUPPORTED".into()),
+                };
                 let mut state = worker_capture.0.lock().unwrap_or_else(|error| error.into_inner());
                 match placement {
                     Ok(()) => state.lease_placed = true,
@@ -373,6 +379,9 @@ impl Session {
         let state = self.capture.0.lock().map_err(|_| "PROCESS_STDIN_UNAVAILABLE".to_owned())?;
         if state.launch.as_ref().is_some_and(|launch| launch.visible) {
             return Err("PROCESS_STDIN_UNAVAILABLE: use physical input in the visible console".into());
+        }
+        if state.launch.as_ref().is_some_and(|launch| launch.admin.is_some()) {
+            return Err("PROCESS_STDIN_UNAVAILABLE: an elevated command receives no stdin over MCP".into());
         }
         if state.finished || state.stdin_closed || self.stop.load(Ordering::Acquire) {
             return Err("PROCESS_STDIN_CLOSED: owned session has stopped".into());
@@ -555,6 +564,12 @@ impl Session {
                 receipt["stdout_eof"] = Value::Null;
                 receipt["stderr_eof"] = Value::Null;
                 receipt["output_complete"] = json!(false);
+            }
+            if let Some(status) = &launch.admin {
+                receipt["elevation"] = json!("admin");
+                receipt["elevation_relay"] = status.lock().unwrap_or_else(|error| error.into_inner()).clone();
+                receipt["stdin_available"] = json!(false);
+                if !launch.visible { receipt["capture_mode"] = json!("elevated_relay"); }
             }
         }
         receipt
@@ -964,10 +979,10 @@ pub(super) fn attach(
 pub(super) fn attach_unified(
     root: &Path, catalog: &mut Vec<ToolDefinition>, handlers: &mut ToolMapHandler,
     profile: Arc<RwLock<DesktopProfile>>, desktops: crate::agent_desktop::AgentDesktopHandle,
-    private_root: &Path,
+    private_root: &Path, admin_elevation: bool,
 ) -> Result<SessionSupervisor, RuntimeError> {
     attach_manager(root, catalog, handlers, profile, Some(unified::Configuration {
-        desktops, private_root: private_root.to_owned(),
+        desktops, private_root: private_root.to_owned(), admin_elevation,
     }))
 }
 

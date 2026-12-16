@@ -535,6 +535,7 @@ pub(crate) fn attach_unified(
     desktops: crate::agent_desktop::AgentDesktopHandle,
     private_root: &Path,
     commands: std::sync::Arc<CommandCatalogueSnapshot>,
+    admin_elevation: bool,
 ) -> Result<Option<SessionSupervisor>, RuntimeError> {
     use agent_bridge_desktop::DesktopProfile;
     let mut workspace = workspace.into();
@@ -544,7 +545,7 @@ pub(crate) fn attach_unified(
     let direct = process_enabled && startup == DesktopProfile::FullyUnlocked;
     let supervisor = if direct {
         let supervisor = unrestricted::attach_unified(
-            root, catalog, handlers, std::sync::Arc::clone(&live_profile), desktops, private_root,
+            root, catalog, handlers, std::sync::Arc::clone(&live_profile), desktops, private_root, admin_elevation,
         )?;
         attach_project_command_with_snapshot(settings, root, database, catalog, &mut restricted, true,
             Some(std::sync::Arc::clone(&commands)),Some(std::sync::Arc::clone(&live_profile)),workspace);
@@ -662,7 +663,7 @@ mod capability_fix_tests {
                     .with_session_profile(DesktopProfile::FullyUnlocked).allow_workspace_write()).unwrap());
                 attach_unified(&settings,&project,&database,&mut catalogue,&mut handlers,true,
                     files,profile.shared(),crate::agent_desktop::AgentDesktopHandle::disabled(),
-                    &root.join("private"),Arc::new(CommandCatalogueSnapshot::load(&settings).unwrap()))
+                    &root.join("private"),Arc::new(CommandCatalogueSnapshot::load(&settings).unwrap()),false)
                     .unwrap().unwrap()
             } else {
                 attach_unrestricted(&settings,&project,&database,&mut catalogue,&mut handlers,profile.shared(),
@@ -711,7 +712,7 @@ mod capability_fix_tests {
         let mut catalogue=Vec::new();let mut handlers=ToolMapHandler::new();
         let mut owner=attach_unified(&settings,&project,&root.join("core.sqlite"),&mut catalogue,
             &mut handlers,true,files,profile.shared(),crate::agent_desktop::AgentDesktopHandle::disabled(),
-            &root.join("private"),selected).unwrap().unwrap();
+            &root.join("private"),selected,false).unwrap().unwrap();
         // A locally valid replacement would enable the fixed Git diagnostic.
         // For project-program, the replacement instead fails before any UI
         // prompt or process, so the negative regression cannot show a dialog.
@@ -792,7 +793,7 @@ pub(crate) mod unix_local_revision {
         fs::create_dir(base.0.join("private")).unwrap();
         let mut owner = attach_unified(&settings,&root,&database,&mut tools,&mut handlers,true,
             files.clone(),profile.shared(),crate::agent_desktop::AgentDesktopHandle::disabled(),
-            &base.0.join("private"),commands.clone()).unwrap().unwrap();
+            &base.0.join("private"),commands.clone(),false).unwrap().unwrap();
         let call = || serde_json::to_value(handlers.call("agent_bridge_project_command",
             json!({"command":"git-revision"}).as_object().unwrap().clone()).unwrap()).unwrap();
         let output = call();

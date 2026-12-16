@@ -302,6 +302,7 @@ fn build_portable_workstation(fix: &TempFixture, startup: DesktopProfile, code: 
         crate::agent_desktop::AgentDesktopHandle::disabled(),
         &fix.private_root,
         commands,
+        false,
     )
     .unwrap();
     assert_eq!(supervisor.is_some(), startup.permits_processes());

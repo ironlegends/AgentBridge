@@ -4,6 +4,10 @@ User-visible changes are grouped by version and dated using the UTC publication 
 
 ## [Unreleased]
 
+### Added
+
+- On Windows, the local operator can select `terminal_admin` in `unified-v1.json` to run a unified terminal command as administrator after [UAC consent for each command](docs/WORKSTATION-MODES.md#opt-in-to-one-uac-consent-per-administrator-command). The prompt shows the request digest and exact command line. The helper relays stdout, stderr and the exit code from an owned Job. Declined, unverified or interrupted requests are reported as such and never retried. Off by default; manual qualification is pending. macOS and Linux still refuse. [#52](https://github.com/ironlegends/AgentBridge/issues/52)
+
 ## [2.10.0] - 2026-12-15
 
 [Downloads and native test results](https://github.com/ironlegends/AgentBridge/releases/tag/v2.10.0) · [Changes since 2.9.0](https://github.com/ironlegends/AgentBridge/compare/v2.9.0...v2.10.0)
