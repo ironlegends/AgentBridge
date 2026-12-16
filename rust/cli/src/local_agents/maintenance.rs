@@ -564,11 +564,12 @@ mod platform {
                 review["provider_tokens"] = json!(run.provider.reported_tokens);
                 state.reviews.insert(run.selection.subtask_id, review);
             }
-            // The Job is gone; release its directory pins before the reset.
-            drop(run.process);
-            let _ = codex_review::windows::reset(&self.settings, &run.name);
             state.receipts_dirty = true;
             let _ = self.flush_receipts(state);
+            // The Job is gone. Persist the receipt and release the run's
+            // directory pins before the slower reset.
+            drop(run.process);
+            let _ = codex_review::windows::reset(&self.settings, &run.name);
         }
 
         // Each actual write (including every partial continuation) occurs

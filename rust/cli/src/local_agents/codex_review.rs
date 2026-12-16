@@ -826,7 +826,13 @@ pub(super) mod windows {
             let _pin = PinnedProjectDirectory::open(root)?;
             for entry in std::fs::read_dir(root)? {
                 let entry = entry?;
-                if index == 0 && entry.file_name() == "auth.json" {
+                let name = entry.file_name();
+                // Win32 paths drop a trailing dot or space, so `auth.json.`
+                // would delete the login. Leave such names for the refusal.
+                if name.to_string_lossy().ends_with(['.', ' ']) {
+                    return Err("AGENT_CODEX_HOME_NOT_CLEAN".into());
+                }
+                if index == 0 && name == "auth.json" {
                     continue;
                 }
                 let path = entry.path();
