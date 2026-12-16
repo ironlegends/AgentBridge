@@ -2124,6 +2124,10 @@ mod tests {
             let review = status["maintenance"]["definitions"].as_array().unwrap().iter()
                 .find(|row| row["name"] == "review").unwrap();
             assert_eq!(review["receipt"]["review"]["provider_tokens"], 42);
+            // The fixture leaves Codex-like state; confirmed cleanup resets the home.
+            for root in agent_bridge_lifecycle::operator_review_directories(&h.settings, "review", false).unwrap() {
+                assert!(fs::read_dir(root).unwrap().next().is_none());
+            }
 
             let sub = h.subtask_status(0);
             assert_eq!(sub.status, "completed");
