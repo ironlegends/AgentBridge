@@ -2,7 +2,7 @@
 //! Kernel handles, Job assignment and pipes live in the shared child owner.
 use super::{unified, LaunchSpec};
 use std::collections::BTreeMap;
-use crate::elevation::ElevatedRelay;
+use crate::elevation::{AdminProgram, ElevatedRelay};
 use crate::owned_children::{OwnedChild, quote_argument};
 use std::ffi::{OsStr, OsString};
 use std::io;
@@ -103,6 +103,31 @@ fn resolve_program(specification: &LaunchSpec) -> io::Result<PathBuf> {
     Err(io::Error::new(io::ErrorKind::NotFound, "Executable was not found in cwd or PATH"))
 }
 
+/// An elevated command never runs a program found in its working directory
+/// or in the account's own PATH. An absolute path stays as given, cmd and
+/// Windows PowerShell come from System32, and any other bare name only from
+/// the machine PATH that the elevated command also receives.
+fn resolve_admin_program(specification: &LaunchSpec) -> io::Result<PathBuf> {
+    if Path::new(&specification.program).is_absolute() {
+        return resolve_program(specification);
+    }
+    let unresolved = || invalid(
+        "PROCESS_ADMIN_PROGRAM_UNRESOLVED: an elevated program must be cmd, powershell, an absolute path or a name in the machine PATH");
+    match crate::elevation::admin_program(&specification.program).ok_or_else(unresolved)? {
+        AdminProgram::System(relative) => {
+            executable_candidate(&crate::elevation::system_directory()?.join(relative))?.ok_or_else(unresolved)
+        }
+        AdminProgram::MachinePath => {
+            for directory in crate::elevation::machine_path()? {
+                if let Some(candidate) = executable_candidate(&directory.join(&specification.program))? {
+                    return Ok(candidate);
+                }
+            }
+            Err(unresolved())
+        }
+    }
+}
+
 fn ordinary_component(raw: &OsStr) -> bool {
     let Some(text) = raw.to_str() else { return false; };
     if text.ends_with('.') || text.ends_with(' ')
@@ -197,7 +222,11 @@ impl Process {
     }
 
     fn spawn_with_presentation(specification: &LaunchSpec, presentation: Option<&unified::Presentation>) -> io::Result<Self> {
-        let executable = resolve_program(specification)?;
+        let executable = if presentation.is_some_and(|presentation| presentation.admin.is_some()) {
+            resolve_admin_program(specification)?
+        } else {
+            resolve_program(specification)?
+        };
         let cmd_image = executable.file_name().and_then(OsStr::to_str)
             .is_some_and(|name| name.eq_ignore_ascii_case("cmd.exe"));
         let cwd = launch_directory(&specification.cwd,
@@ -317,6 +346,33 @@ mod tests {
         assert_eq!((program.as_path(), cwd.as_path()), (executable.as_path(), directory.as_path()));
         let line = String::from_utf16(&command[..command.len() - 1]).unwrap();
         assert_eq!(line, format!("\"{}\" --help", executable.display()));
+    }
+
+    #[test]
+    fn elevated_programs_never_come_from_the_working_directory() {
+        let root = std::env::temp_dir().join(format!("agent-bridge-admin-{}", super::super::new_session_id().unwrap()));
+        std::fs::create_dir(&root).unwrap();
+        let planted = format!("planted-{}", super::super::new_session_id().unwrap());
+        let planted_image = format!("{planted}.exe");
+        for name in ["cmd.exe", "powershell.exe", planted_image.as_str()] {
+            std::fs::write(root.join(name), b"MZ").unwrap();
+        }
+        let specification = |program: &str| LaunchSpec {
+            program: program.into(), arguments: Vec::new(), cwd: root.clone(), cmd_command: None,
+        };
+        let system = crate::elevation::system_directory().unwrap();
+        assert_eq!(resolve_admin_program(&specification("cmd")).unwrap(), system.join("cmd.exe"));
+        assert_eq!(resolve_admin_program(&specification("powershell")).unwrap(),
+            system.join(r"WindowsPowerShell\v1.0\powershell.exe"));
+        // The ordinary terminal finds the planted file first; an elevated command never does.
+        assert_eq!(resolve_program(&specification(&planted)).unwrap(), root.join(&planted_image));
+        for program in [planted.clone(), format!(r".\{planted_image}")] {
+            let error = resolve_admin_program(&specification(&program)).unwrap_err().to_string();
+            assert!(error.starts_with("PROCESS_ADMIN_PROGRAM_UNRESOLVED"), "{error}");
+        }
+        let absolute = root.join(&planted_image);
+        assert_eq!(resolve_admin_program(&specification(absolute.to_str().unwrap())).unwrap(), absolute);
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
