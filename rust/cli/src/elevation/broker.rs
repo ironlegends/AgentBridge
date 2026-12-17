@@ -987,7 +987,7 @@ impl ElevatedRelay {
     }
 
     fn read(&mut self, stdout:bool, buffer:&mut [u8])->io::Result<usize> {
-        self.pump();
+        if self.pipe.is_some() { self.pump(); }
         let source=if stdout {&mut self.stdout} else {&mut self.stderr};
         if !source.is_empty() {
             let count=buffer.len().min(source.len());
@@ -1016,7 +1016,6 @@ impl ElevatedRelay {
 
     /// Never retries and never stops a process by PID: it closes the pipe.
     pub(crate) fn terminate(&mut self)->io::Result<()> {
-        self.pump();
         if !self.closed() {
             if !self.terminal() { self.fail("CANCELLED_BEFORE_START",None); }
             self.close();
@@ -1027,7 +1026,6 @@ impl ElevatedRelay {
 
     /// Confirms cleanup only after the helper exited, which closes its Job.
     pub(crate) fn finish(&mut self)->io::Result<Option<Option<i32>>> {
-        self.pump();
         if !self.closed() {return Ok(None);}
         if let Some(helper)=&self.helper {
             match unsafe{WaitForSingleObject(helper.as_raw_handle(),0)} {
@@ -1288,6 +1286,10 @@ mod tests {
     #[test]
     fn cancel_while_consent_is_pending_starts_nothing() {
         let (mut relay,sender,status)=pending_relay(PreparedBroker::prepare(request()).unwrap());
+        // Draining output and stopping must never consume a pending consent result.
+        sender.send(Err(None)).unwrap();
+        assert_eq!(relay.read_stdout(&mut [0]).unwrap_err().kind(),io::ErrorKind::WouldBlock);
+        assert_eq!(relay.finish().unwrap(),None);
         relay.terminate().unwrap();
         relay.terminate().unwrap();
         let error=relay.try_exit().unwrap_err().to_string();
