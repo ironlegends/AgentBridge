@@ -629,6 +629,11 @@ fn run_worker(
     let mut cleanup_done: Option<Option<i32>> = None;
     let mut next_lease_check = Instant::now() + Duration::from_millis(500);
     loop {
+        // A relay poll can advance consent. Honour an existing stop before polling.
+        #[cfg(windows)]
+        if matches!(process, platform::Process::Elevated(_)) && stop.load(Ordering::Acquire) {
+            stopping.get_or_insert_with(Instant::now);
+        }
         if stopping.is_none() {
             match process.try_exit() {
                 Ok(Some(exit)) => { root_exit = Some(exit); stopping = Some(Instant::now()); },
