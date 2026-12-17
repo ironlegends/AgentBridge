@@ -1920,6 +1920,14 @@ mod tests {
             assert_eq!(intent.run_id, run_id);
             assert!(!intent.cleanup_confirmed);
             assert!(intent.status == storage::ReceiptStatus::ReconciliationRequired);
+            use std::os::windows::fs::OpenOptionsExt;
+            let marker = h.settings.join("agent-review/review/temp/pending");
+            fs::write(&marker, b"pending").unwrap();
+            let ledger = h.settings.join("agent-reviews.state.json");
+            let lock = fs::File::options().read(true).share_mode(0).open(&ledger).unwrap();
+            assert_eq!(h.profile.local_agent_command(json!({ "action": "stop_all" })).unwrap_err().to_string(), "AGENT_RECEIPTS_UNAVAILABLE");
+            drop(lock);
+            assert!(marker.is_file(), "reset must wait for a durable receipt");
             h.profile.local_agent_command(json!({ "action": "stop_all" })).unwrap();
             assert!(agent_bridge_missions::automation::read_emergency_stop(h.db.lock().unwrap().connection()).unwrap());
             let stopped = storage::ReviewReceipts::load(&h.settings).unwrap();
@@ -1927,7 +1935,7 @@ mod tests {
             assert_eq!(receipt.run_id, run_id);
             assert!(receipt.cleanup_confirmed);
             assert!(receipt.status == storage::ReceiptStatus::Stopped);
-            assert!(!fs::read_to_string(h.settings.join("agent-reviews.state.json")).unwrap().contains("fixture-source-secret"));
+            assert!(!fs::read_to_string(ledger).unwrap().contains("fixture-source-secret"));
             h.manager_owner.shutdown().unwrap();
 
             // Fresh manager/profile: do not restore private actor handles or
@@ -2124,7 +2132,6 @@ mod tests {
             let review = status["maintenance"]["definitions"].as_array().unwrap().iter()
                 .find(|row| row["name"] == "review").unwrap();
             assert_eq!(review["receipt"]["review"]["provider_tokens"], 42);
-            // The fixture leaves Codex-like state; confirmed cleanup resets the home.
             for root in agent_bridge_lifecycle::operator_review_directories(&h.settings, "review", false).unwrap() {
                 assert!(fs::read_dir(root).unwrap().next().is_none());
             }

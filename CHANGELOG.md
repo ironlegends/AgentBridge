@@ -6,7 +6,7 @@ User-visible changes are grouped by version and dated using the UTC publication 
 
 ### Fixed
 
-- After confirmed cleanup, Codex source reviews now return their dedicated home to its pre-run state. A second review is no longer refused with `AGENT_CODEX_HOME_NOT_CLEAN`. Bridge also accepts the `account/updated` notice that Codex 0.177 sends during each turn. [#58](https://github.com/ironlegends/AgentBridge/issues/58)
+- Windows Codex reviews clear generated files after process cleanup and receipt persistence, so the next review can reuse the dedicated login. Bridge also accepts the `account/updated` notice from Codex 0.177. [#58](https://github.com/ironlegends/AgentBridge/issues/58)
 
 ## [2.10.0] - 2026-12-15
 
