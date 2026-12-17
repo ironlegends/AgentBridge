@@ -816,25 +816,18 @@ pub(super) mod windows {
         })
     }
 
-    /// Return a review home to its pre-run state after confirmed Job cleanup.
-    /// Codex writes state, logs and caches on every start; keep only the
-    /// dedicated login. Links are removed, never followed. A failure leaves
-    /// the next launch refused as AGENT_CODEX_HOME_NOT_CLEAN.
+    /// Called while the original review roots are pinned. Leave only the dedicated login.
     pub(in crate::local_agents) fn reset(settings: &Path, name: &str) -> Result<(), RuntimeError> {
         let roots = agent_bridge_lifecycle::operator_review_directories(settings, name, false)?;
         for (index, root) in roots.iter().enumerate() {
-            let _pin = PinnedProjectDirectory::open(root)?;
             for entry in std::fs::read_dir(root)? {
                 let entry = entry?;
                 let name = entry.file_name();
-                // Win32 paths drop a trailing dot or space, so `auth.json.`
-                // would delete the login. Leave such names for the refusal.
-                if name.to_string_lossy().ends_with(['.', ' ']) {
+                // Win32 strips trailing dots and spaces, potentially aliasing auth.json.
+                if matches!(name.as_encoded_bytes().last(), Some(b'.' | b' ')) {
                     return Err("AGENT_CODEX_HOME_NOT_CLEAN".into());
                 }
-                if index == 0 && name == "auth.json" {
-                    continue;
-                }
+                if index == 0 && name == "auth.json" { continue; }
                 let path = entry.path();
                 if entry.file_type()?.is_dir() {
                     std::fs::remove_dir_all(&path)?;
@@ -983,7 +976,6 @@ mod tests {
         p.accept(usage("thread-1", "turn-2", 80)).unwrap();
         p.accept(usage("thread-2", "turn-1", 90)).unwrap();
         p.accept(usage("thread-1", "turn-1", -1)).unwrap();
-        // Codex 0.177 reports ChatGPT workspace routing during every turn.
         p.accept(json!({"method": "account/updated", "params": {"authMode": "chatgpt"}})).unwrap();
         p.accept(report(
             r#"{"findings":[{"file":0,"line":2,"severity":"medium","category":"logic"}]}"#,

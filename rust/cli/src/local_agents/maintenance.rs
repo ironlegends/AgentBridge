@@ -565,11 +565,10 @@ mod platform {
                 state.reviews.insert(run.selection.subtask_id, review);
             }
             state.receipts_dirty = true;
-            let _ = self.flush_receipts(state);
-            // The Job is gone. Persist the receipt and release the run's
-            // directory pins before the slower reset.
-            drop(run.process);
-            let _ = codex_review::windows::reset(&self.settings, &run.name);
+            // Keep the run's original directory pins through reset.
+            if self.flush_receipts(state).is_ok() {
+                let _ = codex_review::windows::reset(&self.settings, &run.name);
+            }
         }
 
         // Each actual write (including every partial continuation) occurs
