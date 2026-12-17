@@ -872,10 +872,16 @@ pub fn dispatch_private_child(args: &[OsString]) -> Result<Option<i32>, BackendE
         }
         return Ok(Some(0));
     }
-    // Reserved elevation roles must never fall through to the ordinary app
-    // while the real consent-bound broker remains unqualified.
-    if args.first().is_some_and(|mode| mode == "__terminal-elevation-broker-v1"
-        || mode == "__terminal-elevated-command-v1") {
+    // Reserved elevation roles never fall through to the ordinary app. The
+    // broker role stays unused. The elevated helper reads its own command
+    // line, which is exactly what the UAC consent prompt displayed.
+    if args.first().is_some_and(|mode| mode == "__terminal-elevation-broker-v1") {
+        return Err("ELEVATION_PROVIDER_UNAVAILABLE".into());
+    }
+    if args.first().is_some_and(|mode| mode == "__terminal-elevated-command-v1") {
+        #[cfg(windows)]
+        return crate::elevation::serve_helper().map(Some);
+        #[cfg(not(windows))]
         return Err("ELEVATION_PROVIDER_UNAVAILABLE".into());
     }
     if args.first().is_some_and(|mode| mode == "__managed-rollback-inspect-v1") {

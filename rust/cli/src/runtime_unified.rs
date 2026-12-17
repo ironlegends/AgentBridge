@@ -101,6 +101,7 @@ pub(crate) fn unified_router(
     if let Some(supervisor)=crate::terminal::attach_unified(
         settings,root,database_path,&mut catalogue,&mut handlers,true,terminal_workspace.clone(),
         profile.shared(),desktops.clone(),&manifest.selection.private_root,manifest.commands(),
+        manifest.selection.terminal_admin,
     )? {
         let minimum=match &supervisor {
             crate::terminal::SessionSupervisor::Restricted(_)=>DesktopProfile::FullControl,
@@ -403,7 +404,7 @@ mod capability_fix_tests {
         let mut owner=crate::terminal::attach_unified(&root.join("settings"),&project,
             &root.join("core.sqlite"),&mut catalogue,&mut handlers,true,files,live.shared(),
             crate::agent_desktop::AgentDesktopHandle::disabled(),&root.join("private"),
-            Arc::new(crate::command_catalogue::CommandCatalogueSnapshot::load(&root.join("settings")).unwrap())).unwrap().unwrap();
+            Arc::new(crate::command_catalogue::CommandCatalogueSnapshot::load(&root.join("settings")).unwrap()),false).unwrap().unwrap();
         live.set(DesktopProfile::FullControl).unwrap();
         let response=handlers.call("desktop_start_process",serde_json::Map::new()).unwrap();
         let denied=serde_json::to_value(response).unwrap()["isError"]==true;
