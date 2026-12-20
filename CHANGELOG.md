@@ -4,6 +4,8 @@ User-visible changes are grouped by version and dated using the UTC publication 
 
 ## [Unreleased]
 
+- The CLI and native desktop use the same outbound MCP SDK pin, rmcp 3.15.0.
+
 ## [2.10.0] - 2026-12-15
 
 [Downloads and native test results](https://github.com/ironlegends/AgentBridge/releases/tag/v2.10.0) · [Changes since 2.9.0](https://github.com/ironlegends/AgentBridge/compare/v2.9.0...v2.10.0)
