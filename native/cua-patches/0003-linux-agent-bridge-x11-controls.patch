@@ -83,7 +83,7 @@
  }
 --- /dev/null
 +++ b/crates/platform-linux/src/tools/agent_bridge_x11.rs
-@@ -0,0 +1,166 @@
+@@ -0,0 +1,249 @@
 +// SPDX-License-Identifier: MIT
 +//! Private Agent Bridge X11 route. No global input or fallback.
 +use crate::x11::{agent_bridge_process,agent_bridge_window,get_window_class,get_window_title};
@@ -98,11 +98,36 @@
 +
 +struct Observation {
 +    conn:RustConnection,
-+    pid:u32, window:Window, root:Window, controls:Vec<(Window,Value)>,
++    pid:u32, window:Window, root:Window, controls:Vec<(Window,Value)>, drag:Option<DragOffer>,
 +}
 +static OBSERVATION:Mutex<Option<Observation>>=Mutex::new(None);
 +const MARK:&str="x11-window-owned-controls";
 +const ACK:&str="Agent Bridge dispatched one scoped X11 effect";
++type DragOffer=(Atom,u32,(u16,u16));
++
++fn drag_offer(c:&RustConnection,window:Window)->Result<Option<DragOffer>>{
++    let atom=c.intern_atom(true,b"_AGENT_BRIDGE_CUA_WINDOW_DRAG_V1")?.reply()?.atom;
++    if atom==0{return Ok(None)}
++    let p=c.get_property(false,window,atom,AtomEnum::CARDINAL,0,1)?.reply()?;
++    let Some(cookie)=p.value32().filter(|_|p.type_==u32::from(AtomEnum::CARDINAL)&&p.value_len==1&&p.bytes_after==0)
++        .and_then(|mut items|items.next()).filter(|n|*n>0) else{return Ok(None)};
++    let geometry=c.get_geometry(window)?.reply()?;
++    Ok(Some((atom,cookie,(geometry.width,geometry.height))))
++}
++
++impl Observation {
++    fn unchanged(&self)->Result<()>{
++        let mut events=0;
++        while let Some(event)=self.conn.poll_for_event()? {
++            events+=1;
++            if events>1024{bail!("observed window event limit");}
++            if matches!(event,Event::DestroyNotify(_)|Event::ReparentNotify(_)|Event::UnmapNotify(_)){
++                bail!("observed window replaced");
++            }
++        }
++        Ok(())
++    }
++}
 +
 +fn target(args:&Value)->Option<(u32,Window)>{
 +    let number=|key| args[key].as_u64().and_then(|v|u32::try_from(v).ok()).filter(|v|*v>0);
@@ -130,7 +155,7 @@
 +        crate::capture::agent_bridge_x11_server(&conn)?;
 +        let deadline=crate::capture::AgentBridgeGrab::new(&conn,None)?;
 +        conn.grab_server()?.check()?;
-+        let observed=(||->Result<(Window,Vec<(Window,Value)>,Vec<Value>,bool)>{
++        let observed=(||->Result<(Window,Vec<(Window,Value)>,Vec<Value>,bool,Option<DragOffer>)>{
 +            let root=conn.get_geometry(window)?.reply()?.root;
 +            let windows=agent_bridge_window(&conn,window,pid)?;
 +            let mut controls=Vec::new();let mut rows=Vec::new();let mut truncated=false;
@@ -154,13 +179,14 @@
 +                rows.push(row);controls.push((child,raw));
 +            }
 +            agent_bridge_process(pid)?;
-+            Ok((root,controls,rows,truncated))
++            Ok((root,controls,rows,truncated,drag_offer(&conn,window)?))
 +        })();
 +        conn.ungrab_server()?.check()?;
 +        drop(deadline);
-+        let (root,controls,rows,truncated)=observed?;
-+        *slot=Some(Observation{conn,pid,window,root,controls});
-+        Ok(json!({"pid":pid,"window_id":window,"elements":rows,"truncated":truncated,"agent_bridge_tree":MARK}))
++        let (root,controls,rows,truncated,drag)=observed?;
++        *slot=Some(Observation{conn,pid,window,root,controls,drag});
++        Ok(json!({"pid":pid,"window_id":window,"elements":rows,"truncated":truncated,"agent_bridge_tree":MARK,
++            "agent_bridge_drag":drag.map(|(_,_,bounds)|bounds)}))
 +    }).await;
 +    match outcome {
 +        Ok(Ok(view))=>ToolResult{content:vec![Content::text("Scoped X11 controls")],structured_content:Some(view),..ToolResult::default()},
@@ -196,14 +222,7 @@
 +        let deadline=crate::capture::AgentBridgeGrab::new(c,Some(absolute_deadline))?;
 +        c.grab_server()?.check()?;
 +        let dispatched=(||->Result<()>{
-+            let mut events=0;
-+            while let Some(event)=c.poll_for_event()? {
-+                events+=1;
-+                if events>1024{bail!("observed window event limit");}
-+                if matches!(event,Event::DestroyNotify(_)|Event::ReparentNotify(_)|Event::UnmapNotify(_)){
-+                    bail!("observed window replaced");
-+                }
-+            }
++            observed.unchanged()?;
 +            if !agent_bridge_window(c,window,pid)?.contains(child) || describe(c,*child)?.as_ref()!=Some(prior) {
 +                bail!("control changed");
 +            }
@@ -246,9 +265,73 @@
 +        dispatched
 +    }).await;
 +    if !matches!(outcome,Ok(Ok(()))){return refuse();}
++    dispatched(ACK)
++}
++
++fn dispatched(summary:&str)->ToolResult{
 +    let record=ActionExecutionRecord::builder(ActionEffect::Unverifiable,ActionTransport::LinuxXSendEvent,RequestedDelivery::Background)
 +        .actual_delivery(ActualDelivery::Background).build().expect("bounded scoped X11 record");
-+    ToolResult::text(ACK).with_action_record(record)
++    ToolResult::text(summary).with_action_record(record)
++}
++
++pub(super) async fn drag(args:&Value)->ToolResult{
++    let refuse=||ToolResult::error("The exact opted-in X11 window could not accept the gesture; observe it before repeating");
++    let Some((pid,window))=target(args) else{return refuse()};
++    let coord=|name|args[name].as_u64().filter(|n|*n<4096).map(|n|n as i32);
++    let (Some(x),Some(y),Some(end_x),Some(end_y))=(coord("from_x"),coord("from_y"),coord("to_x"),coord("to_y")) else{return refuse()};
++    let Some(until)=args["agent_bridge_deadline_ms"].as_u64() else{return refuse()};
++    if (x,y)==(end_x,end_y) || args["delivery_mode"]!="background" || args.as_object().is_none_or(|obj|obj.keys().any(|key|
++        !key.starts_with('_')&&!matches!(key.as_str(),"pid"|"window_id"|"from_x"|"from_y"|"to_x"|"to_y"|"agent_bridge_deadline_ms"|"delivery_mode"))) {return refuse()}
++    let result=spawn_blocking(move||->Result<()>{
++        let observed=OBSERVATION.lock().map_err(|_|anyhow!("observation unavailable"))?.take()
++            .ok_or_else(||anyhow!("observation expired"))?;
++        if (observed.pid,observed.window)!=(pid,window){bail!("observation changed")}
++        let Some((atom,cookie,(width,height)))=observed.drag else{bail!("window did not opt in")};
++        if [x,end_x].iter().any(|v|*v>=i32::from(width))||[y,end_y].iter().any(|v|*v>=i32::from(height)){
++            bail!("endpoint outside the opted-in window");
++        }
++        let mut random=[0u8;4];
++        if unsafe{libc::getrandom(random.as_mut_ptr().cast(),random.len(),0)}!=4{bail!("gesture id unavailable")}
++        let gesture_id=u32::from_ne_bytes(random);
++        if gesture_id==0{bail!("gesture id unavailable")}
++        let c=&observed.conn;
++        let emit=|phase,u:i32,v:i32|->Result<()>{
++            let deadline=crate::capture::AgentBridgeGrab::new(c,(phase!=3).then_some(until))?;
++            c.grab_server()?.check()?;
++            let send=(||->Result<()>{
++                observed.unchanged()?;
++                agent_bridge_window(c,window,pid)?;
++                if drag_offer(c,window)?!=observed.drag{bail!("drag offer changed")}
++                agent_bridge_process(pid)?;
++                deadline.enough_for_pair()?;
++                if phase!=3{
++                    // A closed private input means Bridge stopped accepting effects.
++                    let mut pipe=libc::pollfd{fd:libc::STDIN_FILENO,events:0,revents:0};
++                    if unsafe{libc::poll(&mut pipe,1,0)}!=0{bail!("gesture interrupted")}
++                    Dispatch::current().admit().map_err(|_|anyhow!("control revoked"))?;
++                }
++                let event=ClientMessageEvent::new(32,window,atom,[cookie,phase,u as u32,v as u32,gesture_id]);
++                c.send_event(false,window,EventMask::NO_EVENT,event)?.check()?;
++                Ok(())
++            })();
++            c.ungrab_server()?.check()?;
++            drop(deadline);
++            send
++        };
++        let gesture=(||->Result<()>{
++            emit(0,x,y)?;
++            for step in 1..=4{
++                std::thread::sleep(std::time::Duration::from_millis(22));
++                emit(1,x+(end_x-x)*step/4,y+(end_y-y)*step/4)?;
++            }
++            std::thread::sleep(std::time::Duration::from_millis(22));
++            emit(2,end_x,end_y)
++        })();
++        if gesture.is_err(){let _=emit(3,0,0);}
++        gesture
++    }).await;
++    if !matches!(result,Ok(Ok(()))){return refuse()}
++    dispatched("Agent Bridge queued one app-opted X11 window gesture")
 +}
 --- a/crates/platform-linux/src/tools/click.rs
 +++ b/crates/platform-linux/src/tools/click.rs
@@ -281,6 +364,36 @@
          let cursor_id = resolve_cursor_key(&args);
          let modifiers: Vec<String> = args.str_array("modifier");
  
+--- a/crates/platform-linux/src/tools/drag.rs
++++ b/crates/platform-linux/src/tools/drag.rs
+@@ -188,7 +188,8 @@
+     }
+ 
+     fn def(&self) -> &ToolDef {
+-        DRAG_DEF.get_or_init(|| ToolDef {
++        DRAG_DEF.get_or_init(|| {
++            let mut def=ToolDef {
+             name: "drag".into(),
+             description: "Press-drag-release gesture from (from_x, from_y) to (to_x, to_y) in \
+                           window-local screenshot pixels. Background delivery on X11 is one real held \
+@@ -216,9 +217,17 @@
+                 "delivery_mode": crate::input::delivery::delivery_mode_schema()
+             },"additionalProperties":false}),
+             read_only: false, destructive: true, idempotent: false, open_world: true,
++            };
++            if std::env::var_os("CUA_AGENT_BRIDGE_SEMANTIC_ONLY").is_some_and(|v|v=="1") {
++                def.input_schema["properties"]["agent_bridge_deadline_ms"]=json!({"type":"integer"});
++            }
++            def
+         })
+     }
+     async fn invoke(&self, args: Value) -> ToolResult {
++        if std::env::var_os("CUA_AGENT_BRIDGE_SEMANTIC_ONLY").is_some_and(|v|v=="1") {
++            return super::agent_bridge_x11::drag(&args).await;
++        }
+         let cursor_id = resolve_cursor_key(&args);
+         let modifiers: Vec<String> = args.str_array("modifier");
+         if args.opt_str("scope").as_deref() == Some("desktop")
 --- a/crates/platform-linux/src/tools/get_window_state.rs
 +++ b/crates/platform-linux/src/tools/get_window_state.rs
 @@ -839,7 +839,9 @@

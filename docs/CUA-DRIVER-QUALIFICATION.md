@@ -19,7 +19,7 @@ readback; clicks may execute without an effect receipt and are never replayed.
 | Windows Workstation MCP | File bundle pins, scope without approval, approved semantic click and text replacement, observable app effects, verified UIA ScrollPattern with application-side offset, invalid input/replay, STOP, and dedicated-desktop lease boundary. |
 | Windows private Cua driver | Both approved main and owned dialog edits changed, and the dialog checkbox toggled. A sibling-window token with the same PID was refused for the main window, sibling text unchanged. The fixture foreground witness did not change. |
 | Windows RSCode 1.151.0.5 | An isolated instance opened Manage then Settings through Workstation MCP using genuine UIA Name and semantic Invoke. MCP returned exact-window PNGs from Cua Windows Graphics Capture: they show the real menu and Settings panel. Foreground HWND unchanged, consumed observation and capture after STOP or profile downgrade refused. RSCode Settings reported no actionable Edit. The file editor reported an Edit but ignored semantic SetValue: the actual editor text and scratch file remained unchanged. No remote OAuth claim. |
-| Linux x86_64, X11 | Real gateway + pinned Cua on an isolated Xvfb display: exact 220×140 Composite window (30,800 pixels matched despite an overlapping sibling), scoped click and Enter press/release received by the selected fixture, and one downward wheel step drew its 8px scroll marker, focus unchanged, replay and replaced control refused. The old runtime advertises only wait. Synthetic input is not a general application effect guarantee. |
+| Linux x86_64, X11 | Real gateway + pinned Cua on an isolated Xvfb display: exact 220×140 Composite window (30,800 pixels matched despite an overlapping sibling), scoped click and Enter press/release received by the selected fixture, one downward wheel step drew its 8px scroll marker, one app-opted drag drew its drop marker at the selected destination, and cooperative interruption after movement sent Cancel without Drop, focus unchanged, replay and replaced control refused. The old runtime advertises only wait. Synthetic input is not a general application effect guarantee. |
 | macOS | Upstream archive and target pins only. No native validation claimed. |
 
 The Windows screenshot is captured only from the approved application
@@ -38,7 +38,7 @@ system input, native drag-and-drop fallback or cross-window transfer. Coordinate
 are client pixels. The gateway advertises drag only for the opted-in window at
 Fully Unlocked. An app-side observer must confirm the actual drop.
 
-**Remaining scope:** Physical clicks, wheel input, arbitrary/cross-window drag,
+**Remaining scope:** Physical clicks, global wheel input, arbitrary/cross-window drag,
 global keys and passive leased desktop effects are not qualified. Cua does not return an HWND per
 observed UIA row, so tree reads are app-scoped, not proof against a transient owned
 dialog; the action itself verifies its selected UIA element's native root.

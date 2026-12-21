@@ -42,7 +42,7 @@ impl Image {
         const FILES:&[(&str,&str)]=&[("cua-driver.exe","d951e841c009e4cde0b720afa45af8e595a6216f9ec4a1a00387bb1180748f46"),
                                  ("cua-driver-uia.exe","d0b1812ef18b8216fc840f5c387eb450add40758a5c09884b5737be221e1746b")];
         #[cfg(all(target_os="linux",target_arch="x86_64"))]
-        const FILES:&[(&str,&str)]=&[("cua-driver","ca66e915cef1b09a8d50102d9a372fe6831698a02c51f588cb66fd55469245e7")];
+        const FILES:&[(&str,&str)]=&[("cua-driver","5e915115c1609e9da62d5cb4afbf314695d4d49d4a564e1aed54ab2aeaefd7cd")];
         #[cfg(all(target_os="linux",target_arch="aarch64"))]
         const FILES:&[(&str,&str)]=&[("cua-driver","ba4704a671f69f9b97bd23cc622f9d671c2af11eef9a59811dc149a45e2e24b2")];
         #[cfg(target_os="macos")]
@@ -141,7 +141,7 @@ impl X11Worker {
         Ok(json!({"mime_type":"image/png","data_base64":data,"width":width,"height":height,
             "scope":"selected_window","source":"cua_x11_composite_exact"}))
     }
-    pub(crate) fn tree(&mut self,maximum:usize)->io::Result<(Vec<Value>,bool)>{
+    pub(crate) fn tree(&mut self,maximum:usize)->io::Result<(Vec<Value>,bool,Option<(u16,u16)>)>{
         let target=self.worker.target;
         let reply=self.worker.exchange("call",Some("get_window_state"),json!({
             "pid":target.pid,"window_id":target.window,"include_accessibility_tree":true,"include_screenshot":false,"max_elements":maximum
@@ -154,16 +154,40 @@ impl X11Worker {
         if controls.iter().enumerate().any(|(i,row)|row["ref"]!=format!("control:{}",i+1) || row.get("parent").is_some()){
             return Err(refused("CUA_UNEXPECTED_CONTENT"));
         }
-        Ok((controls.clone(),frame["truncated"]==true))
+        let bounds=if frame["agent_bridge_drag"].is_null(){None}else{
+            let (w,h):(u16,u16)=serde_json::from_value(frame["agent_bridge_drag"].clone())
+                .map_err(|_|refused("CUA_INVALID_DRAG_OFFER"))?;
+            if !(1..=4096).contains(&w)||!(1..=4096).contains(&h){return Err(refused("CUA_INVALID_DRAG_OFFER"));}
+            Some((w,h))
+        };
+        Ok((controls.clone(),frame["truncated"]==true,bounds))
     }
     pub(crate) fn keep(&mut self)->io::Result<()>{
         self.worker.bound_idle(Duration::from_secs(30))
     }
-    pub(crate) fn effect(&mut self,selector:&str,key:Option<&str>,direction:Option<&str>)->io::Result<Value>{
-        let target=self.worker.target;
+    fn effect_deadline()->io::Result<u64>{
         let mut ts:libc::timespec=unsafe{std::mem::zeroed()};
         if unsafe{libc::clock_gettime(libc::CLOCK_MONOTONIC,&mut ts)}!=0{return Err(io::Error::last_os_error());}
-        let until=ts.tv_sec as u64*1000+ts.tv_nsec as u64/1_000_000+650;
+        Ok(ts.tv_sec as u64*1000+ts.tv_nsec as u64/1_000_000+650)
+    }
+    #[cfg(test)]
+    pub(crate) fn test_control(&self)->Control {self.worker.process.clone()}
+    pub(crate) fn drag(&mut self,from:(i16,i16),to:(i16,i16))->io::Result<Value>{
+        let target=self.worker.target;
+        let reply=self.worker.exchange("call",Some("drag"),json!({"pid":target.pid,"window_id":target.window,
+            "from_x":from.0,"from_y":from.1,"to_x":to.0,"to_y":to.1,
+            "delivery_mode":"background","agent_bridge_deadline_ms":Self::effect_deadline()?}),&||true)
+            .map_err(|_|refused("WINDOW_ACTION_OUTCOME_UNCERTAIN"))?;
+        let receipt=&reply["structuredContent"];
+        if receipt["effect"]!="unverifiable" || receipt["route"]!="synthetic_events"
+            || receipt["delivery"]["mode"]!="background" || receipt["summary"]!="Agent Bridge queued one app-opted X11 window gesture" {
+            return Err(refused("WINDOW_ACTION_OUTCOME_UNCERTAIN"));
+        }
+        Ok(json!({"dispatched":true,"effect_verified":false,"transport":"cua_x11_app_window_drag"}))
+    }
+    pub(crate) fn effect(&mut self,selector:&str,key:Option<&str>,direction:Option<&str>)->io::Result<Value>{
+        let target=self.worker.target;
+        let until=Self::effect_deadline()?;
         let mut args=json!({"pid":target.pid,"window_id":target.window,"element_token":selector,
             "delivery_mode":"background","agent_bridge_deadline_ms":until});
         let name=match (key,direction) {
@@ -308,7 +332,7 @@ impl Worker {
         let mut bytes=serde_json::to_vec(&request)?;bytes.push(b'\n');
         let mut written=0;let mut response_bytes=Vec::new();let mut diagnostics=0usize;
         let mut chunk=[0;8192];
-        let budget=if self.strict_x11 && matches!(name,Some("get_window_state"|"click"|"press_key"|"scroll")){Duration::from_millis(750)}else{Duration::from_secs(6)};
+        let budget=if self.strict_x11 && matches!(name,Some("get_window_state"|"click"|"press_key"|"scroll"|"drag")){Duration::from_millis(750)}else{Duration::from_secs(6)};
         let deadline=Instant::now()+budget;
         loop {
             if Instant::now()>=deadline{return Err(refused("CUA_TIMEOUT"));}

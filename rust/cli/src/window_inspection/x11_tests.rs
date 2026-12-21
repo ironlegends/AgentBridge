@@ -99,6 +99,19 @@ fn drain(connection:&XConnection)->Vec<Event> {
     while let Some(event)=connection.poll_for_event().unwrap(){events.push(event);}
     events
 }
+fn drag_messages(c:&XConnection,atom:Atom,window:Window,cookie:u32)->Vec<[u32;3]>{
+    let mut gesture_id=None;
+    drain(c).into_iter().filter_map(|event|{
+        let Event::ClientMessage(event)=event else{return None};
+        if event.type_!=atom{return None}
+        assert_eq!((event.window,event.format),(window,32));
+        let [stamp,phase,x,y,id]=event.data.as_data32();
+        assert_eq!(stamp,cookie);
+        assert_ne!(id,0);
+        assert_eq!(*gesture_id.get_or_insert(id),id);
+        Some([phase,x,y])
+    }).collect()
+}
 fn options()->SnapshotOptions {SnapshotOptions {tree:true,screenshot:true,maximum:80}}
 
 #[test]
@@ -216,7 +229,7 @@ fn scoped_x11_cua_capture_crosses_real_gateway() {
     let mut native=Native::from_connection(&selection,server.connection(),0).unwrap();
     let approved_identity=native.inspect().unwrap().identity;
     let mut catalog=Vec::new();let mut handlers=ToolMapHandler::new();
-    attach(LocalApproval{session:Session{selection,backend:Box::new(native),approved_identity,ticket:None,observation:None}},
+    attach(LocalApproval{session:Session{selection:selection.clone(),backend:Box::new(native),approved_identity,ticket:None,observation:None}},
         &mut catalog,&mut handlers);
     let gateway=McpGateway::new(GatewayConfig::new("x11-cua-fixture","1"),catalog,handlers);
     let call=|name,args|{
@@ -285,6 +298,63 @@ fn scoped_x11_cua_capture_crosses_real_gateway() {
         "include_tree":false,"include_screenshot":true}));
     let path=std::env::var_os("AB_CUA_X11_SCROLL_PNG").expect("absolute scrolled image proof output");
     std::fs::write(path,STANDARD.decode(moved["screenshot"]["data_base64"].as_str().unwrap()).unwrap()).unwrap();
+
+    let atom=connection.intern_atom(false,b"_AGENT_BRIDGE_CUA_WINDOW_DRAG_V1").unwrap().reply().unwrap().atom;
+    let cookie=219u32;
+    connection.change_property32(PropMode::REPLACE,approved,atom,AtomEnum::CARDINAL,&[cookie]).unwrap().check().unwrap();
+    let drag_ticket=call("desktop_ui_windows",json!({}));
+    let drag_id=drag_ticket[0]["window_id"].clone();
+    let drag_scope=call("desktop_ui_snapshot",json!({"window_id":drag_id,"include_tree":true}));
+    assert_eq!(drag_scope["drag_client_bounds"],json!([220,140]),"only the observed opt-in permits dragging");
+    let drag=json!({"window_id":drag_id,"computer_observation_id":drag_scope["computer_observation_id"],
+        "action":"drag","from_x":30,"from_y":40,"to_x":130,"to_y":80,"observe_after":"none"});
+    assert_eq!(call("desktop_ui_action",drag.clone())["effect_verified"],false);
+    let gestures=drag_messages(&connection,atom,approved,cookie);
+    assert_eq!(gestures.first(),Some(&[0,30,40]));
+    assert_eq!(gestures.last(),Some(&[2,130,80]));
+    assert_eq!(gestures.iter().filter(|p|p[0]==1).count(),4);
+    let replay=serde_json::to_value(gateway.handle_value(json!({"jsonrpc":"2.0","id":4,
+        "method":"tools/call","params":{"name":"desktop_ui_action","arguments":drag}})).unwrap()).unwrap();
+    assert_eq!(replay["result"]["isError"],true);
+    assert!(drag_messages(&connection,atom,approved,cookie).is_empty());
+    // The opted-in fixture commits the object location only on a valid Drop.
+    let [_,x,y]=*gestures.last().unwrap();
+    let marker=connection.generate_id().unwrap();
+    connection.create_gc(marker,approved,&CreateGCAux::new().foreground(0x00ffff)).unwrap().check().unwrap();
+    connection.poly_fill_rectangle(approved,marker,&[Rectangle{x:x as i16,y:y as i16,width:6,height:6}]).unwrap().check().unwrap();
+    connection.free_gc(marker).unwrap().check().unwrap();
+    let ticket=call("desktop_ui_windows",json!({}));
+    let moved=call("desktop_ui_snapshot",json!({"window_id":ticket[0]["window_id"],
+        "include_tree":false,"include_screenshot":true}));
+    let path=std::env::var_os("AB_CUA_X11_DRAG_PNG").expect("absolute drop image proof output");
+    std::fs::write(path,STANDARD.decode(moved["screenshot"]["data_base64"].as_str().unwrap()).unwrap()).unwrap();
+
+    // Separate local approval on the same fixture, but STOP the private worker during motion.
+    let mut stopped=Native::from_connection(&selection,server.connection(),0).unwrap();
+    stopped.snapshot(SnapshotOptions{tree:true,screenshot:false,maximum:8}).unwrap();
+    let control=stopped.observation.as_ref().unwrap().0.test_control();
+    let mut phases=Vec::new();
+    std::thread::scope(|scope|{
+        let operation=scope.spawn(move||stopped.action(&Action::Drag{from:(25,30),to:(180,100)}));
+        let limit=Instant::now()+Duration::from_secs(1);
+        while !phases.iter().any(|p:&[u32;3]|p[0]==1) && Instant::now()<limit{
+            phases.extend(drag_messages(&connection,atom,approved,cookie));
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        assert!(phases.iter().any(|p|p[0]==1),"STOP must occur after actual movement");
+        control.cancel().unwrap();
+        assert_eq!(operation.join().unwrap().unwrap_err().to_string(),"WINDOW_ACTION_OUTCOME_UNCERTAIN");
+    });
+    phases.extend(drag_messages(&connection,atom,approved,cookie));
+    assert_eq!(phases.first(),Some(&[0,25,30]));
+    assert_eq!(phases.last(),Some(&[3,0,0]));
+    assert!(phases.iter().all(|p|p[0]!=2),"stopped gesture must never drop");
+
+    connection.change_property32(PropMode::REPLACE,approved,atom,AtomEnum::CARDINAL,&[0]).unwrap().check().unwrap();
+    let ticket=call("desktop_ui_windows",json!({}));
+    let unoffered=call("desktop_ui_snapshot",json!({"window_id":ticket[0]["window_id"],"include_tree":true}));
+    assert!(unoffered["drag_client_bounds"].is_null());
+    assert!(!unoffered["supported_actions"].as_array().unwrap().contains(&json!("drag")));
 
     let child=connection.generate_id().unwrap();
     create(&connection,approved,child,"Owned child",0xff0000,false);

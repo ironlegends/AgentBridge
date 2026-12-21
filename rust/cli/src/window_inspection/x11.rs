@@ -254,7 +254,7 @@ fn parent(connection: &XConnection, window: Window) -> io::Result<Window> {
 pub(super) struct Native {
     selection: DedicatedWindow, connection: XConnection, root: Window, window: Window,
     process: ProcessIdentity, atoms: Atoms, revoked: Cell<bool>, composite: bool,
-    cua: Option<crate::cua_driver::Image>, observation: Option<(crate::cua_driver::X11Worker,usize)>,
+    cua: Option<crate::cua_driver::Image>, observation: Option<(crate::cua_driver::X11Worker,usize,Option<(u16,u16)>)>,
 }
 impl Native {
     pub(super) fn connect(selection: &DedicatedWindow) -> io::Result<Self> {
@@ -367,15 +367,18 @@ impl Backend for Native {
         let available=self.cua.is_some();
         Capabilities {backend:if available{"cua_x11_exact_window"}else{"x11_local_consent"},
             tree:if available{"x11_window_tree_not_accessibility"}else{"unsupported_cua_runtime_unavailable"},
-            actions:if available{&["wait","click","send_keys","scroll"]}else{&["wait"]}, screenshot:self.composite&&available}
+            actions:if self.drag_client_bounds().is_some(){&["wait","click","send_keys","scroll","drag"]}
+                else if available{&["wait","click","send_keys","scroll"]}else{&["wait"]}, screenshot:self.composite&&available}
     }
+    fn can_offer_window_drag(&self)->bool{self.cua.is_some()}
+    fn drag_client_bounds(&self)->Option<(u16,u16)>{self.observation.as_ref()?.2}
     fn snapshot(&mut self, options: SnapshotOptions) -> io::Result<NativeSnapshot> {
         self.observation=None;
         let before=self.inspect()?;
         let mut worker=if self.cua.is_some() && (options.tree || options.screenshot&&self.composite) {Some(self.worker()?)} else {None};
-        let (mut elements,mut truncated)=match worker.as_mut(){
+        let (mut elements,mut truncated,drag_bounds)=match worker.as_mut(){
             Some(worker) if options.tree=>worker.tree(options.maximum)?,
-            _=>(Vec::new(),false),
+            _=>(Vec::new(),false,None),
         };
         let (screenshot,screenshot_status)=if !options.screenshot {(None,"not_requested")}
             else if !self.composite {(None,"unsupported_xcomposite_missing")}
@@ -397,20 +400,28 @@ impl Backend for Native {
         }
         if let Some(mut worker)=worker.filter(|_|options.tree){
             worker.keep()?;
-            self.observation=Some((worker,elements.len()));
+            self.observation=Some((worker,elements.len(),drag_bounds));
         }
         Ok(NativeSnapshot { elements, truncated, screenshot, screenshot_status })
     }
     fn action(&mut self, action: &Action) -> io::Result<Value> {
         let observation=self.observation.take();
         self.inspect()?;
+        let (mut worker,count,bounds)=observation.ok_or_else(||error("WINDOW_CONTROL_STALE"))?;
+        if let Action::Drag{from,to}=action{
+            let (width,height)=bounds.ok_or_else(unsupported)?;
+            let in_bounds=|(x,y):(i16,i16)|x>=0 && y>=0 && (x as u16)<width && (y as u16)<height;
+            if !in_bounds(*from)||!in_bounds(*to){return Err(invalid());}
+            let result=worker.drag(*from,*to)?;
+            self.inspect().map_err(|_|error("WINDOW_ACTION_OUTCOME_UNCERTAIN"))?;
+            return Ok(result);
+        }
         let (selector,key,direction)=match action {
             Action::Click{selector}=>(selector,None,None),
             Action::SendKeys{selector,keys}=>(selector,Some(keys.as_str()),None),
             Action::Scroll{selector,direction}=>(selector,None,Some(direction.as_str())),
             _=>return Err(unsupported()),
         };
-        let (mut worker,count)=observation.ok_or_else(||error("WINDOW_CONTROL_STALE"))?;
         let index=selector.strip_prefix("control:").and_then(|v|v.parse::<usize>().ok()).filter(|i|
              (1..=count).contains(i)&&selector==&format!("control:{i}")).ok_or_else(invalid)?;
         let result=worker.effect(&format!("control:{index}"),key,direction)?;

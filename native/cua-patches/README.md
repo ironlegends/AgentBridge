@@ -54,7 +54,7 @@ lockfile using Rust 1.99.1 and a zero-debuginfo dev profile:
 
     CARGO_PROFILE_DEV_DEBUG=0 cargo build --locked -p cua-driver --bin cua-driver
 
-The local binary is pinned at ca66e915cef1b09a8d50102d9a372fe6831698a02c51f588cb66fd55469245e7.
+The local binary is pinned at 5e915115c1609e9da62d5cb4afbf314695d4d49d4a564e1aed54ab2aeaefd7cd.
 Stage only that binary, named cua-driver, next to the CLI in cua-runtime/ or
 point the local process's AGENT_BRIDGE_CUA_RUNTIME at the isolated runtime directory.
 Without it the route refuses capture; the former X11 pixel/PNG implementation is gone.
@@ -69,3 +69,28 @@ window. These are X11 synthetic events: acknowledged dispatch is not
 application effect verification. No XTest, global pointer, focus escalation,
 typing or key-combination fallback is enabled. Local desktop consent and
 OS identity checks still run before and after the worker call. An independent deadline shuts down the same X11 socket if a server grab stalls; an effect with an unknown outcome must not be retried. The worker verifies the approved UID, process birth, exact executable and on-disk identity in that scope.
+
+
+## Opt-in X11 window gestures
+
+A trusted application may set the X11 property
+`_AGENT_BRIDGE_CUA_WINDOW_DRAG_V1` on its exact locally approved window to
+one fresh nonzero 32-bit CARDINAL. Remove or rotate it on opt-out, restart
+or resize. It is discovery only, not authentication: an X11 client can
+send ClientMessage events. Use it only for local, nonprivileged behavior.
+
+Accept only 32-bit ClientMessage events of that same atom on that XID.
+Its five words are cookie, phase (0 Begin, 1 Move, 2 Drop, 3 Cancel),
+client x, client y, and nonzero gesture ID. Validate geometry, state and
+matching cookie+gesture ID, accept a single active ID, and apply the effect
+only on a valid Drop. Cancel on focus loss, resize or inactivity, even
+if no Cancel message can arrive. Never forward events, capture the global
+pointer, or synthesize actual input. Cancel cannot retract an already
+admitted Drop. Observe the application afterwards: the Cua receipt
+confirms dispatch, not a completed drop.
+
+Agent Bridge offers this operation only in a fresh snapshot containing
+`drag_client_bounds`. Coordinates are client pixels, not resized PNG
+pixels. Cua rechecks the same XID, ownership, image, foreground and cookie
+under a short scoped grab on each phase. Private input closure interrupts
+it between phases; this does not qualify a Unix Workstation STOP surface.

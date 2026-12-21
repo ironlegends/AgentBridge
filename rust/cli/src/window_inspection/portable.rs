@@ -101,6 +101,8 @@ enum Action {
     },
     #[cfg(target_os="linux")]
     Scroll{selector:String,direction:String},
+    #[cfg(target_os="linux")]
+    Drag{from:(i16,i16),to:(i16,i16)},
     SendKeys {
         #[cfg(target_os="linux")]
         selector:String,
@@ -114,6 +116,8 @@ impl Action {
         Self::Click{..}=>"click",Self::SendKeys{..}=>"send_keys",
         #[cfg(target_os="linux")]
         Self::Scroll{..}=>"scroll",
+        #[cfg(target_os="linux")]
+        Self::Drag{..}=>"drag",
     }}
 }
 trait Backend:Send {
@@ -121,6 +125,8 @@ trait Backend:Send {
     #[cfg(any(target_os="linux",target_os="macos"))]
     fn confirm(&mut self,selection:&DedicatedWindow)->io::Result<()>;
     fn capabilities(&self)->Capabilities;
+    fn can_offer_window_drag(&self)->bool {false}
+    fn drag_client_bounds(&self)->Option<(u16,u16)> {None}
     fn snapshot(&mut self,options:SnapshotOptions)->io::Result<NativeSnapshot>;
     fn action(&mut self,action:&Action)->io::Result<Value>;
 }
@@ -195,6 +201,7 @@ impl Session {
             "action_capability":capabilities.actions.iter().any(|action|*action!="wait"),
             "scoped_native_actions_only":true,
         });
+        if let Some(bounds)=self.backend.drag_client_bounds(){result["drag_client_bounds"]=json!(bounds);}
         if let Some(screenshot)=captured.screenshot {result["screenshot"]=screenshot;}
         self.observation=Some(Observation{id,window:window_id.to_owned(),issued:Instant::now()});
         Ok(result)
@@ -223,13 +230,16 @@ impl Session {
         let previous=self.observation.take().ok_or_else(||error("WINDOW_OBSERVATION_REQUIRED"))?;
         self.ticket=None;
         keys(&args,&["action","window_id","computer_observation_id","selector","value","keys",
-            "wait_ms","settle_ms","observe_after","direction"])?;
+            "wait_ms","settle_ms","observe_after","direction","from_x","from_y","to_x","to_y"])?;
         if string(&args,"window_id",36)?!=previous.window
             || string(&args,"computer_observation_id",36)?!=previous.id
             || previous.issued.elapsed()>TTL
         {return Err(error("WINDOW_OBSERVATION_STALE"));}
         let kind=string(&args,"action",32)?;
         if kind!="scroll" && args.contains_key("direction"){return Err(invalid());}
+        if kind!="drag" && ["from_x","from_y","to_x","to_y"].iter().any(|key|args.contains_key(*key)){
+            return Err(invalid());
+        }
         let action=match kind {
             "wait"=>{
                 if args.contains_key("selector")||args.contains_key("value")||args.contains_key("keys"){return Err(invalid());}
@@ -267,6 +277,16 @@ impl Session {
                 let direction=string(&args,"direction",4)?;
                 if !matches!(direction,"up"|"down"){return Err(invalid());}
                 Action::Scroll{selector:string(&args,"selector",128)?.into(),direction:direction.into()}
+            }
+            #[cfg(target_os="linux")]
+            "drag"=>{
+                if ["selector","value","keys","wait_ms"].iter().any(|key|args.contains_key(*key)){return Err(invalid());}
+                let coord=|key:&str|args.get(key).and_then(Value::as_u64).filter(|v|*v<4096)
+                    .map(|v|v as i16).ok_or_else(invalid);
+                let from=(coord("from_x")?,coord("from_y")?);
+                let to=(coord("to_x")?,coord("to_y")?);
+                if from==to{return Err(invalid());}
+                Action::Drag{from,to}
             }
             "send_keys"=>{
                 if args.contains_key("value")||args.contains_key("wait_ms"){return Err(invalid());}
@@ -340,6 +360,10 @@ fn tool_result(result:io::Result<Value>)->ToolCallResult {
 
 pub fn attach(approval:LocalApproval,catalog:&mut Vec<ToolDefinition>,handlers:&mut ToolMapHandler) {
     let capabilities=approval.session.backend.capabilities();
+    let mut schema_actions=capabilities.actions.to_vec();
+    if approval.session.backend.can_offer_window_drag() && !schema_actions.contains(&"drag"){
+        schema_actions.push("drag");
+    }
     let state=Arc::new(Mutex::new(approval.session));
     let windows=Arc::clone(&state);
     handlers.register("desktop_ui_windows",move|args|Ok(tool_result(
@@ -366,12 +390,16 @@ pub fn attach(approval:LocalApproval,catalog:&mut Vec<ToolDefinition>,handlers:&
         "One scoped operation from a fresh one-use observation using {}. No global input, raw PID/window, script, system keys or target selection. X11 events report dispatch, not verified application effect.",
         capabilities.backend)),
         json!({"type":"object","additionalProperties":false,"required":["action","window_id","computer_observation_id"],"properties":{
-            "action":{"type":"string","enum":capabilities.actions},
+            "action":{"type":"string","enum":schema_actions},
             "window_id":{"type":"string","minLength":36,"maxLength":36},
             "computer_observation_id":{"type":"string","minLength":36,"maxLength":36},
             "selector":{"type":"string","minLength":1,"maxLength":128},"value":{"type":"string","maxLength":65536},
             "keys":{"type":"string","enum":["Enter","Escape","Tab","ArrowUp","ArrowDown","ArrowLeft","ArrowRight"]},
             "direction":{"type":"string","enum":["up","down"],"description":"One wheel step for the selected X11 control; only when scroll is advertised."},
+            "from_x":{"type":"integer","minimum":0,"maximum":4095,"description":"Client pixels, not screenshot pixels; only when the snapshot offers drag_client_bounds."},
+            "from_y":{"type":"integer","minimum":0,"maximum":4095},
+            "to_x":{"type":"integer","minimum":0,"maximum":4095},
+            "to_y":{"type":"integer","minimum":0,"maximum":4095},
             "wait_ms":{"type":"integer","minimum":0,"maximum":10000},
             "settle_ms":{"type":"integer","minimum":0,"maximum":1000},
             "observe_after":{"type":"string","enum":["none","tree","screenshot","both"],"default":"tree"}
