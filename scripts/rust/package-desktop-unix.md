@@ -14,6 +14,15 @@ The output directory must already exist, be outside the checkout (and not contai
 
 Both workspaces must have their lockfiles and complete dependency caches available offline. The standard-library copyright HTML must be present in the compiler sysroot, or explicitly supplied using the existing `--rust-stdlib-notice ABS` contract. Both desktop and companion notices use the tracked exact-record review matrix described below; no key-only override is accepted by the Unix packager. Blocking or unreviewed findings are refused. No new license exemptions are introduced. The validated `--release-channel development|stable` switch is shared with the Windows and CLI packagers. It defaults to `development`; `--release-channel stable` compiles both the GUI and CLI companion with the stable channel via the common Cargo helper. The build channel is recorded in both notice indexes and `receipt.json`, and in the final JSON summary. It does not sign, notarize, publish, or promote a release. Both channels produce candidates, with the same ordinary macOS ad-hoc signing or unsigned Debian package. The stable channel retains the canonical source/version/target archive basename; development adds `-development-candidate` to both the archive and containing directory. Existing destinations are refused. Both channels may therefore be qualified in the same output directory without name collisions.
 
+An optional local Linux x64 development candidate accepts
+`--linux-cua-dir /absolute/staging` with only the pinned `cua-driver`,
+`LICENSE.md` and `THIRD_PARTY_NOTICES.md` from the archived source. The
+exact ELF is installed next to the companion in `cua-runtime/`, its
+linked libraries enter Debian dependencies, and its extracted version
+and SHA-256 are recorded. Stable, standalone and macOS archives do not
+gain this component. This qualifies package placement and startup, not
+Wayland, desktop-wide input or Linux/Windows feature parity.
+
 ## CI qualification
 
 The accompanying `.github/workflows/desktop-unix.yml` keeps the original macOS 15 arm64 and Ubuntu 24.04 x86_64 matrix. The dependency preparation steps install the required native libraries, packaging/observation tools (including Openbox and `x11-utils`, which supplies `xprop` and `xwininfo`), and `rust-docs` for the selected compiler. They verify the sysroot attribution file and fetch **both** locked Cargo workspaces before offline packaging:

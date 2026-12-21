@@ -42,7 +42,8 @@ impl Image {
         const FILES:&[(&str,&str)]=&[("cua-driver.exe",crate::windows_tools::bundle::CUA_SEMANTIC_SHA256),
                                  ("cua-driver-uia.exe",crate::windows_tools::bundle::CUA_UIA_SHA256)];
         #[cfg(all(target_os="linux",target_arch="x86_64"))]
-        const FILES:&[(&str,&str)]=&[("cua-driver","5e915115c1609e9da62d5cb4afbf314695d4d49d4a564e1aed54ab2aeaefd7cd")];
+        const FILES:&[(&str,&str)]=&[("cua-driver",
+            include_str!("../../../native/cua-patches/cua-driver-linux-x64.sha256").trim_ascii())];
         #[cfg(not(all(target_arch="x86_64",any(target_os="windows",target_os="linux"))))]
         const FILES:&[(&str,&str)]=&[];
         let Some((executable,_))=FILES.first() else{return Err(refused("CUA_UNSUPPORTED_ARCH"))};

@@ -116,6 +116,24 @@ class PackagingTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "companion"):
             pkg.standalone_cli(self.root / "changed.tar.gz", *args)
 
+    def test_linux_cua_stages_only_pinned_bytes_and_licenses(self):
+        inputs, repo, binaries, docs = (self.root / name for name in ("input", "repo", "bin", "docs"))
+        elf = b"\x7fELF\x02\x01" + b"\0" * 10 + struct.pack("<HH", 2, 62) + b"\0" * 44
+        pkg.put(inputs / "cua-driver", elf, 0o755)
+        pkg.put(repo / pkg.CUA_LINUX_PIN, (pkg.COMMON.sha256_bytes(elf) + "\n").encode())
+        texts = {"LICENSE.md": b"license", "THIRD_PARTY_NOTICES.md": b"third party"}
+        for name, content in texts.items():
+            pkg.put(inputs / name, content)
+        with patch.dict(pkg.CUA_NOTICES, {name: pkg.COMMON.sha256_bytes(content) for name, content in texts.items()}):
+            driver = pkg.stage_linux_cua(repo, inputs, binaries, docs, "x86_64-unknown-linux-gnu")
+            self.assertEqual(driver.relative_to(binaries), Path("cua-runtime/cua-driver"))
+            self.assertEqual(driver.read_bytes(), elf)
+            self.assertEqual(set(pkg.RES.inventory(driver.parent)), {"cua-driver"})
+            self.assertEqual({name: (docs / "cua" / name).read_bytes() for name in texts}, texts)
+            (inputs / "cua-driver").write_bytes(elf + b"changed")
+            with self.assertRaisesRegex(ValueError, "pin"):
+                pkg.stage_linux_cua(repo, inputs, binaries, docs, "x86_64-unknown-linux-gnu")
+
     @unittest.skipUnless(shutil.which("dpkg-deb"), "dpkg-deb is not installed")
     def test_channel_reaches_both_builds_and_receipts(self):
         # Exercise the real assembly and extraction path using synthetic ELF
@@ -145,9 +163,16 @@ class PackagingTests(unittest.TestCase):
                 return pkg.subprocess.CompletedProcess(args, 0, b"H Cargo.toml\0")
             return real_run(*args, **kwargs)
 
+        elf = b"\x7fELF\x02\x01" + b"\0" * 10 + struct.pack("<HH", 2, 62) + b"\0" * 44
+        cua = self.root / "cua-assets"
+        pkg.put(cua / "cua-driver", elf, 0o755)
+        pkg.put(repo / pkg.CUA_LINUX_PIN, (pkg.COMMON.sha256_bytes(elf) + "\n").encode())
+        for filename in pkg.CUA_NOTICES:
+            pkg.put(cua / filename, filename.encode())
+
         def artifact(manifest, target, cargo, env, package_id, directory, zigbuild, package, **kwargs):
             path = directory / package
-            pkg.put(path, b"\x7fELF\x02\x01" + b"\0" * 10 + struct.pack("<HH", 2, 62) + b"\0" * 44, 0o755)
+            pkg.put(path, elf, 0o755)
             return path
 
         def notice_index(manifest, target, stage, env, package, repo):
@@ -180,9 +205,17 @@ class PackagingTests(unittest.TestCase):
                     "result": "fixture", "binary_sha256": pkg.COMMON.sha256_file(b),
                     "companion": {"result": "fixture", "binary_sha256": pkg.COMMON.sha256_file(c),
                                   "stdout": f"{pkg.CLI} {v}\n"}}))
+                stack.enter_context(patch.dict(pkg.CUA_NOTICES, {
+                    name: pkg.COMMON.sha256_bytes(name.encode()) for name in pkg.CUA_NOTICES}))
+                version_probe = stack.enter_context(patch.object(pkg, "companion_version", side_effect=lambda binary, v, env, name: {
+                    "stdout": f"{name} {v}\n", "binary_sha256": pkg.COMMON.sha256_file(binary)}))
                 stdout = stack.enter_context(redirect_stdout(StringIO()))
                 args = ["--repo", str(repo), "--out-dir", str(output)]
-                if channel != "development":
+                if channel == "development":
+                    args += ["--linux-cua-dir", str(cua)]
+                else:
+                    with self.assertRaisesRegex(ValueError, "Linux development"):
+                        pkg.main(args + ["--release-channel", channel, "--linux-cua-dir", str(cua)])
                     args += ["--release-channel", channel, "--standalone-cli"]
                 self.assertEqual(pkg.main(args), 0)
                 self.assertEqual([(c.args[7], c.kwargs["release_channel"]) for c in build.call_args_list],
@@ -215,6 +248,14 @@ class PackagingTests(unittest.TestCase):
                 self.assertIn(f'"release_channel": "{channel}"', stdout.getvalue())
                 extracted = self.root / (channel + "-extracted")
                 real_run("dpkg-deb", "--raw-extract", release / receipt["archive"], extracted)
+                driver = extracted / pkg.LINUX_BIN / pkg.CUA_RUNTIME
+                if channel == "development":
+                    self.assertEqual(driver.read_bytes(), elf)
+                    self.assertEqual(version_probe.call_args.args[0], temp.parent / "unpacked" / pkg.LINUX_BIN / pkg.CUA_RUNTIME)
+                    self.assertEqual(receipt["smoke"]["cua"]["binary_sha256"], pkg.COMMON.sha256_file(driver))
+                else:
+                    self.assertFalse(driver.exists())
+                    version_probe.assert_not_called()
                 self.assertEqual((extracted / pkg.LINUX_DOC / "app/ui/agent-bridge.svg").read_bytes(), b"<svg/>")
                 for relative in ("notices/index.json", f"{pkg.DESKTOP.INSPECTOR_NOTICE_ROOT}/index.json"):
                     index = json.loads((extracted / pkg.LINUX_DOC / relative).read_text())

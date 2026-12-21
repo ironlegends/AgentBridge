@@ -53,9 +53,13 @@ lockfile using Rust 1.99.1 and a zero-debuginfo dev profile:
 
     CARGO_PROFILE_DEV_DEBUG=0 cargo build --locked -p cua-driver --bin cua-driver
 
-The local binary is pinned at 5e915115c1609e9da62d5cb4afbf314695d4d49d4a564e1aed54ab2aeaefd7cd.
-Stage only that binary, named cua-driver, next to the CLI in cua-runtime/ or
-point the local process's AGENT_BRIDGE_CUA_RUNTIME at the isolated runtime directory.
+The CLI and Linux development packager share
+[cua-driver-linux-x64.sha256](cua-driver-linux-x64.sha256). Stage only that
+exact ELF. Build with path remapping for the source, Cargo cache, target
+and home roots (and the corresponding C compiler file-prefix maps), then
+strip symbols at link time; never add an unremapped debug image to an archive.
+Stage only that binary, named cua-driver, next to the CLI in cua-runtime/.
+The runtime location override is for isolated unit fixtures only.
 Without it the route refuses capture; the former X11 pixel/PNG implementation is gone.
 macOS, Wayland and full Unix semantic parity need separate qualification before cutover.
 

@@ -286,9 +286,10 @@ impl Native {
         connection.change_window_attributes(window, &ChangeWindowAttributesAux::new().event_mask(EventMask::STRUCTURE_NOTIFY))
             .map_err(unavailable)?.check().map_err(unavailable)?;
         let cua=if cfg!(target_arch="x86_64") {
-            std::env::var_os("AGENT_BRIDGE_CUA_RUNTIME").map(PathBuf::from).or_else(||
-                std::env::current_exe().ok()?.parent().map(|p|p.join("cua-runtime")))
-                .and_then(|root|crate::cua_driver::Image::verify(&root).ok())
+            let root=std::env::current_exe().ok().and_then(|cli|Some(cli.parent()?.join("cua-runtime")));
+            #[cfg(test)]
+            let root=std::env::var_os("AGENT_BRIDGE_CUA_RUNTIME").map(PathBuf::from).or(root);
+            root.and_then(|root|crate::cua_driver::Image::verify(&root).ok())
         } else {None};
         let mut native = Self { selection: selection.clone(), connection, root, window, process, atoms,
             revoked: Cell::new(false), composite, cua, observation:None };

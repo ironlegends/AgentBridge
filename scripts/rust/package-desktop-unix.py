@@ -40,6 +40,12 @@ VERSION = re.compile(r"[0-9]+\.[0-9]+\.[0-9]+(?:-(?:alpha|beta|rc)\.[0-9]+)?\Z")
 SMOKE_SECONDS = 60
 CLI_VERSION_SECONDS = 10
 REVIEW_MATRIX = "scripts/rust/desktop-unix-reviews.json"
+CUA_LINUX_PIN = "native/cua-patches/cua-driver-linux-x64.sha256"
+CUA_RUNTIME = Path("cua-runtime/cua-driver")
+CUA_NOTICES = {
+    "LICENSE.md": "c0779290c1d4783169aa3dbfb55feb505e563ef8a004bbf55298ceffcfbda8d9",
+    "THIRD_PARTY_NOTICES.md": "86c61ad1c9e8067994e6df89e50497dd70b83e8a82fd6d43b2e197814f4bd6fc",
+}
 
 
 def run(*args, **kwargs):
@@ -229,20 +235,42 @@ def linux_layout(repo: Path, stage: Path) -> tuple[Path, Path]:
     return stage / LINUX_BIN, stage / LINUX_DOC
 
 
-def linux_dependencies(temp: Path, binaries: Path) -> str:
+def stage_linux_cua(repo: Path, source: Path, binaries: Path, docs: Path, target: str) -> Path:
+    RES.plain_root(source)
+    if target != "x86_64-unknown-linux-gnu" or set(RES.inventory(source)) != {CUA_RUNTIME.name, *CUA_NOTICES}:
+        raise ValueError("expected the pinned Linux x64 Cua driver and its notices only")
+    pin = COMMON.require_regular_file(repo / CUA_LINUX_PIN, "Cua pin", 66).decode("ascii").strip()
+    driver = source / CUA_RUNTIME.name
+    if not 0 < RES.plain(driver, False).st_size <= 256 * 1024 * 1024:
+        raise ValueError("Cua driver exceeds the runtime byte limit")
+    _, data = COMMON.verify_binary(driver, target, CUA_RUNTIME.name)
+    if COMMON.sha256_bytes(data) != pin:
+        raise ValueError("Cua driver does not match its Linux runtime pin")
+    for name, digest in CUA_NOTICES.items():
+        notice = COMMON.require_regular_file(source / name, name, COMMON.MAX_TEXT_FILE_BYTES)
+        if COMMON.sha256_bytes(notice) != digest:
+            raise ValueError("Cua notice does not match the archived source")
+        put(docs / "cua" / name, notice)
+    path = binaries / CUA_RUNTIME
+    put(path, data, 0o755)
+    return path
+
+
+def linux_dependencies(temp: Path, binaries: Path, cua: Path | None = None) -> str:
     # Ask dpkg about the actual linked ELF images, rather than maintaining a
     # duplicate list of GTK/WebKit/glibc SONAMEs. AppIndicator is dlopen'ed.
     control = (f"Source: {DEB_PACKAGE}\nSection: devel\nPriority: optional\n"
                "Maintainer: Agent Bridge contributors\n\n"
                f"Package: {DEB_PACKAGE}\nArchitecture: amd64\nDescription: Agent Bridge desktop\n")
     put(temp / "debian/control", control.encode())
-    for binary in (binaries / APP, binaries / CLI):
+    inputs = [binaries / APP, binaries / CLI] + ([cua] if cua else [])
+    for binary in inputs:
         dynamic = text("readelf", "-d", binary)
         if re.search(r"\((?:RPATH|RUNPATH)\)", dynamic) or re.search(r"\(NEEDED\).*\[[^\]]*/", dynamic):
             raise ValueError("ELF carries a nonportable dynamic-library search path")
     dep_env = {"PATH": "/usr/bin:/bin", "LANG": "C", "HOME": str(Path.home())}
     output = text("dpkg-shlibdeps", "-O", "-l/usr/lib/x86_64-linux-gnu",
-                  f"-e{binaries / APP}", f"-e{binaries / CLI}", cwd=temp, env=dep_env)
+                  *(f"-e{binary}" for binary in inputs), cwd=temp, env=dep_env)
     match = re.fullmatch(r"shlibs:Depends=([^\r\n]+)\n?", output)
     if not match:
         raise ValueError("dpkg-shlibdeps did not produce one dependency field")
@@ -387,13 +415,13 @@ def linux_probe(binary: Path) -> dict:
             terminate(wm)
 
 
-def companion_version(binary: Path, version: str, env: dict[str, str]) -> dict:
+def companion_version(binary: Path, version: str, env: dict[str, str], name: str = CLI) -> dict:
     # Invoke the exact extracted companion, never a PATH lookup or build-tree CLI.
-    expected = f"{CLI} {version}\n".encode("ascii")
+    expected = f"{name} {version}\n".encode("ascii")
     result = run(binary, "--version", cwd=binary.parent, env=env, stdin=subprocess.DEVNULL,
                  capture_output=True, timeout=CLI_VERSION_SECONDS)
     if result.stdout != expected:
-        raise ValueError("extracted companion --version differs from Cargo package identity")
+        raise ValueError(f"extracted {name} --version differs from the expected package identity")
     return {"result": "pass", "method": "extracted companion --version", "exit_code": result.returncode,
             "stdout": result.stdout.decode("ascii"), "binary_sha256": COMMON.sha256_file(binary)}
 
@@ -479,6 +507,8 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     parser.add_argument("--repo", type=Path, required=True)
     parser.add_argument("--out-dir", type=Path, required=True)
     parser.add_argument("--rust-stdlib-notice")
+    parser.add_argument("--linux-cua-dir", type=Path,
+                        help="Include the pinned Cua x64 runtime in a local Linux development candidate.")
     parser.add_argument("--standalone-cli", action="store_true",
                         help="Also package the qualified CLI companion as a standalone .tar.gz.")
     parser.add_argument("--release-channel", choices=COMMON.RELEASE_CHANNELS, default="development",
@@ -492,6 +522,9 @@ def main(argv: list[str]) -> int:
     if os.getuid() == 0 or os.geteuid() != os.getuid():
         raise ValueError("qualification requires an ordinary disposable runner user, never root")
     mac = target.endswith("darwin")
+    if args.linux_cua_dir is not None and (
+            mac or args.release_channel != "development" or not args.linux_cua_dir.is_absolute()):
+        raise ValueError("Cua staging requires an absolute input directory and a Linux development candidate")
     if not args.out_dir.is_absolute() or args.out_dir.is_symlink() or args.repo.is_symlink():
         raise ValueError("use an absolute output directory and a plain repository directory")
     repo, output = args.repo.resolve(strict=True), args.out_dir.resolve(strict=True)
@@ -548,10 +581,13 @@ def main(argv: list[str]) -> int:
             stage, unpack, publish = (temp / item for item in ("stage", "unpacked", "publish"))
             for path in (stage, unpack, publish):
                 path.mkdir()
+            cua = None
             if mac:
                 app, binaries, docs = mac_layout(repo, stage, version)
             else:
                 binaries, docs = linux_layout(repo, stage)
+                if args.linux_cua_dir is not None:
+                    cua = stage_linux_cua(repo, args.linux_cua_dir, binaries, docs, target)
             for filename, data in root_files.items():
                 put(docs / filename, data)
             put(docs / COMMON.RUST_STDLIB_NOTICE_ARCNAME, stdlib)
@@ -588,7 +624,7 @@ def main(argv: list[str]) -> int:
                 mac_sign(app, binaries)
                 archive = publish / (name + ".zip")
             else:
-                depends = linux_dependencies(temp, binaries)
+                depends = linux_dependencies(temp, binaries, cua)
                 put(docs / "copyright", root_files["NOTICE"] + b"\n\n" + root_files["LICENSE"] +
                     b"\nThird-party license texts and source notices are in notices/.\n")
                 put(docs / "SYSTEM-RUNTIMES.txt", ("Shared libraries are supplied by Ubuntu, not redistributed.\n"
@@ -602,6 +638,8 @@ def main(argv: list[str]) -> int:
             records = snapshot(stage)
             roots = [Path.home(), repo, output, temp, sysroot,
                      Path(env.get("CARGO_HOME", Path.home() / ".cargo"))]
+            if args.linux_cua_dir is not None:
+                roots.append(args.linux_cua_dir.resolve())
             COMMON.assert_no_private_content(itertools.chain(
                 ((name, (stage / name).read_bytes()) for name in records),
                 (("embedded " + path.name, path.read_bytes()) for path in embedded)), roots)
@@ -627,6 +665,11 @@ def main(argv: list[str]) -> int:
                     raise ValueError("ELF artifact bytes changed during packaging")
             smoke = qualify(temp / "smoke", unpack / binary_rel / APP, unpack / binary_rel / CLI,
                             version, mac)
+            components = {"windows_automation": "not included or qualified"}
+            if cua is not None:
+                cua_env = smoke_env(temp / "cua-smoke") | {"DO_NOT_TRACK": "1", "CUA_DRIVER_RS_TELEMETRY_ENABLED": "false"}
+                smoke["cua"] = companion_version(unpack / cua.relative_to(stage), "0.81.1", cua_env, CUA_RUNTIME.name)
+                components["linux_cua"] = "local exact-window X11 x64 only"
             extra = {}
             if args.standalone_cli:
                 cli_archive = publish / (name.replace(DEB_PACKAGE, CLI, 1) + ".tar.gz")
@@ -648,7 +691,7 @@ def main(argv: list[str]) -> int:
                        "archive": archive.name, "sha256": archive_sha, "smoke": smoke, **extra,
                        "release_status": "candidate",
                        "distribution": "ad-hoc signed, not notarized" if mac else "unsigned local Debian package",
-                       "components": {"windows_automation": "not included or qualified"},
+                       "components": components,
                        "files": [{"path": name, "mode": oct(mode), "bytes": size, "sha256": sha}
                                  for name, (mode, size, sha) in records.items()]}
             DESKTOP.write_json(publish / "receipt.json", receipt)
