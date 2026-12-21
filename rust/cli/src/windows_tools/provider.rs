@@ -17,7 +17,7 @@ const OBSERVATION_TTL: Duration = Duration::from_secs(30);
 #[derive(Clone)]
 struct WindowRecord { native: NativeWindow, app: String, observed: Instant, process: Arc<ProcessPin> }
 #[derive(Clone)]
-struct Observation { window_id: String, window: NativeWindow, epoch: u64, created: Instant, lease: Option<(String, DesktopLease)>,stamp:crate::session_profile::ReviewStamp }
+struct Observation { window_id: String, window: NativeWindow, epoch: u64, created: Instant, lease: Option<(String, DesktopLease)>,stamp:crate::session_profile::ReviewStamp, drag_bounds: Option<[i32;2]> }
 struct State { epoch: u64, windows: BTreeMap<String, WindowRecord>, observations: BTreeMap<String, Observation> }
 struct Runtime { runner: Runner, desktops: AgentDesktopHandle, profile: ProfileControl, state: Mutex<State>, serial: Mutex<()>,
     interactive_app: Option<std::path::PathBuf> }
@@ -210,10 +210,17 @@ impl Runtime {
             metadata["backend"] = json!("cua-driver");
             metadata["scope"] = json!("interactive-app-with-owned-dialogs");
         }
+        let drag_bounds=if *self.profile.read()?==DesktopProfile::FullyUnlocked {
+            view.as_ref().and_then(|v|v.drag_bounds)
+        } else {None};
         if let Some(tree) = view.as_ref().and_then(|view|view.tree.as_ref()) {
             metadata["semantic_tree_status"] = json!(if tree["degraded"] == true {"limited"} else {"available"});
             let actions=tree["elements"].as_array().into_iter().flatten().flat_map(|row|row["actions"].as_array().into_iter().flatten()).collect::<Vec<_>>();
-            let supported=["wait","invoke","click","set_value","scroll"].into_iter().filter(|action|*action=="wait" || actions.iter().any(|v|*v==*action)).collect::<Vec<_>>();
+            let mut supported=["wait","invoke","click","set_value","scroll"].into_iter().filter(|action|*action=="wait" || actions.iter().any(|v|*v==*action)).collect::<Vec<_>>();
+            if let Some([width,height])=drag_bounds {
+                supported.push("drag");
+                metadata["drag_scope"]=json!({"mode":"app-opt-in-window","coordinates":"client_pixels","width":width,"height":height});
+            }
             metadata["supported_actions"] = json!(supported);
             metadata["action_capability"] = json!(supported.len()>1);
             metadata["elements_truncated"] = tree["truncated"].clone();
@@ -224,7 +231,7 @@ impl Runtime {
             if state.observations.len() >= 1024 {
                 if let Some(oldest) = state.observations.iter().min_by_key(|(_, item)| item.created).map(|(id,_)| id.clone()) { state.observations.remove(&oldest); }
             }
-            state.observations.insert(observation, Observation { window_id:id.to_owned(), window:refreshed, epoch, created:Instant::now(), lease,stamp });
+            state.observations.insert(observation, Observation { window_id:id.to_owned(), window:refreshed, epoch, created:Instant::now(), lease,stamp,drag_bounds });
             if let Some(window) = state.windows.get_mut(id) { window.observed = Instant::now(); }
         }
         if !allowed() {return Err("CUA_REVOKED".into());}
@@ -264,6 +271,13 @@ impl Runtime {
         let lease = observation.lease;
         let record = self.resolve(id, lease.as_ref())?;
         let action = parse_action(args,profile)?;
+        if let Some((_,Effect::Drag((x,y),(end_x,end_y))))=action.effect.as_ref() {
+            let [width,height]=observation.drag_bounds.ok_or("CUA_WINDOW_DRAG_UNAVAILABLE")?;
+            if [(*x,*y),(*end_x,*end_y)].into_iter().any(|(a,b)|a<0||b<0||i32::from(a)>=width||i32::from(b)>=height)
+                || (i32::from(*x)-i32::from(*end_x)).abs().max((i32::from(*y)-i32::from(*end_y)).abs())<12 {
+                return Err("CUA_WINDOW_DRAG_BOUNDS".into());
+            }
+        }
         if !observed_action_target(&observation.window,&record.native,false) {
             self.invalidate_window(id)?;
             return Err("UI_OBSERVATION_TARGET_CHANGED".into());
@@ -379,6 +393,15 @@ fn parse_action(args:&Map<String,Value>,profile:DesktopProfile)->Result<Action,R
                 } else {Effect::Invoke}
             };
             Ok(Action{name,wait:Duration::ZERO,effect:Some((selector.to_owned(),effect))})
+        }
+        "drag" if profile==DesktopProfile::FullyUnlocked && args.keys().all(|key|matches!(key.as_str(),
+            "action"|"window_id"|"computer_observation_id"|"from"|"drag_to"|"observe_after"))=>{
+            let point=|key|->Option<(i16,i16)>{
+                let (x,y)=args.get(key)?.as_str()?.split_once(',')?;
+                Some((x.parse().ok()?,y.parse().ok()?))
+            };
+            let (Some(from),Some(to))=(point("from"),point("drag_to")) else {return Err("CUA_WINDOW_DRAG_BOUNDS".into())};
+            Ok(Action{name,wait:Duration::ZERO,effect:Some((String::new(),Effect::Drag(from,to)))})
         }
         "hover"|"drag"|"send_keys"=>Err("CUA_ACTION_ROUTE_UNQUALIFIED".into()),
         _=>Err("UI_ACTION_INVALID".into())

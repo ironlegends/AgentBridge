@@ -53,7 +53,7 @@ impl Runner {
             slot.take().ok_or("CUA_VIEW_EXPIRED")?.1
         };
         use crate::cua_driver::Effect;
-        let operation=match effect{Effect::Edit(_)=>"cua_edit",Effect::Invoke=>"cua_invoke",Effect::Scroll(_)=>"cua_scroll"};
+        let operation=match effect{Effect::Edit(_)=>"cua_edit",Effect::Invoke=>"cua_invoke",Effect::Scroll(_)=>"cua_scroll",Effect::Drag(..)=>"cua_window_drag"};
         let trace=bundle::uuid()?;
         self.record(json!({"id":trace,"phase":"start","operation":operation}))?;
         let result=worker.effect(selector,effect,&||self.admitted(epoch).is_ok() && allowed());

@@ -288,3 +288,88 @@ fn dedicated_lease_does_not_become_an_app_scope() {
     assert!(rig.desktops.verify_lease(lease).is_err());
     drop(fixture);rig.close();drop(dedicated);creator.close();
 }
+
+#[test]
+fn cua_opt_in_window_drag_crosses_real_gateway() {
+    use base64::{engine::general_purpose::STANDARD,Engine};
+    use windows_sys::Win32::Foundation::POINT;
+    #[link(name="user32")]
+    unsafe extern "system" {
+        fn GetCursorPos(point:*mut POINT)->i32;
+        fn GetForegroundWindow()->isize;
+    }
+    let fixture=Fixture::passive();
+    let path=PathBuf::from(std::env::var_os("AGENT_BRIDGE_NATIVE_TEST_FIXTURE").unwrap());
+    let evidence=PathBuf::from(std::env::var_os("AB_CUA_DRAG_EVIDENCE").unwrap());
+    let rig=Rig::for_app(vec![],Some(path));
+    let select=|hwnd:u64|{
+        let native=rig.desktops.window(hwnd).unwrap();
+        let listed=text_value(&rig.call("desktop_ui_windows",json!({"app":"agent-bridge-native-fixture"})));
+        listed.as_array().unwrap().iter().find(|w|w["title"]==native.title)
+            .unwrap()["window_id"].as_str().unwrap().to_owned()
+    };
+    let target=select(fixture.read()["hwnd"].as_u64().unwrap());
+    let sibling=select(fixture.read()["sibling"].as_u64().unwrap());
+    assert_eq!(rig.desktops.window(fixture.read()["sibling"].as_u64().unwrap()).unwrap().pid,fixture.child.root_pid());
+    let observation=text_value(&rig.snapshot(&target,None,false));
+    let drag=|id:&str,observation:&Value,to:&str|json!({
+        "window_id":id,"computer_observation_id":observation["computer_observation_id"],
+        "action":"drag","from":"59,92","drag_to":to,"observe_after":"none"
+    });
+    assert_eq!(observation["drag_scope"]["coordinates"],"client_pixels");
+    assert!(observation["supported_actions"].as_array().unwrap().contains(&json!("drag")));
+    assert_eq!(rig.call("desktop_ui_action",drag(&target,&observation,"32000,93"))["result"]["content"][0]["text"],"CUA_WINDOW_DRAG_BOUNDS");
+    let no_opt_in=text_value(&rig.snapshot(&sibling,None,false));
+    assert!(no_opt_in.get("drag_scope").is_none() && !no_opt_in["supported_actions"].as_array().unwrap().contains(&json!("drag")));
+    assert_eq!(rig.call("desktop_ui_action",drag(&sibling,&no_opt_in,"234,93"))["result"]["content"][0]["text"],"CUA_WINDOW_DRAG_UNAVAILABLE");
+    assert_eq!(fixture.read()["dropped"],0);
+    let bystander=Fixture::passive();
+    let snapshot=|name:&str| {
+        let reply=rig.snapshot(&target,None,true);
+        let view=text_value(&reply);
+        let image=&reply["result"]["content"][1];
+        assert_eq!(image["mimeType"],"image/png");
+        let png=STANDARD.decode(image["data"].as_str().unwrap()).unwrap();
+        std::fs::write(evidence.join(format!("{name}.png")),png).unwrap();
+        view
+    };
+    let before=snapshot("before-drop");
+    let pointer=||unsafe{
+        let mut pos=POINT{x:0,y:0}; assert_ne!(GetCursorPos(&mut pos),0);
+        (GetForegroundWindow(),pos.x,pos.y)
+    };
+    let unchanged=pointer();
+    let action=drag(&target,&before,"234,93");
+    let result=text_value(&rig.call("desktop_ui_action",action.clone()));
+    assert_eq!(result["effect"],"unverifiable");
+    let state=fixture.wait(|v|v["dropped"]==1);
+    assert!(state["moves"].as_u64().is_some_and(|m|m>=3));
+    assert_eq!(pointer(),unchanged,"fixture must not move the global pointer or take focus");
+    assert_eq!(bystander.read()["dropped"],0);
+    assert_eq!(bystander.read()["moves"],0);
+    assert_eq!(rig.call("desktop_ui_action",action)["result"]["content"][0]["text"],"UI_OBSERVATION_EXPIRED_OR_CONSUMED");
+    let _=snapshot("after-drop");
+    let windows=text_value(&rig.call("desktop_ui_windows",json!({"app":"agent-bridge-native-fixture"})));
+    let bystander_title=format!("Agent Bridge Native Fixture {}",bystander.child.root_pid());
+    let bystander_id=windows.as_array().unwrap().iter().find(|w|w["title"]==bystander_title).unwrap()["window_id"].as_str().unwrap();
+    let fresh=text_value(&rig.snapshot(bystander_id,None,false));
+    let request=drag(bystander_id,&fresh,"234,93");
+    assert!(fresh["supported_actions"].as_array().unwrap().contains(&json!("drag")));
+    let stable_during_abort=pointer();
+    let stopped=std::thread::scope(|scope|{
+        let gesture=scope.spawn(||rig.call("desktop_ui_action",request.clone()));
+        bystander.wait(|v|v["pressed"]==true && v["moves"]==1);
+        rig.profile.review_authority().latch_emergency_shutdown();
+        gesture.join().unwrap()
+    });
+    assert_eq!(stopped["result"]["isError"],true);
+    let aborted=bystander.wait(|v|v["releases"]==1 && v["pressed"]==false);
+    assert_eq!(aborted["cancelled"],1);
+    assert_eq!(aborted["dropped"],0);
+    assert_eq!(pointer(),stable_during_abort,"cancellation must not move the global pointer or take focus");
+    assert!(aborted["moves"].as_u64().is_some_and(|m|(1..8).contains(&m)));
+    assert_eq!(rig.call("desktop_ui_action",request)["result"]["isError"],true);
+    assert_eq!(fixture.read()["dropped"],1);
+    println!("app opt-in drop=1; moves={}; non-opted same-process sibling refused; bystander untouched until selected; pointer/focus unchanged; no replay; STOP after move {} released app gesture without drop",state["moves"],aborted["moves"]);
+    drop(bystander);drop(fixture);rig.close();
+}

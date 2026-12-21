@@ -33,8 +33,13 @@ same provider, and never simulates a wheel. The Windows ScrollPattern fixture
 measured 0 to 180 in its own offset. A separate native RangeValue ScrollBar moved
 from 20 to 27; the wrong axis did not move it and replay was refused.
 
-**Remaining scope:** Physical clicks, wheel input, drag, global keys and passive
-leased desktop effects are not qualified. Cua does not return an HWND per
+An explicitly opted-in Windows app can expose a same-window drag: no pointer,
+system input, native drag-and-drop fallback or cross-window transfer. Coordinates
+are client pixels. The gateway advertises drag only for the opted-in window at
+Fully Unlocked. An app-side observer must confirm the actual drop.
+
+**Remaining scope:** Physical clicks, wheel input, arbitrary/cross-window drag,
+global keys and passive leased desktop effects are not qualified. Cua does not return an HWND per
 observed UIA row, so tree reads are app-scoped, not proof against a transient owned
 dialog; the action itself verifies its selected UIA element's native root.
 The separately approved Windows, Linux and macOS local-window backend remains

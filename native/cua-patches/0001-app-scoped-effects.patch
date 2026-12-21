@@ -277,3 +277,127 @@
          use crate::input::delivery::{DeliveryMode, EventKind};
          use cua_driver_core::tool_args::ArgsExt;
          // ── Window-less screen-absolute branch (desktop target) ───────────────
+--- a/crates/platform-windows/src/tools/agent_bridge_semantic.rs
++++ b/crates/platform-windows/src/tools/agent_bridge_semantic.rs
+@@ -155,3 +155,77 @@
+         .with_structured(json!({"agent_bridge_semantic":true}))
+         .with_action_record(record.build().expect("scoped action record"))
+ }
++
++fn drag_cookie(pid: u32, handle: u64) -> Option<u32> {
++    use windows::{core::w, Win32::UI::WindowsAndMessaging::GetPropW};
++    let hwnd = HWND(handle as *mut _);
++    unsafe {
++        if GetAncestor(hwnd, GA_ROOT) != hwnd || crate::win32::windows::window_owner_pid(handle) != Some(pid) { return None; }
++        let cookie = GetPropW(hwnd, w!("AgentBridge.Cua.WindowDrag.V1")).0 as usize;
++        (1..=0x3fff_ffff).contains(&cookie).then_some(cookie as u32)
++    }
++}
++
++pub(super) fn window_drag_offer(pid: u32, handle: u64) -> Option<(u32, [i32; 2])> {
++    use windows::Win32::{Foundation::RECT, UI::WindowsAndMessaging::GetClientRect};
++    let cookie = drag_cookie(pid, handle)?;
++    let mut rect = RECT::default();
++    if unsafe { GetClientRect(HWND(handle as *mut _), &mut rect) }.is_err() { return None; }
++    let bounds = [rect.right, rect.bottom];
++    bounds.into_iter().all(|n| (1..=32768).contains(&n)).then_some((cookie,bounds))
++}
++
++/// Application-owned gesture protocol. The application, not Windows, routes
++/// intents within this exact top-level HWND. No synthetic mouse/keyboard input.
++pub(super) async fn window_drag(args: &Value) -> ToolResult {
++    use cua_driver_core::desktop_state::{spawn_blocking, Dispatch};
++    use windows::core::{w, Owned, PCWSTR};
++    use windows::Win32::Foundation::{LPARAM, WAIT_TIMEOUT, WPARAM};
++    use windows::Win32::System::Threading::{OpenEventW, WaitForSingleObject, SYNCHRONIZATION_SYNCHRONIZE};
++    use windows::Win32::UI::WindowsAndMessaging::{PostMessageW, RegisterWindowMessageW};
++    let refuse = || ToolResult::error("Agent Bridge requires a current opt-in window gesture");
++    if args["delivery_mode"] != "background" || args.as_object().is_none_or(|obj| obj.keys().any(|k|
++        !k.starts_with('_') && !matches!(k.as_str(), "pid"|"window_id"|"delivery_mode"|"from_x"|"from_y"|"to_x"|"to_y"|"agent_bridge_drag_offer"))) {
++        return refuse();
++    }
++    let Some(pid) = args["pid"].as_u64().and_then(|p| u32::try_from(p).ok()) else { return refuse() };
++    let Some(handle) = args["window_id"].as_u64().filter(|h| *h != 0) else { return refuse() };
++    let Some(offer) = serde_json::from_value::<(u32, [i32; 2])>(args["agent_bridge_drag_offer"].clone()).ok() else { return refuse() };
++    let xy = |key: &str| args[key].as_i64().and_then(|n| i16::try_from(n).ok()).map(i32::from);
++    let (Some(x), Some(y), Some(ex), Some(ey)) = (xy("from_x"), xy("from_y"), xy("to_x"), xy("to_y")) else { return refuse() };
++    let [width, height] = offer.1;
++    if [(x,y),(ex,ey)].into_iter().any(|(a,b)| a < 0 || b < 0 || a >= width || b >= height)
++        || (x-ex).abs().max((y-ey).abs()) < 12 { return refuse(); }
++    let Ok(cancel) = std::env::var("CUA_AGENT_BRIDGE_DRAG_STOP") else { return refuse() };
++    if !cancel.starts_with(r"Local\AgentBridge-Cua-Stop-") { return refuse(); }
++    let cancel = cancel.encode_utf16().chain(Some(0)).collect::<Vec<_>>();
++    let outcome = spawn_blocking(move || unsafe {
++        let Ok(stop) = OpenEventW(SYNCHRONIZATION_SYNCHRONIZE, false, PCWSTR(cancel.as_ptr())) else { return false };
++        let stop = Owned::new(stop);
++        let message = RegisterWindowMessageW(w!("AgentBridge.Cua.WindowDrag.V1"));
++        if message == 0 { return false; }
++        let hwnd = HWND(handle as *mut _);
++        let dispatch = Dispatch::current();
++        let admitted = || WaitForSingleObject(*stop, 0) == WAIT_TIMEOUT
++            && window_drag_offer(pid, handle) == Some(offer) && dispatch.admit().is_ok();
++        let post = |phase: usize, a, b| crate::lparam::pack_xy(a,b).ok().is_some_and(|point|
++            PostMessageW(Some(hwnd), message, WPARAM(((offer.0 as usize) << 2) | phase), LPARAM(point as isize)).is_ok());
++        if !admitted() || !post(0,x,y) { return false; }
++        for step in 1..=8 {
++            if WaitForSingleObject(*stop, 32) != WAIT_TIMEOUT || !admitted()
++                || !post(1, x+(ex-x)*step/8, y+(ey-y)*step/8) {
++                break;
++            }
++            if step == 8 && admitted() && post(2,ex,ey) { return true; }
++        }
++        // Size changes also cancel; never address a different window cookie.
++        if drag_cookie(pid, handle) == Some(offer.0) {
++            let _ = post(3,0,0);
++        }
++        false
++    }).await;
++    if !matches!(outcome, Ok(true)) { return refuse(); }
++    let record=ActionExecutionRecord::builder(ActionEffect::Unverifiable, ActionTransport::WindowsPostMessage, RequestedDelivery::Background)
++        .actual_delivery(ActualDelivery::Background).build().expect("bounded window drag record");
++    ToolResult::text("Agent Bridge queued one window-scoped gesture").with_action_record(record)
++}
+--- a/crates/platform-windows/src/tools/drag.rs
++++ b/crates/platform-windows/src/tools/drag.rs
+@@ -56,7 +56,8 @@
+ #[async_trait]
+ impl Tool for DragTool {
+     fn def(&self) -> &ToolDef {
+-        DRAG_DEF.get_or_init(|| ToolDef {
++        DRAG_DEF.get_or_init(|| {
++          let mut def=ToolDef {
+             name: "drag".into(),
+             description: "Press-drag-release gesture from (from_x, from_y) to (to_x, to_y) in window-local screenshot pixels. \
+                           duration_ms (default 500) is the wall-clock budget; steps (default 20) interpolates intermediate \
+@@ -86,9 +87,17 @@
+                 "delivery_mode": crate::input::delivery::delivery_mode_schema()
+             },"additionalProperties":false}),
+             read_only: false, destructive: true, idempotent: false, open_world: true,
++          };
++          if super::agent_bridge_semantic::enabled() {
++            def.input_schema["properties"]["agent_bridge_drag_offer"]=json!({"type":"array"});
++          }
++          def
+         })
+     }
+     async fn invoke(&self, args: Value) -> ToolResult {
++        if super::agent_bridge_semantic::enabled() {
++            return super::agent_bridge_semantic::window_drag(&args).await;
++        }
+         use crate::input::delivery::{DeliveryMode, EventKind};
+         use cua_driver_core::tool_args::ArgsExt;
+         let cursor_key = resolve_cursor_key(&args);
+--- a/crates/platform-windows/src/tools/get_window_state.rs
++++ b/crates/platform-windows/src/tools/get_window_state.rs
+@@ -701,6 +701,11 @@
+             Ok((screenshot_opt, screenshot_err, composited, frame)) => {
+                 let mut content = Vec::new();
+                 let mut structured = json!({ "window_id": hwnd, "pid": pid });
++                if super::agent_bridge_semantic::enabled() && do_tree {
++                    if let Some(offer) = super::agent_bridge_semantic::window_drag_offer(pid, hwnd) {
++                        structured["agent_bridge_drag_offer"] = json!(offer);
++                    }
++                }
+                 let screenshot_scale = screenshot_opt
+                     .as_ref()
+                     .map(|(_, _, w, _, native_w, _, _)| *native_w as f64 / *w as f64);

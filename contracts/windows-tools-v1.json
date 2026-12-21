@@ -212,11 +212,13 @@
           "default": false
         },
         "from": {
+          "description": "For an opt-in Cua window drag only: start as x,y in client pixels from the fresh window observation, not screenshot pixels.",
           "type": "string",
           "minLength": 1,
           "maxLength": 512
         },
         "drag_to": {
+          "description": "For an opt-in Cua window drag only: end as x,y in the same window client.",
           "type": "string",
           "minLength": 1,
           "maxLength": 512

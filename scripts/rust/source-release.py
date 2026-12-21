@@ -166,6 +166,7 @@ REVIEWED_RELEASE_INPUTS = {
     "native/agent-bridge-native/.gitattributes",
     "native/agent-bridge-native/tests/fixture/NativeFixture.csproj",
     "native/cua-patches/0001-app-scoped-effects.patch",
+    "native/cua-patches/qa/windows-window-drag-fixture.c",
     "scripts/rust/ci_scope.py",
     "scripts/rust/qualification_inventory.py",
     "scripts/rust/test_ci_scope.py",

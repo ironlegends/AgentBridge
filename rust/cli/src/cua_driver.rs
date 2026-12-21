@@ -20,11 +20,13 @@ pub(crate) struct Options {
 }
 pub(crate) struct View {
     pub tree:Option<Value>, pub png:Option<(String,u64,u64)>, pub owned_windows:Vec<u64>,
+    pub drag_bounds:Option<[i32;2]>,
 }
-pub(crate) enum Effect { Invoke, Edit(String), Scroll(String) }
+pub(crate) enum Effect { Invoke, Edit(String), Scroll(String), Drag((i16,i16),(i16,i16)) }
 #[derive(Debug,PartialEq,Eq)]
 struct Selector {token:String, click:bool, edit:bool, scroll:bool}
 type Selectors = BTreeMap<String,Selector>;
+type DragOffer = (u32,[i32;2]);
 fn refused(s: &'static str) -> io::Error { io::Error::other(s) }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -37,7 +39,7 @@ impl Image {
         use std::io::Read;
         use sha2::{Digest,Sha256};
         #[cfg(all(target_os="windows",target_arch="x86_64"))]
-        const FILES:&[(&str,&str)]=&[("cua-driver.exe","1a52fde5bdc2453d287c702224148eeaf68e63e3dd5ba6a6bc461c87229a19cd"),
+        const FILES:&[(&str,&str)]=&[("cua-driver.exe","d951e841c009e4cde0b720afa45af8e595a6216f9ec4a1a00387bb1180748f46"),
                                  ("cua-driver-uia.exe","d0b1812ef18b8216fc840f5c387eb450add40758a5c09884b5737be221e1746b")];
         #[cfg(all(target_os="linux",target_arch="x86_64"))]
         const FILES:&[(&str,&str)]=&[("cua-driver","583e9f3eb54a9b8bb583fbfab919dd27fb008dff38aa2e6529479fef2c6fc6ce")];
@@ -99,10 +101,47 @@ impl Image {
 }
 /// Shared with the provider before spawning. Revocation serializes only with a
 /// single nonblocking pipe operation, not an entire observation or action.
+// One private event lets revocation reach a worker busy inside drag.
+#[cfg(windows)]
+struct DragStop(usize);
+
+#[cfg(windows)]
+impl DragStop {
+    fn new(name:&str)->io::Result<Self>{
+        use windows_sys::Win32::Foundation::{CloseHandle,GetLastError,ERROR_ALREADY_EXISTS};
+        use windows_sys::Win32::System::Threading::CreateEventW;
+        let name=name.encode_utf16().chain(Some(0)).collect::<Vec<_>>();
+        let event=unsafe{CreateEventW(std::ptr::null(),1,0,name.as_ptr())};
+        if event.is_null(){return Err(io::Error::last_os_error());}
+        if unsafe{GetLastError()}==ERROR_ALREADY_EXISTS{
+            unsafe{CloseHandle(event)};
+            return Err(refused("CUA_DRAG_STOP_EVENT_EXISTS"));
+        }
+        Ok(Self(event as usize))
+    }
+    fn signal(&self){
+        unsafe{windows_sys::Win32::System::Threading::SetEvent(self.0 as _)};
+    }
+}
+
+#[cfg(windows)]
+impl Drop for DragStop {
+    fn drop(&mut self){unsafe{windows_sys::Win32::Foundation::CloseHandle(self.0 as _)};}
+}
+
 #[derive(Clone,Default)]
-pub(crate) struct Control(Arc<Mutex<(bool,Option<Box<dyn StdioChild>>,bool)>>);
+pub(crate) struct Control(
+    Arc<Mutex<(bool,Option<Box<dyn StdioChild>>,bool)>>,
+    #[cfg(windows)]
+    Arc<std::sync::OnceLock<DragStop>>,
+);
 impl Control {
+    fn signal_drag_stop(&self){
+        #[cfg(windows)]
+        if let Some(event)=self.1.get(){event.signal();}
+    }
     pub(crate) fn cancel(&self)->io::Result<()>{
+        self.signal_drag_stop();
         let mut state=self.0.lock().map_err(|_|refused("CUA_STATE_UNAVAILABLE"))?;
         state.0=true;
         let effect=state.2;
@@ -116,6 +155,7 @@ pub(crate) struct Worker {
     next: u64,
     target: Target,
     selectors: Selectors,
+    drag_offer: Option<DragOffer>,
     idle: Option<(std::sync::mpsc::Sender<()>,std::thread::JoinHandle<()>)>,
 }
 impl Drop for Worker {
@@ -139,6 +179,12 @@ impl Worker {
         for (key,val) in [("DO_NOT_TRACK","1"),("CUA_DRIVER_RS_DISABLE_A11Y_ADVERTISE","1"),("CUA_DRIVER_RS_TELEMETRY_ENABLED","false"),("CUA_TELEMETRY","0"),("CUA_DRIVER_DISABLE_RUN_SCRIPT","1"),("CUA_AGENT_BRIDGE_SEMANTIC_ONLY","1")] {
             environment.insert(key.into(),val.into());
         }
+        #[cfg(windows)]
+        {
+            let name=format!(r"Local\AgentBridge-Cua-Stop-{generation}");
+            control.1.set(DragStop::new(&name)?).map_err(|_|refused("CUA_DRAG_STOP_EVENT_EXISTS"))?;
+            environment.insert("CUA_AGENT_BRIDGE_DRAG_STOP".into(),name.into());
+        }
         let arguments=["__private-worker".into(),"--generation".into(),generation.clone()];
         {
             let mut state_guard=control.0.lock().map_err(|_|refused("CUA_STATE_UNAVAILABLE"))?;
@@ -146,7 +192,7 @@ impl Worker {
             state_guard.1=Some(ContainedLauncher.launch(&StdioLaunch{executable,arguments:&arguments,cwd:state,environment:&environment})?);
         }
         let process=control;
-        let mut worker = Self { process,generation,next:0,target,selectors:BTreeMap::new(),idle:None };
+        let mut worker = Self { process,generation,next:0,target,selectors:BTreeMap::new(),drag_offer:None,idle:None };
         let ready=worker.exchange("initialize", None, json!({"host_bundle_id":HOST,"configured_driver":{
             "claude_code_compatibility":false,"authorization":{"allowed_modes":["standard"],"compatibility_mode":"standard",
             "unrestricted_acknowledged":false,"max_session_ttl_seconds":60,"max_idle_ttl_seconds":30}}}),allowed)?;
@@ -165,8 +211,8 @@ impl Worker {
         loop {
             if Instant::now()>=deadline{return Err(refused("CUA_TIMEOUT"));}
             let mut slot=self.process.0.lock().map_err(|_|refused("CUA_STATE_UNAVAILABLE"))?;
-            if slot.0 || !allowed() {return Err(refused("CUA_REVOKED"));}
-            if written==0 && matches!(name,Some("click"|"set_value"|"scroll")) {slot.2=true;}
+            if slot.0 || !allowed() {self.process.signal_drag_stop();return Err(refused("CUA_REVOKED"));}
+            if written==0 && matches!(name,Some("click"|"set_value"|"scroll"|"drag")) {slot.2=true;}
             let process=slot.1.as_deref_mut().ok_or_else(||refused("CUA_REVOKED"))?;
             if written<bytes.len() { match process.write_stdin(&bytes[written..]) {
                 Ok(0)=>return Err(refused("CUA_PIPE_CLOSED")),Ok(n)=>written+=n,
@@ -196,7 +242,11 @@ impl Worker {
         let reply=self.exchange("call",Some("get_window_state"),json!({"pid":target.pid,"window_id":target.window,
             "tree_format":"elements","include_accessibility_tree":options.tree,"include_screenshot":options.screenshot,
             "max_image_dimension":MAX_PNG_EDGE,"max_elements":options.maximum,"timeout_ms":1200}),allowed)?;
-        read_view(&reply,target,options,&mut self.selectors)
+        let offer=if cfg!(windows) && options.tree {drag_offer(&reply["structuredContent"])} else {None};
+        let mut view=read_view(&reply,target,options,&mut self.selectors)?;
+        self.drag_offer=offer;
+        view.drag_bounds=offer.map(|(_,bounds)|bounds);
+        Ok(view)
     }
     pub(crate) fn bound_idle(&mut self,ttl:Duration)->io::Result<()> {
         let (wake,wait)=std::sync::mpsc::channel();
@@ -207,6 +257,16 @@ impl Worker {
         self.idle=Some((wake,reaper));Ok(())
     }
     pub(crate) fn effect(&mut self, selector:&str, effect:&Effect, allowed:&dyn Fn()->bool)->io::Result<bool>{
+        if let Effect::Drag((x,y),(end_x,end_y))=effect {
+            let offer=self.drag_offer.take().ok_or_else(||refused("CUA_WINDOW_DRAG_UNAVAILABLE"))?;
+            let reply=self.exchange("call",Some("drag"),json!({"pid":self.target.pid,"window_id":self.target.window,
+                "from_x":x,"from_y":y,"to_x":end_x,"to_y":end_y,"delivery_mode":"background","agent_bridge_drag_offer":offer}),allowed)?;
+            let receipt=&reply["structuredContent"];
+            if receipt["summary"]!="Agent Bridge queued one window-scoped gesture" || receipt["effect"]!="unverifiable" {
+                return Err(refused("CUA_WINDOW_DRAG_RECEIPT"));
+            }
+            return Ok(false);
+        }
         let selected=self.selectors.remove(selector).ok_or_else(||refused("CUA_UNKNOWN_SELECTOR"))?;
         let mut args=json!({"pid":self.target.pid,"window_id":self.target.window,"element_token":selected.token,"delivery_mode":"background"});
         let tool=match effect {
@@ -222,6 +282,11 @@ impl Worker {
         }
         Ok(receipt["effect"]=="confirmed")
     }
+}
+
+fn drag_offer(frame:&Value)->Option<DragOffer>{
+    let offer:DragOffer=serde_json::from_value(frame.get("agent_bridge_drag_offer")?.clone()).ok()?;
+    ((1..=0x3fff_ffff).contains(&offer.0) && offer.1.into_iter().all(|n|(1..=32768).contains(&n))).then_some(offer)
 }
 
 fn read_view(reply:&Value,target:Target,opts:&Options,selectors:&mut Selectors)->io::Result<View>{
@@ -243,7 +308,7 @@ fn read_view(reply:&Value,target:Target,opts:&Options,selectors:&mut Selectors)-
             .collect::<io::Result<Vec<_>>>()?,
     };
     let tree=if opts.tree {Some(project_tree(frame,opts.maximum,opts.interactive,selectors)?)}else{None};
-    Ok(View{tree,png,owned_windows})
+    Ok(View{tree,png,owned_windows,drag_bounds:None})
 }
 
 fn window_png(frame:&Value,part:&Value)->io::Result<(String,u64,u64)>{
