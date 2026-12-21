@@ -4,6 +4,15 @@ use std::process::{Child, Command, Stdio};
 
 #[test]
 fn display_and_process_identity_reject_aliases_and_parse_hostile_comm() {
+    assert!(!has_wayland_session(|_| None));
+    for (name, value, expected) in [("WAYLAND_SOCKET", "3", true), ("WAYLAND_SOCKET", "", true),
+        ("WAYLAND_DISPLAY", "wayland-0", true), ("WAYLAND_DISPLAY", "", false),
+        ("XDG_SESSION_TYPE", "Wayland", true), ("XDG_SESSION_TYPE", "x11", false)] {
+        assert_eq!(has_wayland_session(|key| (key == name).then(|| value.into())), expected, "{name}");
+    }
+    if std::env::var_os("WAYLAND_SOCKET").is_some() {
+        assert!(session_display(&selected("0")).unwrap_err().to_string().starts_with("WINDOW_WAYLAND_UNSUPPORTED"));
+    }
     assert_eq!(display("x11:12.1").unwrap(), Display { number:12,screen:1 });
     for value in ["x11:localhost:0","x11:tcp/host:0","x11:../0","x11:00","x11:0.00","x11:0.0.0","x11:-1","x11:65536"] {
         assert!(display(value).is_err(),"{value}");

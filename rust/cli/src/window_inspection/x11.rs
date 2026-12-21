@@ -84,11 +84,13 @@ fn require_native_x11(connection: &impl Connection) -> io::Result<()> {
     }
     Ok(())
 }
+fn has_wayland_session(get: impl Fn(&str) -> Option<std::ffi::OsString>) -> bool {
+    get("WAYLAND_SOCKET").is_some()
+        || get("WAYLAND_DISPLAY").is_some_and(|value| !value.is_empty())
+        || get("XDG_SESSION_TYPE").is_some_and(|value| value.eq_ignore_ascii_case("wayland"))
+}
 fn session_display(selection: &DedicatedWindow) -> io::Result<Display> {
-    if std::env::var_os("WAYLAND_DISPLAY").is_some_and(|value|!value.is_empty())
-        || std::env::var("XDG_SESSION_TYPE").ok().is_some_and(|value|value.eq_ignore_ascii_case("wayland")) {
-        return Err(wayland());
-    }
+    if has_wayland_session(|key| std::env::var_os(key)) { return Err(wayland()); }
     let wanted = display(&selection.desktop_name)?;
     let current = std::env::var("DISPLAY").map_err(|_|error("WINDOW_GRAPHICAL_SESSION_REQUIRED"))?;
     let current = current.strip_prefix(':').ok_or_else(||error("WINDOW_LOCAL_X11_REQUIRED"))?;
