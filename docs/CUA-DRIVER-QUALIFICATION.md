@@ -18,6 +18,7 @@ readback; clicks may execute without an effect receipt and are never replayed.
 | --- | --- |
 | Windows Workstation MCP | File bundle pins, scope without approval, approved semantic click and text replacement, observable app effects, invalid input/replay, STOP, and dedicated-desktop lease boundary. |
 | Windows private Cua driver | Both approved main and owned dialog edits changed, and the dialog checkbox toggled. A sibling-window token with the same PID was refused for the main window, sibling text unchanged. The fixture foreground witness did not change. |
+| Windows RSCode 1.151.0.4 | An isolated profile opened Manage then Settings through Workstation MCP semantic Invoke. A separate target-window-only visual witness showed the real Settings panel; the measured foreground HWND was unchanged. Menu names are redacted unless their classification is known, so the test used an exact-app, read-only witness to identify them. Neither search field provided an actionable UIA Edit. No remote OAuth claim. |
 | Linux | Agent Bridge Linux build and earlier direct Xvfb Cua window selection, not Cua effects through the Linux gateway. |
 | macOS | Upstream archive and target pins only. No native validation claimed. |
 

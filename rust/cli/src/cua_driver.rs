@@ -228,7 +228,11 @@ fn project_tree(reply:&Value,target:Target,maximum:usize,interactive:bool,select
         if row["enabled"]==true {
             let role=row["role"].as_str().unwrap_or("");
             let offers=|kind:&str|actions.is_some_and(|actions|actions.iter().any(|action|action==kind));
-            let click=matches!(role,"Button"|"CheckBox"|"Hyperlink") && (offers("invoke")||offers("toggle"));
+            let click=row["is_password"]!=true && match role {
+                "MenuItem"=>offers("invoke"),
+                "Button"|"CheckBox"|"Hyperlink"=>offers("invoke")||offers("toggle"),
+                _=>false,
+            };
             let edit=role=="Edit" && row["is_password"]==false && offers("set_value");
             if let Some(token)=row["element_token"].as_str().filter(|token|(click||edit)&&token.len()<=80){
                 let selector=format!("cua:{}",elements.len());
@@ -254,10 +258,16 @@ mod tests {
     #[test] fn only_approved_window_and_projection(){
         let t=Target{pid:3.try_into().unwrap(),window:4.try_into().unwrap()};
         let mut reply=json!({"content":[{"type":"text","text":"ignored"}],"structuredContent":{
-            "pid":3,"window_id":"4","elements":[{"role":"Edit","value":"secret","element_token":"private","is_password":true}]}});
-        assert_eq!(project_tree(&reply,t,1,false,&mut BTreeMap::new()).unwrap()["elements"],json!([{"type":"Edit"}]));
-        reply["structuredContent"]["window_id"]=json!(7);assert!(project_tree(&reply,t,1,false,&mut BTreeMap::new()).is_err());
+            "pid":3,"window_id":"4","elements":[
+                {"role":"Edit","label":"secret","value":"secret","element_token":"private","is_password":true,"enabled":true,"actions":["set_value","invoke"]},
+                {"role":"MenuItem","label":"command","element_token":"menu","enabled":true,"actions":["invoke"]},
+                {"role":"MenuItem","label":"other","element_token":"toggle","enabled":true,"actions":["toggle"]}]}});
+        let mut selectors=BTreeMap::new();
+        assert_eq!(project_tree(&reply,t,3,false,&mut selectors).unwrap()["elements"],json!([
+            {"type":"Edit","isEnabled":true},{"type":"MenuItem","isEnabled":true,"selector":"cua:1"},{"type":"MenuItem","isEnabled":true}]));
+        assert_eq!(selectors,BTreeMap::from([("cua:1".into(),("menu".into(),true,false))]));
+        reply["structuredContent"]["window_id"]=json!(7);assert!(project_tree(&reply,t,3,false,&mut BTreeMap::new()).is_err());
         reply["structuredContent"]["window_id"]=json!(4);reply["content"][0]["type"]=json!("image");
-        assert!(project_tree(&reply,t,1,false,&mut BTreeMap::new()).is_err());
+        assert!(project_tree(&reply,t,3,false,&mut BTreeMap::new()).is_err());
     }
 }
