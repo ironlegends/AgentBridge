@@ -1,0 +1,203 @@
+--- /dev/null
++++ b/crates/platform-windows/src/tools/agent_bridge_semantic.rs
+@@ -0,0 +1,112 @@
++// SPDX-License-Identifier: MIT
++//! App-targeted semantic effects for the pinned Agent Bridge worker.
++//! Never focuses, injects pointer/keyboard events or temporarily disables a window.
++use super::impl_::ToolState;
++use cua_driver_core::{action_record::{ActionEffect,ActionEvidence,ActionExecutionRecord,ActionTransport,ActualDelivery,EvidenceKind,RequestedDelivery},protocol::ToolResult};
++use serde_json::{json, Value};
++use std::mem::ManuallyDrop;
++use windows::core::{BSTR, Interface};
++use windows::Win32::{
++    Foundation::HWND,
++    System::Com::{CoInitializeEx, COINIT_MULTITHREADED},
++    UI::{Accessibility::*, WindowsAndMessaging::{GetAncestor, GetWindow, GA_ROOT, GW_OWNER}},
++};
++
++pub(crate) fn enabled() -> bool {
++    std::env::var_os("CUA_AGENT_BRIDGE_SEMANTIC_ONLY").is_some_and(|v| v == "1")
++}
++
++pub(super) async fn effect(state: &ToolState, args: &Value, write: bool) -> ToolResult {
++    let refuse = || ToolResult::error("Agent Bridge requires an approved UIA control")
++        .with_structured(json!({"effect":"refused","route":"agent_bridge_semantic"}));
++    let Some(pid) = args["pid"].as_u64().and_then(|x| u32::try_from(x).ok()).filter(|x| *x > 0) else {
++        return refuse();
++    };
++    let Some(hwnd) = args["window_id"].as_u64().filter(|x| *x > 0) else { return refuse() };
++    if args["delivery_mode"] != "background" || args["element_token"].as_str().is_none() {
++        return refuse();
++    }
++    let value = if write {
++        let Some(text) = args["value"].as_str()
++            .filter(|text| text.encode_utf16().count() <= 4096 && !text.chars().any(char::is_control))
++        else { return refuse() };
++        Some(text.to_owned())
++    } else {
++        None
++    };
++    let resolved = match state.snapshots.resolve(pid as i32, args) {
++        Ok(target) => target,
++        Err(_) => return refuse(),
++    };
++    let (_, window, Some(admitted)) = resolved.into_parts(None) else { return refuse() };
++    if window != Some(hwnd) || !admitted.is_uia() || admitted.read_while_minimized {
++        return refuse();
++    }
++    let execution = tokio::task::spawn_blocking(move || unsafe {
++        let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
++        let element = ManuallyDrop::new(IUIAutomationElement::from_raw(admitted.as_ptr() as *mut _));
++        let in_scope = || -> bool {
++            if element.CurrentProcessId().ok().and_then(|p| u32::try_from(p).ok()) != Some(pid)
++                || !element.CurrentIsEnabled().is_ok_and(|enabled| enabled.as_bool())
++                || crate::win32::windows::window_owner_pid(hwnd) != Some(pid)
++            {
++                return false;
++            }
++            let Some(native) = admitted.nearest_native_window_handle() else { return false };
++            let root = GetAncestor(HWND(native as *mut _), GA_ROOT);
++            if root.0.is_null() || crate::win32::windows::window_owner_pid(root.0 as u64) != Some(pid) {
++                return false;
++            }
++            root.0 as u64 == hwnd || GetWindow(root, GW_OWNER).is_ok_and(|owner| owner.0 as u64 == hwnd)
++        };
++        if !in_scope() { return None; }
++        if let Some(value) = value {
++            if element.CurrentControlType().ok() != Some(UIA_EditControlTypeId)
++                || !element.CurrentIsPassword().is_ok_and(|password| !password.as_bool())
++            {
++                return None;
++            }
++            let Ok(pattern) = element.GetCurrentPattern(UIA_ValuePatternId)
++                .and_then(|p| p.cast::<IUIAutomationValuePattern>())
++            else { return None };
++            if !pattern.CurrentIsReadOnly().is_ok_and(|flag| !flag.as_bool()) || !in_scope() {
++                return None;
++            }
++            let value = BSTR::from(value.as_str());
++            if pattern.SetValue(&value).is_ok()
++                && pattern.CurrentValue().is_ok_and(|actual| actual == value)
++            {
++                return Some((ActionEffect::Confirmed,ActionTransport::WindowsUiaValue));
++            }
++            return Some((ActionEffect::Unverifiable,ActionTransport::WindowsUiaValue));
++        }
++        if let Ok(pattern) = element.GetCurrentPattern(UIA_InvokePatternId)
++            .and_then(|p| p.cast::<IUIAutomationInvokePattern>())
++        {
++            if !in_scope() { return None; }
++            let _ = pattern.Invoke();
++            Some((ActionEffect::Unverifiable,ActionTransport::WindowsUiaInvoke))
++        } else if let Ok(pattern) = element.GetCurrentPattern(UIA_TogglePatternId)
++            .and_then(|p| p.cast::<IUIAutomationTogglePattern>())
++        {
++            if !in_scope() { return None; }
++            let _ = pattern.Toggle();
++            Some((ActionEffect::Unverifiable,ActionTransport::WindowsUiaToggle))
++        } else {
++            None
++        }
++    }).await;
++    let (effect,transport)=match execution {
++        Ok(Some(effect))=>effect,
++        Ok(None)=>return refuse(),
++        Err(_)=>return ToolResult::error("Agent Bridge could not re-attest a possibly executed action"),
++    };
++    let mut record=ActionExecutionRecord::builder(effect,transport,RequestedDelivery::Background)
++        .actual_delivery(ActualDelivery::Background);
++    if effect==ActionEffect::Confirmed {
++        record=record.evidence(ActionEvidence{kind:EvidenceKind::ValueReadback,detail:"ValuePattern readback matched".into()});
++    }
++    ToolResult::text("Agent Bridge submitted one scoped semantic effect")
++        .with_structured(json!({"agent_bridge_semantic":true}))
++        .with_action_record(record.build().expect("scoped action record"))
++}
+--- a/crates/platform-windows/src/tools/mod.rs
++++ b/crates/platform-windows/src/tools/mod.rs
+@@ -9,6 +9,8 @@
+ 
+ use cua_driver_core::tool::ToolRegistry;
+ 
++#[cfg(target_os = "windows")]
++pub(crate) mod agent_bridge_semantic;
+ #[cfg(target_os = "windows")]
+ mod bring_to_front;
+ #[cfg(target_os = "windows")]
+--- a/crates/platform-windows/src/tools/click.rs
++++ b/crates/platform-windows/src/tools/click.rs
+@@ -602,6 +602,9 @@
+     }
+ 
+     async fn invoke(&self, args: Value) -> ToolResult {
++        if super::agent_bridge_semantic::enabled() {
++            return super::agent_bridge_semantic::effect(&self.state, &args, false).await;
++        }
+         use crate::input::delivery::{DeliveryMode, EventKind};
+         use crate::uia::snapshot::SnapshotKind;
+         use cua_driver_core::tool_args::ArgsExt;
+--- a/crates/platform-windows/src/tools/set_value.rs
++++ b/crates/platform-windows/src/tools/set_value.rs
+@@ -64,6 +64,9 @@
+     }
+ 
+     async fn invoke(&self, args: Value) -> ToolResult {
++        if super::agent_bridge_semantic::enabled() {
++            return super::agent_bridge_semantic::effect(&self.state, &args, true).await;
++        }
+         let cursor_key = resolve_cursor_key(&args);
+         let raw_pid = args.get("pid").and_then(|v| v.as_i64());
+         if raw_pid.is_none() {
+--- a/crates/platform-windows/src/tools/get_window_state.rs
++++ b/crates/platform-windows/src/tools/get_window_state.rs
+@@ -433,7 +433,14 @@
+         // is consulted only on a miss (#4416).
+         use crate::win32::PidWindowLookup;
+         let lookup =
+-            tokio::task::spawn_blocking(move || crate::win32::lookup_window_for_pid(pid, hwnd))
++            tokio::task::spawn_blocking(move || {
++                if super::agent_bridge_semantic::enabled() {
++                    crate::win32::windows::find_window_by_pid_and_handle(pid, hwnd)
++                        .map_or(PidWindowLookup::Missing, PidWindowLookup::Found)
++                } else {
++                    crate::win32::lookup_window_for_pid(pid, hwnd)
++                }
++            })
+                 .await
+                 .unwrap_or(PidWindowLookup::Missing);
+         let window = match lookup {
+--- a/crates/platform-windows/src/capture.rs
++++ b/crates/platform-windows/src/capture.rs
+@@ -571,6 +571,11 @@
+ }
+ 
+ fn screenshot_window_mapped(hwnd: u64) -> Result<(Vec<u8>, CaptureSource, Option<FrameGeometry>)> {
++    if crate::tools::agent_bridge_semantic::enabled() {
++        let (pixels, width, height, geometry) = screenshot_window_via_wgc_checked(hwnd)?;
++        let png = cua_driver_core::image_utils::encode_bgra_to_png(&pixels, width, height)?;
++        return Ok((png, CaptureSource::Window, Some(geometry)));
++    }
+     // Issue #5783: `WS_EX_LAYERED` windows (the Wails floating ball is one)
+     // are not drawn through the ordinary GDI window surface. Calling
+     // PrintWindow on them drives the compositor into a path that kills the
+--- a/crates/platform-windows/src/uia/mod.rs
++++ b/crates/platform-windows/src/uia/mod.rs
+@@ -360,7 +360,8 @@
+     max_depth: usize,
+     budget: &mut WalkBudget,
+ ) -> UiaTreeResult {
+-    unsafe { walk_tree_unsafe(hwnd, query, max_depth, budget, Some(pid)) }
++    let popup_pid = (!crate::tools::agent_bridge_semantic::enabled()).then_some(pid);
++    unsafe { walk_tree_unsafe(hwnd, query, max_depth, budget, popup_pid) }
+ }
+ 
+ /// Join this thread to the MTA unless COM is already up on it. The init is
+@@ -549,7 +550,7 @@
+     // A CoreWindow can expose only a wrapper via ElementFromHandle and
+     // register its XAML tree separately under the desktop. Keep the wrapper
+     // unless a root tied to this window supplies actionable controls.
+-    if !nodes.iter().any(|n| n.element_index.is_some()) {
++    if !crate::tools::agent_bridge_semantic::enabled() && !nodes.iter().any(|n| n.element_index.is_some()) {
+         walk_state.mark_incomplete();
+         if !walk_state.budget.expired() && IsWindow(Some(hwnd_win)).as_bool() {
+             let mut fallback_nodes: Vec<UiaNode> = Vec::new();

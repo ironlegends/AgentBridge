@@ -24,7 +24,7 @@ impl Image {
         use std::io::Read;
         use sha2::{Digest,Sha256};
         #[cfg(all(target_os="windows",target_arch="x86_64"))]
-        const FILES:&[(&str,&str)]=&[("cua-driver.exe","97e38f1f2b24452b6949c0590685e60e3fc27a71fb306e5683abab89a1efd481"),
+        const FILES:&[(&str,&str)]=&[("cua-driver.exe","f7f26df9753d20ecec0f606a895db9055110ad4a8b73d5667d2ac96f1b81d1c7"),
                                  ("cua-driver-uia.exe","d0b1812ef18b8216fc840f5c387eb450add40758a5c09884b5737be221e1746b")];
         #[cfg(all(target_os="linux",target_arch="x86_64"))]
         const FILES:&[(&str,&str)]=&[("cua-driver","583e9f3eb54a9b8bb583fbfab919dd27fb008dff38aa2e6529479fef2c6fc6ce")];
@@ -79,20 +79,21 @@ impl Image {
         }
         Ok(Self{executable:executable_path,_pins:pins})
     }
-    pub(crate) fn observe(&self,state:&Path,target:Target,limit:usize,interactive:bool,control:Control,allowed:&dyn Fn()->bool)->io::Result<Value>{
+    pub(crate) fn observe(&self,state:&Path,target:Target,limit:usize,interactive:bool,control:Control,allowed:&dyn Fn()->bool)->io::Result<(Value,Worker)>{
         let mut worker=Worker::open(&self.executable,state,target,control,allowed)?;
-        worker.tree(limit,interactive,allowed)
+        Ok((worker.tree(limit,interactive,allowed)?,worker))
     }
 }
 /// Shared with the provider before spawning. Revocation serializes only with a
 /// single nonblocking pipe operation, not an entire observation or action.
 #[derive(Clone,Default)]
-pub(crate) struct Control(Arc<Mutex<(bool,Option<Box<dyn StdioChild>>)>>);
+pub(crate) struct Control(Arc<Mutex<(bool,Option<Box<dyn StdioChild>>,bool)>>);
 impl Control {
     pub(crate) fn cancel(&self)->io::Result<()>{
         let mut state=self.0.lock().map_err(|_|refused("CUA_STATE_UNAVAILABLE"))?;
         state.0=true;
-        if let Some(child)=state.1.as_mut(){child.close_stdin();child.terminate()?;}
+        let effect=state.2;
+        if let Some(child)=state.1.as_mut(){child.close_stdin();if !effect{child.terminate()?;}}
         Ok(())
     }
 }
@@ -101,13 +102,17 @@ pub(crate) struct Worker {
     generation: String,
     next: u64,
     target: Target,
+    selectors: BTreeMap<String,(String,bool,bool)>,
+    idle: Option<(std::sync::mpsc::Sender<()>,std::thread::JoinHandle<()>)>,
 }
 impl Drop for Worker {
     fn drop(&mut self) {
+        if let Some((wake,thread))=self.idle.take(){let _=wake.send(());let _=thread.join();}
         let _=self.process.cancel();
         let Some(mut child)=self.process.0.lock().unwrap_or_else(|e|e.into_inner()).1.take() else{return};
         let end=Instant::now()+Duration::from_secs(2);
-        while Instant::now()<end && !child.finish().unwrap_or(false) {std::thread::sleep(Duration::from_millis(5));}
+        while Instant::now()<end {if child.finish().unwrap_or(false){return;}std::thread::sleep(Duration::from_millis(5));}
+        let _=child.terminate();
     }
 }
 impl Worker {
@@ -118,7 +123,7 @@ impl Worker {
             if let Some(value)=std::env::var_os(key) {environment.insert(key.into(),value);}
         }
         for key in ["APPDATA","LOCALAPPDATA","HOME","XDG_CONFIG_HOME","XDG_STATE_HOME","TMP","TEMP","TMPDIR"] {environment.insert(key.into(),state.into());}
-        for (key,val) in [("DO_NOT_TRACK","1"),("CUA_DRIVER_RS_DISABLE_A11Y_ADVERTISE","1"),("CUA_DRIVER_RS_TELEMETRY_ENABLED","false"),("CUA_TELEMETRY","0"),("CUA_DRIVER_DISABLE_RUN_SCRIPT","1")] {
+        for (key,val) in [("DO_NOT_TRACK","1"),("CUA_DRIVER_RS_DISABLE_A11Y_ADVERTISE","1"),("CUA_DRIVER_RS_TELEMETRY_ENABLED","false"),("CUA_TELEMETRY","0"),("CUA_DRIVER_DISABLE_RUN_SCRIPT","1"),("CUA_AGENT_BRIDGE_SEMANTIC_ONLY","1")] {
             environment.insert(key.into(),val.into());
         }
         let arguments=["__private-worker".into(),"--generation".into(),generation.clone()];
@@ -128,7 +133,7 @@ impl Worker {
             state_guard.1=Some(ContainedLauncher.launch(&StdioLaunch{executable,arguments:&arguments,cwd:state,environment:&environment})?);
         }
         let process=control;
-        let mut worker = Self { process,generation,next:0,target };
+        let mut worker = Self { process,generation,next:0,target,selectors:BTreeMap::new(),idle:None };
         let ready=worker.exchange("initialize", None, json!({"host_bundle_id":HOST,"configured_driver":{
             "claude_code_compatibility":false,"authorization":{"allowed_modes":["standard"],"compatibility_mode":"standard",
             "unrestricted_acknowledged":false,"max_session_ttl_seconds":60,"max_idle_ttl_seconds":30}}}),allowed)?;
@@ -148,6 +153,7 @@ impl Worker {
             if Instant::now()>=deadline{return Err(refused("CUA_TIMEOUT"));}
             let mut slot=self.process.0.lock().map_err(|_|refused("CUA_STATE_UNAVAILABLE"))?;
             if slot.0 || !allowed() {return Err(refused("CUA_REVOKED"));}
+            if written==0 && matches!(name,Some("click"|"set_value")) {slot.2=true;}
             let process=slot.1.as_deref_mut().ok_or_else(||refused("CUA_REVOKED"))?;
             if written<bytes.len() { match process.write_stdin(&bytes[written..]) {
                 Ok(0)=>return Err(refused("CUA_PIPE_CLOSED")),Ok(n)=>written+=n,
@@ -176,11 +182,31 @@ impl Worker {
         if !(1..=200).contains(&maximum) {return Err(refused("CUA_ELEMENT_LIMIT"));}
         let reply=self.exchange("call",Some("get_window_state"),json!({"pid":target.pid,"window_id":target.window,
             "tree_format":"elements","include_screenshot":false,"max_elements":maximum,"timeout_ms":1200}),allowed)?;
-        project_tree(&reply,target,maximum,interactive)
+        project_tree(&reply,target,maximum,interactive,&mut self.selectors)
+    }
+    pub(crate) fn bound_idle(&mut self,ttl:Duration)->io::Result<()> {
+        let (wake,wait)=std::sync::mpsc::channel();
+        let control=self.process.clone();
+        let reaper=std::thread::Builder::new().name("cua-idle".into()).spawn(move||{
+            if wait.recv_timeout(ttl)==Err(std::sync::mpsc::RecvTimeoutError::Timeout){let _=control.cancel();}
+        })?;
+        self.idle=Some((wake,reaper));Ok(())
+    }
+    pub(crate) fn effect(&mut self, selector:&str, value:Option<&str>, allowed:&dyn Fn()->bool)->io::Result<bool>{
+        let (token,click,edit)=self.selectors.remove(selector).ok_or_else(||refused("CUA_UNKNOWN_SELECTOR"))?;
+        if !if value.is_some(){edit}else{click} {return Err(refused("CUA_SELECTOR_ACTION_UNSUPPORTED"));}
+        let mut args=json!({"pid":self.target.pid,"window_id":self.target.window,"element_token":token,"delivery_mode":"background"});
+        let tool=if let Some(value)=value{args["value"]=json!(value);"set_value"}else{"click"};
+        let reply=self.exchange("call",Some(tool),args,allowed)?;
+        let receipt=&reply["structuredContent"];
+        if receipt["route"]!="accessibility" || receipt["summary"]!="Agent Bridge submitted one scoped semantic effect" || !matches!(receipt["effect"].as_str(),Some("confirmed"|"unverifiable")){
+            return Err(refused("CUA_EFFECT_UNVERIFIED"));
+        }
+        Ok(receipt["effect"]=="confirmed")
     }
 }
 
-fn project_tree(reply:&Value,target:Target,maximum:usize,interactive:bool)->io::Result<Value>{
+fn project_tree(reply:&Value,target:Target,maximum:usize,interactive:bool,selectors:&mut BTreeMap<String,(String,bool,bool)>)->io::Result<Value>{
     if reply["content"].as_array().is_none_or(|parts| parts.iter().any(|part|part["type"]!="text")) {
         return Err(refused("CUA_UNEXPECTED_CONTENT"));
     }
@@ -198,6 +224,17 @@ fn project_tree(reply:&Value,target:Target,maximum:usize,interactive:bool)->io::
         for (source,dest) in [("role","type"),("label","name"),("automation_id","automationId"),("enabled","isEnabled")] {
             if source=="label" && row["is_password"]!=false {continue;}
             if let Some(value)=row.get(source){if value.is_string()||value.is_boolean(){ projected.insert(dest.into(),value.clone());}}
+        }
+        if row["enabled"]==true {
+            let role=row["role"].as_str().unwrap_or("");
+            let offers=|kind:&str|actions.is_some_and(|actions|actions.iter().any(|action|action==kind));
+            let click=matches!(role,"Button"|"CheckBox"|"Hyperlink") && (offers("invoke")||offers("toggle"));
+            let edit=role=="Edit" && row["is_password"]==false && offers("set_value");
+            if let Some(token)=row["element_token"].as_str().filter(|token|(click||edit)&&token.len()<=80){
+                let selector=format!("cua:{}",elements.len());
+                selectors.insert(selector.clone(),(token.to_owned(),click,edit));
+                projected.insert("selector".into(),json!(selector));
+            }
         }
         // No opaque Cua tokens, password values, raw tool advice or sibling windows cross the bridge.
         elements.push(Value::Object(projected));
@@ -218,9 +255,9 @@ mod tests {
         let t=Target{pid:3.try_into().unwrap(),window:4.try_into().unwrap()};
         let mut reply=json!({"content":[{"type":"text","text":"ignored"}],"structuredContent":{
             "pid":3,"window_id":"4","elements":[{"role":"Edit","value":"secret","element_token":"private","is_password":true}]}});
-        assert_eq!(project_tree(&reply,t,1,false).unwrap()["elements"],json!([{"type":"Edit"}]));
-        reply["structuredContent"]["window_id"]=json!(7);assert!(project_tree(&reply,t,1,false).is_err());
+        assert_eq!(project_tree(&reply,t,1,false,&mut BTreeMap::new()).unwrap()["elements"],json!([{"type":"Edit"}]));
+        reply["structuredContent"]["window_id"]=json!(7);assert!(project_tree(&reply,t,1,false,&mut BTreeMap::new()).is_err());
         reply["structuredContent"]["window_id"]=json!(4);reply["content"][0]["type"]=json!("image");
-        assert!(project_tree(&reply,t,1,false).is_err());
+        assert!(project_tree(&reply,t,1,false,&mut BTreeMap::new()).is_err());
     }
 }

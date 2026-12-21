@@ -14,9 +14,6 @@
     "bindings from `agent-desktop-host/Program.cs`. Baseline: DeskMCP 0.9.17,",
     "included in `notices/DESKMCP-APACHE-2.0.txt`. Agent Bridge supplies the private"
   ],
-  "rust/cli/src/windows_tools.rs": [
-    "//! The native UI provider owns WinApp directly; no DeskMCP process or endpoint."
-  ],
   "rust/cli/src/windows_tools/provider.rs": [
     "if window.is_hud || window.title.starts_with(\"Agent Bridge Agent Desktop\") || window.title.starts_with(\"DeskMCP Agent Desktop\") { return Err(\"UI_SAFETY_HUD_REFUSED\".into()); }"
   ],
@@ -24,7 +21,6 @@
     "WORKER_FILES = ['.gitattributes', 'worker.mjs', 'protocol.mjs', 'validation.mjs', 'session.mjs', 'driver.mjs', 'package.json', 'package-lock.json', 'README.md', 'NOTICE', 'notices/DeskMCP-LICENSE']"
   ],
   "scripts/rust/package-native-tools.py": [
-    "\"\"\"Package separately pinned native resources; never consult a live DeskMCP app.\"\"\"",
     "\"DESKMCP-APACHE-2.0.txt\": plain_file(root / \"native/agent-bridge-native/notices/DESKMCP-APACHE-2.0.txt\"),"
   ],
   "scripts/rust/source-release.py": [

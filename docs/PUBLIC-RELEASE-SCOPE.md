@@ -49,7 +49,6 @@ The product version is set only in `rust/cli/Cargo.toml` and `app/src-tauri/Carg
 - The scanned roots also include the Rust sysroot, and each spelling is matched in JSON-escaped form.
 - Zip (stored or deflated, also after a preamble) and gzip (all members, as one stream) content is opened and scanned up to three levels deep, within 2 GiB of decompressed bytes for the whole release. A deeper, larger, truncated, encrypted, otherwise compressed or CRC-mismatched member is refused.
 - Tauri compresses the frontend into the executable, so the `frontendDist` sources are scanned as well. `TAURI_CONFIG` (also from Cargo's `[env]`, refused by `build.rs` in release builds) and platform Tauri configuration files are refused, so the scanned frontend is the embedded one.
-- `scripts/rust/build-winapp-passive.py` is stored with the CRLF bytes pinned by `WINAPP-BUILD-PROVENANCE.json` (`-text`), so a checkout on any platform and the source archive reproduce the recorded hash. A test compares the build script, patches and contract sources with the committed provenance; changing one requires a rebuild of the WinApp derivative.
 
 ## Promotion gates
 

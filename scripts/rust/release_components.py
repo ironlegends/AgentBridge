@@ -88,13 +88,13 @@ def component_files(root: Path, expected: str, kind: str) -> tuple[dict, list[di
         records = manifest["files"]
         size_key = "bytes"
     elif kind == "native":
-        if (type(manifest.get("schema")) is not int or manifest["schema"] != 1
+        if (type(manifest.get("schema")) is not int or manifest["schema"] != 2
                 or "schema_version" in manifest or "protocol_version" in manifest):
             raise ValueError("unsupported native resource manifest schema")
         if (type(manifest.get("protocol")) is not int or manifest["protocol"] != 1
                 or manifest.get("platform") != "windows-x64"
                 or not isinstance(manifest.get("files"), dict)
-                or set(manifest["files"]) != {"native", "winapp", "skia", "vda"}
+                or set(manifest["files"]) != {"native", "cua", "cua_uia", "vda"}
                 or not isinstance(manifest.get("notices"), dict) or not manifest["notices"]):
             raise ValueError("unsupported native resource manifest")
         records = [*manifest["files"].values(), *manifest["notices"].values()]

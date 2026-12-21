@@ -186,13 +186,15 @@ Field rules:
 - Bundle roots must not overlap the workspace or any protected root. Point them at the extracted, read-only release directory.
 - Leave `agent_desktop.desktops` empty to disable the experimental Windows pool. The local operator can select up to 16 existing desktops. Each entry pairs a unique nonzero Windows GUID with its current number from 2 through 128, for example `{"desktop_id":"<desktop GUID>","desktop_number":2}`. Desktop 1 is reserved.
 
-#### Opt in to exact window capture on Windows x64
+#### Opt in to Windows application control
 
-The release ZIP uses WinApp `0.5.0-agentbridge.2`. Keep it intact. Exact capture requires a separate, locally qualified `.3` bundle and a CLI that recognizes it.
-
-1. Build the offline derivative with `scripts/rust/build-winapp-passive.py --profile exact-passive`. Supply the pinned source archive, SDK, toolchain and package caches listed by `--help`. Run the interactive contracts on an isolated test desktop.
-2. Package it in a new directory with `scripts/rust/package-native-tools.py --exact-passive`. Use the verified 2.8.0 Windows x64 native helper, VDA and their original licenses. Packaging rejects a different build, provenance or manifest. A local rebuild can produce different bytes. Keep the stable bundle if verification fails.
-3. Stop active leases. Back up the selection and private state. Set the same read-only `bundle_root` and printed `manifest_sha256` for `windows` and `agent_desktop`. Run `manifest check`, qualify the selection and obtain fresh OAuth authorization. Repeat this step with the original paths and hashes to revert.
+Locally set `cua_interactive_app` in the Workstation manifest to the absolute
+path of one explicitly selected application. Omission grants no Cua application
+control. The new native resources use manifest schema 2; both `windows` and
+`agent_desktop` must point to that same sealed resource directory. Preserve the
+prior settings and finish active leases before activation. Run `manifest check`
+and reauthorize each client against the changed authority. This does not extend a
+dedicated desktop lease or local exact-window grant to an entire application.
 
 #### Change the Windows desktop pool
 

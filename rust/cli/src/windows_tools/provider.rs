@@ -17,13 +17,13 @@ const OBSERVATION_TTL: Duration = Duration::from_secs(30);
 #[derive(Clone)]
 struct WindowRecord { native: NativeWindow, app: String, observed: Instant, process: Arc<ProcessPin> }
 #[derive(Clone)]
-struct Observation { window_id: String, window: NativeWindow, epoch: u64, created: Instant, lease: Option<(String, DesktopLease)> }
+struct Observation { window_id: String, window: NativeWindow, epoch: u64, created: Instant, lease: Option<(String, DesktopLease)>,stamp:crate::session_profile::ReviewStamp }
 struct State { epoch: u64, windows: BTreeMap<String, WindowRecord>, observations: BTreeMap<String, Observation> }
 struct Runtime { runner: Runner, desktops: AgentDesktopHandle, profile: ProfileControl, state: Mutex<State>, serial: Mutex<()>,
     interactive_app: Option<std::path::PathBuf> }
 pub(super) struct InteractiveApp {pub(super) target: crate::cua_driver::Target, dialogs: Vec<u64>}
 struct Capture { tree: bool, screenshot: bool, interactive: bool, maximum: usize }
-struct Action { name: String, wait: Duration }
+struct Action { name: String, wait: Duration, effect: Option<(String,Option<String>)> }
 
 fn string<'a>(args: &'a Map<String, Value>, key: &str) -> Result<&'a str, RuntimeError> {
     args.get(key).and_then(Value::as_str).filter(|value| !value.contains('\0')).ok_or_else(|| format!("UI_ARGUMENT_REQUIRED_{key}").into())
@@ -44,7 +44,7 @@ fn code(error: &RuntimeError) -> String {
     else { "UI_BACKEND_FAILED".to_owned() }
 }
 fn partial(action: &str, error: &RuntimeError, succeeded: bool) -> ToolCallResult {
-    let attempted=error.to_string()!="UI_WINDOWS_COMMAND_LINE_LIMIT";
+    let attempted=action!="wait";
     let mut result = ToolCallResult::text(json!({"action":action,"succeeded":succeeded,"attempted":attempted,
         "error_code":code(error),"observation_required_before_next_action":true}).to_string());
     result.is_error = true; result
@@ -52,8 +52,8 @@ fn partial(action: &str, error: &RuntimeError, succeeded: bool) -> ToolCallResul
 // The backend returned, but the target could not be re-attested. Do not
 // turn a vanished/recycled window into a successful UI effect receipt.
 fn uncertain_action(action:&str,error:&RuntimeError)->ToolCallResult{
-    let mut result=ToolCallResult::text(json!({"action":action,"succeeded":false,"attempted":true,
-        "effect_dispatched":action!="wait","outcome_uncertain":true,
+    let mut result=ToolCallResult::text(json!({"action":action,"succeeded":false,"attempted":action!="wait",
+        "effect_dispatched":"unknown","outcome_uncertain":true,
         "error_code":code(error),"observation_required_before_next_action":true,
         "window_id_invalidated":true}).to_string());
     result.is_error=true;result
@@ -191,15 +191,17 @@ impl Runtime {
         let current_desktop=self.desktops.current_desktop()?;
         self.recheck_capture(record,lease.as_ref(),epoch,&current_desktop)?;
         let observation=bundle::uuid()?;
+        let stamp=self.profile.review_authority().stamp();
         let tree = if options.tree {
             let scope=self.interactive_scope(record,lease.as_ref())?;
-            let tree=self.runner.cua_tree(&scope, options.maximum, options.interactive, epoch, allowed)?;
+            let (tree,worker)=self.runner.cua_tree(&scope, options.maximum, options.interactive, epoch, allowed)?;
             let native=self.recheck_capture(record,lease.as_ref(),epoch,&current_desktop)?;
             let updated=self.interactive_scope(&WindowRecord{native,..record.clone()},lease.as_ref())?;
             if tree["owned_windows"].as_array().is_none_or(|rows|rows.iter().any(|row|
                 row.as_u64().is_none_or(|id|!scope.dialogs.contains(&id)||!updated.dialogs.contains(&id)))){
                 return Err("CUA_OWNED_WINDOW_CHANGED".into());
             }
+            self.runner.remember(&observation,worker,epoch)?;
             Some(tree)
         } else { None };
         let refreshed = self.recheck_capture(record,lease.as_ref(),epoch,&current_desktop)?;
@@ -210,8 +212,9 @@ impl Runtime {
             metadata["backend"] = json!("cua-driver");
             metadata["scope"] = json!("interactive-app-with-owned-dialogs");
             metadata["semantic_tree_status"] = json!(if tree["degraded"] == true {"limited"} else {"available"});
-            metadata["supported_actions"] = json!(["wait"]);
-            metadata["action_capability"] = json!(false);
+            let enabled=tree["elements"].as_array().is_some_and(|rows|rows.iter().any(|row|row.get("selector").is_some()));
+            metadata["supported_actions"] = if enabled {json!(["wait","invoke","click","set_value"])}else{json!(["wait"])};
+            metadata["action_capability"] = json!(enabled);
             metadata["elements_truncated"] = tree["truncated"].clone();
             metadata["elements"] = tree["elements"].clone();
         }
@@ -220,7 +223,7 @@ impl Runtime {
             if state.observations.len() >= 1024 {
                 if let Some(oldest) = state.observations.iter().min_by_key(|(_, item)| item.created).map(|(id,_)| id.clone()) { state.observations.remove(&oldest); }
             }
-            state.observations.insert(observation, Observation { window_id:id.to_owned(), window:refreshed, epoch, created:Instant::now(), lease });
+            state.observations.insert(observation, Observation { window_id:id.to_owned(), window:refreshed, epoch, created:Instant::now(), lease,stamp });
             if let Some(window) = state.windows.get_mut(id) { window.observed = Instant::now(); }
         }
         Ok(ToolCallResult::text(metadata.to_string()))
@@ -242,7 +245,9 @@ impl Runtime {
     fn action(&self, args: &Map<String,Value>, epoch: u64, profile: DesktopProfile,allowed:&dyn Fn()->bool) -> Result<ToolCallResult,RuntimeError> {
         let id = string(args,"window_id")?; let observation_id = string(args,"computer_observation_id")?;
         let observation = self.state.lock().map_err(|_| "UI_STATE_UNAVAILABLE")?.observations.remove(observation_id).ok_or("UI_OBSERVATION_EXPIRED_OR_CONSUMED")?;
-        if observation.window_id != id || observation.epoch != epoch || observation.created.elapsed() > OBSERVATION_TTL {
+        let authority=self.profile.review_authority();
+        if observation.window_id != id || observation.epoch != epoch || observation.created.elapsed() > OBSERVATION_TTL
+            || authority.stop_changed(observation.stamp) || authority.profile_changed(observation.stamp) {
             return Err("UI_OBSERVATION_EXPIRED_OR_CONSUMED".into());
         }
         if let Some(requested) = args.get("agent_desktop_lease_id").and_then(Value::as_str) {
@@ -250,9 +255,7 @@ impl Runtime {
         }
         let lease = observation.lease;
         let record = self.resolve(id, lease.as_ref())?;
-        // A nonforeground target is semantic-only, even without a lease.
-        // Cua has no permission to focus a background window.
-        let action = parse_action(args, &record.native, lease.is_some()||!record.native.foreground, profile)?;
+        let action = parse_action(args,profile)?;
         if !observed_action_target(&observation.window,&record.native,false) {
             self.invalidate_window(id)?;
             return Err("UI_OBSERVATION_TARGET_CHANGED".into());
@@ -273,8 +276,21 @@ impl Runtime {
         if let Err(error)=record.process.verify(&before){self.invalidate_window(id)?;return Err(error);}
         self.target_safe(&before, lease.as_ref())?;
         self.runner.admitted(epoch)?;
-        let effect=self.pause(action.wait,epoch,allowed);
-        if let Err(error) = effect { return Ok(partial(&action.name, &error, false)); }
+        let confirmed=if let Some((selector,value))=&action.effect{
+            let current=WindowRecord{native:before.clone(),..record.clone()};
+            self.interactive_scope(&current,lease.as_ref())?;
+            let result=self.runner.effect(observation_id,selector,value.as_deref(),epoch,allowed);
+            match result {
+                Ok(confirmed)=>confirmed,
+                Err(error)=>{
+                    self.invalidate_window(id)?;
+                    return Ok(uncertain_action(&action.name,&error));
+                }
+            }
+        }else{
+            if let Err(error)=self.pause(action.wait,epoch,allowed){return Ok(partial(&action.name,&error,false));}
+            true
+        };
         let verified=(||->Result<NativeWindow,RuntimeError>{
             let window=self.desktops.window(record.native.hwnd)?;
             if !record.native.same_target(&window){return Err("UI_WINDOW_IDENTITY_CHANGED".into());}
@@ -288,13 +304,15 @@ impl Runtime {
             Err(error)=>{self.invalidate_window(id)?;return Ok(uncertain_action(&action.name,&error));}
         };
         let mode = args.get("observe_after").and_then(Value::as_str).unwrap_or("tree");
-        if mode == "none" { return Ok(ToolCallResult::text(json!({"action":action.name,"succeeded":true,"observation_required_before_next_action":true}).to_string())); }
+        let receipt=|state:Option<Value>|json!({"action":action.name,"succeeded":confirmed,"attempted":true,
+            "effect":if confirmed{"confirmed"}else{"unverifiable"},"state":state,"observation_required_before_next_action":!confirmed || state.is_none()});
+        if mode == "none" { return Ok(ToolCallResult::text(receipt(None).to_string())); }
         let refreshed = WindowRecord { native:refreshed, app:record.app, observed:Instant::now(), process:record.process };
         let mut result = match self.capture(id,&refreshed,Capture {tree:matches!(mode,"tree"|"both"),screenshot:matches!(mode,"screenshot"|"both"),interactive:true,maximum:80},lease,epoch,allowed) {
-            Ok(result) => result, Err(error) => return Ok(partial(&action.name,&error,true)),
+            Ok(result) => result, Err(error) => return Ok(partial(&action.name,&error,confirmed)),
         };
         if let Some(ToolContent::Text {text}) = result.content.first_mut() {
-            let state: Value = serde_json::from_str(text)?; *text = json!({"action":action.name,"succeeded":true,"state":state}).to_string();
+            let state: Value = serde_json::from_str(text)?; *text = receipt(Some(state)).to_string();
         }
         Ok(result)
     }
@@ -325,14 +343,32 @@ impl Runtime {
     }
 }
 
-fn parse_action(args:&Map<String,Value>, _window:&NativeWindow, background:bool, profile:DesktopProfile)->Result<Action,RuntimeError>{
+fn parse_action(args:&Map<String,Value>,profile:DesktopProfile)->Result<Action,RuntimeError>{
     let name=string(args,"action")?.to_owned();
     if flag(args,"allow_system_keys",false) && profile!=DesktopProfile::FullyUnlocked {return Err("UI_SYSTEM_KEYS_REQUIRE_UNLOCK".into());}
     if args.get("transport").is_some() || flag(args,"allow_system_keys",false) {return Err("CUA_ACTION_ROUTE_UNQUALIFIED".into());}
     match name.as_str(){
-        "wait"=>Ok(Action{name, wait:Duration::from_millis(number(args,"wait_ms",800))}),
-        "click"|"hover"|"drag"|"scroll"|"send_keys" if background=>Err("requires_foreground_input".into()),
-        "set_value"|"invoke"|"click"|"hover"|"drag"|"scroll"|"send_keys"=>Err("CUA_ACTION_ROUTE_UNQUALIFIED".into()),
+        "wait"=>Ok(Action{name, wait:Duration::from_millis(number(args,"wait_ms",800)),effect:None}),
+        "set_value"|"invoke"|"click"=>{
+            if args.get("button").is_some_and(|v|v!="left") || flag(args,"double",false)
+                || args.contains_key("keys") || flag(args,"verbatim",false) || args.contains_key("from") || args.contains_key("drag_to") {
+                return Err("CUA_ACTION_ROUTE_UNQUALIFIED".into());
+            }
+            let selector=string(args,"selector")?;
+            if !selector.strip_prefix("cua:").is_some_and(|n| n.parse::<usize>().is_ok_and(|i|i<200)){
+                return Err("CUA_UNKNOWN_SELECTOR".into());
+            }
+            let value=if name=="set_value" {
+                let value=string(args,"value")?;
+                if value.encode_utf16().count()>4096 || value.chars().any(char::is_control){return Err("CUA_EDIT_TEXT_INVALID".into());}
+                Some(value.to_owned())
+            }else{
+                if args.contains_key("value"){return Err("CUA_ACTION_ROUTE_UNQUALIFIED".into());}
+                None
+            };
+            Ok(Action{name,wait:Duration::ZERO,effect:Some((selector.to_owned(),value))})
+        }
+        "hover"|"drag"|"scroll"|"send_keys"=>Err("CUA_ACTION_ROUTE_UNQUALIFIED".into()),
         _=>Err("UI_ACTION_INVALID".into())
     }
 }
@@ -360,7 +396,7 @@ mod tests {
     use super::*;
     fn target()->NativeWindow {NativeWindow{hwnd:1,pid:2,tid:3,birth:4,image:"fixture.exe".to_owned(),class_name:"Fixture".to_owned(),title:"fixture".to_owned(),
         left:100,top:100,width:400,height:300,foreground:true,desktop_id:"11111111-1111-4111-8111-111111111111".to_owned(),desktop_number:2,visible:true,is_hud:false}}
-    fn parse(value:Value,background:bool,profile:DesktopProfile)->Result<Action,RuntimeError>{parse_action(value.as_object().unwrap(),&target(),background,profile)}
+    fn parse(value:Value,_background:bool,profile:DesktopProfile)->Result<Action,RuntimeError>{parse_action(value.as_object().unwrap(),profile)}
     #[test]
     fn hud_flag_and_title_each_block_capture_and_input() {
         let mut window = target();
@@ -399,7 +435,7 @@ mod tests {
             let value=serde_json::to_value(result).unwrap();
             let meta:Value=serde_json::from_str(value["content"][0]["text"].as_str().unwrap()).unwrap();
             assert_eq!(meta["succeeded"],false);
-            assert_eq!(meta["effect_dispatched"],true);
+            assert_eq!(meta["effect_dispatched"],"unknown");
             assert_eq!(meta["outcome_uncertain"],true);
             assert_eq!(meta["window_id_invalidated"],true);
             assert!(meta.get("window_closed").is_none());

@@ -10,16 +10,18 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 pub(super) struct Runner {
     resources: Arc<Resources>, cua:std::sync::OnceLock<crate::cua_driver::Image>, pub root: PathBuf, _pins: Vec<File>,
     log: Mutex<()>, active:Mutex<Option<crate::cua_driver::Control>>,
+    view: Mutex<Option<(String,crate::cua_driver::Worker)>>,
     closed: AtomicBool, epoch: AtomicU64,
 }
 impl Runner {
     pub(super) fn new(resources: Arc<Resources>, root: &Path) -> Result<Self, RuntimeError> {
         let (root, pins) = bundle::private_directory(root)?;
         Ok(Self { resources,cua:std::sync::OnceLock::new(), root, _pins: pins, log: Mutex::new(()),active:Mutex::new(None),
-            closed: AtomicBool::new(false), epoch: AtomicU64::new(1) })
+            closed: AtomicBool::new(false), epoch: AtomicU64::new(1),view:Mutex::new(None) })
     }
-    pub(super) fn cua_tree(&self,scope:&super::provider::InteractiveApp,limit:usize,interactive:bool,epoch:u64,allowed:&dyn Fn()->bool)->Result<Value,RuntimeError>{
+    pub(super) fn cua_tree(&self,scope:&super::provider::InteractiveApp,limit:usize,interactive:bool,epoch:u64,allowed:&dyn Fn()->bool)->Result<(Value,crate::cua_driver::Worker),RuntimeError>{
         self.admitted(epoch)?;
+        self.view.lock().map_err(|_|"CUA_STATE_UNAVAILABLE")?.take();
         let control=crate::cua_driver::Control::default();
         {
             let mut active=self.active.lock().map_err(|_|"CUA_STATE_UNAVAILABLE")?;
@@ -27,13 +29,34 @@ impl Runner {
             if let Some(old)=active.replace(control.clone()){old.cancel()?;}
         }
         if self.cua.get().is_none(){
-            let root=self.resources.root.parent().ok_or("CUA_RESOURCE_PATH")?.join("cua-runtime");
+            let root=self.resources.root.join("cua-runtime");
             let _=self.cua.set(crate::cua_driver::Image::verify(&root)?);
         }
         let target=scope.target;
         let id=bundle::uuid()?;self.record(json!({"id":id,"phase":"start","operation":"cua_tree"}))?;
         let result=self.cua.get().ok_or("CUA_RESOURCE_PATH")?.observe(&self.root,target,limit,interactive,control,&||self.admitted(epoch).is_ok() && allowed());
         self.record(json!({"id":id,"phase":"end","operation":"cua_tree","succeeded":result.is_ok()}))?;
+        self.admitted(epoch)?;
+        Ok(result?)
+    }
+    pub(super) fn remember(&self,id:&str,mut worker:crate::cua_driver::Worker,epoch:u64)->Result<(),RuntimeError>{
+        let mut slot=self.view.lock().map_err(|_|"CUA_STATE_UNAVAILABLE")?;
+        self.admitted(epoch)?;
+        worker.bound_idle(std::time::Duration::from_secs(30))?;
+        *slot=Some((id.to_owned(),worker));Ok(())
+    }
+    pub(super) fn effect(&self,id:&str,selector:&str,value:Option<&str>,epoch:u64,allowed:&dyn Fn()->bool)->Result<bool,RuntimeError>{
+        let mut worker={
+            let mut slot=self.view.lock().map_err(|_|"CUA_STATE_UNAVAILABLE")?;
+            self.admitted(epoch)?;
+            if slot.as_ref().is_none_or(|(view_id,_)|view_id!=id){return Err("CUA_VIEW_EXPIRED".into());}
+            slot.take().ok_or("CUA_VIEW_EXPIRED")?.1
+        };
+        let operation=if value.is_some(){"cua_edit"}else{"cua_invoke"};
+        let trace=bundle::uuid()?;
+        self.record(json!({"id":trace,"phase":"start","operation":operation}))?;
+        let result=worker.effect(selector,value,&||self.admitted(epoch).is_ok() && allowed());
+        self.record(json!({"id":trace,"phase":"end","operation":operation,"confirmed":matches!(result,Ok(true))}))?;
         self.admitted(epoch)?;
         Ok(result?)
     }
@@ -62,6 +85,7 @@ impl Runner {
         if final_close { self.closed.store(true, Ordering::Release); }
         self.epoch.fetch_add(1, Ordering::AcqRel);
         if let Some(control)=self.active.lock().unwrap_or_else(|e|e.into_inner()).take(){control.cancel()?;}
+        self.view.lock().map_err(|_|"CUA_STATE_UNAVAILABLE")?.take();
         Ok(())
     }
 }

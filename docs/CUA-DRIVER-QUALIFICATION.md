@@ -1,16 +1,31 @@
-# Cua Driver cutover qualification (local candidate, not for release)
+# Cua Driver cutover qualification
 
-Driver: [Cua 0.81.1](https://github.com/trycua/cua/releases/tag/cua-driver-rs-v0.81.1). No installed settings, grants, or browser automation changed. This local candidate does not replace the separately approved local-window backends.
+Windows Workstation uses a private [Cua 0.81.1 derivative](../native/cua-patches/README.md).
+The sealed schema-2 Windows resource bundle contains only Cua and the existing
+lease/HUD authority helper and VDA dependency. No second UI execution engine
+is available on that Workstation route. Browser automation is unchanged.
 
-Cua is staged offline with `scripts/rust/stage-cua-driver.py`: the archive must match the target's pinned SHA-256; only the worker (and its UIA companion on Windows) is extracted. No daemon, public listener or install script. The Workstation sends one bounded, image-free `get_window_state` to a contained, generation-bound private worker only when `cua_interactive_app` in its existing local sealed manifest names the target executable by absolute path. Approval of the new manifest does not reuse the prior grant. This is app scope on the current Windows desktop, not an exact-window grant or a background desktop lease. The host attests the target and rejects foreign-owned dialogs it sees before or after the call. It publishes only a response whose reported owned dialogs match both checks. Cua does not label each element by native dialog, so this cannot prove that a transient dialog which appears and disappears during the read never contributed elements. The Windows fixture exercised an app read, not that transient-modal case. The host owns the window identity, process incarnation, lease, cancellation, redaction and one-use observation. No caller-supplied PID, HWND, tool name, executable or raw worker response.
+The owner selects one exact executable in the local `cua_interactive_app` manifest
+field. No existing grant is expanded. Calls bind the window, process incarnation,
+desktop, current authorization and an opaque one-use observation. A direct
+owned dialog may be selected separately. Driver-side UIA verifies the live
+element's process and its native root or directly owned dialog before invoking
+a control. No cursor, keyboard, focus, desktop capture or temporary window-state
+fallback is used by these actions. Success for text requires matching value
+readback; clicks may execute without an effect receipt and are never replayed.
 
-| Case | Result |
+| Case | Local qualification |
 | --- | --- |
-| Windows, Agent Bridge `tools/call` against an owned GUI fixture | No Cua call without the explicit app selection. The test verifies semantic read of the selected app, rejection of image and unqualified writes, and one-use observations. |
-| Windows, driver-only classic Edit and checkbox | Edit's actual value changed. Checkbox toggled despite unverified effect receipt. An unconfirmed effect must never be replayed. |
-| Linux, isolated Xvfb, two windows in one process | Direct Cua worker returned selected window metadata, not qualified AT-SPI controls. |
-| macOS | Archive and target pin present. No OS execution claimed or required as a validation criterion. |
+| Windows Workstation MCP | File bundle pins, scope without approval, approved semantic click and text replacement, observable app effects, invalid input/replay, STOP, and dedicated-desktop lease boundary. |
+| Windows private Cua driver | Both approved main and owned dialog edits changed, and the dialog checkbox toggled. A sibling-window token with the same PID was refused for the main window, sibling text unchanged. The fixture foreground witness did not change. |
+| Linux | Agent Bridge Linux build and earlier direct Xvfb Cua window selection, not Cua effects through the Linux gateway. |
+| macOS | Upstream archive and target pins only. No native validation claimed. |
 
-**Blockers before default use.** [Windows observation](https://github.com/trycua/cua/blob/cua-driver-rs-v0.81.1/libs/cua-driver/rust/crates/platform-windows/src/tools/get_window_state.rs) documents that owned dialogs can be folded into the parent tree. The bridge must prevent out-of-scope acquisition, not merely omit their metadata afterward. [Windows clicks](https://github.com/trycua/cua/blob/cua-driver-rs-v0.81.1/libs/cua-driver/rust/crates/platform-windows/src/tools/click.rs) may fall back to targeted pointer input. [Windows value writes](https://github.com/trycua/cua/blob/cua-driver-rs-v0.81.1/libs/cua-driver/rust/crates/platform-windows/src/tools/set_value.rs) arm temporary window-state guards; force-kill cannot guarantee upstream destructors run. [Linux value writes](https://github.com/trycua/cua/blob/cua-driver-rs-v0.81.1/libs/cua-driver/rust/crates/platform-linux/src/tools/set_value.rs) can use keyboard input. X11 AT-SPI routing, Wayland exact-source capture and a macOS AX-window-to-window-ID binding are not established. Neither this app opt-in nor the API caller can switch on physical input, screenshots, or write fallbacks that can affect other apps. Normal Cua behavior for scoped semantic reads is available in a non-test build when the exact app is selected.
-
-**Next:** qualify a Cua input route that cannot escape the authorized scope even during a focus change, and an exact-source screenshot route. Qualify Linux and macOS activation through the same contract without treating the pinned archives as live evidence. Only then retire the older local-selection resources. Existing HUD, owner selection, STOP and client authorization are policy, not competing UI motors.
+**Remaining scope:** Workstation screenshots, scrolling/dragging, batch/global
+keys and passive leased desktop effects are not yet qualified. The derivative
+has a WGC-only Windows capture path, but the gateway does not expose an
+unqualified image path. Cua does not return an HWND per observed UIA row, so
+Tree reads are app-scoped, not a proof of isolation from a transient owned
+dialog; the action itself verifies its selected UIA element's native root.
+The separately approved Windows, Linux and macOS local-window backend remains
+unchanged; portable Cua input is not yet connected there.
