@@ -62,6 +62,8 @@ pub(crate) struct UnifiedSelection {
     pub browser: Option<BundleSelection>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub windows: Option<BundleSelection>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cua_interactive_app: Option<PathBuf>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub agent_desktop: Option<DesktopSelection>,
 }
@@ -70,6 +72,7 @@ pub(crate) struct UnifiedSelection {
 pub(crate) struct NativeBundles<'a> {
     pub browser: &'a BundleSelection,
     pub windows: &'a BundleSelection,
+    pub cua_interactive_app: Option<&'a Path>,
     pub agent_desktop: &'a DesktopSelection,
 }
 
@@ -110,13 +113,14 @@ impl UnifiedSelection {
         match (self.catalogue.is_portable(), &self.browser, &self.windows, &self.agent_desktop) {
             (true, None, None, None) => Ok(None),
             (false, Some(browser), Some(windows), Some(agent_desktop)) =>
-                Ok(Some(NativeBundles { browser, windows, agent_desktop })),
+                Ok(Some(NativeBundles { browser, windows, agent_desktop,
+                    cua_interactive_app: self.cua_interactive_app.as_deref() })),
             _ => Err("A portable selection excludes native bundles. All other selections require all three bundles.".into()),
         }
     }
 
     pub(crate) fn portable_edition(&self) -> Option<&'static str> {
-        if !self.read_batches || !self.code_mode || self.allow_import || self.mission_handoff
+        if !self.read_batches || !self.code_mode || self.allow_import || self.mission_handoff || self.cua_interactive_app.is_some()
             || self.attempt_maintenance.is_some() || self.remote_attempts.is_some() || self.focused_mission_id.is_some() {
             return None;
         }
@@ -152,6 +156,12 @@ pub(crate) fn decode_selection(bytes: &[u8]) -> Result<UnifiedSelection, Runtime
     if selected.policy_version != 1 { return Err("Unsupported unified policy_version: expected 1".into()); }
     if !strict_hash(&selected.catalogue_sha256) {
         return Err("Malformed catalogue_sha256: expected 64 lowercase hex characters".into());
+    }
+    if let Some(path) = &selected.cua_interactive_app {
+        if !cfg!(windows) || !path.is_absolute() || path.extension().and_then(|ext| ext.to_str()).is_none_or(|ext| !ext.eq_ignore_ascii_case("exe"))
+            || path.components().any(|part| matches!(part, std::path::Component::ParentDir | std::path::Component::CurDir)) {
+            return Err("CUA_INTERACTIVE_APP_PATH_INVALID".into());
+        }
     }
     if let Some(bundles) = selected.native_bundles()? {
         if matches!(selected.catalogue_sha256.as_str(), PORTABLE_CODE_SHA256 | PORTABLE_RESTRICTED_SHA256) {
@@ -496,6 +506,7 @@ impl NativeBundles<'_> {
             bundle_root: self.windows.bundle_root.clone(),
             manifest_sha256: self.windows.manifest_sha256.clone(),
             state_root: self.windows.state_root.clone(),
+            interactive_app: self.cua_interactive_app.map(Path::to_path_buf),
         }
     }
 }
@@ -711,6 +722,24 @@ mod tests {
         let duplicate = serde_json::to_string(&valid).unwrap().replacen(
             "\"version\":1", "\"version\":1,\"version\":1",1);
         assert!(decode_selection(duplicate.as_bytes()).is_err(), "duplicate selection fields are ambiguous");
+    }
+    #[test]
+    fn cua_interactive_app_changes_the_seal_without_expanding_old_selections() {
+        let old=selection();
+        let check=|v:&Value|decode_selection(&serde_json::to_vec(v).unwrap());
+        assert_eq!(serde_json::to_value(check(&old).unwrap()).unwrap(),old);
+        let mut chosen=old.clone();
+        for invalid in ["fixture.exe","C:/apps/../fixture.exe","C:/apps/fixture.txt"] {
+            chosen["cua_interactive_app"]=json!(invalid);assert!(check(&chosen).is_err());
+        }
+        chosen["cua_interactive_app"]=json!("C:/apps/fixture.exe");
+        if cfg!(windows) {
+            let parsed=check(&chosen).unwrap();
+            assert_eq!(serde_json::to_value(&parsed).unwrap(),chosen);
+            assert_ne!(canonical_digest(&old).unwrap(),canonical_digest(&chosen).unwrap());
+        } else {
+            assert!(check(&chosen).is_err());
+        }
     }
     #[test]
     fn handoff_catalogue_is_explicit_and_preserves_old_selection_bytes() {

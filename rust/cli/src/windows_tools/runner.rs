@@ -18,11 +18,7 @@ impl Runner {
         Ok(Self { resources,cua:std::sync::OnceLock::new(), root, _pins: pins, log: Mutex::new(()),active:Mutex::new(None),
             closed: AtomicBool::new(false), epoch: AtomicU64::new(1) })
     }
-    pub(super) fn cua_tree(&self,pid:u32,hwnd:u64,limit:usize,interactive:bool,epoch:u64)->Result<Value,RuntimeError>{
-        // Stock Cua 0.81.1 includes owned-dialog elements in a parent HWND
-        // tree; no flag guarantees root-only traversal. Only our owned synthetic
-        // fixture may exercise this transport, never an installed host.
-        if !cfg!(all(test,feature="qualification")){return Err("CUA_STRICT_WINDOW_SCOPE_UNQUALIFIED".into());}
+    pub(super) fn cua_tree(&self,scope:&super::provider::InteractiveApp,limit:usize,interactive:bool,epoch:u64,allowed:&dyn Fn()->bool)->Result<Value,RuntimeError>{
         self.admitted(epoch)?;
         let control=crate::cua_driver::Control::default();
         {
@@ -34,10 +30,9 @@ impl Runner {
             let root=self.resources.root.parent().ok_or("CUA_RESOURCE_PATH")?.join("cua-runtime");
             let _=self.cua.set(crate::cua_driver::Image::verify(&root)?);
         }
-        let target=crate::cua_driver::Target{pid:pid.try_into().map_err(|_|"CUA_TARGET_REQUIRED")?,
-            window:hwnd.try_into().map_err(|_|"CUA_TARGET_REQUIRED")?};
+        let target=scope.target;
         let id=bundle::uuid()?;self.record(json!({"id":id,"phase":"start","operation":"cua_tree"}))?;
-        let result=self.cua.get().ok_or("CUA_RESOURCE_PATH")?.observe(&self.root,target,limit,interactive,control);
+        let result=self.cua.get().ok_or("CUA_RESOURCE_PATH")?.observe(&self.root,target,limit,interactive,control,&||self.admitted(epoch).is_ok() && allowed());
         self.record(json!({"id":id,"phase":"end","operation":"cua_tree","succeeded":result.is_ok()}))?;
         self.admitted(epoch)?;
         Ok(result?)

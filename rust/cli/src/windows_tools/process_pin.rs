@@ -5,8 +5,14 @@ use crate::runtime::RuntimeError;
 #[link(name="user32")]
 extern "system" {
     fn IsWindow(hwnd:isize)->i32;
+    fn GetWindow(hwnd:isize, command:u32)->isize;
     fn GetWindowThreadProcessId(hwnd:isize,pid:*mut u32)->u32;
     fn GetClassNameW(hwnd:isize,name:*mut u16,maximum:i32)->i32;
+}
+
+pub(super) fn directly_owned(hwnd:u64, parent:u64)->bool {
+    #[cfg(windows)] { hwnd!=parent && (unsafe { GetWindow(hwnd as isize, 4) }) as u64==parent }
+    #[cfg(not(windows))] { let _=(hwnd,parent); false }
 }
 
 // Independent, passive OS re-observation. A live process handle does not

@@ -79,10 +79,9 @@ impl Image {
         }
         Ok(Self{executable:executable_path,_pins:pins})
     }
-    pub(crate) fn observe(&self,state:&Path,target:Target,limit:usize,interactive:bool,control:Control)->io::Result<Value>{
-        if !cfg!(all(test,feature="qualification")){return Err(refused("CUA_STRICT_WINDOW_SCOPE_UNQUALIFIED"));}
-        let mut worker=Worker::open(&self.executable,state,target,control)?;
-        worker.tree(limit,interactive)
+    pub(crate) fn observe(&self,state:&Path,target:Target,limit:usize,interactive:bool,control:Control,allowed:&dyn Fn()->bool)->io::Result<Value>{
+        let mut worker=Worker::open(&self.executable,state,target,control,allowed)?;
+        worker.tree(limit,interactive,allowed)
     }
 }
 /// Shared with the provider before spawning. Revocation serializes only with a
@@ -112,7 +111,7 @@ impl Drop for Worker {
     }
 }
 impl Worker {
-    fn open(executable: &Path, state: &Path, target: Target, control:Control) -> io::Result<Self> {
+    fn open(executable: &Path, state: &Path, target: Target, control:Control, allowed:&dyn Fn()->bool) -> io::Result<Self> {
         let generation = crate::windows_tools::bundle::uuid().map_err(|_|refused("CUA_RANDOM_FAILURE"))?;
         let mut environment=BTreeMap::<OsString,OsString>::new();
         for key in ["SystemRoot","WINDIR","DISPLAY","WAYLAND_DISPLAY","XAUTHORITY","XDG_RUNTIME_DIR","DBUS_SESSION_BUS_ADDRESS","LANG"] {
@@ -125,19 +124,19 @@ impl Worker {
         let arguments=["__private-worker".into(),"--generation".into(),generation.clone()];
         {
             let mut state_guard=control.0.lock().map_err(|_|refused("CUA_STATE_UNAVAILABLE"))?;
-            if state_guard.0 || state_guard.1.is_some(){return Err(refused("CUA_REVOKED"));}
+            if state_guard.0 || state_guard.1.is_some() || !allowed(){return Err(refused("CUA_REVOKED"));}
             state_guard.1=Some(ContainedLauncher.launch(&StdioLaunch{executable,arguments:&arguments,cwd:state,environment:&environment})?);
         }
         let process=control;
         let mut worker = Self { process,generation,next:0,target };
         let ready=worker.exchange("initialize", None, json!({"host_bundle_id":HOST,"configured_driver":{
             "claude_code_compatibility":false,"authorization":{"allowed_modes":["standard"],"compatibility_mode":"standard",
-            "unrestricted_acknowledged":false,"max_session_ttl_seconds":60,"max_idle_ttl_seconds":30}}}))?;
+            "unrestricted_acknowledged":false,"max_session_ttl_seconds":60,"max_idle_ttl_seconds":30}}}),allowed)?;
         if ready["ready"] != true || ready["pid"].as_u64().is_none_or(|v| v==0) || ready["pid"]!=ready["metadata"]["pid"] || ready["host_bundle_id"] != HOST ||
             ready["metadata"]["driver_version"] != VERSION {return Err(refused("CUA_HANDSHAKE_MISMATCH"));}
         Ok(worker)
     }
-    fn exchange(&mut self, operation:&str, name:Option<&str>, arguments:Value) -> io::Result<Value> {
+    fn exchange(&mut self, operation:&str, name:Option<&str>, arguments:Value, allowed:&dyn Fn()->bool) -> io::Result<Value> {
         let id=self.next; self.next+=1;
         let mut request=json!({"protocol_version":1,"request_id":id,"generation":self.generation,
                                 "operation":operation,"arguments":arguments});
@@ -148,7 +147,7 @@ impl Worker {
         loop {
             if Instant::now()>=deadline{return Err(refused("CUA_TIMEOUT"));}
             let mut slot=self.process.0.lock().map_err(|_|refused("CUA_STATE_UNAVAILABLE"))?;
-            if slot.0 {return Err(refused("CUA_REVOKED"));}
+            if slot.0 || !allowed() {return Err(refused("CUA_REVOKED"));}
             let process=slot.1.as_deref_mut().ok_or_else(||refused("CUA_REVOKED"))?;
             if written<bytes.len() { match process.write_stdin(&bytes[written..]) {
                 Ok(0)=>return Err(refused("CUA_PIPE_CLOSED")),Ok(n)=>written+=n,
@@ -172,11 +171,11 @@ impl Worker {
         }
         Ok(response["result"].take())
     }
-    fn tree(&mut self, maximum: usize,interactive:bool) -> io::Result<Value> {
+    fn tree(&mut self, maximum: usize,interactive:bool,allowed:&dyn Fn()->bool) -> io::Result<Value> {
         let target=self.target;
         if !(1..=200).contains(&maximum) {return Err(refused("CUA_ELEMENT_LIMIT"));}
         let reply=self.exchange("call",Some("get_window_state"),json!({"pid":target.pid,"window_id":target.window,
-            "tree_format":"elements","include_screenshot":false,"max_elements":maximum,"timeout_ms":1200}))?;
+            "tree_format":"elements","include_screenshot":false,"max_elements":maximum,"timeout_ms":1200}),allowed)?;
         project_tree(&reply,target,maximum,interactive)
     }
 }
@@ -203,8 +202,14 @@ fn project_tree(reply:&Value,target:Target,maximum:usize,interactive:bool)->io::
         // No opaque Cua tokens, password values, raw tool advice or sibling windows cross the bridge.
         elements.push(Value::Object(projected));
     }
+    let owned_windows=match frame.get("owned_windows"){
+        None=>Vec::new(),
+        Some(rows)=>rows.as_array().filter(|rows|rows.len()<=200).ok_or_else(||refused("CUA_INVALID_OWNED_WINDOWS"))?
+            .iter().map(|row|row["window_id"].as_u64().filter(|id|*id>0).ok_or_else(||refused("CUA_INVALID_OWNED_WINDOWS")))
+            .collect::<io::Result<Vec<_>>>()?,
+    };
     Ok(json!({"elements":elements,"truncated":frame["truncated"].as_bool().unwrap_or(true),
-        "degraded":frame["degraded"]==true || frame["elements_complete"]==false}))
+        "degraded":frame["degraded"]==true || frame["elements_complete"]==false,"owned_windows":owned_windows}))
 }
 #[cfg(test)]
 mod tests {

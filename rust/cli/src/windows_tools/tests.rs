@@ -22,7 +22,7 @@ fn config() -> WindowsToolsConfig {
     use sha2::{Digest, Sha256};
     let seal:String=Sha256::digest(manifest).iter().map(|b|format!("{b:02x}")).collect();
     assert_eq!(seal,std::env::var("AGENT_BRIDGE_NATIVE_TEST_MANIFEST_SHA256").expect("externally pinned native manifest"));
-    WindowsToolsConfig { bundle_root: root, manifest_sha256: seal,
+    WindowsToolsConfig { bundle_root: root, manifest_sha256: seal, interactive_app: None,
         state_root: std::env::temp_dir().join(format!("ab-native-tests-{}-{}", std::process::id(), TEST_ID.fetch_add(1,Ordering::Relaxed))) }
 }
 fn native_config(config: &WindowsToolsConfig) -> AgentDesktopConfig {
@@ -103,7 +103,10 @@ struct Rig {
 }
 impl Rig {
     fn new(bindings: Vec<crate::agent_desktop::DesktopBinding>) -> Self {
-        let config=config(); eprintln!("native fixture state root={}",config.state_root.display()); let profile=ProfileControl::new(DesktopProfile::FullyUnlocked);
+        Self::for_app(bindings, None)
+    }
+    fn for_app(bindings: Vec<crate::agent_desktop::DesktopBinding>,app:Option<PathBuf>) -> Self {
+        let mut config=config();config.interactive_app=app; eprintln!("native fixture state root={}",config.state_root.display()); let profile=ProfileControl::new(DesktopProfile::FullyUnlocked);
         let mut catalog=Vec::new(); let mut handlers=ToolMapHandler::new(); let mut native=native_config(&config); native.desktops=bindings;
         let (desktops,desktop_owner)=agent_desktop::attach(native,profile.clone(),Arc::new(|task,context| {
             if task == "fixture-task" && context == "fixture-context" {Ok(())} else {Err("TEST_TASK_BINDING_INVALID".into())}
@@ -179,9 +182,15 @@ fn selectors(snapshot:&Value)->std::collections::BTreeMap<String,String> {
 /// the Cua worker against a desktop fixture owned by the test, never other apps.
 #[test]
 fn cua_semantic_snapshot_and_refusals_cross_real_gateway(){
-    let rig=Rig::new(vec![]);let fixture=Fixture::passive();
+    let fixture=Fixture::passive();
+    let unapproved=Rig::new(vec![]);
+    let id=select_fixture(&unapproved,&fixture,None);
+    assert_eq!(unapproved.snapshot(&id,None,false)["result"]["content"][0]["text"],"CUA_INTERACTIVE_APP_APPROVAL_REQUIRED");
+    unapproved.close();
+    let rig=Rig::for_app(vec![],Some(PathBuf::from(std::env::var_os("AGENT_BRIDGE_NATIVE_TEST_FIXTURE").unwrap())));
     let id=select_fixture(&rig,&fixture,None);
     let snap=text_value(&rig.snapshot(&id,None,false));
+    assert_eq!(snap["scope"],"interactive-app-with-owned-dialogs");
     assert_eq!(snap["window"]["window_id"],id);
     assert!(snap["elements"].as_array().unwrap().iter().any(|el|el["automationId"]=="ValueBox"),"{snap}");
     assert_eq!(snap["supported_actions"],json!(["wait"]));
@@ -192,6 +201,9 @@ fn cua_semantic_snapshot_and_refusals_cross_real_gateway(){
     assert_eq!(rig.call("desktop_ui_action",args)["result"]["content"][0]["text"],"UI_OBSERVATION_EXPIRED_OR_CONSUMED");
     assert_ne!(fixture.read()["value"],"not-written");
     let unknown=rig.snapshot(&id,None,true);assert_eq!(unknown["result"]["content"][0]["text"],"UI_EXACT_PASSIVE_UNQUALIFIED");
+    let id=select_fixture(&rig,&fixture,None);
+    rig.profile.review_authority().latch_emergency_shutdown();
+    assert_eq!(rig.snapshot(&id,None,false)["result"]["content"][0]["text"],"CUA_REVOKED");
     drop(fixture);rig.close();
 }
 #[test]

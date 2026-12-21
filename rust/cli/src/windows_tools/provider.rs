@@ -19,7 +19,9 @@ struct WindowRecord { native: NativeWindow, app: String, observed: Instant, proc
 #[derive(Clone)]
 struct Observation { window_id: String, window: NativeWindow, epoch: u64, created: Instant, lease: Option<(String, DesktopLease)> }
 struct State { epoch: u64, windows: BTreeMap<String, WindowRecord>, observations: BTreeMap<String, Observation> }
-struct Runtime { runner: Runner, desktops: AgentDesktopHandle, profile: ProfileControl, state: Mutex<State>, serial: Mutex<()> }
+struct Runtime { runner: Runner, desktops: AgentDesktopHandle, profile: ProfileControl, state: Mutex<State>, serial: Mutex<()>,
+    interactive_app: Option<std::path::PathBuf> }
+pub(super) struct InteractiveApp {pub(super) target: crate::cua_driver::Target, dialogs: Vec<u64>}
 struct Capture { tree: bool, screenshot: bool, interactive: bool, maximum: usize }
 struct Action { name: String, wait: Duration }
 
@@ -154,23 +156,59 @@ impl Runtime {
         if self.desktops.current_desktop()?!=current_desktop {return Err("UI_DESKTOP_CHANGED_DURING_CAPTURE".into());}
         Ok(window)
     }
-    fn capture(&self, id: &str, record: &WindowRecord, options: Capture, lease: Option<(String, DesktopLease)>, epoch: u64) -> Result<ToolCallResult, RuntimeError> {
-        let result=self.capture_verified(id,record,options,lease,epoch);
+    fn interactive_scope(&self, record:&WindowRecord, lease:Option<&(String,DesktopLease)>) -> Result<InteractiveApp,RuntimeError>{
+        let root=&record.native;
+        if lease.is_some() || !self.interactive_app.as_ref().and_then(|p|p.to_str()).is_some_and(|p|p.replace('/',"\\").eq_ignore_ascii_case(&root.image)){
+            return Err("CUA_INTERACTIVE_APP_APPROVAL_REQUIRED".into());
+        }
+        if !root.visible || self.desktops.current_desktop()? != root.desktop_id {
+            return Err("CUA_APPROVED_APP_MUST_BE_ON_ACTIVE_DESKTOP".into());
+        }
+        let mut dialogs=Vec::new();
+        for (hwnd,pid) in self.desktops.window_candidates()? {
+            if !super::process_pin::directly_owned(hwnd,root.hwnd){continue;}
+            if pid!=root.pid {return Err("CUA_FOREIGN_OWNED_WINDOW".into());}
+            let dialog=self.desktops.window(hwnd)?;
+            if dialog.pid!=root.pid || dialog.birth!=root.birth || dialog.desktop_id!=root.desktop_id || dialog.is_hud
+                || reject_hud(&dialog).is_err() || !super::process_pin::directly_owned(hwnd,root.hwnd){
+                return Err("CUA_FOREIGN_OWNED_WINDOW".into());
+            }
+            record.process.verify(&dialog)?;
+            dialogs.push(hwnd);
+        }
+        Ok(InteractiveApp{target:crate::cua_driver::Target{
+            pid:root.pid.try_into().map_err(|_|"CUA_TARGET_REQUIRED")?,window:root.hwnd.try_into().map_err(|_|"CUA_TARGET_REQUIRED")?,
+        },dialogs})
+    }
+    fn capture(&self, id: &str, record: &WindowRecord, options: Capture, lease: Option<(String, DesktopLease)>, epoch: u64, allowed:&dyn Fn()->bool) -> Result<ToolCallResult, RuntimeError> {
+        let result=self.capture_verified(id,record,options,lease,epoch,allowed);
         if result.is_err(){self.invalidate_window(id)?;}
         result
     }
-    fn capture_verified(&self, id: &str, record: &WindowRecord, options: Capture, lease: Option<(String, DesktopLease)>, epoch: u64) -> Result<ToolCallResult, RuntimeError> {
+    fn capture_verified(&self, id: &str, record: &WindowRecord, options: Capture, lease: Option<(String, DesktopLease)>, epoch: u64, allowed:&dyn Fn()->bool) -> Result<ToolCallResult, RuntimeError> {
         if options.screenshot {return Err("UI_EXACT_PASSIVE_UNQUALIFIED".into());}
+        if !allowed(){return Err("CUA_REVOKED".into());}
         let current_desktop=self.desktops.current_desktop()?;
         self.recheck_capture(record,lease.as_ref(),epoch,&current_desktop)?;
         let observation=bundle::uuid()?;
         let tree = if options.tree {
-            Some(self.runner.cua_tree(record.native.pid, record.native.hwnd, options.maximum, options.interactive, epoch)?)
+            let scope=self.interactive_scope(record,lease.as_ref())?;
+            let tree=self.runner.cua_tree(&scope, options.maximum, options.interactive, epoch, allowed)?;
+            let native=self.recheck_capture(record,lease.as_ref(),epoch,&current_desktop)?;
+            let updated=self.interactive_scope(&WindowRecord{native,..record.clone()},lease.as_ref())?;
+            if tree["owned_windows"].as_array().is_none_or(|rows|rows.iter().any(|row|
+                row.as_u64().is_none_or(|id|!scope.dialogs.contains(&id)||!updated.dialogs.contains(&id)))){
+                return Err("CUA_OWNED_WINDOW_CHANGED".into());
+            }
+            Some(tree)
         } else { None };
         let refreshed = self.recheck_capture(record,lease.as_ref(),epoch,&current_desktop)?;
+        if !allowed(){return Err("CUA_REVOKED".into());}
         let observed_record=WindowRecord{native:refreshed.clone(),app:record.app.clone(),observed:Instant::now(),process:record.process.clone()};
-        let mut metadata = json!({"computer_observation_id":observation,"captured_at":timestamp()?,"window":public_window(id, &observed_record)});
+        let mut metadata = json!({"screenshot_capability":false,"computer_observation_id":observation,"captured_at":timestamp()?,"window":public_window(id, &observed_record)});
         if let Some(tree) = tree {
+            metadata["backend"] = json!("cua-driver");
+            metadata["scope"] = json!("interactive-app-with-owned-dialogs");
             metadata["semantic_tree_status"] = json!(if tree["degraded"] == true {"limited"} else {"available"});
             metadata["supported_actions"] = json!(["wait"]);
             metadata["action_capability"] = json!(false);
@@ -187,7 +225,7 @@ impl Runtime {
         }
         Ok(ToolCallResult::text(metadata.to_string()))
     }
-    fn snapshot(&self, args: &Map<String,Value>, epoch: u64) -> Result<ToolCallResult,RuntimeError> {
+    fn snapshot(&self, args: &Map<String,Value>, epoch: u64, allowed:&dyn Fn()->bool) -> Result<ToolCallResult,RuntimeError> {
         let lease = self.lease(args)?;
         let (id, record) = if let Some(id) = args.get("window_id").and_then(Value::as_str) {
             (id.to_owned(), self.resolve(id, lease.as_ref())?)
@@ -199,9 +237,9 @@ impl Runtime {
             (self.issue_window(target.clone())?, target)
         };
         self.capture(&id, &record, Capture { tree:flag(args,"include_tree",true), screenshot:flag(args,"include_screenshot",false),
-            interactive:flag(args,"interactive_only",true), maximum:number(args,"max_elements",80) as usize }, lease, epoch)
+            interactive:flag(args,"interactive_only",true), maximum:number(args,"max_elements",80) as usize }, lease, epoch, allowed)
     }
-    fn action(&self, args: &Map<String,Value>, epoch: u64, profile: DesktopProfile) -> Result<ToolCallResult,RuntimeError> {
+    fn action(&self, args: &Map<String,Value>, epoch: u64, profile: DesktopProfile,allowed:&dyn Fn()->bool) -> Result<ToolCallResult,RuntimeError> {
         let id = string(args,"window_id")?; let observation_id = string(args,"computer_observation_id")?;
         let observation = self.state.lock().map_err(|_| "UI_STATE_UNAVAILABLE")?.observations.remove(observation_id).ok_or("UI_OBSERVATION_EXPIRED_OR_CONSUMED")?;
         if observation.window_id != id || observation.epoch != epoch || observation.created.elapsed() > OBSERVATION_TTL {
@@ -235,7 +273,7 @@ impl Runtime {
         if let Err(error)=record.process.verify(&before){self.invalidate_window(id)?;return Err(error);}
         self.target_safe(&before, lease.as_ref())?;
         self.runner.admitted(epoch)?;
-        let effect=self.pause(action.wait,epoch);
+        let effect=self.pause(action.wait,epoch,allowed);
         if let Err(error) = effect { return Ok(partial(&action.name, &error, false)); }
         let verified=(||->Result<NativeWindow,RuntimeError>{
             let window=self.desktops.window(record.native.hwnd)?;
@@ -252,7 +290,7 @@ impl Runtime {
         let mode = args.get("observe_after").and_then(Value::as_str).unwrap_or("tree");
         if mode == "none" { return Ok(ToolCallResult::text(json!({"action":action.name,"succeeded":true,"observation_required_before_next_action":true}).to_string())); }
         let refreshed = WindowRecord { native:refreshed, app:record.app, observed:Instant::now(), process:record.process };
-        let mut result = match self.capture(id,&refreshed,Capture {tree:matches!(mode,"tree"|"both"),screenshot:matches!(mode,"screenshot"|"both"),interactive:true,maximum:80},lease,epoch) {
+        let mut result = match self.capture(id,&refreshed,Capture {tree:matches!(mode,"tree"|"both"),screenshot:matches!(mode,"screenshot"|"both"),interactive:true,maximum:80},lease,epoch,allowed) {
             Ok(result) => result, Err(error) => return Ok(partial(&action.name,&error,true)),
         };
         if let Some(ToolContent::Text {text}) = result.content.first_mut() {
@@ -260,22 +298,28 @@ impl Runtime {
         }
         Ok(result)
     }
-    fn pause(&self, duration: Duration, epoch: u64) -> Result<(),RuntimeError> {
+    fn pause(&self, duration: Duration, epoch: u64, allowed:&dyn Fn()->bool) -> Result<(),RuntimeError> {
         let deadline = Instant::now() + duration;
-        loop { self.runner.admitted(epoch)?; let now = Instant::now(); if now >= deadline { return Ok(()); } std::thread::sleep((deadline-now).min(Duration::from_millis(20))); }
+        loop { self.runner.admitted(epoch)?; if !allowed(){return Err("CUA_REVOKED".into());} let now = Instant::now(); if now >= deadline { return Ok(()); } std::thread::sleep((deadline-now).min(Duration::from_millis(20))); }
     }
     fn dispatch(&self, name: &str, args: Map<String,Value>) -> Result<ToolCallResult,RuntimeError> {
-        let profile = self.profile.read()?;
-        if rank(*profile) < rank(DesktopProfile::FullControl) { return Err("PROFILE_FULL_CONTROL_REQUIRED".into()); }
-        let _operation = self.serial.lock().map_err(|_| "UI_STATE_UNAVAILABLE")?; let epoch = self.state_epoch()?;
+        let _operation = self.serial.lock().map_err(|_| "UI_STATE_UNAVAILABLE")?;
+        let authority=self.profile.review_authority();
+        let stamp=authority.stamp();
+        let allowed=||!authority.stop_changed(stamp) && !authority.profile_changed(stamp);
+        let profile = *self.profile.read()?;
+        if rank(profile) < rank(DesktopProfile::FullControl) { return Err("PROFILE_FULL_CONTROL_REQUIRED".into()); }
+        if !allowed(){return Err("CUA_REVOKED".into());}
+        let epoch = self.state_epoch()?;
         match name {
             "desktop_ui_windows" => {
                 let lease = self.lease(&args)?; let records = self.list(args.get("app").and_then(Value::as_str),flag(&args,"include_untitled",false),lease.as_ref())?;
                 let mut windows = Vec::new(); for record in records { let id = self.issue_window(record.clone())?; windows.push(public_window(&id,&record)); }
-                self.runner.admitted(epoch)?; Ok(ToolCallResult::text(json!(windows).to_string()))
+                self.runner.admitted(epoch)?; if !allowed(){return Err("CUA_REVOKED".into());}
+                Ok(ToolCallResult::text(json!(windows).to_string()))
             }
-            "desktop_ui_snapshot" => self.snapshot(&args,epoch),
-            "desktop_ui_action" => self.action(&args,epoch,*profile),
+            "desktop_ui_snapshot" => self.snapshot(&args,epoch,&allowed),
+            "desktop_ui_action" => self.action(&args,epoch,profile,&allowed),
             _ => Err("UI_TOOL_UNKNOWN".into()),
         }
     }
@@ -297,7 +341,7 @@ pub(super) fn attach(config: WindowsToolsConfig, profile: ProfileControl, deskto
     catalog: &mut Vec<ToolDefinition>, handlers: &mut ToolMapHandler) -> Result<ProviderOwner,RuntimeError> {
     let resources = Arc::new(Resources::verify(&config.bundle_root,&config.manifest_sha256)?);
     let runner = Runner::new(resources,&config.state_root)?;
-    let runtime = Arc::new(Runtime { runner,desktops,profile,state:Mutex::new(State {epoch:1,windows:BTreeMap::new(),observations:BTreeMap::new()}),serial:Mutex::new(()) });
+    let runtime = Arc::new(Runtime { runner,desktops,profile,interactive_app:config.interactive_app,state:Mutex::new(State {epoch:1,windows:BTreeMap::new(),observations:BTreeMap::new()}),serial:Mutex::new(()) });
     let revoke = runtime.clone(); let shutdown = runtime.clone();
     let owner = ProviderOwner::new(Arc::new(move||revoke.runner.close(false)),Arc::new(move||shutdown.runner.close(true)));
     for definition in super::definitions()?.into_iter().filter(|definition| definition.name.starts_with("desktop_ui_")) {
