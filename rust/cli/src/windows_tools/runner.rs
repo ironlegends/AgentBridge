@@ -19,7 +19,7 @@ impl Runner {
         Ok(Self { resources,cua:std::sync::OnceLock::new(), root, _pins: pins, log: Mutex::new(()),active:Mutex::new(None),
             closed: AtomicBool::new(false), epoch: AtomicU64::new(1),view:Mutex::new(None) })
     }
-    pub(super) fn cua_tree(&self,scope:&super::provider::InteractiveApp,limit:usize,interactive:bool,epoch:u64,allowed:&dyn Fn()->bool)->Result<(Value,crate::cua_driver::Worker),RuntimeError>{
+    pub(super) fn cua_view(&self,scope:&super::provider::InteractiveApp,options:&crate::cua_driver::Options,epoch:u64,allowed:&dyn Fn()->bool)->Result<(crate::cua_driver::View,crate::cua_driver::Worker),RuntimeError>{
         self.admitted(epoch)?;
         self.view.lock().map_err(|_|"CUA_STATE_UNAVAILABLE")?.take();
         let control=crate::cua_driver::Control::default();
@@ -33,9 +33,9 @@ impl Runner {
             let _=self.cua.set(crate::cua_driver::Image::verify(&root)?);
         }
         let target=scope.target;
-        let id=bundle::uuid()?;self.record(json!({"id":id,"phase":"start","operation":"cua_tree"}))?;
-        let result=self.cua.get().ok_or("CUA_RESOURCE_PATH")?.observe(&self.root,target,limit,interactive,control,&||self.admitted(epoch).is_ok() && allowed());
-        self.record(json!({"id":id,"phase":"end","operation":"cua_tree","succeeded":result.is_ok()}))?;
+        let id=bundle::uuid()?;self.record(json!({"id":id,"phase":"start","operation":"cua_view"}))?;
+        let result=self.cua.get().ok_or("CUA_RESOURCE_PATH")?.observe(&self.root,target,options,control,&||self.admitted(epoch).is_ok() && allowed());
+        self.record(json!({"id":id,"phase":"end","operation":"cua_view","succeeded":result.is_ok()}))?;
         self.admitted(epoch)?;
         Ok(result?)
     }

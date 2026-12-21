@@ -6,6 +6,7 @@ license = "Apache-2.0"
 publish = false
 
 [dependencies]
+base64 = "0.23.1"
 hex = "0.4"
 getrandom = "0.4"
 agent-bridge-import = { path = "../import" }

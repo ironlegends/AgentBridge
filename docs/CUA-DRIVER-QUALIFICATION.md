@@ -18,14 +18,17 @@ readback; clicks may execute without an effect receipt and are never replayed.
 | --- | --- |
 | Windows Workstation MCP | File bundle pins, scope without approval, approved semantic click and text replacement, observable app effects, invalid input/replay, STOP, and dedicated-desktop lease boundary. |
 | Windows private Cua driver | Both approved main and owned dialog edits changed, and the dialog checkbox toggled. A sibling-window token with the same PID was refused for the main window, sibling text unchanged. The fixture foreground witness did not change. |
-| Windows RSCode 1.151.0.4 | An isolated profile opened Manage then Settings through Workstation MCP semantic Invoke. A separate target-window-only visual witness showed the real Settings panel; the measured foreground HWND was unchanged. Menu names are redacted unless their classification is known, so the test used an exact-app, read-only witness to identify them. Neither search field provided an actionable UIA Edit. No remote OAuth claim. |
+| Windows RSCode 1.151.0.5 | An isolated instance opened Manage then Settings through Workstation MCP using genuine UIA Name and semantic Invoke. MCP returned exact-window PNGs from Cua Windows Graphics Capture: they show the real menu and Settings panel. Foreground HWND unchanged, consumed observation and capture after STOP or profile downgrade refused. No actionable UIA Edit in RSCode Settings; no remote OAuth claim. |
 | Linux | Agent Bridge Linux build and earlier direct Xvfb Cua window selection, not Cua effects through the Linux gateway. |
 | macOS | Upstream archive and target pins only. No native validation claimed. |
 
-**Remaining scope:** Workstation screenshots, scrolling/dragging, batch/global
-keys and passive leased desktop effects are not yet qualified. The derivative
-has a WGC-only Windows capture path, but the gateway does not expose an
-unqualified image path. Cua does not return an HWND per observed UIA row, so
+The Windows screenshot is captured only from the approved application
+window; no desktop capture or composited fallback is offered. Names come
+from UIA Name for supported controls, never a value, help text or MSAA
+fallback. Screenshot availability can vary by window/minimization.
+
+**Remaining scope:** Scrolling/dragging, batch/global keys, physical clicks
+and passive leased desktop effects are not yet qualified. Cua does not return an HWND per observed UIA row, so
 Tree reads are app-scoped, not a proof of isolation from a transient owned
 dialog; the action itself verifies its selected UIA element's native root.
 The separately approved Windows, Linux and macOS local-window backend remains

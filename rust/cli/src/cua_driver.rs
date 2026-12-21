@@ -11,7 +11,16 @@ use std::time::{Duration, Instant};
 
 const VERSION: &str = "0.81.1";
 const HOST: &str = "org.agentbridge.desktop";
-const LIMIT: u64 = 2 * 1024 * 1024;
+const LIMIT: u64 = 4 * 1024 * 1024;
+const MAX_PNG_EDGE: u64 = 768;
+use base64::{engine::general_purpose::STANDARD as B64, Engine as _};
+
+pub(crate) struct Options {
+    pub tree:bool, pub screenshot:bool, pub interactive:bool, pub maximum:usize,
+}
+pub(crate) struct View {
+    pub tree:Option<Value>, pub png:Option<(String,u64,u64)>, pub owned_windows:Vec<u64>,
+}
 fn refused(s: &'static str) -> io::Error { io::Error::other(s) }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -24,7 +33,7 @@ impl Image {
         use std::io::Read;
         use sha2::{Digest,Sha256};
         #[cfg(all(target_os="windows",target_arch="x86_64"))]
-        const FILES:&[(&str,&str)]=&[("cua-driver.exe","f7f26df9753d20ecec0f606a895db9055110ad4a8b73d5667d2ac96f1b81d1c7"),
+        const FILES:&[(&str,&str)]=&[("cua-driver.exe","c09d4a44bdcbe9a7031df11a340bd999489b69247960bc46bd1471c7a02acb1b"),
                                  ("cua-driver-uia.exe","d0b1812ef18b8216fc840f5c387eb450add40758a5c09884b5737be221e1746b")];
         #[cfg(all(target_os="linux",target_arch="x86_64"))]
         const FILES:&[(&str,&str)]=&[("cua-driver","583e9f3eb54a9b8bb583fbfab919dd27fb008dff38aa2e6529479fef2c6fc6ce")];
@@ -79,9 +88,9 @@ impl Image {
         }
         Ok(Self{executable:executable_path,_pins:pins})
     }
-    pub(crate) fn observe(&self,state:&Path,target:Target,limit:usize,interactive:bool,control:Control,allowed:&dyn Fn()->bool)->io::Result<(Value,Worker)>{
+    pub(crate) fn observe(&self,state:&Path,target:Target,options:&Options,control:Control,allowed:&dyn Fn()->bool)->io::Result<(View,Worker)>{
         let mut worker=Worker::open(&self.executable,state,target,control,allowed)?;
-        Ok((worker.tree(limit,interactive,allowed)?,worker))
+        Ok((worker.snapshot(options,allowed)?,worker))
     }
 }
 /// Shared with the provider before spawning. Revocation serializes only with a
@@ -177,12 +186,13 @@ impl Worker {
         }
         Ok(response["result"].take())
     }
-    fn tree(&mut self, maximum: usize,interactive:bool,allowed:&dyn Fn()->bool) -> io::Result<Value> {
+    fn snapshot(&mut self, options:&Options,allowed:&dyn Fn()->bool) -> io::Result<View> {
         let target=self.target;
-        if !(1..=200).contains(&maximum) {return Err(refused("CUA_ELEMENT_LIMIT"));}
+        if !(1..=200).contains(&options.maximum) {return Err(refused("CUA_ELEMENT_LIMIT"));}
         let reply=self.exchange("call",Some("get_window_state"),json!({"pid":target.pid,"window_id":target.window,
-            "tree_format":"elements","include_screenshot":false,"max_elements":maximum,"timeout_ms":1200}),allowed)?;
-        project_tree(&reply,target,maximum,interactive,&mut self.selectors)
+            "tree_format":"elements","include_accessibility_tree":options.tree,"include_screenshot":options.screenshot,
+            "max_image_dimension":MAX_PNG_EDGE,"max_elements":options.maximum,"timeout_ms":1200}),allowed)?;
+        read_view(&reply,target,options,&mut self.selectors)
     }
     pub(crate) fn bound_idle(&mut self,ttl:Duration)->io::Result<()> {
         let (wake,wait)=std::sync::mpsc::channel();
@@ -206,24 +216,59 @@ impl Worker {
     }
 }
 
-fn project_tree(reply:&Value,target:Target,maximum:usize,interactive:bool,selectors:&mut BTreeMap<String,(String,bool,bool)>)->io::Result<Value>{
-    if reply["content"].as_array().is_none_or(|parts| parts.iter().any(|part|part["type"]!="text")) {
-        return Err(refused("CUA_UNEXPECTED_CONTENT"));
-    }
+fn read_view(reply:&Value,target:Target,opts:&Options,selectors:&mut BTreeMap<String,(String,bool,bool)>)->io::Result<View>{
     let frame=&reply["structuredContent"];
     let id=frame["window_id"].as_u64().or_else(||frame["window_id"].as_str()?.parse().ok());
-    if frame["pid"]!=target.pid.get() || id!=Some(target.window.get()) {
-        return Err(refused("CUA_WINDOW_CHANGED"));
+    if frame["pid"]!=target.pid.get() || id!=Some(target.window.get()) {return Err(refused("CUA_WINDOW_CHANGED"));}
+    let parts=reply["content"].as_array().ok_or_else(||refused("CUA_UNEXPECTED_CONTENT"))?;
+    let mut png=None;
+    for part in parts {
+        if part["type"]=="text" { continue; }
+        if !opts.screenshot || png.is_some() || part["type"]!="image" {return Err(refused("CUA_UNEXPECTED_CONTENT"));}
+        png=Some(window_png(frame,part)?);
     }
+    if opts.screenshot && png.is_none(){return Err(refused("CUA_WINDOW_IMAGE_UNAVAILABLE"));}
+    let owned_windows=match frame.get("owned_windows"){
+        None=>Vec::new(),
+        Some(rows)=>rows.as_array().filter(|rows|rows.len()<=200).ok_or_else(||refused("CUA_INVALID_OWNED_WINDOWS"))?
+            .iter().map(|row|row["window_id"].as_u64().filter(|id|*id>0).ok_or_else(||refused("CUA_INVALID_OWNED_WINDOWS")))
+            .collect::<io::Result<Vec<_>>>()?,
+    };
+    let tree=if opts.tree {Some(project_tree(frame,opts.maximum,opts.interactive,selectors)?)}else{None};
+    Ok(View{tree,png,owned_windows})
+}
+
+fn window_png(frame:&Value,part:&Value)->io::Result<(String,u64,u64)>{
+    let bad=||refused("CUA_INVALID_WINDOW_IMAGE");
+    if frame["screenshot_frame_valid"]!=true || !matches!(frame.get("screenshot_composited"),None|Some(Value::Bool(false)))
+        || frame.get("screenshot_error").is_some() || frame.get("screenshot_file_path").is_some()
+        || frame["screenshot_mime_type"]!="image/png" || part["mimeType"]!="image/png" {return Err(bad());}
+    let dimension=|key:&str|frame[key].as_u64().filter(|d|(1..=MAX_PNG_EDGE).contains(d)).ok_or_else(bad);
+    let (width,height)=(dimension("screenshot_width")?,dimension("screenshot_height")?);
+    let data=part["data"].as_str().filter(|s|s.len() as u64<=LIMIT).ok_or_else(bad)?;
+    let bytes=B64.decode(data).map_err(|_|bad())?;
+    if bytes.len()<45 || &bytes[..16]!=b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR" ||
+        u64::from(u32::from_be_bytes(bytes[16..20].try_into().map_err(|_|bad())?))!=width ||
+        u64::from(u32::from_be_bytes(bytes[20..24].try_into().map_err(|_|bad())?))!=height {
+        return Err(bad());
+    }
+    Ok((data.to_owned(),width,height))
+}
+
+fn project_tree(frame:&Value,maximum:usize,interactive:bool,selectors:&mut BTreeMap<String,(String,bool,bool)>)->io::Result<Value>{
     let rows=frame["elements"].as_array().filter(|rows|rows.len()<=maximum).ok_or_else(||refused("CUA_ELEMENT_LIMIT"))?;
     let mut elements=Vec::with_capacity(rows.len());
     for row in rows {
         let actions=row["actions"].as_array();
         if interactive && !actions.is_some_and(|a|!a.is_empty()){continue;}
         let mut projected=serde_json::Map::new();
-        for (source,dest) in [("role","type"),("label","name"),("automation_id","automationId"),("enabled","isEnabled")] {
-            if source=="label" && row["is_password"]!=false {continue;}
+        for (source,dest) in [("role","type"),("automation_id","automationId"),("enabled","isEnabled")] {
             if let Some(value)=row.get(source){if value.is_string()||value.is_boolean(){ projected.insert(dest.into(),value.clone());}}
+        }
+        if row["is_password"]!=true {
+            if let Some(name)=row["agent_bridge_uia_name"].as_str().filter(|name|name.len()<=256&&!name.is_empty()&&!name.chars().any(char::is_control)){
+                projected.insert("name".into(),json!(name));
+            }
         }
         if row["enabled"]==true {
             let role=row["role"].as_str().unwrap_or("");
@@ -238,36 +283,46 @@ fn project_tree(reply:&Value,target:Target,maximum:usize,interactive:bool,select
                 let selector=format!("cua:{}",elements.len());
                 selectors.insert(selector.clone(),(token.to_owned(),click,edit));
                 projected.insert("selector".into(),json!(selector));
+                projected.insert("actions".into(),if edit {json!(["set_value"])} else {json!(["invoke","click"])});
             }
         }
         // No opaque Cua tokens, password values, raw tool advice or sibling windows cross the bridge.
         elements.push(Value::Object(projected));
     }
-    let owned_windows=match frame.get("owned_windows"){
-        None=>Vec::new(),
-        Some(rows)=>rows.as_array().filter(|rows|rows.len()<=200).ok_or_else(||refused("CUA_INVALID_OWNED_WINDOWS"))?
-            .iter().map(|row|row["window_id"].as_u64().filter(|id|*id>0).ok_or_else(||refused("CUA_INVALID_OWNED_WINDOWS")))
-            .collect::<io::Result<Vec<_>>>()?,
-    };
     Ok(json!({"elements":elements,"truncated":frame["truncated"].as_bool().unwrap_or(true),
-        "degraded":frame["degraded"]==true || frame["elements_complete"]==false,"owned_windows":owned_windows}))
+        "degraded":frame["degraded"]==true || frame["elements_complete"]==false}))
 }
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test] fn window_png_is_only_from_the_approved_non_composited_target(){
+        let target=Target{pid:3.try_into().unwrap(),window:4.try_into().unwrap()};
+        let opts=Options{tree:false,screenshot:true,interactive:false,maximum:1};
+        let png="iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVQIHWP4z8DwHwAFgAI/ScLbtAAAAABJRU5ErkJggg==";
+        let mut r=json!({"content":[{"type":"image","mimeType":"image/png","data":png}],"structuredContent":{
+            "pid":3,"window_id":4,"screenshot_mime_type":"image/png","screenshot_frame_valid":true,"screenshot_width":1,"screenshot_height":1}});
+        let mut selectors=BTreeMap::new();
+        assert_eq!(read_view(&r,target,&opts,&mut selectors).unwrap().png.unwrap(),(png.into(),1,1));
+        r["structuredContent"]["screenshot_width"]=json!(2);
+        assert!(read_view(&r,target,&opts,&mut selectors).is_err());
+        r["structuredContent"]["screenshot_width"]=json!(1);
+        r["structuredContent"]["screenshot_composited"]=json!(true);
+        assert!(read_view(&r,target,&opts,&mut selectors).is_err());
+    }
     #[test] fn only_approved_window_and_projection(){
         let t=Target{pid:3.try_into().unwrap(),window:4.try_into().unwrap()};
         let mut reply=json!({"content":[{"type":"text","text":"ignored"}],"structuredContent":{
             "pid":3,"window_id":"4","elements":[
-                {"role":"Edit","label":"secret","value":"secret","element_token":"private","is_password":true,"enabled":true,"actions":["set_value","invoke"]},
-                {"role":"MenuItem","label":"command","element_token":"menu","enabled":true,"actions":["invoke"]},
+                {"role":"Edit","label":"secret","value":"secret","agent_bridge_uia_name":"secret","element_token":"private","is_password":true,"enabled":true,"actions":["set_value","invoke"]},
+                {"role":"MenuItem","label":"untrusted label","agent_bridge_uia_name":"command","element_token":"menu","enabled":true,"actions":["invoke"]},
                 {"role":"MenuItem","label":"other","element_token":"toggle","enabled":true,"actions":["toggle"]}]}});
         let mut selectors=BTreeMap::new();
-        assert_eq!(project_tree(&reply,t,3,false,&mut selectors).unwrap()["elements"],json!([
-            {"type":"Edit","isEnabled":true},{"type":"MenuItem","isEnabled":true,"selector":"cua:1"},{"type":"MenuItem","isEnabled":true}]));
+        let opts=Options{tree:true,screenshot:false,interactive:false,maximum:3};
+        assert_eq!(read_view(&reply,t,&opts,&mut selectors).unwrap().tree.unwrap()["elements"],json!([
+            {"type":"Edit","isEnabled":true},{"type":"MenuItem","isEnabled":true,"name":"command","selector":"cua:1","actions":["invoke","click"]},{"type":"MenuItem","isEnabled":true}]));
         assert_eq!(selectors,BTreeMap::from([("cua:1".into(),("menu".into(),true,false))]));
-        reply["structuredContent"]["window_id"]=json!(7);assert!(project_tree(&reply,t,3,false,&mut BTreeMap::new()).is_err());
+        reply["structuredContent"]["window_id"]=json!(7);assert!(read_view(&reply,t,&opts,&mut BTreeMap::new()).is_err());
         reply["structuredContent"]["window_id"]=json!(4);reply["content"][0]["type"]=json!("image");
-        assert!(project_tree(&reply,t,3,false,&mut BTreeMap::new()).is_err());
+        assert!(read_view(&reply,t,&opts,&mut BTreeMap::new()).is_err());
     }
 }

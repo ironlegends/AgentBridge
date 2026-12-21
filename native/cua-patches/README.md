@@ -12,7 +12,7 @@ cargo build --offline --locked -p cua-driver --bin cua-driver --config profile.d
 ```
 
 The Windows packager accepts only the locally qualified CLI
-`f7f26df9753d20ecec0f606a895db9055110ad4a8b73d5667d2ac96f1b81d1c7` and the unchanged Windows UIA companion
+`c09d4a44bdcbe9a7031df11a340bd999489b69247960bc46bd1471c7a02acb1b` and the unchanged Windows UIA companion
 `d0b1812ef18b8216fc840f5c387eb450add40758a5c09884b5737be221e1746b`.
 Different bytes require a new coordinated pin and qualification, not a fallback to
 the stock driver. Retain upstream MIT and third-party notices. The qualification

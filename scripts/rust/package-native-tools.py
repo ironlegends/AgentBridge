@@ -5,7 +5,7 @@ import argparse, hashlib, json, os, shutil, tempfile
 
 PINS = {
     "vda": ("VirtualDesktopAccessor.dll", "716c4ed3a38eaf3f318ae670949799f74d8030c7f79a117e903bcb73b14354b4"),
-    "cua": ("cua-runtime/cua-driver.exe", "f7f26df9753d20ecec0f606a895db9055110ad4a8b73d5667d2ac96f1b81d1c7"),
+    "cua": ("cua-runtime/cua-driver.exe", "c09d4a44bdcbe9a7031df11a340bd999489b69247960bc46bd1471c7a02acb1b"),
     "cua_uia": ("cua-runtime/cua-driver-uia.exe", "d0b1812ef18b8216fc840f5c387eb450add40758a5c09884b5737be221e1746b"),
 }
 VDA_COMMIT = "8172097993b1194e3d5e2ff38421ebb06f867b6c"

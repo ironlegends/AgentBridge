@@ -22,7 +22,7 @@ struct State { epoch: u64, windows: BTreeMap<String, WindowRecord>, observations
 struct Runtime { runner: Runner, desktops: AgentDesktopHandle, profile: ProfileControl, state: Mutex<State>, serial: Mutex<()>,
     interactive_app: Option<std::path::PathBuf> }
 pub(super) struct InteractiveApp {pub(super) target: crate::cua_driver::Target, dialogs: Vec<u64>}
-struct Capture { tree: bool, screenshot: bool, interactive: bool, maximum: usize }
+use crate::cua_driver::Options as Capture;
 struct Action { name: String, wait: Duration, effect: Option<(String,Option<String>)> }
 
 fn string<'a>(args: &'a Map<String, Value>, key: &str) -> Result<&'a str, RuntimeError> {
@@ -186,35 +186,36 @@ impl Runtime {
         result
     }
     fn capture_verified(&self, id: &str, record: &WindowRecord, options: Capture, lease: Option<(String, DesktopLease)>, epoch: u64, allowed:&dyn Fn()->bool) -> Result<ToolCallResult, RuntimeError> {
-        if options.screenshot {return Err("UI_EXACT_PASSIVE_UNQUALIFIED".into());}
         if !allowed(){return Err("CUA_REVOKED".into());}
         let current_desktop=self.desktops.current_desktop()?;
         self.recheck_capture(record,lease.as_ref(),epoch,&current_desktop)?;
         let observation=bundle::uuid()?;
         let stamp=self.profile.review_authority().stamp();
-        let tree = if options.tree {
+        let view = if options.tree || options.screenshot {
             let scope=self.interactive_scope(record,lease.as_ref())?;
-            let (tree,worker)=self.runner.cua_tree(&scope, options.maximum, options.interactive, epoch, allowed)?;
+            let (view,worker)=self.runner.cua_view(&scope,&options,epoch,allowed)?;
             let native=self.recheck_capture(record,lease.as_ref(),epoch,&current_desktop)?;
             let updated=self.interactive_scope(&WindowRecord{native,..record.clone()},lease.as_ref())?;
-            if tree["owned_windows"].as_array().is_none_or(|rows|rows.iter().any(|row|
-                row.as_u64().is_none_or(|id|!scope.dialogs.contains(&id)||!updated.dialogs.contains(&id)))){
+            if view.owned_windows.iter().any(|id|!scope.dialogs.contains(id)||!updated.dialogs.contains(id)){
                 return Err("CUA_OWNED_WINDOW_CHANGED".into());
             }
-            self.runner.remember(&observation,worker,epoch)?;
-            Some(tree)
+            if options.tree { self.runner.remember(&observation,worker,epoch)?; }
+            Some(view)
         } else { None };
         let refreshed = self.recheck_capture(record,lease.as_ref(),epoch,&current_desktop)?;
         if !allowed(){return Err("CUA_REVOKED".into());}
         let observed_record=WindowRecord{native:refreshed.clone(),app:record.app.clone(),observed:Instant::now(),process:record.process.clone()};
-        let mut metadata = json!({"screenshot_capability":false,"computer_observation_id":observation,"captured_at":timestamp()?,"window":public_window(id, &observed_record)});
-        if let Some(tree) = tree {
+        let mut metadata = json!({"screenshot_capability":view.is_some(),"computer_observation_id":observation,"captured_at":timestamp()?,"window":public_window(id, &observed_record)});
+        if view.is_some() {
             metadata["backend"] = json!("cua-driver");
             metadata["scope"] = json!("interactive-app-with-owned-dialogs");
+        }
+        if let Some(tree) = view.as_ref().and_then(|view|view.tree.as_ref()) {
             metadata["semantic_tree_status"] = json!(if tree["degraded"] == true {"limited"} else {"available"});
-            let enabled=tree["elements"].as_array().is_some_and(|rows|rows.iter().any(|row|row.get("selector").is_some()));
-            metadata["supported_actions"] = if enabled {json!(["wait","invoke","click","set_value"])}else{json!(["wait"])};
-            metadata["action_capability"] = json!(enabled);
+            let actions=tree["elements"].as_array().into_iter().flatten().flat_map(|row|row["actions"].as_array().into_iter().flatten()).collect::<Vec<_>>();
+            let supported=["wait","invoke","click","set_value"].into_iter().filter(|action|*action=="wait" || actions.iter().any(|v|*v==*action)).collect::<Vec<_>>();
+            metadata["supported_actions"] = json!(supported);
+            metadata["action_capability"] = json!(supported.len()>1);
             metadata["elements_truncated"] = tree["truncated"].clone();
             metadata["elements"] = tree["elements"].clone();
         }
@@ -226,7 +227,14 @@ impl Runtime {
             state.observations.insert(observation, Observation { window_id:id.to_owned(), window:refreshed, epoch, created:Instant::now(), lease,stamp });
             if let Some(window) = state.windows.get_mut(id) { window.observed = Instant::now(); }
         }
-        Ok(ToolCallResult::text(metadata.to_string()))
+        if !allowed() {return Err("CUA_REVOKED".into());}
+        let png=view.and_then(|view|view.png);
+        if let Some((_,width,height))=&png {
+            metadata["screenshot"] = json!({"scope":"window","mime_type":"image/png","width":width,"height":height});
+        }
+        let mut result=ToolCallResult::text(metadata.to_string());
+        if let Some((data,_,_))=png {result.content.push(ToolContent::Image{data,mime_type:"image/png".to_owned()});}
+        Ok(result)
     }
     fn snapshot(&self, args: &Map<String,Value>, epoch: u64, allowed:&dyn Fn()->bool) -> Result<ToolCallResult,RuntimeError> {
         let lease = self.lease(args)?;

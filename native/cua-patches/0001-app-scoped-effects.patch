@@ -201,3 +201,22 @@
          walk_state.mark_incomplete();
          if !walk_state.budget.expired() && IsWindow(Some(hwnd_win)).as_bool() {
              let mut fallback_nodes: Vec<UiaNode> = Vec::new();
+--- a/crates/platform-windows/src/tools/get_window_state.rs
++++ b/crates/platform-windows/src/tools/get_window_state.rs
+@@ -170,6 +170,16 @@
+     }
+     if let Some(label) = label {
+         entry["label"] = json!(label);
++    }
++    // Unlike label, this is UIA Name only: never Value, help, or MSAA fallback.
++    if super::agent_bridge_semantic::enabled() && n.msaa_role.is_none() && n.enabled.is_some()
++        && n.is_password != Some(true)
++        && (matches!(n.control_type.as_str(), "Button" | "CheckBox" | "Hyperlink" | "MenuItem")
++            || (n.control_type == "Edit" && n.is_password == Some(false)))
++    {
++        if let Some(name) = n.name.as_deref().filter(|name| !name.is_empty() && name.len() <= 256 && !name.chars().any(char::is_control)) {
++            entry["agent_bridge_uia_name"] = json!(name);
++        }
+     }
+     // Surface the element's value separately from `label` (which collapses
+     // name→value→automation_id→help): a control with both a name AND text

@@ -169,8 +169,11 @@ fn selectors(snapshot:&Value)->std::collections::BTreeMap<String,String> {
 fn cua_semantic_snapshot_and_refusals_cross_real_gateway(){
     let fixture=Fixture::passive();
     let unapproved=Rig::new(vec![]);
-    let id=select_fixture(&unapproved,&fixture,None);
-    assert_eq!(unapproved.snapshot(&id,None,false)["result"]["content"][0]["text"],"CUA_INTERACTIVE_APP_APPROVAL_REQUIRED");
+    for image in [false,true] {
+        let id=select_fixture(&unapproved,&fixture,None);
+        let denial=unapproved.snapshot(&id,None,image);
+        assert_eq!(denial["result"]["content"],json!([{"type":"text","text":"CUA_INTERACTIVE_APP_APPROVAL_REQUIRED"}]));
+    }
     unapproved.close();
     let rig=Rig::for_app(vec![],Some(PathBuf::from(std::env::var_os("AGENT_BRIDGE_NATIVE_TEST_FIXTURE").unwrap())));
     let id=select_fixture(&rig,&fixture,None);
@@ -197,7 +200,12 @@ fn cua_semantic_snapshot_and_refusals_cross_real_gateway(){
         "action":"set_value","selector":selectors(&fresh)["ValueBox"],"value":"must not change\n","observe_after":"none"}));
     assert_eq!(bad["result"]["content"][0]["text"],"CUA_EDIT_TEXT_INVALID");
     assert_eq!(fixture.read()["value"],"literal scoped proof");
-    let unknown=rig.snapshot(&id,None,true);assert_eq!(unknown["result"]["content"][0]["text"],"UI_EXACT_PASSIVE_UNQUALIFIED");
+    let image=rig.call("desktop_ui_snapshot",json!({"window_id":id,"include_tree":false,"include_screenshot":true}));
+    let meta=text_value(&image);
+    assert!(meta.get("elements").is_none());
+    assert_eq!(meta["screenshot"]["scope"],"window");
+    assert_eq!(image["result"]["content"][1]["mimeType"],"image/png");
+    assert!(image["result"]["content"][1]["data"].as_str().unwrap().starts_with("iVBORw0KGgo"));
     let id=select_fixture(&rig,&fixture,None);
     rig.profile.review_authority().latch_emergency_shutdown();
     assert_eq!(rig.snapshot(&id,None,false)["result"]["content"][0]["text"],"CUA_REVOKED");
