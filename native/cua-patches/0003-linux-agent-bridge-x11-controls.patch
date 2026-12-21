@@ -1,0 +1,382 @@
+--- a/crates/platform-linux/src/capture.rs
++++ b/crates/platform-linux/src/capture.rs
+@@ -960,6 +960,54 @@
+     (ok==0 && len as usize==std::mem::size_of_val(&peer) && peer.pid>0).then_some(peer.pid)
+ }
+ 
++pub(crate) fn agent_bridge_x11_server(conn:&x11rb::rust_connection::RustConnection)->Result<()>{
++    use x11rb::protocol::xproto::ConnectionExt as _;
++    let expected=std::env::var("CUA_AGENT_BRIDGE_X11_SERVER")?.parse::<libc::pid_t>()?;
++    if expected<=0 || local_peer_pid(conn)!=Some(expected) || crate::wayland::is_wayland(){bail!("approved X11 server changed");}
++    for extension in [b"XWAYLAND".as_slice(),b"Xwayland"] {
++        if conn.query_extension(extension)?.reply()?.present {bail!("native X11 required");}
++    }
++    Ok(())
++}
++
++pub(crate) fn agent_bridge_clock_ms()->Result<u64>{
++    let mut ts:libc::timespec=unsafe{std::mem::zeroed()};
++    if unsafe{libc::clock_gettime(libc::CLOCK_MONOTONIC,&mut ts)}!=0{return Err(std::io::Error::last_os_error().into());}
++    Ok(ts.tv_sec as u64*1000+ts.tv_nsec as u64/1_000_000)
++}
++pub(crate) struct AgentBridgeGrab {
++    deadline:u64,
++    watchdog:Option<(std::sync::mpsc::Sender<()>,std::thread::JoinHandle<()>)>,
++}
++impl AgentBridgeGrab {
++    pub(crate) fn new(conn:&x11rb::rust_connection::RustConnection,deadline:Option<u64>)->Result<Self>{
++        use std::os::fd::{AsRawFd,FromRawFd,OwnedFd};
++        let now=agent_bridge_clock_ms()?;
++        let deadline=deadline.unwrap_or(now+700).min(now+700);
++        if deadline<=now{bail!("X11 observation deadline expired");}
++        let fd=unsafe{libc::fcntl(conn.stream().as_raw_fd(),libc::F_DUPFD_CLOEXEC,3)};
++        if fd<0{return Err(std::io::Error::last_os_error().into());}
++        let fd=unsafe{OwnedFd::from_raw_fd(fd)};
++        let (wake,wait)=std::sync::mpsc::channel();
++        let end=Instant::now()+Duration::from_millis(deadline-now);
++        let watchdog=std::thread::Builder::new().name("ab-cua-x11-deadline".into()).spawn(move||{
++            if wait.recv_timeout(end.saturating_duration_since(Instant::now())).is_err(){
++                unsafe{libc::shutdown(fd.as_raw_fd(),libc::SHUT_RDWR)};
++            }
++        })?;
++        Ok(Self{deadline,watchdog:Some((wake,watchdog))})
++    }
++    pub(crate) fn enough_for_pair(&self)->Result<()>{
++        if agent_bridge_clock_ms()?+50>=self.deadline{bail!("X11 action deadline expired");}
++        Ok(())
++    }
++}
++impl Drop for AgentBridgeGrab {
++    fn drop(&mut self){
++        if let Some((wake,worker))=self.watchdog.take(){let _=wake.send(());let _=worker.join();}
++    }
++}
++
+ /// Agent Bridge strict route: no window/desktop pixel fallback or overlay tricks.
+ pub(crate) fn agent_bridge_exact_image(xid:u64,pid:u32)->Result<CapturedImage>{
+     use x11rb::protocol::xproto::ConnectionExt as _;
+@@ -967,18 +1015,20 @@
+     // A one-shot connection releases the server grab on normal exit, panic,
+     // or the host's bounded worker timeout. No reconnect or fallback.
+     let mut session=XShmSession::connect(current_display())?;
+-    let expected=std::env::var("CUA_AGENT_BRIDGE_X11_SERVER")?.parse::<libc::pid_t>()?;
+-    if expected<=0 || local_peer_pid(&session.conn)!=Some(expected) {bail!("approved X11 server changed");}
++    agent_bridge_x11_server(&session.conn)?;
+     let xid32=xid_to_window(xid)?;
+-    for extension in [b"XWAYLAND".as_slice(),b"Xwayland"] {
+-        if session.conn.query_extension(extension)?.reply()?.present {bail!("native X11 required");}
+-    }
++    let deadline=AgentBridgeGrab::new(&session.conn,None)?;
+     session.conn.grab_server()?.check()?;
+-    let raw=(|| {
++    let raw=(|| -> Result<RawFrame> {
++        let expected=std::env::var("CUA_AGENT_BRIDGE_X11_BIRTH")?.parse::<u64>()?;
++        if crate::proc_fs::process_instance_id(pid)!=Some(expected){bail!("approved process changed");}
+         crate::x11::agent_bridge_window(&session.conn,xid32,pid)?;
+-        session.capture_raw_offscreen(xid)?.ok_or_else(||anyhow!("composited window required"))
++        let pixels=session.capture_raw_offscreen(xid)?.ok_or_else(||anyhow!("composited window required"))?;
++        if crate::proc_fs::process_instance_id(pid)!=Some(expected){bail!("approved process changed");}
++        Ok(pixels)
+     })();
+     session.conn.ungrab_server()?.check()?;
++    drop(deadline);
+     drop(session);
+     raw?.into_image()
+ }
+--- /dev/null
++++ b/crates/platform-linux/src/tools/agent_bridge_x11.rs
+@@ -0,0 +1,164 @@
++// SPDX-License-Identifier: MIT
++//! Private Agent Bridge X11 route. No global input or fallback.
++use crate::x11::{agent_bridge_window,get_window_class,get_window_title};
++use anyhow::{anyhow,bail,Result};
++use cua_driver_core::{
++    action_record::{ActionEffect,ActionExecutionRecord,ActionTransport,ActualDelivery,RequestedDelivery},
++    desktop_state::{spawn_blocking,Dispatch},protocol::{Content,ToolResult},
++};
++use serde_json::{json,Value};
++use std::sync::Mutex;
++use x11rb::{connection::Connection,protocol::{xproto::*,Event},rust_connection::RustConnection};
++
++struct Observation {
++    conn:RustConnection,
++    pid:u32, window:Window, root:Window, start:u64, controls:Vec<(Window,Value)>,
++}
++static OBSERVATION:Mutex<Option<Observation>>=Mutex::new(None);
++const MARK:&str="x11-window-owned-controls";
++const ACK:&str="Agent Bridge dispatched one scoped X11 effect";
++
++fn target(args:&Value)->Option<(u32,Window)>{
++    let number=|key| args[key].as_u64().and_then(|v|u32::try_from(v).ok()).filter(|v|*v>0);
++    Some((number("pid")?,number("window_id")?))
++}
++fn identity(pid:u32)->Result<u64>{
++    let start=std::env::var("CUA_AGENT_BRIDGE_X11_BIRTH")?.parse::<u64>()?;
++    if crate::proc_fs::process_instance_id(pid)!=Some(start){bail!("approved process changed");}
++    Ok(start)
++}
++fn describe(conn:&RustConnection,w:Window)->Result<Option<Value>>{
++    let attrs=conn.get_window_attributes(w)?.reply()?;
++    if attrs.class!=WindowClass::INPUT_OUTPUT || attrs.map_state!=MapState::VIEWABLE{return Ok(None);}
++    let g=conn.get_geometry(w)?.reply()?;
++    let tree=conn.query_tree(w)?.reply()?;
++    let text=|raw:String|raw.chars().filter(|c|!c.is_control()).take(512).collect::<String>();
++    Ok(Some(json!({"name":text(get_window_title(conn,w)?),"class_name":text(get_window_class(conn,w).map(|(_,class)|class).unwrap_or_default()),
++        "x":g.x,"y":g.y,"width":g.width,"height":g.height,"parent":tree.parent})))
++}
++
++pub(super) async fn tree(args:&Value)->ToolResult{
++    let refuse=||ToolResult::error("Agent Bridge requires a live approved X11 control tree");
++    let Some((pid,window))=target(args) else{return refuse()};
++    let Some(maximum)=args["max_elements"].as_u64().filter(|n|(1..=200).contains(n)) else{return refuse()};
++    if args["include_screenshot"]!=false || args.get("screenshot_out_file").is_some(){return refuse();}
++    let outcome=spawn_blocking(move||->Result<Value>{
++        let start=identity(pid)?;
++        let mut slot=OBSERVATION.lock().map_err(|_|anyhow!("observation unavailable"))?;
++        *slot=None;
++        let (conn,_)=RustConnection::connect(None)?;
++        crate::capture::agent_bridge_x11_server(&conn)?;
++        let deadline=crate::capture::AgentBridgeGrab::new(&conn,None)?;
++        conn.grab_server()?.check()?;
++        let observed=(||->Result<(Window,Vec<(Window,Value)>,Vec<Value>,bool)>{
++            let root=conn.get_geometry(window)?.reply()?.root;
++            let windows=agent_bridge_window(&conn,window,pid)?;
++            let mut controls=Vec::new();let mut rows=Vec::new();let mut truncated=false;
++            let mut depths=std::collections::BTreeMap::<Window,u32>::new();
++            for child in windows {
++                let Some(raw)=describe(&conn,child)? else {continue};
++                if controls.len()>=maximum as usize{truncated=true;break;}
++                conn.change_window_attributes(child,&ChangeWindowAttributesAux::new().event_mask(EventMask::STRUCTURE_NOTIFY))?.check()?;
++                let parent=raw["parent"].as_u64().and_then(|value|u32::try_from(value).ok());
++                let depth=parent.and_then(|parent|depths.get(&parent)).map_or(0,|depth|depth+1);
++                depths.insert(child,depth);
++                let mut row=raw.clone();
++                row.as_object_mut().expect("control").remove("parent");
++                let index=controls.len()+1;
++                row["element_index"]=json!(index);
++                row["depth"]=json!(depth);
++                row["ref"]=json!(format!("control:{index}"));
++                row["role"]=json!("x11_window");
++                row["supports_click"]=json!(true);row["supports_send_keys"]=json!(true);
++                row["synthetic_events_may_be_ignored"]=json!(true);
++                rows.push(row);controls.push((child,raw));
++            }
++            Ok((root,controls,rows,truncated))
++        })();
++        conn.ungrab_server()?.check()?;
++        drop(deadline);
++        let (root,controls,rows,truncated)=observed?;
++        *slot=Some(Observation{conn,pid,window,root,start,controls});
++        Ok(json!({"pid":pid,"window_id":window,"elements":rows,"truncated":truncated,"agent_bridge_tree":MARK}))
++    }).await;
++    match outcome {
++        Ok(Ok(view))=>ToolResult{content:vec![Content::text("Scoped X11 controls")],structured_content:Some(view),..ToolResult::default()},
++        _=>refuse(),
++    }
++}
++
++pub(super) async fn effect(args:&Value,key:bool)->ToolResult{
++    let refuse=||ToolResult::error("Agent Bridge could not attest or complete the scoped X11 effect");
++    let Some((pid,window))=target(args) else{return refuse()};
++    let Some(token)=args["element_token"].as_str().and_then(|s|s.strip_prefix("control:"))
++        .and_then(|s|s.parse::<usize>().ok()).and_then(|index|index.checked_sub(1)) else{return refuse()};
++    if args["delivery_mode"]!="background" || args.as_object().is_none_or(|obj|obj.keys().any(|k|
++        !k.starts_with('_') && !matches!(k.as_str(),"pid"|"window_id"|"delivery_mode"|"element_token"|"key"|"agent_bridge_deadline_ms"))) {return refuse();}
++    let Some(absolute_deadline)=args["agent_bridge_deadline_ms"].as_u64() else{return refuse()};
++    let symbol=match args["key"].as_str(){
++        Some("Enter") if key=>Some(0xff0d), Some("Escape") if key=>Some(0xff1b), Some("Tab") if key=>Some(0xff09),
++        Some("ArrowLeft") if key=>Some(0xff51), Some("ArrowUp") if key=>Some(0xff52),
++        Some("ArrowRight") if key=>Some(0xff53), Some("ArrowDown") if key=>Some(0xff54),
++        None if !key=>None,_=>return refuse(),
++    };
++    let outcome=spawn_blocking(move||->Result<()>{
++        let observed=OBSERVATION.lock().map_err(|_|anyhow!("observation unavailable"))?.take().ok_or_else(||anyhow!("observation expired"))?;
++        if (observed.pid,observed.window,observed.start)!=(pid,window,identity(pid)?){bail!("observation changed");}
++        let (child,prior)=observed.controls.get(token).ok_or_else(||anyhow!("control not observed"))?;
++        let c=&observed.conn;
++        let deadline=crate::capture::AgentBridgeGrab::new(c,Some(absolute_deadline))?;
++        c.grab_server()?.check()?;
++        let dispatched=(||->Result<()>{
++            let mut events=0;
++            while let Some(event)=c.poll_for_event()? {
++                events+=1;
++                if events>1024{bail!("observed window event limit");}
++                if matches!(event,Event::DestroyNotify(_)|Event::ReparentNotify(_)|Event::UnmapNotify(_)){
++                    bail!("observed window replaced");
++                }
++            }
++            if !agent_bridge_window(c,window,pid)?.contains(child) || describe(c,*child)?.as_ref()!=Some(prior) {
++                bail!("control changed");
++            }
++            let g=c.get_geometry(*child)?.reply()?;
++            let x=(g.width/2) as i16;let y=(g.height/2) as i16;
++            let p=c.translate_coordinates(*child,observed.root,x,y)?.reply()?;
++            if !p.same_screen || identity(pid)?!=observed.start {bail!("target changed");}
++            let keycode=if let Some(symbol)=symbol {
++                let setup=c.setup();let count=setup.max_keycode.checked_sub(setup.min_keycode).and_then(|n|n.checked_add(1))
++                    .ok_or_else(||anyhow!("key unavailable"))?;
++                let map=c.get_keyboard_mapping(setup.min_keycode,count)?.reply()?;
++                let width=usize::from(map.keysyms_per_keycode);
++                if width==0 {bail!("key unavailable");}
++                Some(map.keysyms.chunks(width).position(|symbols|symbols.first()==Some(&symbol))
++                    .and_then(|i|setup.min_keycode.checked_add(i as u8)).ok_or_else(||anyhow!("key unavailable"))?)
++            }else{None};
++            deadline.enough_for_pair()?;
++            Dispatch::current().admit().map_err(|_|anyhow!("control revoked"))?;
++            let mask=EventMask::NO_EVENT;
++            if let Some(detail)=keycode{
++                let mut event=KeyPressEvent{response_type:KEY_PRESS_EVENT,detail,sequence:0,time:x11rb::CURRENT_TIME,
++                    root:observed.root,event:*child,child:0,root_x:p.dst_x,root_y:p.dst_y,event_x:0,event_y:0,state:0u16.into(),same_screen:true};
++                let press=c.send_event(false,*child,mask,event)?;
++                event.response_type=KEY_RELEASE_EVENT;
++                let release=c.send_event(false,*child,mask,event)?;
++                press.check()?;release.check()?;
++            }else{
++                let mut event=ButtonPressEvent{response_type:BUTTON_PRESS_EVENT,detail:1,sequence:0,time:x11rb::CURRENT_TIME,
++                    root:observed.root,event:*child,child:0,root_x:p.dst_x,root_y:p.dst_y,event_x:x,event_y:y,state:0u16.into(),same_screen:true};
++                let press=c.send_event(false,*child,mask,event)?;
++                event.response_type=BUTTON_RELEASE_EVENT;event.state=KeyButMask::BUTTON1;
++                let release=c.send_event(false,*child,mask,event)?;
++                press.check()?;release.check()?;
++            }
++            Ok(())
++        })();
++        c.ungrab_server()?.check()?;
++        drop(deadline);
++        dispatched
++    }).await;
++    if !matches!(outcome,Ok(Ok(()))){return refuse();}
++    let record=ActionExecutionRecord::builder(ActionEffect::Unverifiable,ActionTransport::LinuxXSendEvent,RequestedDelivery::Background)
++        .actual_delivery(ActualDelivery::Background).build().expect("bounded scoped X11 record");
++    ToolResult::text(ACK).with_action_record(record)
++}
+--- a/crates/platform-linux/src/tools/click.rs
++++ b/crates/platform-linux/src/tools/click.rs
+@@ -908,7 +908,8 @@
+ #[async_trait]
+ impl Tool for ClickTool {
+     fn def(&self) -> &ToolDef {
+-        CLICK_DEF.get_or_init(|| ToolDef {
++        CLICK_DEF.get_or_init(|| {
++            let mut def=ToolDef {
+             name: "click".into(),
+             description: "Click against a target pid. **Prefer `element_token` over pixel \
+                 coordinates** — element_token works on backgrounded / hidden windows, surfaces \
+@@ -966,10 +967,18 @@
+                 },"additionalProperties":false
+             }),
+             read_only: false, destructive: true, idempotent: false, open_world: true,
++            };
++            if std::env::var_os("CUA_AGENT_BRIDGE_SEMANTIC_ONLY").is_some_and(|v|v=="1") {
++                def.input_schema["properties"]["agent_bridge_deadline_ms"]=json!({"type":"integer"});
++            }
++            def
+         })
+     }
+ 
+     async fn invoke(&self, args: Value) -> ToolResult {
++        if std::env::var_os("CUA_AGENT_BRIDGE_SEMANTIC_ONLY").is_some_and(|v|v=="1") {
++            return super::agent_bridge_x11::effect(&args,false).await;
++        }
+         let cursor_id = resolve_cursor_key(&args);
+         let modifiers: Vec<String> = args.str_array("modifier");
+ 
+--- a/crates/platform-linux/src/tools/get_window_state.rs
++++ b/crates/platform-linux/src/tools/get_window_state.rs
+@@ -839,7 +839,9 @@
+ 
+     async fn invoke(&self, args: Value) -> ToolResult {
+         if std::env::var_os("CUA_AGENT_BRIDGE_SEMANTIC_ONLY").is_some_and(|v| v=="1") {
+-            return agent_bridge_window_image(&args).await;
++            return if args["include_accessibility_tree"]==true {
++                super::agent_bridge_x11::tree(&args).await
++            }else{agent_bridge_window_image(&args).await};
+         }
+         let display_only = match cua_driver_core::window_state_view::display_only(&args) {
+             Ok(display_only) => display_only,
+--- a/crates/platform-linux/src/tools/mod.rs
++++ b/crates/platform-linux/src/tools/mod.rs
+@@ -14,6 +14,7 @@
+ #[cfg(target_os = "linux")]
+ mod check_permissions;
+ #[cfg(target_os = "linux")]
++mod agent_bridge_x11;
+ mod click;
+ #[cfg(target_os = "linux")]
+ mod cursor_tools;
+--- a/crates/platform-linux/src/tools/press_key.rs
++++ b/crates/platform-linux/src/tools/press_key.rs
+@@ -58,7 +58,8 @@
+ #[async_trait]
+ impl Tool for PressKeyTool {
+     fn def(&self) -> &ToolDef {
+-        PRESS_DEF.get_or_init(|| ToolDef {
++        PRESS_DEF.get_or_init(|| {
++            let mut def=ToolDef {
+             name: "press_key".into(),
+             description: "Press a key via XSendEvent to a window. No focus steal.".into(),
+             input_schema: json!({
+@@ -77,10 +78,18 @@
+                 },"additionalProperties":false
+             }),
+             read_only: false, destructive: true, idempotent: false, open_world: true,
++            };
++            if std::env::var_os("CUA_AGENT_BRIDGE_SEMANTIC_ONLY").is_some_and(|v|v=="1") {
++                def.input_schema["properties"]["agent_bridge_deadline_ms"]=json!({"type":"integer"});
++            }
++            def
+         })
+     }
+ 
+     async fn invoke(&self, args: Value) -> ToolResult {
++        if std::env::var_os("CUA_AGENT_BRIDGE_SEMANTIC_ONLY").is_some_and(|v|v=="1") {
++            return super::agent_bridge_x11::effect(&args,true).await;
++        }
+         use cua_driver_core::tool_args::ArgsExt;
+         if (args.opt_str("scope").as_deref() == Some("desktop")
+             || coordinate_frame_is_desktop(&args))
+--- a/crates/platform-linux/src/x11/mod.rs
++++ b/crates/platform-linux/src/x11/mod.rs
+@@ -886,7 +886,7 @@
+ 
+ /// Called on the same local connection while it owns the server grab. XRes,
+ /// never the app-supplied _NET_WM_PID, attributes every drawable.
+-pub(crate) fn agent_bridge_window(conn: &RustConnection, window: Window, pid: u32) -> Result<()> {
++pub(crate) fn agent_bridge_window(conn: &RustConnection, window: Window, pid: u32) -> Result<Vec<Window>> {
+     let resolver=OwnerResolver::new(conn);
+     let geometry=conn.get_geometry(window)?.reply()?;
+     let attributes=conn.get_window_attributes(window)?.reply()?;
+@@ -895,6 +895,11 @@
+         || geometry.width==0 || geometry.height==0 || geometry.width>4096 || geometry.height>4096 {
+         anyhow::bail!("approved window unavailable");
+     }
++    let title=std::env::var("CUA_AGENT_BRIDGE_X11_TITLE")?;
++    let class=std::env::var("CUA_AGENT_BRIDGE_X11_CLASS")?;
++    if get_window_title(conn,window)?!=title || get_window_class(conn,window).map(|(_,c)|c).as_deref()!=Some(&class){
++        anyhow::bail!("approved window label changed");
++    }
+     let mut focused=conn.get_input_focus()?.reply()?.focus;
+     for _ in 0..32 {
+         if focused==window {break;}
+@@ -905,15 +910,15 @@
+     }
+     if focused!=window {anyhow::bail!("approved window no longer foreground");}
+     let mut remaining=vec![window];
+-    let mut visited=0;
++    let mut visited=Vec::new();
+     while let Some(child)=remaining.pop() {
+         if resolver.xres_pid(child)!=Some(pid) { anyhow::bail!("unapproved drawable"); }
+-        visited+=1;
++        visited.push(child);
+         let tree=conn.query_tree(child)?.reply()?;
+-        if remaining.len()+visited+tree.children.len()>96 { anyhow::bail!("window drawable limit"); }
+-        remaining.extend(tree.children);
+-    }
+-    Ok(())
++        if remaining.len()+visited.len()+tree.children.len()>96 { anyhow::bail!("window drawable limit"); }
++        remaining.extend(tree.children.into_iter().rev());
++    }
++    Ok(visited)
+ }
+ 
+ /// `WM_CLIENT_MACHINE`, `None` when unset. Errors when the window is gone.

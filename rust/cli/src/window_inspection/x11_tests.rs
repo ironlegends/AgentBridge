@@ -112,31 +112,20 @@ fn isolated_x11_capture_actions_and_replacement_stay_on_the_approved_window() {
     focus(&connection,target);
     let mut native=Native::from_connection(&selected(&server.number),server.connection(),0).unwrap();
     let snapshot=native.snapshot(options()).unwrap();
+    if native.cua.is_none() {
+        assert!(snapshot.elements.is_empty() && snapshot.screenshot.is_none());
+        assert_eq!(native.capabilities().actions,&["wait"]);
+        assert_eq!(snapshot.screenshot_status,"unsupported_cua_runtime_unavailable");
+        return;
+    }
     assert_eq!(snapshot.elements.len(),1);
     assert_eq!(snapshot.elements[0]["name"],"Approved fixture");
     assert!(!serde_json::to_string(&snapshot.elements).unwrap().contains("EXCLUDED"));
-    if native.cua_runtime.is_some() {
-        assert_eq!(snapshot.screenshot_status,"captured_cua_selected_window");
-        let shot=snapshot.screenshot.unwrap();
-        assert_eq!(shot["source"],"cua_x11_composite_exact");
-        assert_eq!(shot["width"],220);
-        assert_eq!(shot["height"],140);
-    } else {
-        assert!(snapshot.screenshot.is_none());
-        assert_eq!(snapshot.screenshot_status,"unsupported_cua_runtime_unavailable");
-    }
-    drain(&connection);
-    let result=native.action(&Action::Click{selector:"control:1".into()}).unwrap();
-    assert_eq!(result["dispatched"],true);assert_eq!(result["effect_verified"],false);
-    let events=drain(&connection);
-    let buttons=events.iter().filter_map(|event|match event {Event::ButtonPress(event)=>Some((event.event,event.response_type)),Event::ButtonRelease(event)=>Some((event.event,event.response_type)),_=>None}).collect::<Vec<_>>();
-    assert_eq!(buttons.len(),2);
-    assert!(buttons.iter().all(|(window,kind)|*window==target&&kind&0x80!=0));
-    native.snapshot(options()).unwrap();
-    native.action(&Action::SendKeys{selector:"control:1".into(),keys:"Enter".into()}).unwrap();
-    let events=drain(&connection);
-    let keys=events.iter().filter_map(|event|match event {Event::KeyPress(event)=>Some(event.event),Event::KeyRelease(event)=>Some(event.event),_=>None}).collect::<Vec<_>>();
-    assert_eq!(keys,vec![target,target]);
+    assert_eq!(snapshot.screenshot_status,"captured_cua_selected_window");
+    let shot=snapshot.screenshot.unwrap();
+    assert_eq!(shot["source"],"cua_x11_composite_exact");
+    assert_eq!(shot["width"],220);
+    assert_eq!(shot["height"],140);
     focus(&connection,excluded);
     assert_eq!(native.inspect().err().unwrap().to_string(),"WINDOW_FOREGROUND_REQUIRED");
     focus(&connection,target);
@@ -156,31 +145,12 @@ fn isolated_x11_uncomposited_and_foreign_children_fail_without_capture_fallback(
     let mut native=Native::from_connection(&selected(&server.number),server.connection(),0).unwrap();
     let snapshot=native.snapshot(options()).unwrap();
     assert!(snapshot.screenshot.is_none());
-    assert_eq!(snapshot.screenshot_status,if native.cua_runtime.is_some(){"unsupported_cua_exact_capture_refused"}else{"unsupported_cua_runtime_unavailable"});
-    let mut foreign=Foreign::start(&server.number,target);
-    assert_eq!(native.snapshot(options()).err().unwrap().to_string(),"WINDOW_FOREIGN_CHILD_REFUSED");
-    foreign.stop();
-}
-
-#[test]
-fn isolated_x11_watchdog_releases_other_clients_without_any_grabber_io(){
-    let server=Server::start();let grabbing=server.connection();let peer=server.connection();
-    let guard=grab(&grabbing).unwrap();
-    let(send,receive)=std::sync::mpsc::channel();
-    let waiting=std::thread::spawn(move||{
-        let result=peer.get_input_focus().map_err(unavailable).and_then(|cookie|cookie.reply().map_err(unavailable));
-        let _=send.send(result);
-    });
-    // Keep guard alive and perform no I/O on its connection. This models an
-    // unrelated filesystem stall inside a scoped operation. Only the separate
-    // watchdog can release the server in time for this other client to reply.
-    receive.recv_timeout(Duration::from_secs(2)).expect("watchdog must release X independently of the calling thread").unwrap();
-    assert!(grabbing.stream().dead.load(Ordering::SeqCst));
-    assert!(grabbing.stream().budget(REQUEST_BUDGET).is_err(),"expired connection cannot be revived");
-    drop(guard);waiting.join().unwrap();
-    let healthy=server.connection();drop(grab(&healthy).unwrap());
-    healthy.stream().budget(REQUEST_BUDGET).unwrap();
-    healthy.get_input_focus().unwrap().reply().unwrap();
+    assert_eq!(snapshot.screenshot_status,if native.cua.is_some(){"unsupported_cua_exact_capture_refused"}else{"unsupported_cua_runtime_unavailable"});
+    if native.cua.is_some(){
+        let mut foreign=Foreign::start(&server.number,target);
+        assert_eq!(native.snapshot(options()).err().unwrap().to_string(),"CUA_OPERATION_REFUSED");
+        foreign.stop();
+    }
 }
 
 struct Foreign { child:Child }
@@ -265,6 +235,52 @@ fn scoped_x11_cua_capture_crosses_real_gateway() {
     std::fs::write(path,STANDARD.decode(shot["data_base64"].as_str().unwrap()).unwrap()).unwrap();
     connection.stream().budget(REQUEST_BUDGET).unwrap();
     assert_eq!(connection.get_input_focus().unwrap().reply().unwrap().focus,approved);
+    let list=call("desktop_ui_windows",json!({}));
+    let id=list[0]["window_id"].clone();
+    let observe=||call("desktop_ui_snapshot",json!({"window_id":id,"include_tree":true,"include_screenshot":false}));
+    let scope=observe();
+    assert_eq!(scope["elements"][0]["name"],"Approved fixture");
+    drain(&connection);
+    let click=json!({"window_id":id,"computer_observation_id":scope["computer_observation_id"],
+        "action":"click","selector":scope["elements"][0]["ref"],"observe_after":"none"});
+    let receipt=call("desktop_ui_action",click.clone());
+    assert_eq!(receipt["transport"],"cua_x11_send_event_exact_window");
+    assert_eq!(receipt["effect_verified"],false);
+    let events=drain(&connection);
+    assert!(events.iter().any(|e|matches!(e,Event::ButtonPress(e) if e.event==approved)));
+    assert!(events.iter().any(|e|matches!(e,Event::ButtonRelease(e) if e.event==approved)));
+    let replay=serde_json::to_value(gateway.handle_value(json!({"jsonrpc":"2.0","id":2,
+        "method":"tools/call","params":{"name":"desktop_ui_action","arguments":click}})).unwrap()).unwrap();
+    assert_eq!(replay["result"]["isError"],true);
+    assert!(drain(&connection).is_empty());
+    let list=call("desktop_ui_windows",json!({}));
+    let key_scope=call("desktop_ui_snapshot",json!({"window_id":list[0]["window_id"],"include_tree":true}));
+    let keys=call("desktop_ui_action",json!({"window_id":list[0]["window_id"],
+        "computer_observation_id":key_scope["computer_observation_id"],"action":"send_keys",
+        "selector":key_scope["elements"][0]["ref"],"keys":"Enter","observe_after":"none"}));
+    assert_eq!(keys["effect_verified"],false);
+    let events=drain(&connection);
+    assert!(events.iter().any(|e|matches!(e,Event::KeyPress(e) if e.event==approved)));
+    assert!(events.iter().any(|e|matches!(e,Event::KeyRelease(e) if e.event==approved)));
+
+    let child=connection.generate_id().unwrap();
+    create(&connection,approved,child,"Owned child",0xff0000,false);
+    let list=call("desktop_ui_windows",json!({}));
+    let child_scope=call("desktop_ui_snapshot",json!({"window_id":list[0]["window_id"],"include_tree":true}));
+    let row=child_scope["elements"].as_array().unwrap().iter().find(|row|row["name"]=="Owned child").unwrap();
+    connection.stream().budget(REQUEST_BUDGET).unwrap();
+    connection.destroy_window(child).unwrap().check().unwrap();
+    create(&connection,approved,child,"Owned child",0xff0000,false);
+    drain(&connection);
+    let stale=serde_json::to_value(gateway.handle_value(json!({"jsonrpc":"2.0","id":3,
+        "method":"tools/call","params":{"name":"desktop_ui_action","arguments":{
+            "window_id":list[0]["window_id"],"computer_observation_id":child_scope["computer_observation_id"],
+            "action":"click","selector":row["ref"],"observe_after":"none"
+        }}})).unwrap()).unwrap();
+    assert_eq!(stale["result"]["isError"],true);
+    assert!(!drain(&connection).iter().any(|e|matches!(e,Event::ButtonPress(_)|Event::ButtonRelease(_))));
+    connection.destroy_window(child).unwrap().check().unwrap();
+
     let mut foreign=Foreign::start(&server.number,approved);
     let list=call("desktop_ui_windows",json!({}));
     let blocked=call("desktop_ui_snapshot",json!({"window_id":list[0]["window_id"],
@@ -272,4 +288,6 @@ fn scoped_x11_cua_capture_crosses_real_gateway() {
     assert_eq!(blocked["screenshot_status"],"unsupported_cua_exact_capture_refused","{blocked}");
     assert!(blocked.get("screenshot").is_none());
     foreign.stop();
+    connection.stream().budget(REQUEST_BUDGET).unwrap();
+    assert_eq!(connection.get_input_focus().unwrap().reply().unwrap().focus,approved);
 }

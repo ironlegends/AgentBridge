@@ -19,7 +19,7 @@ readback; clicks may execute without an effect receipt and are never replayed.
 | Windows Workstation MCP | File bundle pins, scope without approval, approved semantic click and text replacement, observable app effects, verified UIA ScrollPattern with application-side offset, invalid input/replay, STOP, and dedicated-desktop lease boundary. |
 | Windows private Cua driver | Both approved main and owned dialog edits changed, and the dialog checkbox toggled. A sibling-window token with the same PID was refused for the main window, sibling text unchanged. The fixture foreground witness did not change. |
 | Windows RSCode 1.151.0.5 | An isolated instance opened Manage then Settings through Workstation MCP using genuine UIA Name and semantic Invoke. MCP returned exact-window PNGs from Cua Windows Graphics Capture: they show the real menu and Settings panel. Foreground HWND unchanged, consumed observation and capture after STOP or profile downgrade refused. RSCode Settings reported no actionable Edit. The file editor reported an Edit but ignored semantic SetValue: the actual editor text and scratch file remained unchanged. No remote OAuth claim. |
-| Linux | Agent Bridge Linux build and earlier direct Xvfb Cua window selection, not Cua effects through the Linux gateway. |
+| Linux x86_64, X11 | Real gateway + pinned Cua on an isolated Xvfb display: exact 220×140 Composite window (30,800 pixels matched despite an overlapping sibling), scoped click and Enter press/release received by the selected fixture, focus unchanged, replay and replaced control refused. The old runtime advertises only wait. Synthetic input is not a general application effect guarantee. |
 | macOS | Upstream archive and target pins only. No native validation claimed. |
 
 The Windows screenshot is captured only from the approved application
@@ -42,8 +42,11 @@ Fully Unlocked. An app-side observer must confirm the actual drop.
 global keys and passive leased desktop effects are not qualified. Cua does not return an HWND per
 observed UIA row, so tree reads are app-scoped, not proof against a transient owned
 dialog; the action itself verifies its selected UIA element's native root.
-In the local Linux X11 provider, only selected-window screenshots have moved to
-Cua: exact X server/PID/XID/foreground verification, same-client drawable subtree
-and XComposite backing pixmap only. No desktop or uncomposited-window fallback.
-Local approval, native identity checks and single-use observations still apply.
-The local Windows/macOS path and Unix input routes are not yet consolidated.
+The local Linux X11 provider uses Cua for exact-window Composite captures,
+scoped X11 window observations, and its existing bounded targeted click and
+special-key pairs. The provider does not use desktop pixels, arbitrary input
+or fallbacks. Local identity/foreground approval remains, and the private worker
+holds an exact-window observation only until first use or expiry.
+
+The local Windows/macOS paths, Wayland, and full Unix semantic parity remain
+unqualified. Local Unix approval lifecycle is not a Workstation STOP qualification.

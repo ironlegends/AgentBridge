@@ -97,8 +97,8 @@ impl Native {
                 Some(Event::KeyPress(event)) if event.event == window && event.response_type & 0x80 == 0 => break false,
                 Some(Event::DestroyNotify(event)) if event.window == window => break false,
                 Some(Event::ClientMessage(event)) if event.window == window => break false,
-                Some(Event::DestroyNotify(event)) if self.watched.contains(&event.window) => { self.revoked.set(true); break false; }
-                Some(Event::ReparentNotify(event)) if self.watched.contains(&event.window) => { self.revoked.set(true); break false; }
+                Some(Event::DestroyNotify(event)) if event.window==self.window => { self.revoked.set(true); break false; }
+                Some(Event::ReparentNotify(event)) if event.window==self.window => { self.revoked.set(true); break false; }
                 Some(_) => {},
                 None => std::thread::sleep(Duration::from_millis(20)),
             }

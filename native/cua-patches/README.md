@@ -39,9 +39,9 @@ window. Clear pending state on cancel, resize, opt-out or an app-side timeout.
 The driver sends eight timed moves and cancels on interruption. A drop already
 queued before STOP cannot be recalled; independently observe the app afterward.
 
-## Linux local X11 capture
+## Linux local X11 capture and controls
 
-The Linux derivative applies 0002-linux-agent-bridge-x11-capture.patch to the
+The Linux derivative applies 0002-linux-agent-bridge-x11-capture.patch and then 0003-linux-agent-bridge-x11-controls.patch to the
 same Cua source. The selected display and window come only from existing
 local foreground approval. The private worker reads the approved window's
 Composite backing pixmap, verifies the server-attested PID of its drawable
@@ -54,8 +54,18 @@ lockfile using Rust 1.99.1 and a zero-debuginfo dev profile:
 
     CARGO_PROFILE_DEV_DEBUG=0 cargo build --locked -p cua-driver --bin cua-driver
 
-The local binary is pinned at 0ffbeba60feb0e90b917bc7c9949d01bf0e9850e089189e355a8c1ee857f91ae.
+The local binary is pinned at dc1555cd92d7dcb1acc8bdb24614fec1489c1288af27d7237593f2f71b9a21f7.
 Stage only that binary, named cua-driver, next to the CLI in cua-runtime/ or
 point the local process's AGENT_BRIDGE_CUA_RUNTIME at the isolated runtime directory.
 Without it the route refuses capture; the former X11 pixel/PNG implementation is gone.
-The macOS/Wayland and Linux actions need separate qualification before cutover.
+macOS, Wayland and full Unix semantic parity need separate qualification before cutover.
+
+The 0003 Linux patch also replaces the local X11 tree and existing bounded
+click/special-key delivery. One private worker retains the exact approved
+X11 connection and selected controls from observation to action. It consumes
+them before dispatch, refuses replacement, geometry changes or foreign
+drawables, and sends only a single press/release pair to the exact client
+window. These are X11 synthetic events: acknowledged dispatch is not
+application effect verification. No XTest, global pointer, focus escalation,
+typing or key-combination fallback is enabled. Local desktop consent and
+OS identity checks still run before and after the worker call. An independent deadline shuts down the same X11 socket if a server grab stalls; an effect with an unknown outcome must not be retried.
