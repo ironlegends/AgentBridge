@@ -25,13 +25,32 @@ selection, and checks the XWayland extension separately. The local WSLg
 Wayland registry exposed no selected-toplevel image source; Xvfb and
 XWayland are not native Wayland proofs.
 
-A new route needs a compositor-owned window handle tied to fresh local
-consent and a frame from that window alone. A verified GNOME Shell actor
-or a compositor's exact toplevel source is a candidate, not a capability
-advertised here. Title/app ID matching does not establish process ownership.
-Do not fall back to a monitor, cropped output, or global input. A portal's
-window-only stream would need its own local selection grant; it does not
-inherit an Agent Bridge X11 authorization.
+**GNOME preflight (not shipped).** [Cua 0.81.1 WinRects](https://github.com/trycua/cua/tree/cua-driver-rs-v0.81.1/libs/cua-driver/wayland-helper/winrects%40cua)
+API 13 includes exact actor capture (API 9; bounded preview since API 10).
+Its rows have a Shell sequence and PID but no native client type; its
+full capture permits PID 0. The Cua bus-owner check attests the Shell,
+not the extension code. Do not enable the stock helper for this route.
+
+- Reuse Cua's actor capture and verified unique Shell bus owner. Require
+  the exact reviewed helper in the approved local session with no
+  broader exposed access; version alone is not a pin. Report unavailable
+  without it. Use bounded preview only. This grant does not allow input.
+- Bind a fresh, one-use local approval to one live actor in that Shell
+  instance, native Wayland type and a positive client PID with the same
+  local process incarnation. In [Mutter 49.0](https://github.com/GNOME/mutter/blob/49.0/src/wayland/meta-window-wayland.c#L714-L719),
+  public Wayland clients get their [PID from connection credentials](https://github.com/GNOME/mutter/blob/49.0/src/wayland/meta-wayland-client.c#L133-L145).
+  Require that provenance and same PID namespace; no title, app ID,
+  geometry or XWayland matches. Recheck the same live target and grant
+  before painting the actor and again before returning its frame.
+- Qualify one isolated native GNOME session through Agent Bridge MCP:
+  approve one solid-color toplevel; another toplevel of the same process
+  covers part of it with a different color. Only approved pixels may
+  appear. Refuse the sibling, XWayland and expired/revoked approval
+  before capture; never crop a monitor or send global input. Record the
+  exact Mutter/helper build. No public capability until this passes.
+
+A portal's window-only stream is a separate local selection grant; it
+cannot inherit an Agent Bridge X11 authorization.
 
 See [pinned inputs and app opt-ins](../native/cua-patches/README.md). The
 separate Windows local-window inspection route is unchanged, as is macOS
