@@ -46,6 +46,23 @@ impl ProcessPin {
         let pin = Self(unsafe { std::os::windows::io::OwnedHandle::from_raw_handle(handle) });
         pin.verify(window)?; Ok(pin)
     }
+    /// Prefilter before asking the authority helper about any unrelated HWND.
+    #[cfg(windows)]
+    pub(super) fn matches_app(pid:u32, expected:&str)->bool{
+        use std::os::windows::io::{AsRawHandle,FromRawHandle,OwnedHandle};
+        use windows_sys::Win32::System::Threading::{OpenProcess,QueryFullProcessImageNameW};
+        let handle=unsafe{OpenProcess(0x1000,0,pid)};
+        if handle.is_null(){return false;}
+        let pin=unsafe{OwnedHandle::from_raw_handle(handle)};
+        let mut image=vec![0u16;32768];let mut size=image.len() as u32;
+        if unsafe{QueryFullProcessImageNameW(pin.as_raw_handle(),0,image.as_mut_ptr(),&mut size)}==0{return false;}
+        let Ok(path)=String::from_utf16(&image[..size as usize]) else{return false};
+        let path=std::path::Path::new(&path);
+        let matches=[path.to_str(),path.file_name().and_then(|v|v.to_str()),path.file_stem().and_then(|v|v.to_str())]
+            .into_iter().flatten().any(|v|v.eq_ignore_ascii_case(expected)); matches
+    }
+    #[cfg(not(windows))]
+    pub(super) fn matches_app(_:u32,_:&str)->bool{false}
     #[cfg(windows)]
     pub(super) fn verify(&self, window: &NativeWindow) -> Result<(),RuntimeError> {
         use std::os::windows::io::AsRawHandle;

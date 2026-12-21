@@ -81,6 +81,16 @@ impl AgentDesktopHandle {
     pub(crate) fn verify_lease(&self, id: &str) -> Result<DesktopLease, RuntimeError> {
         self.runtime()?.verify(id)
     }
+    pub(crate) fn window_candidates(&self) -> Result<Vec<(u64, u32)>, RuntimeError> {
+        let value = self.runtime()?.client.call("window_candidates", json!({}), Duration::from_secs(2))?;
+        value["windows"].as_array().filter(|rows| rows.len() <= 2048).ok_or("NATIVE_WINDOW_CANDIDATES_INVALID")?
+            .iter().map(|row| {
+                let hwnd = row["hwnd"].as_u64().filter(|v| *v != 0).ok_or("NATIVE_WINDOW_CANDIDATES_INVALID")?;
+                let pid = row["pid"].as_u64().and_then(|v| u32::try_from(v).ok()).filter(|v| *v != 0)
+                    .ok_or("NATIVE_WINDOW_CANDIDATES_INVALID")?;
+                Ok((hwnd, pid))
+            }).collect()
+    }
     pub(crate) fn window(&self, hwnd: u64) -> Result<NativeWindow, RuntimeError> {
         self.runtime()?.client.window(hwnd)
     }

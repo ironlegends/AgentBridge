@@ -60,6 +60,7 @@ pub(crate) mod database_binding;
 pub(crate) mod command_catalogue;
 pub(crate) mod agent_desktop;
 pub(crate) mod windows_tools;
+mod cua_driver;
 pub(crate) mod browser_owned;
 mod browser_docs;
 mod extensions;

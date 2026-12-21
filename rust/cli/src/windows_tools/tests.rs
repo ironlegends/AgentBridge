@@ -175,6 +175,25 @@ fn selectors(snapshot:&Value)->std::collections::BTreeMap<String,String> {
     snapshot["elements"].as_array().unwrap().iter().filter_map(|element|Some((element["automationId"].as_str()?.to_owned(),element["selector"].as_str()?.to_owned()))).collect()
 }
 
+/// Scope + schema + transport in one pass: this uses the real MCP gateway and
+/// the Cua worker against a desktop fixture owned by the test, never other apps.
+#[test]
+fn cua_semantic_snapshot_and_refusals_cross_real_gateway(){
+    let rig=Rig::new(vec![]);let fixture=Fixture::passive();
+    let id=select_fixture(&rig,&fixture,None);
+    let snap=text_value(&rig.snapshot(&id,None,false));
+    assert_eq!(snap["window"]["window_id"],id);
+    assert!(snap["elements"].as_array().unwrap().iter().any(|el|el["automationId"]=="ValueBox"),"{snap}");
+    assert_eq!(snap["supported_actions"],json!(["wait"]));
+    assert_eq!(snap["action_capability"],false);
+    let args=json!({"window_id":id,"computer_observation_id":snap["computer_observation_id"],"action":"set_value","selector":"cua:0","value":"not-written"});
+    let refused=rig.call("desktop_ui_action",args.clone());
+    assert_eq!(refused["result"]["content"][0]["text"],"CUA_ACTION_ROUTE_UNQUALIFIED");
+    assert_eq!(rig.call("desktop_ui_action",args)["result"]["content"][0]["text"],"UI_OBSERVATION_EXPIRED_OR_CONSUMED");
+    assert_ne!(fixture.read()["value"],"not-written");
+    let unknown=rig.snapshot(&id,None,true);assert_eq!(unknown["result"]["content"][0]["text"],"UI_EXACT_PASSIVE_UNQUALIFIED");
+    drop(fixture);rig.close();
+}
 #[test]
 fn all_eight_action_families_have_real_effects_and_one_use_observations() {
     let rig=Rig::new(vec![]); let mut fixture=Fixture::new(); let mut id=select_fixture(&rig,&fixture,None);

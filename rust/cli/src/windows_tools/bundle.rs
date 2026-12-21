@@ -19,7 +19,7 @@ struct Manifest { schema: u32, platform: String, protocol: u32,
 pub(crate) struct Resources {
     pub root: PathBuf,
     pub native: PathBuf,
-    pub winapp: PathBuf,
+    #[cfg(all(test,windows,feature="qualification"))]
     exact_passive: bool,
     _pins: Vec<File>,
 }
@@ -61,6 +61,8 @@ pub(crate) fn check_physical(path: &Path) -> Result<(), RuntimeError> {
 pub(crate) fn pin(path: &Path, directory: bool) -> Result<File, RuntimeError> {
     pin_with_directory_sharing(path, directory, false)
 }
+
+pub(crate) fn pin_ancestor(path:&Path)->Result<File,RuntimeError>{pin_with_directory_sharing(path,true,true)}
 
 fn pin_with_directory_sharing(path: &Path, directory: bool, mutable_directory: bool) -> Result<File, RuntimeError> {
     check_physical(path)?;
@@ -133,6 +135,7 @@ fn winapp_profile(version: &str, manifest: &str, image: &str) -> Result<bool, Ru
 }
 
 impl Resources {
+    #[cfg(all(test,windows,feature="qualification"))]
     pub(super) fn exact_passive_capture_qualified(&self) -> bool {
         self.exact_passive
     }
@@ -153,7 +156,7 @@ impl Resources {
         }
         if manifest.files.len() != 4 || manifest.notices.is_empty() || manifest.notices.len() > 64 { return Err("NATIVE_MANIFEST_ENTRIES_INVALID".into()); }
         let winapp = manifest.files.get("winapp").ok_or("NATIVE_RESOURCE_MISSING")?;
-        let exact_passive = winapp_profile(&manifest.winapp_version, &manifest_hash, &winapp.sha256)?;
+        let _exact_passive = winapp_profile(&manifest.winapp_version, &manifest_hash, &winapp.sha256)?;
         for (key, path, pin) in [
             ("native", "agent-bridge-native.exe", None),
             ("winapp", "winapp/winapp.exe", None),
@@ -191,8 +194,8 @@ impl Resources {
         }
         if seen.len() != expected.len() { return Err("NATIVE_RESOURCE_MISSING".into()); }
         pins.push(manifest_file);
-        Ok(Self { native: root.join("agent-bridge-native.exe"), winapp: root.join("winapp/winapp.exe"),
-            exact_passive, root, _pins: pins })
+        Ok(Self { native: root.join("agent-bridge-native.exe"),
+            #[cfg(all(test,windows,feature="qualification"))] exact_passive:_exact_passive, root, _pins: pins })
     }
 }
 

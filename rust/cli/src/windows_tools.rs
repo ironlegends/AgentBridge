@@ -1,4 +1,4 @@
-//! The native UI provider owns WinApp directly; no DeskMCP process or endpoint.
+//! Cua worker with private stdio; no public driver endpoint or secondary UI engine.
 pub(crate) mod bundle;
 mod runner;
 mod process_pin;

@@ -8,14 +8,11 @@ use agent_bridge_desktop::DesktopProfile;
 use agent_bridge_gateway::{ToolDefinition, ToolMapHandler, ToolCallResult, ToolContent, ToolDispatchError};
 use serde_json::{json, Map, Value};
 use std::collections::BTreeMap;
-use std::io::Read;
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 const WINDOW_TTL: Duration = Duration::from_secs(300);
 const OBSERVATION_TTL: Duration = Duration::from_secs(30);
-const PNG_LIMIT: usize = 32 * 1024 * 1024;
-static PHYSICAL_INPUT: OnceLock<Mutex<()>> = OnceLock::new();
 
 #[derive(Clone)]
 struct WindowRecord { native: NativeWindow, app: String, observed: Instant, process: Arc<ProcessPin> }
@@ -24,7 +21,7 @@ struct Observation { window_id: String, window: NativeWindow, epoch: u64, create
 struct State { epoch: u64, windows: BTreeMap<String, WindowRecord>, observations: BTreeMap<String, Observation> }
 struct Runtime { runner: Runner, desktops: AgentDesktopHandle, profile: ProfileControl, state: Mutex<State>, serial: Mutex<()> }
 struct Capture { tree: bool, screenshot: bool, interactive: bool, maximum: usize }
-struct Action { name: String, arguments: Option<Vec<String>>, physical: bool, wait: Duration }
+struct Action { name: String, wait: Duration }
 
 fn string<'a>(args: &'a Map<String, Value>, key: &str) -> Result<&'a str, RuntimeError> {
     args.get(key).and_then(Value::as_str).filter(|value| !value.contains('\0')).ok_or_else(|| format!("UI_ARGUMENT_REQUIRED_{key}").into())
@@ -69,13 +66,6 @@ fn timestamp() -> Result<String, RuntimeError> {
     let month = mp + if mp < 10 { 3 } else { -9 }; year += i64::from(month <= 2);
     Ok(format!("{year:04}-{month:02}-{day:02}T{:02}:{:02}:{:02}.{:03}Z", seconds/3600%24, seconds/60%60, seconds%60, time.subsec_millis()))
 }
-fn inspected_elements<'a>(value:&'a Value,window:&NativeWindow)->Result<&'a [Value],RuntimeError>{
-    let windows=value["windows"].as_array().filter(|items|items.len()<=2048).ok_or("UI_INSPECTION_TARGET_INVALID")?;
-    let mut matching=windows.iter().filter(|item|item["hwnd"]==window.hwnd);
-    let entry=matching.next().ok_or("UI_INSPECTION_TARGET_INVALID")?;
-    if matching.next().is_some(){return Err("UI_INSPECTION_TARGET_AMBIGUOUS".into());}
-    Ok(entry["elements"].as_array().ok_or("UI_INSPECTION_ELEMENTS_INVALID")?)
-}
 fn observed_action_target(observed:&NativeWindow,current:&NativeWindow,physical:bool)->bool{
     observed.same_target(current) && (!physical || (
         observed.visible && current.visible && observed.foreground && current.foreground
@@ -83,76 +73,6 @@ fn observed_action_target(observed:&NativeWindow,current:&NativeWindow,physical:
         && observed.width==current.width && observed.height==current.height
     ))
 }
-fn screenshot_dimensions(value:&Value, window:&NativeWindow)->Result<(u64,u64),RuntimeError>{
-    if value["hwnd"] != window.hwnd || value["processId"] != window.pid
-        || value.get("windows").is_some_and(|windows|!windows.is_null()) {
-        return Err("UI_SCREENSHOT_TARGET_INVALID".into());
-    }
-    let width=value["width"].as_u64().filter(|v|*v>0&&*v<=100000).ok_or("UI_SCREENSHOT_METADATA_INVALID")?;
-    let height=value["height"].as_u64().filter(|v|*v>0&&*v<=100000).ok_or("UI_SCREENSHOT_METADATA_INVALID")?;
-    if width.saturating_mul(height)>100_000_000 {return Err("UI_SCREENSHOT_METADATA_INVALID".into());}
-    Ok((width,height))
-}
-fn base64(bytes: &[u8]) -> String {
-    const TABLE: &[u8;64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    let mut out = String::with_capacity(bytes.len().div_ceil(3)*4);
-    for chunk in bytes.chunks(3) {
-        let a = chunk[0] as usize; let b = *chunk.get(1).unwrap_or(&0) as usize; let c = *chunk.get(2).unwrap_or(&0) as usize;
-        out.push(TABLE[a>>2] as char); out.push(TABLE[((a&3)<<4)|(b>>4)] as char);
-        out.push(if chunk.len()>1 { TABLE[((b&15)<<2)|(c>>6)] as char } else { '=' });
-        out.push(if chunk.len()>2 { TABLE[c&63] as char } else { '=' });
-    }
-    out
-}
-fn png(bytes: &[u8], width: u64, height: u64) -> Result<(), RuntimeError> {
-    if bytes.len() < 33 || bytes.len() > PNG_LIMIT || bytes[..8] != [137,80,78,71,13,10,26,10]
-        || bytes[8..12] != [0,0,0,13] || &bytes[12..16] != b"IHDR" || width == 0 || height == 0
-        || width > 100000 || height > 100000 || width.saturating_mul(height) > 100_000_000
-        || u32::from_be_bytes(bytes[16..20].try_into().unwrap()) as u64 != width
-        || u32::from_be_bytes(bytes[20..24].try_into().unwrap()) as u64 != height { return Err("UI_SCREENSHOT_INVALID".into()); }
-    const fn table() -> [u32;256] {
-        let mut out=[0u32;256];let mut index=0;
-        while index<256 {let mut crc=index as u32;let mut bit=0;while bit<8 {crc=if crc&1!=0 {(crc>>1)^0xedb88320}else{crc>>1};bit+=1;}out[index]=crc;index+=1;}out
-    }
-    const CRC:[u32;256]=table();
-    let mut offset=8; let mut idat=false; let mut ended=false;
-    while offset<bytes.len() {
-        if bytes.len()-offset<12 {return Err("UI_SCREENSHOT_INVALID".into());}
-        let length=u32::from_be_bytes(bytes[offset..offset+4].try_into().unwrap()) as usize;
-        let end=offset.checked_add(length).and_then(|value|value.checked_add(12)).filter(|end|*end<=bytes.len()).ok_or("UI_SCREENSHOT_INVALID")?;
-        let kind=&bytes[offset+4..offset+8];let payload=&bytes[offset+4..end-4];
-        let mut crc=0xffffffffu32;for byte in payload {crc=CRC[((crc^*byte as u32)&255)as usize]^(crc>>8);}
-        if !crc!=u32::from_be_bytes(bytes[end-4..end].try_into().unwrap()) {return Err("UI_SCREENSHOT_INVALID".into());}
-        if kind==b"IDAT" {idat=true;}
-        if kind==b"IEND" {if length!=0||end!=bytes.len(){return Err("UI_SCREENSHOT_INVALID".into());}ended=true;}
-        offset=end;
-    }
-    if !idat||!ended {return Err("UI_SCREENSHOT_INVALID".into());}Ok(())
-}
-fn flatten(values: &[Value], maximum: usize) -> Vec<Value> {
-    fn visit(value: &Value, ancestors: &[String], out: &mut Vec<Value>, maximum: usize, depth: usize) {
-        if out.len() >= maximum || depth > 16 { return; }
-        let Some(value) = value.as_object() else { return; };
-        let mut projected = Map::new();
-        for key in ["type","name","automationId","className","selector","value","expandState","toggleState"] {
-            if let Some(text) = value.get(key).and_then(Value::as_str) { projected.insert(key.to_owned(), json!(text.chars().take(65536).collect::<String>())); }
-        }
-        for key in ["isEnabled","isOffscreen","isSelected","isInvokable"] {
-            if let Some(flag) = value.get(key).and_then(Value::as_bool) { projected.insert(key.to_owned(), json!(flag)); }
-        }
-        for key in ["x","y","width","height"] {
-            if let Some(number) = value.get(key).and_then(Value::as_f64).filter(|number| number.is_finite()) { projected.insert(key.to_owned(), json!(number)); }
-        }
-        if !ancestors.is_empty() { projected.insert("ancestorPath".to_owned(), json!(ancestors)); }
-        let mut next = ancestors.to_vec(); if let Some(kind) = value.get("type").and_then(Value::as_str) { next.push(kind.chars().take(128).collect()); }
-        out.push(Value::Object(projected));
-        if let Some(children) = value.get("children").and_then(Value::as_array) {
-            for child in children { visit(child, &next, out, maximum, depth + 1); if out.len() >= maximum { break; } }
-        }
-    }
-    let mut out = Vec::new(); for value in values { visit(value, &[], &mut out, maximum, 0); if out.len() >= maximum { break; } } out
-}
-
 impl Runtime {
     fn state_epoch(&self) -> Result<u64, RuntimeError> {
         let epoch = self.runner.epoch(); self.runner.admitted(epoch)?;
@@ -183,22 +103,20 @@ impl Runtime {
         Ok(())
     }
     fn list(&self, app: Option<&str>, untitled: bool, lease: Option<&(String, DesktopLease)>) -> Result<Vec<WindowRecord>, RuntimeError> {
-        let mut args = vec!["ui".to_owned(), "list-windows".to_owned()];
-        if let Some(app) = app { if app.contains('\0') { return Err("UI_ARGUMENT_INVALID".into()); } args.push(format!("--app={app}")); }
-        let value = self.runner.run(args, Duration::from_secs(10))?;
-        let windows = value.as_array().filter(|items| items.len() <= 2048).ok_or("UI_WINDOWS_RESPONSE_INVALID")?;
         let mut results = Vec::new();
-        for raw in windows {
-            let hwnd = raw["hwnd"].as_u64().filter(|value| *value > 0).ok_or("UI_WINDOWS_RESPONSE_INVALID")?;
-            let pid = raw["processId"].as_u64().filter(|value| *value > 0 && *value <= u32::MAX as u64).ok_or("UI_WINDOWS_RESPONSE_INVALID")?;
-            let app = raw["processName"].as_str().filter(|value| !value.is_empty() && value.len() <= 4096).ok_or("UI_WINDOWS_RESPONSE_INVALID")?;
+        for (hwnd, pid) in self.desktops.window_candidates()? {
+            if app.is_some_and(|a|!ProcessPin::matches_app(pid,a)){continue;}
             let window = match self.desktops.window(hwnd) { Ok(window) => window,
-                Err(error) if error.to_string().starts_with("WINDOW_") => continue,
+                Err(error) if error.to_string().starts_with("WINDOW_") || error.to_string()=="NATIVE_OPERATION_FAILED" => continue,
                 Err(error) => return Err(error) };
-            if window.pid as u64 != pid || !window.visible || window.width < 32 || window.height < 24 || self.target_safe(&window, lease).is_err()
+            if window.pid != pid || !window.visible || window.width < 32 || window.height < 24 || self.target_safe(&window, lease).is_err()
                 || (!untitled && window.title.trim().is_empty() && !window.foreground) { continue; }
+            let Some(executable) = std::path::Path::new(&window.image).file_name().and_then(|v| v.to_str()) else {continue};
+            let process_name = executable.strip_suffix(".exe").unwrap_or(executable);
+            if app.is_some_and(|expected| ![window.image.as_str(), executable, process_name].iter().any(|name| name.eq_ignore_ascii_case(expected))) {continue;}
+            let app = process_name.to_owned();
             let process = match ProcessPin::open(&window) { Ok(pin) => Arc::new(pin), Err(_) => continue };
-            results.push(WindowRecord { native: window, app: app.to_owned(), observed: Instant::now(), process });
+            results.push(WindowRecord { native: window, app, observed: Instant::now(), process });
         }
         results.sort_by_key(|record| (!record.native.foreground, -(record.native.width as i64 * record.native.height as i64)));
         results.truncate(100);
@@ -242,54 +160,23 @@ impl Runtime {
         result
     }
     fn capture_verified(&self, id: &str, record: &WindowRecord, options: Capture, lease: Option<(String, DesktopLease)>, epoch: u64) -> Result<ToolCallResult, RuntimeError> {
-        if options.screenshot {self.runner.require_exact_passive_capture()?;}
+        if options.screenshot {return Err("UI_EXACT_PASSIVE_UNQUALIFIED".into());}
         let current_desktop=self.desktops.current_desktop()?;
         self.recheck_capture(record,lease.as_ref(),epoch,&current_desktop)?;
-        let hwnd = record.native.hwnd.to_string();
+        let observation=bundle::uuid()?;
         let tree = if options.tree {
-            let mut args = vec!["ui".to_owned(),"inspect".to_owned(),"-w".to_owned(),hwnd.clone(),"--depth".to_owned(), if options.interactive {"8"} else {"5"}.to_owned()];
-            if options.interactive { args.push("--interactive".to_owned()); }
-            let value = self.runner.run(args, Duration::from_secs(12))?;
-            Some(flatten(inspected_elements(&value,&record.native)?, options.maximum))
-        } else { None };
-        let screenshot = if options.screenshot {
-            // The inspection may have outlived or moved its window. Do not
-            // send a second native command until the identity is checked.
-            self.recheck_capture(record,lease.as_ref(),epoch,&current_desktop)?;
-            let path = self.runner.capture_path()?;
-            let result = (|| -> Result<(Vec<u8>, u64, u64), RuntimeError> {
-                let value = self.runner.run(vec!["ui".to_owned(),"screenshot".to_owned(),"-w".to_owned(),hwnd,
-                    "--exact-passive".to_owned(),format!("{}:{}", record.native.pid, record.native.tid),
-                    "--output".to_owned(),path.to_str().ok_or("UI_SCREENSHOT_PATH_ENCODING")?.to_owned()], Duration::from_secs(15))?;
-                self.recheck_capture(record,lease.as_ref(),epoch,&current_desktop)?;
-                let (width,height)=screenshot_dimensions(&value,&record.native)?;
-                let reported=value["filePath"].as_str().ok_or("UI_SCREENSHOT_METADATA_INVALID")?;
-                // Compare only the reported spelling, do not open an
-                // attacker-selected path outside the capture directory.
-                if !reported.eq_ignore_ascii_case(path.to_str().ok_or("UI_SCREENSHOT_PATH_ENCODING")?) {
-                    return Err("UI_SCREENSHOT_PATH_MISMATCH".into());
-                }
-                let mut file = bundle::pin(&path, false)?;
-                if file.metadata()?.len() > PNG_LIMIT as u64 { return Err("UI_SCREENSHOT_LIMIT".into()); }
-                let mut bytes = Vec::new(); (&mut file).take((PNG_LIMIT + 1) as u64).read_to_end(&mut bytes)?;
-                png(&bytes, width, height)?; Ok((bytes, width, height))
-            })();
-            self.runner.finish_capture(&path)?;
-            Some(result?)
+            Some(self.runner.cua_tree(record.native.pid, record.native.hwnd, options.maximum, options.interactive, epoch)?)
         } else { None };
         let refreshed = self.recheck_capture(record,lease.as_ref(),epoch,&current_desktop)?;
-        let observation = bundle::uuid()?;
         let observed_record=WindowRecord{native:refreshed.clone(),app:record.app.clone(),observed:Instant::now(),process:record.process.clone()};
         let mut metadata = json!({"computer_observation_id":observation,"captured_at":timestamp()?,"window":public_window(id, &observed_record)});
-        if let Some(elements) = tree {
-            if lease.is_some() && record.native.class_name.starts_with("WindowsForms10.") && !elements.iter().any(|element|
-                element["type"] != "Window" && element["className"].as_str().is_some_and(|class| class.starts_with("WindowsForms10."))) {
-                metadata["semantic_tree_status"] = json!("limited");
-                metadata["semantic_tree_warning"] = json!("Windows Forms child controls may not expose UI Automation on a non-current Agent Desktop; this tree is not complete.");
-            }
-            metadata["elements"] = json!(elements);
+        if let Some(tree) = tree {
+            metadata["semantic_tree_status"] = json!(if tree["degraded"] == true {"limited"} else {"available"});
+            metadata["supported_actions"] = json!(["wait"]);
+            metadata["action_capability"] = json!(false);
+            metadata["elements_truncated"] = tree["truncated"].clone();
+            metadata["elements"] = tree["elements"].clone();
         }
-        if let Some((_, width, height)) = &screenshot { metadata["screenshot"] = json!({"width":width,"height":height}); }
         {
             let mut state = self.state.lock().map_err(|_| "UI_STATE_UNAVAILABLE")?;
             if state.observations.len() >= 1024 {
@@ -298,9 +185,7 @@ impl Runtime {
             state.observations.insert(observation, Observation { window_id:id.to_owned(), window:refreshed, epoch, created:Instant::now(), lease });
             if let Some(window) = state.windows.get_mut(id) { window.observed = Instant::now(); }
         }
-        let mut result = ToolCallResult::text(metadata.to_string());
-        if let Some((bytes,_,_)) = screenshot { result.content.push(ToolContent::Image { data:base64(&bytes), mime_type:"image/png".to_owned() }); }
-        Ok(result)
+        Ok(ToolCallResult::text(metadata.to_string()))
     }
     fn snapshot(&self, args: &Map<String,Value>, epoch: u64) -> Result<ToolCallResult,RuntimeError> {
         let lease = self.lease(args)?;
@@ -328,35 +213,30 @@ impl Runtime {
         let lease = observation.lease;
         let record = self.resolve(id, lease.as_ref())?;
         // A nonforeground target is semantic-only, even without a lease.
-        // Do not let an unleased background window use WinApp's autofocus.
+        // Cua has no permission to focus a background window.
         let action = parse_action(args, &record.native, lease.is_some()||!record.native.foreground, profile)?;
-        if !observed_action_target(&observation.window,&record.native,action.physical) {
+        if !observed_action_target(&observation.window,&record.native,false) {
             self.invalidate_window(id)?;
             return Err("UI_OBSERVATION_TARGET_CHANGED".into());
         }
         {
             let mut state = self.state.lock().map_err(|_| "UI_STATE_UNAVAILABLE")?;
-            state.observations.retain(|_, observation| !action.physical && observation.window_id != id);
+            state.observations.retain(|_, observation| observation.window_id != id);
         }
-        let physical = if action.physical { Some(PHYSICAL_INPUT.get_or_init(||Mutex::new(())).lock().map_err(|_| "UI_INPUT_COORDINATOR_UNAVAILABLE")?) } else { None };
         let before=match self.desktops.window(record.native.hwnd){
             Ok(window)=>window,
             Err(error)=>{self.invalidate_window(id)?;return Err(error);}
         };
-        if !observed_action_target(&observation.window,&before,action.physical)
+        if !observed_action_target(&observation.window,&before,false)
             || record.native.foreground!=before.foreground {
             self.invalidate_window(id)?;
             return Err("UI_WINDOW_IDENTITY_CHANGED".into());
         }
         if let Err(error)=record.process.verify(&before){self.invalidate_window(id)?;return Err(error);}
         self.target_safe(&before, lease.as_ref())?;
-        if action.physical && self.desktops.current_desktop()? != before.desktop_id { return Err("requires_foreground_input".into()); }
         self.runner.admitted(epoch)?;
-        let effect = if let Some(arguments) = action.arguments { self.runner.run(arguments, Duration::from_secs(15)).map(|_| ()) }
-            else { self.pause(action.wait, epoch) };
-        drop(physical);
+        let effect=self.pause(action.wait,epoch);
         if let Err(error) = effect { return Ok(partial(&action.name, &error, false)); }
-        if action.name != "wait" { if let Err(error) = self.pause(Duration::from_millis(number(args,"settle_ms",150)), epoch) { return Ok(partial(&action.name,&error,true)); } }
         let verified=(||->Result<NativeWindow,RuntimeError>{
             let window=self.desktops.window(record.native.hwnd)?;
             if !record.native.same_target(&window){return Err("UI_WINDOW_IDENTITY_CHANGED".into());}
@@ -401,59 +281,16 @@ impl Runtime {
     }
 }
 
-fn parse_action(args: &Map<String,Value>, window: &NativeWindow, background: bool, profile: DesktopProfile) -> Result<Action,RuntimeError> {
-    let name = string(args,"action")?.to_owned();
-    let physical = matches!(name.as_str(),"click"|"hover"|"drag") || (name == "scroll" && args.contains_key("wheel")) || (name == "send_keys" && !background);
-    if background && (physical || flag(args,"allow_system_keys",false) || args.get("transport").and_then(Value::as_str) == Some("send-input")) { return Err("requires_foreground_input".into()); }
-    if flag(args,"allow_system_keys",false) && profile != DesktopProfile::FullyUnlocked { return Err("UI_SYSTEM_KEYS_REQUIRE_UNLOCK".into()); }
-    for key in ["selector","from","drag_to"] {
-        if let Some(value) = args.get(key).and_then(Value::as_str) {
-            if let Some((x,y)) = value.split_once(',').and_then(|(x,y)| Some((x.trim().parse::<i64>().ok()?,y.trim().parse::<i64>().ok()?))) {
-                if background { return Err("requires_foreground_input".into()); }
-                if x < window.left as i64 || y < window.top as i64 || x >= window.left as i64 + window.width as i64
-                    || y >= window.top as i64 + window.height as i64 { return Err("UI_COORDINATES_OUTSIDE_OBSERVED_WINDOW".into()); }
-            }
-        }
+fn parse_action(args:&Map<String,Value>, _window:&NativeWindow, background:bool, profile:DesktopProfile)->Result<Action,RuntimeError>{
+    let name=string(args,"action")?.to_owned();
+    if flag(args,"allow_system_keys",false) && profile!=DesktopProfile::FullyUnlocked {return Err("UI_SYSTEM_KEYS_REQUIRE_UNLOCK".into());}
+    if args.get("transport").is_some() || flag(args,"allow_system_keys",false) {return Err("CUA_ACTION_ROUTE_UNQUALIFIED".into());}
+    match name.as_str(){
+        "wait"=>Ok(Action{name, wait:Duration::from_millis(number(args,"wait_ms",800))}),
+        "click"|"hover"|"drag"|"scroll"|"send_keys" if background=>Err("requires_foreground_input".into()),
+        "set_value"|"invoke"|"click"|"hover"|"drag"|"scroll"|"send_keys"=>Err("CUA_ACTION_ROUTE_UNQUALIFIED".into()),
+        _=>Err("UI_ACTION_INVALID".into())
     }
-    if name == "wait" { return Ok(Action { name,arguments:None,physical:false,wait:Duration::from_millis(number(args,"wait_ms",800)) }); }
-    let mut command = vec!["ui".to_owned(), if name == "set_value" {"set-value"} else if name == "send_keys" {"send-keys"} else {&name}.to_owned()];
-    let mut positionals=Vec::new();
-    match name.as_str() {
-        "invoke"|"click"|"hover" => positionals.push(string(args,"selector")?.to_owned()),
-        "set_value" => positionals.extend([string(args,"selector")?.to_owned(),string(args,"value")?.to_owned()]),
-        "scroll" => {
-            if !args.contains_key("direction") && !args.contains_key("to") && !args.contains_key("wheel") { return Err("UI_SCROLL_DIRECTION_REQUIRED".into()); }
-            if let Some(selector) = args.get("selector").and_then(Value::as_str) { positionals.push(selector.to_owned()); }
-        }
-        "send_keys" => positionals.push(string(args,"keys")?.to_owned()),
-        "drag" => positionals.extend([string(args,"from")?.to_owned(),string(args,"drag_to")?.to_owned()]),
-        _ => return Err("UI_ACTION_INVALID".into()),
-    }
-    command.extend(["-w".to_owned(),window.hwnd.to_string()]);
-    if background && matches!(name.as_str(),"invoke"|"set_value"|"scroll") {command.push("--no-focus".to_owned());}
-    match name.as_str() {
-        "click" => { if flag(args,"double",false) { command.push("--double".to_owned()); } },
-        "hover" => { if let Some(value) = args.get("dwell_ms") { command.extend(["--dwell-time".to_owned(),value.to_string()]); } },
-        "scroll" => {
-            for (key,option) in [("direction","--direction"),("to","--to")] { if let Some(value) = args.get(key).and_then(Value::as_str) { command.extend([option.to_owned(),value.to_owned()]); } }
-            if let Some(value) = args.get("wheel") { command.extend(["--wheel".to_owned(),value.to_string()]); }
-        }
-        "send_keys" => {
-            command.extend(["--via".to_owned(),if background {"post-message"} else {"send-input"}.to_owned()]);
-            if background { command.push("--no-focus".to_owned()); }
-            if let Some(selector) = args.get("selector").and_then(Value::as_str) { command.push(format!("--target={selector}")); }
-            if flag(args,"verbatim",false) { command.push("--verbatim".to_owned()); }
-            if flag(args,"allow_system_keys",false) { command.push("--allow-system-keys".to_owned()); }
-        }
-        "drag" => {
-            for (key,option) in [("hold_ms","--hold-ms"),("dwell_ms","--dwell-ms")] { if let Some(value) = args.get(key) { command.extend([option.to_owned(),value.to_string()]); } }
-        }
-        _ => {}
-    }
-    if matches!(name.as_str(),"click"|"drag") && args.get("button").and_then(Value::as_str) == Some("right") { command.push("--right".to_owned()); }
-    if !positionals.is_empty() {command.push("--".to_owned());command.extend(positionals);}
-    if command.iter().any(|argument| argument.contains('\0')) { return Err("UI_ARGUMENT_INVALID".into()); }
-    Ok(Action { name,arguments:Some(command),physical,wait:Duration::ZERO })
 }
 
 pub(super) fn attach(config: WindowsToolsConfig, profile: ProfileControl, desktops: AgentDesktopHandle,
@@ -490,46 +327,16 @@ mod tests {
             assert_eq!(reject_hud(&window).unwrap_err().to_string(), "UI_SAFETY_HUD_REFUSED");
         }
     }
-    #[test]fn background_message_transport_explicitly_forbids_focus(){
-        let value=json!({"action":"send_keys","keys":"owned-window-proof"});
-        let background=parse(value.clone(),true,DesktopProfile::FullControl).unwrap().arguments.unwrap();
-        assert!(background.iter().any(|argument|argument=="--no-focus"),"background command must explicitly prohibit activation");
-        let foreground=parse(value,false,DesktopProfile::FullControl).unwrap().arguments.unwrap();
-        assert!(!foreground.iter().any(|argument|argument=="--no-focus"),"normal foreground contract must remain available");
-    }
-    #[test]fn background_semantic_actions_disable_uia_autofocus(){
-        for value in [json!({"action":"invoke","selector":"button"}),
-            json!({"action":"set_value","selector":"editor","value":"value"}),
-            json!({"action":"scroll","selector":"list","to":"bottom"})] {
-            let background=parse(value.clone(),true,DesktopProfile::FullControl).unwrap().arguments.unwrap();
-            assert!(background.iter().any(|argument|argument=="--no-focus"),"background UIA must explicitly disable AutoSetFocus");
-            let foreground=parse(value,false,DesktopProfile::FullControl).unwrap().arguments.unwrap();
-            assert!(!foreground.iter().any(|argument|argument=="--no-focus"),"normal foreground default remains available");
+    #[test]fn physical_and_unqualified_routes_fail_before_dispatch(){
+        for name in ["set_value","invoke","click","hover","drag","scroll","send_keys"] {
+            for background in [true,false]{
+                assert!(parse(json!({"action":name}),background,DesktopProfile::FullyUnlocked).is_err());
+            }
         }
-    }
-    #[test]fn action_values_remain_literal_cli_arguments(){
-        let arguments=parse(json!({"action":"set_value","selector":"--selector","value":"--literal-proof"}),false,DesktopProfile::FullControl).unwrap().arguments.unwrap();
-        let separator=arguments.iter().position(|value|value=="--").expect("positional user values require the CLI end-of-options marker");
-        assert_eq!(&arguments[separator+1..],["--selector","--literal-proof"]);
-        let keys=parse(json!({"action":"send_keys","selector":"--target","keys":"--literal-proof"}),true,DesktopProfile::FullControl).unwrap().arguments.unwrap();
-        assert!(keys.iter().any(|value|value=="--target=--target"));
-    }
-    #[test]fn restrictions_are_effect_specific_and_preserve_semantic_actions(){
-        for value in [json!({"action":"click","selector":"#button"}),json!({"action":"hover","selector":"#button"}),
-            json!({"action":"drag","from":"#a","drag_to":"#b"}),json!({"action":"scroll","wheel":1}),
-            json!({"action":"send_keys","keys":"x","transport":"send-input"})] {assert_eq!(parse(value,true,DesktopProfile::FullyUnlocked).err().unwrap().to_string(),"requires_foreground_input");}
-        for value in [json!({"action":"invoke","selector":"#button"}),json!({"action":"set_value","selector":"#value","value":""}),
-            json!({"action":"scroll","direction":"down"}),json!({"action":"send_keys","keys":"text"}),json!({"action":"wait"})] {assert!(!parse(value,true,DesktopProfile::FullControl).unwrap().physical);}
-        assert!(parse(json!({"action":"send_keys","keys":"WIN","allow_system_keys":true}),false,DesktopProfile::FullControl).is_err());
-        assert!(parse(json!({"action":"send_keys","keys":"WIN","allow_system_keys":true}),false,DesktopProfile::FullyUnlocked).is_ok());
-        assert!(parse(json!({"action":"click","selector":"99,200"}),false,DesktopProfile::FullyUnlocked).is_err());
-        assert!(parse(json!({"action":"click","selector":"120,200"}),false,DesktopProfile::FullyUnlocked).is_ok());
-    }
-    #[test]fn inspection_rejects_duplicate_exact_window_entries(){
-        let native=target();
-        let entry=json!({"hwnd":native.hwnd,"className":native.class_name,"elements":[{"name":"fixture"}]});
-        assert_eq!(inspected_elements(&json!({"windows":[entry.clone()]}),&native).unwrap().len(),1);
-        assert!(inspected_elements(&json!({"windows":[entry.clone(),entry]}),&native).is_err());
+        for value in [json!({"action":"wait"})] {
+            assert!(parse(value,true,DesktopProfile::FullControl).is_ok());
+        }
+        assert!(parse(json!({"action":"invoke","selector":"42,99"}),false,DesktopProfile::FullyUnlocked).is_err());
     }
     #[test]fn physical_action_cannot_reuse_observation_after_geometry_or_focus_changes(){
         let native=target();
@@ -553,24 +360,5 @@ mod tests {
             assert_eq!(meta["window_id_invalidated"],true);
             assert!(meta.get("window_closed").is_none());
         }
-    }
-    #[test]fn passive_screenshot_must_match_exact_process_and_exclude_composites(){
-        let native=target();
-        let good=json!({"hwnd":native.hwnd,"processId":native.pid,"width":400,"height":300,"windows":null});
-        assert_eq!(screenshot_dimensions(&good,&native).unwrap(),(400,300));
-        for field in ["processId","hwnd"]{
-            let mut bad=good.clone();bad[field]=json!(999);
-            assert!(screenshot_dimensions(&bad,&native).is_err(),"{field} mismatch");
-            let mut bad=good.clone();bad.as_object_mut().unwrap().remove(field);
-            assert!(screenshot_dimensions(&bad,&native).is_err(),"{field} missing");
-        }
-        let mut composite=good.clone();composite["windows"]=json!([{"hwnd":native.hwnd},{"hwnd":999}]);
-        assert!(screenshot_dimensions(&composite,&native).is_err(),"composite may disclose an unrelated window");
-    }
-    #[test]fn malformed_images_and_transport_expansion_are_bounded(){
-        assert!(png(&vec![0;PNG_LIMIT+1],1,1).is_err());
-        assert!(png(b"\x89PNG\r\n\x1a\n",1,1).is_err());
-        assert_eq!(base64(b"a"),"YQ==");assert_eq!(base64(b"ab"),"YWI=");assert_eq!(base64(b"abc"),"YWJj");
-        assert!(PNG_LIMIT.div_ceil(3)*4+4*1024*1024<48*1024*1024);
     }
 }

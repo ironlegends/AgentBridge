@@ -1,0 +1,221 @@
+//! Pinned Cua 0.81.1 private-worker protocol. No public socket or generic RPC.
+//! Only the host supplies the process/window pair from its prevalidated lease.
+use serde_json::{json, Value};
+use crate::extensions::stdio_child::ContainedLauncher;
+use agent_bridge_extensions::stdio::{StdioChild, StdioLaunch, StdioLauncher};
+use std::{collections::BTreeMap, ffi::OsString, io};
+use std::num::{NonZeroU32, NonZeroU64};
+use std::path::Path;
+use std::sync::{Arc,Mutex};
+use std::time::{Duration, Instant};
+
+const VERSION: &str = "0.81.1";
+const HOST: &str = "org.agentbridge.desktop";
+const LIMIT: u64 = 2 * 1024 * 1024;
+fn refused(s: &'static str) -> io::Error { io::Error::other(s) }
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Target { pub pid: NonZeroU32, pub window: NonZeroU64 }
+
+/// Verified immutable image, companions, and parent held while servicing a client.
+pub(crate) struct Image { executable:std::path::PathBuf, _pins:Vec<std::fs::File> }
+impl Image {
+    pub(crate) fn verify(root:&Path)->io::Result<Self>{
+        use std::io::Read;
+        use sha2::{Digest,Sha256};
+        #[cfg(all(target_os="windows",target_arch="x86_64"))]
+        const FILES:&[(&str,&str)]=&[("cua-driver.exe","97e38f1f2b24452b6949c0590685e60e3fc27a71fb306e5683abab89a1efd481"),
+                                 ("cua-driver-uia.exe","d0b1812ef18b8216fc840f5c387eb450add40758a5c09884b5737be221e1746b")];
+        #[cfg(all(target_os="linux",target_arch="x86_64"))]
+        const FILES:&[(&str,&str)]=&[("cua-driver","583e9f3eb54a9b8bb583fbfab919dd27fb008dff38aa2e6529479fef2c6fc6ce")];
+        #[cfg(all(target_os="linux",target_arch="aarch64"))]
+        const FILES:&[(&str,&str)]=&[("cua-driver","ba4704a671f69f9b97bd23cc622f9d671c2af11eef9a59811dc149a45e2e24b2")];
+        #[cfg(target_os="macos")]
+        const FILES:&[(&str,&str)]=&[("cua-driver","ac5b528fca6bb68f48549f5c26e2fb59b3576f67e558e87ccc0a2ce71e7cee2b")];
+        #[cfg(not(any(all(target_os="windows",target_arch="x86_64"),all(target_os="linux",any(target_arch="x86_64",target_arch="aarch64")),target_os="macos")))]
+        const FILES:&[(&str,&str)]=&[];
+        let Some((executable,_))=FILES.first() else{return Err(refused("CUA_UNSUPPORTED_ARCH"))};
+        if !root.is_absolute() {return Err(refused("CUA_RESOURCE_PATH"));}
+        let pin=|p:&Path,dir:bool|crate::windows_tools::bundle::pin(p,dir).map_err(|_|refused("CUA_RESOURCE_PIN_FAILED"));
+        let mut pins=Vec::new();
+        for parent in root.ancestors().filter(|p|p.parent().is_some()).collect::<Vec<_>>().into_iter().rev() {
+            pins.push(if parent==root {pin(parent,true)?} else {crate::windows_tools::bundle::pin_ancestor(parent).map_err(|_|refused("CUA_RESOURCE_PIN_FAILED"))?});
+        }
+        #[allow(unused_mut)] let mut executable_path=root.join(executable);
+
+        for entry in std::fs::read_dir(root)? {
+            let name=entry?.file_name();
+            if !FILES.iter().any(|(n,_)|name.to_str()==Some(*n)){return Err(refused("CUA_UNEXPECTED_RESOURCE"));}
+        }
+        for (name,digest) in FILES {
+            let mut file=pin(&root.join(name),false)?;let mut hash=Sha256::new();
+            let mut buf=[0;65536];
+            if file.metadata()?.len()>256*1024*1024{return Err(refused("CUA_IMAGE_SIZE"));}
+            #[cfg(target_os="linux")]
+            let mut sealed = {
+                use std::os::fd::FromRawFd;
+                // Keep the verified bytes themselves, not just a path to the inode.
+                let fd=unsafe{libc::memfd_create(c"agentbridge-cua".as_ptr(),libc::MFD_ALLOW_SEALING|libc::MFD_CLOEXEC)};
+                if fd<0{return Err(io::Error::last_os_error());}
+                unsafe{std::fs::File::from_raw_fd(fd)}
+            };
+            loop{let n=file.read(&mut buf)?;if n==0{break}hash.update(&buf[..n]);
+                #[cfg(target_os="linux")] std::io::Write::write_all(&mut sealed,&buf[..n])?;
+            }
+            if hex::encode(hash.finalize())!=*digest{return Err(refused("CUA_RESOURCE_PIN_FAILED"));}pins.push(file);
+            #[cfg(target_os="linux")]{
+                use std::os::fd::AsRawFd;
+                let fd=sealed.as_raw_fd();
+                if unsafe{libc::fcntl(fd,libc::F_ADD_SEALS,libc::F_SEAL_SHRINK|libc::F_SEAL_GROW|libc::F_SEAL_WRITE|libc::F_SEAL_SEAL)}<0{return Err(io::Error::last_os_error());}
+                executable_path=format!("/proc/self/fd/{fd}").into();pins.push(sealed);
+            }
+        }
+        #[cfg(target_os="macos")] {
+            use std::os::unix::fs::MetadataExt;
+            // Root-owned immutable-for-the-worker install; never launch from mutable paths.
+            if unsafe {libc::geteuid()}==0 || pins.iter().any(|f|f.metadata().map_or(true,|m|m.uid()!=0 || m.mode()&0o022!=0)) {
+                return Err(refused("CUA_IMMUTABLE_INSTALL_REQUIRED"));
+            }
+        }
+        Ok(Self{executable:executable_path,_pins:pins})
+    }
+    pub(crate) fn observe(&self,state:&Path,target:Target,limit:usize,interactive:bool,control:Control)->io::Result<Value>{
+        if !cfg!(all(test,feature="qualification")){return Err(refused("CUA_STRICT_WINDOW_SCOPE_UNQUALIFIED"));}
+        let mut worker=Worker::open(&self.executable,state,target,control)?;
+        worker.tree(limit,interactive)
+    }
+}
+/// Shared with the provider before spawning. Revocation serializes only with a
+/// single nonblocking pipe operation, not an entire observation or action.
+#[derive(Clone,Default)]
+pub(crate) struct Control(Arc<Mutex<(bool,Option<Box<dyn StdioChild>>)>>);
+impl Control {
+    pub(crate) fn cancel(&self)->io::Result<()>{
+        let mut state=self.0.lock().map_err(|_|refused("CUA_STATE_UNAVAILABLE"))?;
+        state.0=true;
+        if let Some(child)=state.1.as_mut(){child.close_stdin();child.terminate()?;}
+        Ok(())
+    }
+}
+pub(crate) struct Worker {
+    process: Control,
+    generation: String,
+    next: u64,
+    target: Target,
+}
+impl Drop for Worker {
+    fn drop(&mut self) {
+        let _=self.process.cancel();
+        let Some(mut child)=self.process.0.lock().unwrap_or_else(|e|e.into_inner()).1.take() else{return};
+        let end=Instant::now()+Duration::from_secs(2);
+        while Instant::now()<end && !child.finish().unwrap_or(false) {std::thread::sleep(Duration::from_millis(5));}
+    }
+}
+impl Worker {
+    fn open(executable: &Path, state: &Path, target: Target, control:Control) -> io::Result<Self> {
+        let generation = crate::windows_tools::bundle::uuid().map_err(|_|refused("CUA_RANDOM_FAILURE"))?;
+        let mut environment=BTreeMap::<OsString,OsString>::new();
+        for key in ["SystemRoot","WINDIR","DISPLAY","WAYLAND_DISPLAY","XAUTHORITY","XDG_RUNTIME_DIR","DBUS_SESSION_BUS_ADDRESS","LANG"] {
+            if let Some(value)=std::env::var_os(key) {environment.insert(key.into(),value);}
+        }
+        for key in ["APPDATA","LOCALAPPDATA","HOME","XDG_CONFIG_HOME","XDG_STATE_HOME","TMP","TEMP","TMPDIR"] {environment.insert(key.into(),state.into());}
+        for (key,val) in [("DO_NOT_TRACK","1"),("CUA_DRIVER_RS_DISABLE_A11Y_ADVERTISE","1"),("CUA_DRIVER_RS_TELEMETRY_ENABLED","false"),("CUA_TELEMETRY","0"),("CUA_DRIVER_DISABLE_RUN_SCRIPT","1")] {
+            environment.insert(key.into(),val.into());
+        }
+        let arguments=["__private-worker".into(),"--generation".into(),generation.clone()];
+        {
+            let mut state_guard=control.0.lock().map_err(|_|refused("CUA_STATE_UNAVAILABLE"))?;
+            if state_guard.0 || state_guard.1.is_some(){return Err(refused("CUA_REVOKED"));}
+            state_guard.1=Some(ContainedLauncher.launch(&StdioLaunch{executable,arguments:&arguments,cwd:state,environment:&environment})?);
+        }
+        let process=control;
+        let mut worker = Self { process,generation,next:0,target };
+        let ready=worker.exchange("initialize", None, json!({"host_bundle_id":HOST,"configured_driver":{
+            "claude_code_compatibility":false,"authorization":{"allowed_modes":["standard"],"compatibility_mode":"standard",
+            "unrestricted_acknowledged":false,"max_session_ttl_seconds":60,"max_idle_ttl_seconds":30}}}))?;
+        if ready["ready"] != true || ready["pid"].as_u64().is_none_or(|v| v==0) || ready["pid"]!=ready["metadata"]["pid"] || ready["host_bundle_id"] != HOST ||
+            ready["metadata"]["driver_version"] != VERSION {return Err(refused("CUA_HANDSHAKE_MISMATCH"));}
+        Ok(worker)
+    }
+    fn exchange(&mut self, operation:&str, name:Option<&str>, arguments:Value) -> io::Result<Value> {
+        let id=self.next; self.next+=1;
+        let mut request=json!({"protocol_version":1,"request_id":id,"generation":self.generation,
+                                "operation":operation,"arguments":arguments});
+        if let Some(tool)=name { request["name"]=json!(tool); }
+        let mut bytes=serde_json::to_vec(&request)?;bytes.push(b'\n');
+        let mut written=0;let mut response_bytes=Vec::new();let mut diagnostics=0usize;
+        let mut chunk=[0;8192];let deadline=Instant::now()+Duration::from_secs(6);
+        loop {
+            if Instant::now()>=deadline{return Err(refused("CUA_TIMEOUT"));}
+            let mut slot=self.process.0.lock().map_err(|_|refused("CUA_STATE_UNAVAILABLE"))?;
+            if slot.0 {return Err(refused("CUA_REVOKED"));}
+            let process=slot.1.as_deref_mut().ok_or_else(||refused("CUA_REVOKED"))?;
+            if written<bytes.len() { match process.write_stdin(&bytes[written..]) {
+                Ok(0)=>return Err(refused("CUA_PIPE_CLOSED")),Ok(n)=>written+=n,
+                Err(e) if e.kind()==io::ErrorKind::WouldBlock=>(),Err(e)=>return Err(e),
+            }}
+            if let Ok(n)=process.read_stderr(&mut chunk){diagnostics+=n;if diagnostics>65536{return Err(refused("CUA_DIAGNOSTICS_LIMIT"));}}
+            match process.read_stdout(&mut chunk){
+                Ok(0)=>return Err(refused("CUA_PIPE_CLOSED")),
+                Ok(n)=>{response_bytes.extend_from_slice(&chunk[..n]);if response_bytes.len() as u64>LIMIT{return Err(refused("CUA_RESPONSE_LIMIT"));}
+                        if response_bytes.contains(&b'\n'){break}},
+                Err(e) if e.kind()==io::ErrorKind::WouldBlock=>(),
+                Err(e)=>return Err(e),
+            }
+            drop(slot);std::thread::sleep(Duration::from_millis(5));
+        }
+        if written!=bytes.len() || response_bytes.last()!=Some(&b'\n') {return Err(refused("CUA_INVALID_FRAME"));}
+        let mut response:Value=serde_json::from_slice(&response_bytes)?;
+        if response["protocol_version"] != 1 || response["generation"] != self.generation || response["request_id"] != id
+            || response["ok"]!=true || response["completion"]!="completed" || response["result"]["isError"]==true {
+            return Err(refused("CUA_OPERATION_REFUSED"));
+        }
+        Ok(response["result"].take())
+    }
+    fn tree(&mut self, maximum: usize,interactive:bool) -> io::Result<Value> {
+        let target=self.target;
+        if !(1..=200).contains(&maximum) {return Err(refused("CUA_ELEMENT_LIMIT"));}
+        let reply=self.exchange("call",Some("get_window_state"),json!({"pid":target.pid,"window_id":target.window,
+            "tree_format":"elements","include_screenshot":false,"max_elements":maximum,"timeout_ms":1200}))?;
+        project_tree(&reply,target,maximum,interactive)
+    }
+}
+
+fn project_tree(reply:&Value,target:Target,maximum:usize,interactive:bool)->io::Result<Value>{
+    if reply["content"].as_array().is_none_or(|parts| parts.iter().any(|part|part["type"]!="text")) {
+        return Err(refused("CUA_UNEXPECTED_CONTENT"));
+    }
+    let frame=&reply["structuredContent"];
+    let id=frame["window_id"].as_u64().or_else(||frame["window_id"].as_str()?.parse().ok());
+    if frame["pid"]!=target.pid.get() || id!=Some(target.window.get()) {
+        return Err(refused("CUA_WINDOW_CHANGED"));
+    }
+    let rows=frame["elements"].as_array().filter(|rows|rows.len()<=maximum).ok_or_else(||refused("CUA_ELEMENT_LIMIT"))?;
+    let mut elements=Vec::with_capacity(rows.len());
+    for row in rows {
+        let actions=row["actions"].as_array();
+        if interactive && !actions.is_some_and(|a|!a.is_empty()){continue;}
+        let mut projected=serde_json::Map::new();
+        for (source,dest) in [("role","type"),("label","name"),("automation_id","automationId"),("enabled","isEnabled")] {
+            if source=="label" && row["is_password"]!=false {continue;}
+            if let Some(value)=row.get(source){if value.is_string()||value.is_boolean(){ projected.insert(dest.into(),value.clone());}}
+        }
+        // No opaque Cua tokens, password values, raw tool advice or sibling windows cross the bridge.
+        elements.push(Value::Object(projected));
+    }
+    Ok(json!({"elements":elements,"truncated":frame["truncated"].as_bool().unwrap_or(true),
+        "degraded":frame["degraded"]==true || frame["elements_complete"]==false}))
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test] fn only_approved_window_and_projection(){
+        let t=Target{pid:3.try_into().unwrap(),window:4.try_into().unwrap()};
+        let mut reply=json!({"content":[{"type":"text","text":"ignored"}],"structuredContent":{
+            "pid":3,"window_id":"4","elements":[{"role":"Edit","value":"secret","element_token":"private","is_password":true}]}});
+        assert_eq!(project_tree(&reply,t,1,false).unwrap()["elements"],json!([{"type":"Edit"}]));
+        reply["structuredContent"]["window_id"]=json!(7);assert!(project_tree(&reply,t,1,false).is_err());
+        reply["structuredContent"]["window_id"]=json!(4);reply["content"][0]["type"]=json!("image");
+        assert!(project_tree(&reply,t,1,false).is_err());
+    }
+}
