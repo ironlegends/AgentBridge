@@ -27,9 +27,11 @@ window; no desktop capture or composited fallback is offered. Names come
 from UIA Name for supported controls, never a value, help text or MSAA
 fallback. Screenshot availability can vary by window/minimization.
 
-Scroll sends one scoped UIA ScrollPattern step, requiring a fresh selector
-and direction. It never simulates a wheel. On Windows the fixture measured
-0 to 180 in its own scroll offset and the same observation could not be reused.
+Scroll requires a fresh selector and direction. It uses UIA ScrollPattern or a
+matching native ScrollBar's writable RangeValue step, checks movement through the
+same provider, and never simulates a wheel. The Windows ScrollPattern fixture
+measured 0 to 180 in its own offset. A separate native RangeValue ScrollBar moved
+from 20 to 27; the wrong axis did not move it and replay was refused.
 
 **Remaining scope:** Physical clicks, wheel input, drag, global keys and passive
 leased desktop effects are not qualified. Cua does not return an HWND per

@@ -118,7 +118,7 @@ fn digest(file: &mut File, maximum: u64) -> Result<(u64, String), RuntimeError> 
     }
     Ok((bytes, hash.finalize().iter().map(|b| format!("{b:02x}")).collect()))
 }
-const CUA_SEMANTIC_SHA256: &str = "7ff00b10a083f3927337eccd3f85db7996bcbf510047c1a92f919783bc0c798d";
+const CUA_SEMANTIC_SHA256: &str = "1a52fde5bdc2453d287c702224148eeaf68e63e3dd5ba6a6bc461c87229a19cd";
 impl Resources {
     pub(crate) fn verify(root: &Path, seal: &str) -> Result<Self, RuntimeError> {
         if seal.len() != 64 || !seal.bytes().all(|c| c.is_ascii_hexdigit()) { return Err("NATIVE_MANIFEST_PIN_REQUIRED".into()); }

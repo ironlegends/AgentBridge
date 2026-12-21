@@ -1,6 +1,6 @@
 --- /dev/null
 +++ b/crates/platform-windows/src/tools/agent_bridge_semantic.rs
-@@ -0,0 +1,142 @@
+@@ -0,0 +1,157 @@
 +// SPDX-License-Identifier: MIT
 +//! App-targeted semantic effects for the pinned Agent Bridge worker.
 +//! Never focuses, injects pointer/keyboard events or temporarily disables a window.
@@ -81,15 +81,30 @@
 +        };
 +        if !in_scope() { return None; }
 +        if let Some((horizontal,increase))=scroll {
-+            let pattern=element.GetCurrentPattern(UIA_ScrollPatternId).ok()?.cast::<IUIAutomationScrollPattern>().ok()?;
-+            let position=|| if horizontal {pattern.CurrentHorizontalScrollPercent()} else {pattern.CurrentVerticalScrollPercent()};
-+            let before=position().ok().filter(|p|(0. ..=100.).contains(p))?;
-+            if !in_scope() { return None; }
-+            let amount=if increase {ScrollAmount_LargeIncrement} else {ScrollAmount_LargeDecrement};
-+            let (x,y)=if horizontal {(amount,ScrollAmount_NoAmount)} else {(ScrollAmount_NoAmount,amount)};
-+            let confirmed=pattern.Scroll(x,y).is_ok() && in_scope() && position().is_ok_and(|after|
-+                (0. ..=100.).contains(&after) && if increase {after>before} else {after<before});
-+            return Some((if confirmed {ActionEffect::Confirmed}else{ActionEffect::Unverifiable},ActionTransport::WindowsUiaScroll));
++            let orientation=if horizontal {OrientationType_Horizontal} else {OrientationType_Vertical};
++            let moved=|before:f64,after:f64| after.is_finite() && if increase {after>before}else{after<before};
++            if let Ok(pattern)=element.GetCurrentPattern(UIA_ScrollPatternId).and_then(|p|p.cast::<IUIAutomationScrollPattern>()) {
++                let position=|| if horizontal {pattern.CurrentHorizontalScrollPercent()} else {pattern.CurrentVerticalScrollPercent()};
++                let before=position().ok().filter(|p|(0.0..=100.0).contains(p))?;
++                if !in_scope() { return None; }
++                let amount=if increase {ScrollAmount_LargeIncrement} else {ScrollAmount_LargeDecrement};
++                let (x,y)=if horizontal {(amount,ScrollAmount_NoAmount)} else {(ScrollAmount_NoAmount,amount)};
++                let confirmed=pattern.Scroll(x,y).is_ok() && in_scope() && position().is_ok_and(|after|
++                    (0.0..=100.0).contains(&after) && moved(before,after));
++                return Some((if confirmed {ActionEffect::Confirmed}else{ActionEffect::Unverifiable},ActionTransport::WindowsUiaScroll));
++            }
++            // AccessKit on Windows publishes a genuine range for a scrollbar, not ScrollPattern.
++            if element.CurrentControlType().ok()!=Some(UIA_ScrollBarControlTypeId)
++                || element.CurrentOrientation().ok()!=Some(orientation) {return None;}
++            let range=element.GetCurrentPattern(UIA_RangeValuePatternId).ok()?.cast::<IUIAutomationRangeValuePattern>().ok()?;
++            let (min,max,before)=(range.CurrentMinimum().ok()?,range.CurrentMaximum().ok()?,range.CurrentValue().ok()?);
++            let step=range.CurrentSmallChange().ok().filter(|v|v.is_finite()&&*v>0.0)?;
++            if !min.is_finite() || !max.is_finite() || min>=max || !(min..=max).contains(&before)
++                || !range.CurrentIsReadOnly().is_ok_and(|flag|!flag.as_bool()) || !in_scope() {return None;}
++            let next=(before+if increase {step}else{-step}).clamp(min,max);
++            let confirmed=range.SetValue(next).is_ok() && in_scope() && range.CurrentValue().is_ok_and(|after|
++                (min..=max).contains(&after) && moved(before,after));
++            return Some((if confirmed {ActionEffect::Confirmed}else{ActionEffect::Unverifiable},ActionTransport::WindowsUiaRangeValue));
 +        }
 +        if let Some(value) = value {
 +            if element.CurrentControlType().ok() != Some(UIA_EditControlTypeId)
@@ -135,7 +150,7 @@
 +    let mut record=ActionExecutionRecord::builder(effect,transport,RequestedDelivery::Background)
 +        .actual_delivery(ActualDelivery::Background);
 +    if effect==ActionEffect::Confirmed {
-+        let (kind,detail)=if scroll.is_some() {(EvidenceKind::AccessibilityReadback,"ScrollPattern position changed")}
++        let (kind,detail)=if scroll.is_some() {(EvidenceKind::AccessibilityReadback,"Native scroll position changed")}
 +            else {(EvidenceKind::ValueReadback,"ValuePattern readback matched")};
 +        record=record.evidence(ActionEvidence{kind,detail:detail.into()});
 +    }
@@ -241,7 +256,7 @@
 +    // Unlike label, this is UIA Name only: never Value, help, or MSAA fallback.
 +    if super::agent_bridge_semantic::enabled() && n.msaa_role.is_none() && n.enabled.is_some()
 +        && n.is_password != Some(true)
-+        && (matches!(n.control_type.as_str(), "Button" | "CheckBox" | "Hyperlink" | "MenuItem")
++        && (matches!(n.control_type.as_str(), "Button" | "CheckBox" | "Hyperlink" | "MenuItem" | "ScrollBar")
 +            || (n.control_type == "Edit" && n.is_password == Some(false)))
 +    {
 +        if let Some(name) = n.name.as_deref().filter(|name| !name.is_empty() && name.len() <= 256 && !name.chars().any(char::is_control)) {

@@ -37,7 +37,7 @@ impl Image {
         use std::io::Read;
         use sha2::{Digest,Sha256};
         #[cfg(all(target_os="windows",target_arch="x86_64"))]
-        const FILES:&[(&str,&str)]=&[("cua-driver.exe","7ff00b10a083f3927337eccd3f85db7996bcbf510047c1a92f919783bc0c798d"),
+        const FILES:&[(&str,&str)]=&[("cua-driver.exe","1a52fde5bdc2453d287c702224148eeaf68e63e3dd5ba6a6bc461c87229a19cd"),
                                  ("cua-driver-uia.exe","d0b1812ef18b8216fc840f5c387eb450add40758a5c09884b5737be221e1746b")];
         #[cfg(all(target_os="linux",target_arch="x86_64"))]
         const FILES:&[(&str,&str)]=&[("cua-driver","583e9f3eb54a9b8bb583fbfab919dd27fb008dff38aa2e6529479fef2c6fc6ce")];
@@ -287,7 +287,7 @@ fn project_tree(frame:&Value,maximum:usize,interactive:bool,selectors:&mut Selec
                 _=>false,
             };
             let edit=role=="Edit" && row["is_password"]==false && offers("set_value");
-            let scroll=row["is_password"]!=true && offers("scroll");
+            let scroll=row["is_password"]!=true && (offers("scroll") || (role=="ScrollBar" && offers("set_value")));
             if let Some(token)=row["element_token"].as_str().filter(|token|(click||edit||scroll)&&token.len()<=80){
                 let selector=format!("cua:{}",elements.len());
                 selectors.insert(selector.clone(),Selector{token:token.to_owned(),click,edit,scroll});
@@ -325,12 +325,16 @@ mod tests {
             "pid":3,"window_id":"4","elements":[
                 {"role":"Edit","label":"secret","value":"secret","agent_bridge_uia_name":"secret","element_token":"private","is_password":true,"enabled":true,"actions":["set_value","invoke"]},
                 {"role":"MenuItem","label":"untrusted label","agent_bridge_uia_name":"command","element_token":"menu","enabled":true,"actions":["invoke"]},
-                {"role":"MenuItem","label":"other","element_token":"toggle","enabled":true,"actions":["toggle"]}]}});
+                {"role":"MenuItem","label":"other","element_token":"toggle","enabled":true,"actions":["toggle"]},
+                {"role":"ScrollBar","enabled":true,"element_token":"range","actions":["set_value"]},
+                {"role":"Slider","enabled":true,"element_token":"slider","actions":["set_value"]}]}});
         let mut selectors=BTreeMap::new();
-        let opts=Options{tree:true,screenshot:false,interactive:false,maximum:3};
+        let opts=Options{tree:true,screenshot:false,interactive:false,maximum:5};
         assert_eq!(read_view(&reply,t,&opts,&mut selectors).unwrap().tree.unwrap()["elements"],json!([
-            {"type":"Edit","isEnabled":true},{"type":"MenuItem","isEnabled":true,"name":"command","selector":"cua:1","actions":["invoke","click"]},{"type":"MenuItem","isEnabled":true}]));
-        assert_eq!(selectors,BTreeMap::from([("cua:1".into(),Selector{token:"menu".into(),click:true,edit:false,scroll:false})]));
+            {"type":"Edit","isEnabled":true},{"type":"MenuItem","isEnabled":true,"name":"command","selector":"cua:1","actions":["invoke","click"]},{"type":"MenuItem","isEnabled":true},
+            {"type":"ScrollBar","isEnabled":true,"selector":"cua:3","actions":["scroll"]},{"type":"Slider","isEnabled":true}]));
+        assert_eq!(selectors,BTreeMap::from([("cua:1".into(),Selector{token:"menu".into(),click:true,edit:false,scroll:false}),
+            ("cua:3".into(),Selector{token:"range".into(),click:false,edit:false,scroll:true})]));
         reply["structuredContent"]["window_id"]=json!(7);assert!(read_view(&reply,t,&opts,&mut BTreeMap::new()).is_err());
         reply["structuredContent"]["window_id"]=json!(4);reply["content"][0]["type"]=json!("image");
         assert!(read_view(&reply,t,&opts,&mut BTreeMap::new()).is_err());
