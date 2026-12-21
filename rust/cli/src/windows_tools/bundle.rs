@@ -118,7 +118,8 @@ fn digest(file: &mut File, maximum: u64) -> Result<(u64, String), RuntimeError> 
     }
     Ok((bytes, hash.finalize().iter().map(|b| format!("{b:02x}")).collect()))
 }
-const CUA_SEMANTIC_SHA256: &str = "d951e841c009e4cde0b720afa45af8e595a6216f9ec4a1a00387bb1180748f46";
+pub(crate) const CUA_SEMANTIC_SHA256: &str = include_str!("../../../../native/cua-patches/cua-driver-windows-x64.sha256").trim_ascii();
+pub(crate) const CUA_UIA_SHA256: &str = include_str!("../../../../native/cua-patches/cua-driver-uia-windows-x64.sha256").trim_ascii();
 impl Resources {
     pub(crate) fn verify(root: &Path, seal: &str) -> Result<Self, RuntimeError> {
         if seal.len() != 64 || !seal.bytes().all(|c| c.is_ascii_hexdigit()) { return Err("NATIVE_MANIFEST_PIN_REQUIRED".into()); }
@@ -139,7 +140,7 @@ impl Resources {
         for (key, path, pin) in [
             ("native", "agent-bridge-native.exe", None),
             ("cua", "cua-runtime/cua-driver.exe", Some(CUA_SEMANTIC_SHA256)),
-            ("cua_uia", "cua-runtime/cua-driver-uia.exe", Some("d0b1812ef18b8216fc840f5c387eb450add40758a5c09884b5737be221e1746b")),
+            ("cua_uia", "cua-runtime/cua-driver-uia.exe", Some(CUA_UIA_SHA256)),
             ("vda", "VirtualDesktopAccessor.dll", Some("716c4ed3a38eaf3f318ae670949799f74d8030c7f79a117e903bcb73b14354b4")),
         ] {
             let entry = manifest.files.get(key).ok_or("NATIVE_RESOURCE_MISSING")?;

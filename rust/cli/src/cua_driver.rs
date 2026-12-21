@@ -39,15 +39,11 @@ impl Image {
         use std::io::Read;
         use sha2::{Digest,Sha256};
         #[cfg(all(target_os="windows",target_arch="x86_64"))]
-        const FILES:&[(&str,&str)]=&[("cua-driver.exe","d951e841c009e4cde0b720afa45af8e595a6216f9ec4a1a00387bb1180748f46"),
-                                 ("cua-driver-uia.exe","d0b1812ef18b8216fc840f5c387eb450add40758a5c09884b5737be221e1746b")];
+        const FILES:&[(&str,&str)]=&[("cua-driver.exe",crate::windows_tools::bundle::CUA_SEMANTIC_SHA256),
+                                 ("cua-driver-uia.exe",crate::windows_tools::bundle::CUA_UIA_SHA256)];
         #[cfg(all(target_os="linux",target_arch="x86_64"))]
         const FILES:&[(&str,&str)]=&[("cua-driver","5e915115c1609e9da62d5cb4afbf314695d4d49d4a564e1aed54ab2aeaefd7cd")];
-        #[cfg(all(target_os="linux",target_arch="aarch64"))]
-        const FILES:&[(&str,&str)]=&[("cua-driver","ba4704a671f69f9b97bd23cc622f9d671c2af11eef9a59811dc149a45e2e24b2")];
-        #[cfg(target_os="macos")]
-        const FILES:&[(&str,&str)]=&[("cua-driver","ac5b528fca6bb68f48549f5c26e2fb59b3576f67e558e87ccc0a2ce71e7cee2b")];
-        #[cfg(not(any(all(target_os="windows",target_arch="x86_64"),all(target_os="linux",any(target_arch="x86_64",target_arch="aarch64")),target_os="macos")))]
+        #[cfg(not(all(target_arch="x86_64",any(target_os="windows",target_os="linux"))))]
         const FILES:&[(&str,&str)]=&[];
         let Some((executable,_))=FILES.first() else{return Err(refused("CUA_UNSUPPORTED_ARCH"))};
         if !root.is_absolute() {return Err(refused("CUA_RESOURCE_PATH"));}
@@ -83,13 +79,6 @@ impl Image {
                 let fd=sealed.as_raw_fd();
                 if unsafe{libc::fcntl(fd,libc::F_ADD_SEALS,libc::F_SEAL_SHRINK|libc::F_SEAL_GROW|libc::F_SEAL_WRITE|libc::F_SEAL_SEAL)}<0{return Err(io::Error::last_os_error());}
                 executable_path=format!("/proc/self/fd/{fd}").into();pins.push(sealed);
-            }
-        }
-        #[cfg(target_os="macos")] {
-            use std::os::unix::fs::MetadataExt;
-            // Root-owned immutable-for-the-worker install; never launch from mutable paths.
-            if unsafe {libc::geteuid()}==0 || pins.iter().any(|f|f.metadata().map_or(true,|m|m.uid()!=0 || m.mode()&0o022!=0)) {
-                return Err(refused("CUA_IMMUTABLE_INSTALL_REQUIRED"));
             }
         }
         Ok(Self{executable:executable_path,_pins:pins})

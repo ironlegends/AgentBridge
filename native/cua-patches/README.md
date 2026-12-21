@@ -11,9 +11,8 @@ Spectre CRT and Windows SDK 10.0.26100.0, the qualification build used:
 cargo build --offline --locked -p cua-driver --bin cua-driver --config profile.dev.debug=0
 ```
 
-The Windows packager accepts only the locally qualified CLI
-`d951e841c009e4cde0b720afa45af8e595a6216f9ec4a1a00387bb1180748f46` and the unchanged Windows UIA companion
-`d0b1812ef18b8216fc840f5c387eb450add40758a5c09884b5737be221e1746b`.
+The Windows packager and both verifiers use the checked-in
+[`cua-driver`](cua-driver-windows-x64.sha256) and [`UIA companion`](cua-driver-uia-windows-x64.sha256) pins.
 Different bytes require a new coordinated pin and qualification, not a fallback to
 the stock driver. Retain upstream MIT and third-party notices. The qualification
 binary has no Authenticode signature; its compiled pin and sealed manifest are

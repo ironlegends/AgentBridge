@@ -3,10 +3,13 @@
 from pathlib import Path
 import argparse, hashlib, json, os, shutil, tempfile
 
+ROOT = Path(__file__).resolve().parents[2]
+PIN_DIR = ROOT / "native/cua-patches"
+
 PINS = {
     "vda": ("VirtualDesktopAccessor.dll", "716c4ed3a38eaf3f318ae670949799f74d8030c7f79a117e903bcb73b14354b4"),
-    "cua": ("cua-runtime/cua-driver.exe", "d951e841c009e4cde0b720afa45af8e595a6216f9ec4a1a00387bb1180748f46"),
-    "cua_uia": ("cua-runtime/cua-driver-uia.exe", "d0b1812ef18b8216fc840f5c387eb450add40758a5c09884b5737be221e1746b"),
+    "cua": ("cua-runtime/cua-driver.exe", (PIN_DIR/"cua-driver-windows-x64.sha256").read_text(encoding="ascii").strip()),
+    "cua_uia": ("cua-runtime/cua-driver-uia.exe", (PIN_DIR/"cua-driver-uia-windows-x64.sha256").read_text(encoding="ascii").strip()),
 }
 VDA_COMMIT = "8172097993b1194e3d5e2ff38421ebb06f867b6c"
 
@@ -34,7 +37,6 @@ def main():
     output=args.output.absolute()
     if os.path.lexists(output):
         raise FileExistsError(output)
-    root=Path(__file__).resolve().parents[2]
     native=plain_file(args.helper_publish/"agent-bridge-native.exe")
     vda_source=plain_file(args.vda_dir/"SOURCE_COMMIT.txt")
     if vda_source.read_text().strip()!=VDA_COMMIT:
@@ -52,8 +54,8 @@ def main():
         "VDA-SOURCE-COMMIT.txt":vda_source,
         "DOTNET-LICENSE.txt":args.dotnet_dir/"LICENSE.txt",
         "DOTNET-THIRD-PARTY-NOTICES.txt":args.dotnet_dir/"ThirdPartyNotices.txt",
-        "DESKMCP-APACHE-2.0.txt":plain_file(root / "native/agent-bridge-native/notices/DESKMCP-APACHE-2.0.txt"),
-        "NATIVE-PROVENANCE.md":root/"native/agent-bridge-native/THIRD-PARTY-NOTICES.md",
+        "DESKMCP-APACHE-2.0.txt":plain_file(ROOT / "native/agent-bridge-native/notices/DESKMCP-APACHE-2.0.txt"),
+        "NATIVE-PROVENANCE.md":ROOT/"native/agent-bridge-native/THIRD-PARTY-NOTICES.md",
     }
     output.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix=".native-bundle-", dir=output.parent) as tmp:
