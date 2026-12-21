@@ -54,18 +54,18 @@ lockfile using Rust 1.99.1 and a zero-debuginfo dev profile:
 
     CARGO_PROFILE_DEV_DEBUG=0 cargo build --locked -p cua-driver --bin cua-driver
 
-The local binary is pinned at dc1555cd92d7dcb1acc8bdb24614fec1489c1288af27d7237593f2f71b9a21f7.
+The local binary is pinned at ca66e915cef1b09a8d50102d9a372fe6831698a02c51f588cb66fd55469245e7.
 Stage only that binary, named cua-driver, next to the CLI in cua-runtime/ or
 point the local process's AGENT_BRIDGE_CUA_RUNTIME at the isolated runtime directory.
 Without it the route refuses capture; the former X11 pixel/PNG implementation is gone.
 macOS, Wayland and full Unix semantic parity need separate qualification before cutover.
 
 The 0003 Linux patch also replaces the local X11 tree and existing bounded
-click/special-key delivery. One private worker retains the exact approved
+click/special-key delivery and permits one exact-window up/down wheel step. One private worker retains the exact approved
 X11 connection and selected controls from observation to action. It consumes
 them before dispatch, refuses replacement, geometry changes or foreign
 drawables, and sends only a single press/release pair to the exact client
 window. These are X11 synthetic events: acknowledged dispatch is not
 application effect verification. No XTest, global pointer, focus escalation,
 typing or key-combination fallback is enabled. Local desktop consent and
-OS identity checks still run before and after the worker call. An independent deadline shuts down the same X11 socket if a server grab stalls; an effect with an unknown outcome must not be retried.
+OS identity checks still run before and after the worker call. An independent deadline shuts down the same X11 socket if a server grab stalls; an effect with an unknown outcome must not be retried. The worker verifies the approved UID, process birth, exact executable and on-disk identity in that scope.

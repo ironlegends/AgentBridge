@@ -99,6 +99,8 @@ enum Action {
         #[cfg(target_os="linux")]
         selector:String,
     },
+    #[cfg(target_os="linux")]
+    Scroll{selector:String,direction:String},
     SendKeys {
         #[cfg(target_os="linux")]
         selector:String,
@@ -110,6 +112,8 @@ impl Action {
     fn name(&self)->&'static str { match self {
         Self::Wait{..}=>"wait",Self::Invoke{..}=>"invoke",Self::SetValue{..}=>"set_value",
         Self::Click{..}=>"click",Self::SendKeys{..}=>"send_keys",
+        #[cfg(target_os="linux")]
+        Self::Scroll{..}=>"scroll",
     }}
 }
 trait Backend:Send {
@@ -219,12 +223,13 @@ impl Session {
         let previous=self.observation.take().ok_or_else(||error("WINDOW_OBSERVATION_REQUIRED"))?;
         self.ticket=None;
         keys(&args,&["action","window_id","computer_observation_id","selector","value","keys",
-            "wait_ms","settle_ms","observe_after"])?;
+            "wait_ms","settle_ms","observe_after","direction"])?;
         if string(&args,"window_id",36)?!=previous.window
             || string(&args,"computer_observation_id",36)?!=previous.id
             || previous.issued.elapsed()>TTL
         {return Err(error("WINDOW_OBSERVATION_STALE"));}
         let kind=string(&args,"action",32)?;
+        if kind!="scroll" && args.contains_key("direction"){return Err(invalid());}
         let action=match kind {
             "wait"=>{
                 if args.contains_key("selector")||args.contains_key("value")||args.contains_key("keys"){return Err(invalid());}
@@ -255,6 +260,13 @@ impl Session {
                     #[cfg(any(target_os="macos",test))]
                     value:_value.into(),
                 }
+            }
+            #[cfg(target_os="linux")]
+            "scroll"=>{
+                if args.contains_key("value")||args.contains_key("keys")||args.contains_key("wait_ms"){return Err(invalid());}
+                let direction=string(&args,"direction",4)?;
+                if !matches!(direction,"up"|"down"){return Err(invalid());}
+                Action::Scroll{selector:string(&args,"selector",128)?.into(),direction:direction.into()}
             }
             "send_keys"=>{
                 if args.contains_key("value")||args.contains_key("wait_ms"){return Err(invalid());}
@@ -359,6 +371,7 @@ pub fn attach(approval:LocalApproval,catalog:&mut Vec<ToolDefinition>,handlers:&
             "computer_observation_id":{"type":"string","minLength":36,"maxLength":36},
             "selector":{"type":"string","minLength":1,"maxLength":128},"value":{"type":"string","maxLength":65536},
             "keys":{"type":"string","enum":["Enter","Escape","Tab","ArrowUp","ArrowDown","ArrowLeft","ArrowRight"]},
+            "direction":{"type":"string","enum":["up","down"],"description":"One wheel step for the selected X11 control; only when scroll is advertised."},
             "wait_ms":{"type":"integer","minimum":0,"maximum":10000},
             "settle_ms":{"type":"integer","minimum":0,"maximum":1000},
             "observe_after":{"type":"string","enum":["none","tree","screenshot","both"],"default":"tree"}

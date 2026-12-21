@@ -263,6 +263,29 @@ fn scoped_x11_cua_capture_crosses_real_gateway() {
     assert!(events.iter().any(|e|matches!(e,Event::KeyPress(e) if e.event==approved)));
     assert!(events.iter().any(|e|matches!(e,Event::KeyRelease(e) if e.event==approved)));
 
+    let wheel_ticket=call("desktop_ui_windows",json!({}));
+    let id=wheel_ticket[0]["window_id"].clone();
+    let wheel_scope=call("desktop_ui_snapshot",json!({"window_id":id,"include_tree":true}));
+    let wheel=call("desktop_ui_action",json!({"window_id":id,
+        "computer_observation_id":wheel_scope["computer_observation_id"],"action":"scroll",
+        "selector":wheel_scope["elements"][0]["ref"],"direction":"down","observe_after":"none"}));
+    assert_eq!(wheel["effect_verified"],false);
+    let events=drain(&connection);
+    let offset=events.iter().filter(|e|matches!(e,Event::ButtonPress(e) if e.event==approved && e.detail==5)).count()*8;
+    assert_eq!(offset,8,"the fixture received exactly one downward wheel step");
+    assert_eq!(events.iter().filter(|e|matches!(e,Event::ButtonRelease(e) if e.event==approved && e.detail==5)).count(),1);
+    assert!(events.iter().all(|e|!matches!(e,Event::ButtonPress(e) if e.event!=approved)));
+    // The fixture's content moves by its one 8px step, verified separately through Cua capture.
+    let marker=connection.generate_id().unwrap();
+    connection.create_gc(marker,approved,&CreateGCAux::new().foreground(0x0000ff)).unwrap().check().unwrap();
+    connection.poly_fill_rectangle(approved,marker,&[Rectangle{x:0,y:offset as i16,width:220,height:1}]).unwrap().check().unwrap();
+    connection.free_gc(marker).unwrap().check().unwrap();
+    let ticket=call("desktop_ui_windows",json!({}));
+    let moved=call("desktop_ui_snapshot",json!({"window_id":ticket[0]["window_id"],
+        "include_tree":false,"include_screenshot":true}));
+    let path=std::env::var_os("AB_CUA_X11_SCROLL_PNG").expect("absolute scrolled image proof output");
+    std::fs::write(path,STANDARD.decode(moved["screenshot"]["data_base64"].as_str().unwrap()).unwrap()).unwrap();
+
     let child=connection.generate_id().unwrap();
     create(&connection,approved,child,"Owned child",0xff0000,false);
     let list=call("desktop_ui_windows",json!({}));

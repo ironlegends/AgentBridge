@@ -346,9 +346,12 @@ impl Native {
         if ok!=0 || len as usize!=std::mem::size_of_val(&peer) || peer.pid<=0 {
             return Err(error("CUA_X11_SERVER_UNVERIFIED"));
         }
+        let image_stamp=format!("{}:{}:{}:{}:{}",self.process.device,self.process.inode,
+            self.process.size,self.process.modified.0,self.process.modified.1);
         self.cua.as_ref().ok_or_else(||error("CUA_RUNTIME_UNAVAILABLE"))?
             .x11_worker(crate::cua_driver::X11Binding{display:&display,server_pid:peer.pid as u32,
-                birth:self.process.started,title:&self.selection.title,class:&self.selection.class_name},target)
+                birth:self.process.started,title:&self.selection.title,class:&self.selection.class_name,
+                image:&self.selection.executable,image_stamp:&image_stamp},target)
     }
 }
 
@@ -364,7 +367,7 @@ impl Backend for Native {
         let available=self.cua.is_some();
         Capabilities {backend:if available{"cua_x11_exact_window"}else{"x11_local_consent"},
             tree:if available{"x11_window_tree_not_accessibility"}else{"unsupported_cua_runtime_unavailable"},
-            actions:if available{&["wait","click","send_keys"]}else{&["wait"]}, screenshot:self.composite&&available}
+            actions:if available{&["wait","click","send_keys","scroll"]}else{&["wait"]}, screenshot:self.composite&&available}
     }
     fn snapshot(&mut self, options: SnapshotOptions) -> io::Result<NativeSnapshot> {
         self.observation=None;
@@ -401,15 +404,16 @@ impl Backend for Native {
     fn action(&mut self, action: &Action) -> io::Result<Value> {
         let observation=self.observation.take();
         self.inspect()?;
-        let (selector,key)=match action {
-            Action::Click{selector}=>(selector,None),
-            Action::SendKeys{selector,keys}=>(selector,Some(keys.as_str())),
+        let (selector,key,direction)=match action {
+            Action::Click{selector}=>(selector,None,None),
+            Action::SendKeys{selector,keys}=>(selector,Some(keys.as_str()),None),
+            Action::Scroll{selector,direction}=>(selector,None,Some(direction.as_str())),
             _=>return Err(unsupported()),
         };
         let (mut worker,count)=observation.ok_or_else(||error("WINDOW_CONTROL_STALE"))?;
         let index=selector.strip_prefix("control:").and_then(|v|v.parse::<usize>().ok()).filter(|i|
              (1..=count).contains(i)&&selector==&format!("control:{i}")).ok_or_else(invalid)?;
-        let result=worker.effect(&format!("control:{index}"),key)?;
+        let result=worker.effect(&format!("control:{index}"),key,direction)?;
         self.inspect().map_err(|_|error("WINDOW_ACTION_OUTCOME_UNCERTAIN"))?;
         Ok(result)
     }

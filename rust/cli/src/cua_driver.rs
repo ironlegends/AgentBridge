@@ -42,7 +42,7 @@ impl Image {
         const FILES:&[(&str,&str)]=&[("cua-driver.exe","d951e841c009e4cde0b720afa45af8e595a6216f9ec4a1a00387bb1180748f46"),
                                  ("cua-driver-uia.exe","d0b1812ef18b8216fc840f5c387eb450add40758a5c09884b5737be221e1746b")];
         #[cfg(all(target_os="linux",target_arch="x86_64"))]
-        const FILES:&[(&str,&str)]=&[("cua-driver","dc1555cd92d7dcb1acc8bdb24614fec1489c1288af27d7237593f2f71b9a21f7")];
+        const FILES:&[(&str,&str)]=&[("cua-driver","ca66e915cef1b09a8d50102d9a372fe6831698a02c51f588cb66fd55469245e7")];
         #[cfg(all(target_os="linux",target_arch="aarch64"))]
         const FILES:&[(&str,&str)]=&[("cua-driver","ba4704a671f69f9b97bd23cc622f9d671c2af11eef9a59811dc149a45e2e24b2")];
         #[cfg(target_os="macos")]
@@ -116,6 +116,7 @@ impl Image {
 }
 pub(crate) struct X11Binding<'a> {
     pub display:&'a str, pub server_pid:u32, pub birth:u64, pub title:&'a str, pub class:&'a str,
+    pub image:&'a Path, pub image_stamp:&'a str,
 }
 #[cfg(target_os="linux")]
 struct X11State(std::path::PathBuf);
@@ -158,14 +159,19 @@ impl X11Worker {
     pub(crate) fn keep(&mut self)->io::Result<()>{
         self.worker.bound_idle(Duration::from_secs(30))
     }
-    pub(crate) fn effect(&mut self,selector:&str,key:Option<&str>)->io::Result<Value>{
+    pub(crate) fn effect(&mut self,selector:&str,key:Option<&str>,direction:Option<&str>)->io::Result<Value>{
         let target=self.worker.target;
         let mut ts:libc::timespec=unsafe{std::mem::zeroed()};
         if unsafe{libc::clock_gettime(libc::CLOCK_MONOTONIC,&mut ts)}!=0{return Err(io::Error::last_os_error());}
         let until=ts.tv_sec as u64*1000+ts.tv_nsec as u64/1_000_000+650;
         let mut args=json!({"pid":target.pid,"window_id":target.window,"element_token":selector,
             "delivery_mode":"background","agent_bridge_deadline_ms":until});
-        let name=if let Some(key)=key {args["key"]=json!(key);"press_key"}else{"click"};
+        let name=match (key,direction) {
+            (Some(key),None)=>{args["key"]=json!(key);"press_key"}
+            (None,Some(direction))=>{args["direction"]=json!(direction);"scroll"}
+            (None,None)=>"click",
+            _=>return Err(refused("CUA_UNEXPECTED_INPUT")),
+        };
         let reply=self.worker.exchange("call",Some(name),args,&||true).map_err(|_|refused("WINDOW_ACTION_OUTCOME_UNCERTAIN"))?;
         let receipt=&reply["structuredContent"];
         if receipt["effect"]!="unverifiable" || receipt["route"]!="synthetic_events"
@@ -253,10 +259,12 @@ impl Worker {
         for key in ["SystemRoot","WINDIR","DISPLAY","WAYLAND_DISPLAY","XAUTHORITY","XDG_RUNTIME_DIR","DBUS_SESSION_BUS_ADDRESS","LANG"] {
             if let Some(value)=std::env::var_os(key) {environment.insert(key.into(),value);}
         }
-        if let Some(X11Binding{display,server_pid,birth,title,class})=x11_display {
+        if let Some(X11Binding{display,server_pid,birth,title,class,image,image_stamp})=x11_display {
             environment.insert("CUA_AGENT_BRIDGE_X11_TITLE".into(),title.into());
             environment.insert("CUA_AGENT_BRIDGE_X11_CLASS".into(),class.into());
             environment.insert("CUA_AGENT_BRIDGE_X11_BIRTH".into(),birth.to_string().into());
+            environment.insert("CUA_AGENT_BRIDGE_X11_IMAGE".into(),image.into());
+            environment.insert("CUA_AGENT_BRIDGE_X11_IMAGE_STAMP".into(),image_stamp.into());
             environment.insert("CUA_AGENT_BRIDGE_X11_SERVER".into(),server_pid.to_string().into());
             environment.insert("NO_AT_BRIDGE".into(),"1".into());
             environment.remove(std::ffi::OsStr::new("WAYLAND_DISPLAY"));
@@ -300,7 +308,7 @@ impl Worker {
         let mut bytes=serde_json::to_vec(&request)?;bytes.push(b'\n');
         let mut written=0;let mut response_bytes=Vec::new();let mut diagnostics=0usize;
         let mut chunk=[0;8192];
-        let budget=if self.strict_x11 && matches!(name,Some("get_window_state"|"click"|"press_key")){Duration::from_millis(750)}else{Duration::from_secs(6)};
+        let budget=if self.strict_x11 && matches!(name,Some("get_window_state"|"click"|"press_key"|"scroll")){Duration::from_millis(750)}else{Duration::from_secs(6)};
         let deadline=Instant::now()+budget;
         loop {
             if Instant::now()>=deadline{return Err(refused("CUA_TIMEOUT"));}
