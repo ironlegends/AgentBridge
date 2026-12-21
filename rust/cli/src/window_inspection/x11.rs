@@ -301,24 +301,11 @@ fn grab(connection: &XConnection) -> io::Result<ServerGrab<'_>> {
     Ok(guard)
 }
 
-struct CapturedPixels { data:Vec<u8>, width:usize, height:usize, stride:usize, bytes_per_pixel:usize, lsb:bool }
-impl CapturedPixels {
-    fn rgb(self)->(Vec<u8>,usize,usize){
-        let mut rgb=Vec::with_capacity(self.width*self.height*3);
-        for row in self.data.chunks_exact(self.stride){
-            for pixel in row[..self.width*self.bytes_per_pixel].chunks_exact(self.bytes_per_pixel){
-                if self.lsb{rgb.extend_from_slice(&[pixel[2],pixel[1],pixel[0]]);}
-                else{let shift=self.bytes_per_pixel-3;rgb.extend_from_slice(&pixel[shift..shift+3]);}
-            }
-        }
-        (rgb,self.width,self.height)
-    }
-}
-
 pub(super) struct Native {
     selection: DedicatedWindow, connection: XConnection, root: Window, window: Window,
     process: ProcessIdentity, atoms: Atoms, watched: HashSet<Window>, revoked: Cell<bool>,
     controls: Vec<Control>, composite: bool,
+    cua_runtime: Option<PathBuf>, cua: Option<crate::cua_driver::Image>,
 }
 impl Native {
     pub(super) fn connect(selection: &DedicatedWindow) -> io::Result<Self> {
@@ -350,7 +337,10 @@ impl Native {
         connection.change_window_attributes(window, &ChangeWindowAttributesAux::new().event_mask(EventMask::STRUCTURE_NOTIFY))
             .map_err(unavailable)?.check().map_err(unavailable)?;
         let mut native = Self { selection: selection.clone(), connection, root, window, process, atoms,
-            watched: HashSet::from([window]), revoked: Cell::new(false), controls: Vec::new(), composite };
+            watched: HashSet::from([window]), revoked: Cell::new(false), controls: Vec::new(), composite,
+            cua_runtime: std::env::var_os("AGENT_BRIDGE_CUA_RUNTIME").map(PathBuf::from).or_else(||
+                std::env::current_exe().ok()?.parent().map(|p|p.join("cua-runtime")).filter(|p|p.is_dir())),
+            cua:None };
         native.inspect()?;
         Ok(native)
     }
@@ -414,44 +404,28 @@ impl Native {
         }
         Ok(controls)
     }
-    fn capture(&self) -> io::Result<CapturedPixels> {
-        if !self.composite { return Err(error("WINDOW_XCOMPOSITE_UNAVAILABLE")); }
-        let geometry = self.connection.get_geometry(self.window).map_err(unavailable)?.reply().map_err(unavailable)?;
-        if geometry.width > 4096 || geometry.height > 4096 { return Err(error("WINDOW_CAPTURE_LIMIT")); }
-        let attributes = self.connection.get_window_attributes(self.window).map_err(unavailable)?.reply().map_err(unavailable)?;
-        let visual = self.connection.setup().roots.iter().flat_map(|root|root.allowed_depths.iter())
-            .flat_map(|depth|depth.visuals.iter()).find(|visual|visual.visual_id == attributes.visual)
-            .ok_or_else(||error("WINDOW_CAPTURE_FORMAT_UNSUPPORTED"))?;
-        if visual.class != VisualClass::TRUE_COLOR { return Err(error("WINDOW_CAPTURE_FORMAT_UNSUPPORTED")); }
-        let format = self.connection.setup().pixmap_formats.iter().find(|format|format.depth == geometry.depth)
-            .ok_or_else(||error("WINDOW_CAPTURE_FORMAT_UNSUPPORTED"))?;
-        if ![24,32].contains(&format.bits_per_pixel) || ![8,16,32].contains(&format.scanline_pad)
-            || visual.red_mask != 0xff0000 || visual.green_mask != 0x00ff00 || visual.blue_mask != 0x0000ff {
-            return Err(error("WINDOW_CAPTURE_FORMAT_UNSUPPORTED"));
+    fn capture(&mut self) -> io::Result<Value> {
+        let root=self.cua_runtime.as_deref().ok_or_else(||error("CUA_RUNTIME_UNAVAILABLE"))?;
+        if self.cua.is_none(){self.cua=Some(crate::cua_driver::Image::verify(root)?);}
+        let native_display=display(&self.selection.desktop_name)?;
+        let display=format!(":{}.{}",native_display.number,native_display.screen);
+        let target=crate::cua_driver::Target{
+            pid:self.process.pid.try_into().map_err(|_|invalid())?,
+            window:u64::from(self.window).try_into().map_err(|_|invalid())?,
+        };
+        // Bind the worker to the same server process as this retained socket,
+        // even if X11's generic connector tries the abstract socket first.
+        let mut peer:libc::ucred=unsafe{std::mem::zeroed()};
+        let mut len=std::mem::size_of_val(&peer) as libc::socklen_t;
+        let ok=unsafe{libc::getsockopt(self.connection.stream().inner.as_raw_fd(),libc::SOL_SOCKET,libc::SO_PEERCRED,
+            (&mut peer as *mut libc::ucred).cast(),&mut len)};
+        if ok!=0 || len as usize!=std::mem::size_of_val(&peer) || peer.pid<=0 {
+            return Err(error("CUA_X11_SERVER_UNVERIFIED"));
         }
-        let pixmap = self.connection.generate_id().map_err(unavailable)?;
-        // Naming succeeds only for an already redirected window. We do not
-        // redirect/repaint user windows or fall back to GetImage(window/root).
-        self.connection.composite_name_window_pixmap(self.window, pixmap).map_err(unavailable)?.check()
-            .map_err(|_|error("WINDOW_CAPTURE_REQUIRES_COMPOSITED_WINDOW"))?;
-        let captured = (|| {
-            let backing = self.connection.get_geometry(pixmap).map_err(unavailable)?.reply().map_err(unavailable)?;
-            let border = geometry.border_width;
-            if backing.depth != geometry.depth || backing.width != geometry.width.saturating_add(border.saturating_mul(2))
-                || backing.height != geometry.height.saturating_add(border.saturating_mul(2)) || border > i16::MAX as u16 {
-                return Err(error("WINDOW_CAPTURE_FORMAT_UNSUPPORTED"));
-            }
-            self.connection.get_image(ImageFormat::Z_PIXMAP, pixmap, border as i16, border as i16, geometry.width, geometry.height, u32::MAX)
-                .map_err(unavailable)?.reply().map_err(unavailable)
-        })();
-        let _ = self.connection.free_pixmap(pixmap);
-        let captured = captured?;
-        let bytes_per_pixel = usize::from(format.bits_per_pixel) / 8;
-        let width = usize::from(geometry.width); let height = usize::from(geometry.height);
-        let stride = (width * usize::from(format.bits_per_pixel)).div_ceil(usize::from(format.scanline_pad)) * usize::from(format.scanline_pad) / 8;
-        if captured.depth != geometry.depth || captured.data.len() != stride * height { return Err(error("WINDOW_CAPTURE_FORMAT_UNSUPPORTED")); }
-        let lsb = self.connection.setup().image_byte_order == ImageOrder::LSB_FIRST;
-        Ok(CapturedPixels{data:captured.data,width,height,stride,bytes_per_pixel,lsb})
+        let (data,width,height)=self.cua.as_ref().ok_or_else(||error("CUA_RUNTIME_UNAVAILABLE"))?
+            .capture_x11(&display,peer.pid as u32,target)?;
+        Ok(json!({"mime_type":"image/png","data_base64":data,"width":width,"height":height,
+            "scope":"selected_window","source":"cua_x11_composite_exact"}))
     }
     fn keycode(&self, key: &str) -> io::Result<u8> {
         let symbol: u32 = match key { "Enter"=>0xff0d, "Escape"=>0xff1b, "Tab"=>0xff09, "ArrowLeft"=>0xff51,
@@ -474,11 +448,11 @@ impl Backend for Native {
     }
     fn confirm(&mut self, selection: &DedicatedWindow) -> io::Result<()> { self.consent(selection) }
     fn capabilities(&self) -> Capabilities {
-        Capabilities { backend: "x11_scoped_events", tree: "x11_window_tree_not_accessibility", actions: &["wait","click","send_keys"], screenshot: self.composite }
+        Capabilities { backend: "x11_scoped_events", tree: "x11_window_tree_not_accessibility", actions: &["wait","click","send_keys"], screenshot: self.composite && self.cua_runtime.is_some() }
     }
     fn snapshot(&mut self, options: SnapshotOptions) -> io::Result<NativeSnapshot> {
         self.inspect()?; self.controls.clear();
-        let (controls, pixels) = {
+        let controls = if options.tree {
             let _guard = grab(&self.connection)?;
             // Full pathname qualification ran immediately before the grab.
             // Keep only the live /proc incarnation checks inside it; even a
@@ -492,10 +466,9 @@ impl Backend for Native {
                     .map_err(unavailable)?.check().map_err(unavailable)?;
                 self.watched.insert(control.window);
             }
-            let pixels = if options.screenshot { Some(self.capture()) } else { None };
             self.verify_x(false)?;
-            (controls, pixels)
-        };
+            controls
+        } else {Vec::new()};
         self.connection.stream().budget(REQUEST_BUDGET)?;
         self.inspect()?;
         let mut truncated = controls.len() > options.maximum;
@@ -506,26 +479,25 @@ impl Backend for Native {
             "supports_click":true,"supports_send_keys":true,"synthetic_events_may_be_ignored":true,
         })).collect() } else { Vec::new() };
         if !options.tree { self.controls.clear(); }
-        let (screenshot, screenshot_status) = match pixels {
-            Some(Ok(captured)) => {
-                // Conversion and encoding happen after UngrabServer. They are
-                // bounded by the validated pixel dimensions, not a UI freeze.
-                if options.tree {
-                    image::bound_screenshot_tree(&mut elements);
-                    truncated |= elements.len() < self.controls.len();
-                    self.controls.truncate(elements.len());
+        let (screenshot,screenshot_status)=if !options.screenshot {(None,"not_requested")}
+            else if !self.composite {(None,"unsupported_xcomposite_missing")}
+            else if self.cua_runtime.is_none() {(None,"unsupported_cua_runtime_unavailable")}
+            else {
+                let geometry=|w:NativeWindow|(w.x,w.y,w.width,w.height);
+                let before=geometry(self.inspect()?);
+                let captured=self.capture();
+                if geometry(self.inspect()?)!=before {return Err(error("WINDOW_CHANGED_DURING_CAPTURE"));}
+                match captured {
+                    Ok(captured)=>{
+                        image::bound_screenshot_tree(&mut elements);
+                        truncated |= elements.len()<self.controls.len();
+                        self.controls.truncate(elements.len());
+                        (Some(captured),"captured_cua_selected_window")
+                    }
+                    Err(issue) if issue.to_string()=="CUA_OPERATION_REFUSED" => (None,"unsupported_cua_exact_capture_refused"),
+                    Err(issue)=>return Err(issue),
                 }
-                let(rgb,width,height)=captured.rgb();
-                (Some(image::png(width,height,&rgb)?),"captured_selected_window_pixmap")
-            },
-            Some(Err(issue)) => match issue.to_string().as_str() {
-                "WINDOW_XCOMPOSITE_UNAVAILABLE" => (None,"unsupported_xcomposite_missing"),
-                "WINDOW_CAPTURE_REQUIRES_COMPOSITED_WINDOW" => (None,"unsupported_window_not_composited"),
-                "WINDOW_CAPTURE_FORMAT_UNSUPPORTED" => (None,"unsupported_native_pixel_format"),
-                _ => return Err(issue),
-            },
-            None => (None,"not_requested"),
-        };
+            };
         Ok(NativeSnapshot { elements, truncated, screenshot, screenshot_status })
     }
     fn action(&mut self, action: &Action) -> io::Result<Value> {

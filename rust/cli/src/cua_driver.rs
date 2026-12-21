@@ -42,7 +42,7 @@ impl Image {
         const FILES:&[(&str,&str)]=&[("cua-driver.exe","d951e841c009e4cde0b720afa45af8e595a6216f9ec4a1a00387bb1180748f46"),
                                  ("cua-driver-uia.exe","d0b1812ef18b8216fc840f5c387eb450add40758a5c09884b5737be221e1746b")];
         #[cfg(all(target_os="linux",target_arch="x86_64"))]
-        const FILES:&[(&str,&str)]=&[("cua-driver","583e9f3eb54a9b8bb583fbfab919dd27fb008dff38aa2e6529479fef2c6fc6ce")];
+        const FILES:&[(&str,&str)]=&[("cua-driver","0ffbeba60feb0e90b917bc7c9949d01bf0e9850e089189e355a8c1ee857f91ae")];
         #[cfg(all(target_os="linux",target_arch="aarch64"))]
         const FILES:&[(&str,&str)]=&[("cua-driver","ba4704a671f69f9b97bd23cc622f9d671c2af11eef9a59811dc149a45e2e24b2")];
         #[cfg(target_os="macos")]
@@ -95,8 +95,34 @@ impl Image {
         Ok(Self{executable:executable_path,_pins:pins})
     }
     pub(crate) fn observe(&self,state:&Path,target:Target,options:&Options,control:Control,allowed:&dyn Fn()->bool)->io::Result<(View,Worker)>{
-        let mut worker=Worker::open(&self.executable,state,target,control,allowed)?;
+        let mut worker=Worker::open(&self.executable,state,target,control,None,allowed)?;
         Ok((worker.snapshot(options,allowed)?,worker))
+    }
+    #[cfg(target_os="linux")]
+    pub(crate) fn capture_x11(&self,display:&str,server_pid:u32,target:Target)->io::Result<(String,u64,u64)>{
+        use std::os::unix::fs::{DirBuilderExt,MetadataExt};
+        if !cfg!(target_arch="x86_64") {return Err(refused("CUA_X11_ARCH_UNQUALIFIED"));}
+        let unique=crate::windows_tools::bundle::uuid().map_err(|_|refused("CUA_RANDOM_FAILURE"))?;
+        let path=std::env::temp_dir().join(format!("agent-bridge-cua-{unique}"));
+        std::fs::DirBuilder::new().mode(0o700).create(&path)?;
+        let result=(||{
+            let metadata=std::fs::symlink_metadata(&path)?;
+            if !metadata.is_dir() || metadata.uid()!=unsafe{libc::geteuid()} || metadata.mode()&0o077!=0 {
+                return Err(refused("CUA_PRIVATE_STATE_REQUIRED"));
+            }
+            let mut worker=Worker::open(&self.executable,&path,target,Control::default(),Some((display,server_pid)),&||true)?;
+            let options=Options{tree:false,screenshot:true,interactive:false,maximum:1};
+            let reply=worker.exchange("call",Some("get_window_state"),json!({
+                "pid":target.pid,"window_id":target.window,"include_accessibility_tree":false,"include_screenshot":true,
+                "max_image_dimension":360
+            }),&||true)?;
+            if reply["structuredContent"]["agent_bridge_capture"]!="x11-composite-exact" {
+                return Err(refused("CUA_EXACT_CAPTURE_REQUIRED"));
+            }
+            read_view(&reply,target,&options,&mut worker.selectors)?.png.ok_or_else(||refused("CUA_WINDOW_IMAGE_UNAVAILABLE"))
+        })();
+        let _=std::fs::remove_dir_all(path);
+        result
     }
 }
 /// Shared with the provider before spawning. Revocation serializes only with a
@@ -156,6 +182,7 @@ pub(crate) struct Worker {
     target: Target,
     selectors: Selectors,
     drag_offer: Option<DragOffer>,
+    strict_x11_capture: bool,
     idle: Option<(std::sync::mpsc::Sender<()>,std::thread::JoinHandle<()>)>,
 }
 impl Drop for Worker {
@@ -169,11 +196,21 @@ impl Drop for Worker {
     }
 }
 impl Worker {
-    fn open(executable: &Path, state: &Path, target: Target, control:Control, allowed:&dyn Fn()->bool) -> io::Result<Self> {
+    fn open(executable: &Path, state: &Path, target: Target, control:Control, x11_display:Option<(&str,u32)>, allowed:&dyn Fn()->bool) -> io::Result<Self> {
         let generation = crate::windows_tools::bundle::uuid().map_err(|_|refused("CUA_RANDOM_FAILURE"))?;
         let mut environment=BTreeMap::<OsString,OsString>::new();
         for key in ["SystemRoot","WINDIR","DISPLAY","WAYLAND_DISPLAY","XAUTHORITY","XDG_RUNTIME_DIR","DBUS_SESSION_BUS_ADDRESS","LANG"] {
             if let Some(value)=std::env::var_os(key) {environment.insert(key.into(),value);}
+        }
+        if let Some((display,server_pid))=x11_display {
+            environment.insert("CUA_AGENT_BRIDGE_X11_SERVER".into(),server_pid.to_string().into());
+            environment.remove(std::ffi::OsStr::new("WAYLAND_DISPLAY"));
+            environment.insert("DISPLAY".into(),display.into());
+            if !environment.contains_key(std::ffi::OsStr::new("XAUTHORITY")) {
+                if let Some(home)=std::env::var_os("HOME") {
+                    environment.insert("XAUTHORITY".into(),std::path::PathBuf::from(home).join(".Xauthority").into_os_string());
+                }
+            }
         }
         for key in ["APPDATA","LOCALAPPDATA","HOME","XDG_CONFIG_HOME","XDG_STATE_HOME","TMP","TEMP","TMPDIR"] {environment.insert(key.into(),state.into());}
         for (key,val) in [("DO_NOT_TRACK","1"),("CUA_DRIVER_RS_DISABLE_A11Y_ADVERTISE","1"),("CUA_DRIVER_RS_TELEMETRY_ENABLED","false"),("CUA_TELEMETRY","0"),("CUA_DRIVER_DISABLE_RUN_SCRIPT","1"),("CUA_AGENT_BRIDGE_SEMANTIC_ONLY","1")] {
@@ -192,7 +229,7 @@ impl Worker {
             state_guard.1=Some(ContainedLauncher.launch(&StdioLaunch{executable,arguments:&arguments,cwd:state,environment:&environment})?);
         }
         let process=control;
-        let mut worker = Self { process,generation,next:0,target,selectors:BTreeMap::new(),drag_offer:None,idle:None };
+        let mut worker = Self { process,generation,next:0,target,selectors:BTreeMap::new(),drag_offer:None,strict_x11_capture:x11_display.is_some(),idle:None };
         let ready=worker.exchange("initialize", None, json!({"host_bundle_id":HOST,"configured_driver":{
             "claude_code_compatibility":false,"authorization":{"allowed_modes":["standard"],"compatibility_mode":"standard",
             "unrestricted_acknowledged":false,"max_session_ttl_seconds":60,"max_idle_ttl_seconds":30}}}),allowed)?;
@@ -207,7 +244,9 @@ impl Worker {
         if let Some(tool)=name { request["name"]=json!(tool); }
         let mut bytes=serde_json::to_vec(&request)?;bytes.push(b'\n');
         let mut written=0;let mut response_bytes=Vec::new();let mut diagnostics=0usize;
-        let mut chunk=[0;8192];let deadline=Instant::now()+Duration::from_secs(6);
+        let mut chunk=[0;8192];
+        let budget=if self.strict_x11_capture && name==Some("get_window_state"){Duration::from_millis(750)}else{Duration::from_secs(6)};
+        let deadline=Instant::now()+budget;
         loop {
             if Instant::now()>=deadline{return Err(refused("CUA_TIMEOUT"));}
             let mut slot=self.process.0.lock().map_err(|_|refused("CUA_STATE_UNAVAILABLE"))?;

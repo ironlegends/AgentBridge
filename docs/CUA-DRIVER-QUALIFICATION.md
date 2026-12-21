@@ -42,5 +42,8 @@ Fully Unlocked. An app-side observer must confirm the actual drop.
 global keys and passive leased desktop effects are not qualified. Cua does not return an HWND per
 observed UIA row, so tree reads are app-scoped, not proof against a transient owned
 dialog; the action itself verifies its selected UIA element's native root.
-The separately approved Windows, Linux and macOS local-window backend remains
-unchanged; portable Cua input is not yet connected there.
+In the local Linux X11 provider, only selected-window screenshots have moved to
+Cua: exact X server/PID/XID/foreground verification, same-client drawable subtree
+and XComposite backing pixmap only. No desktop or uncomposited-window fallback.
+Local approval, native identity checks and single-use observations still apply.
+The local Windows/macOS path and Unix input routes are not yet consolidated.

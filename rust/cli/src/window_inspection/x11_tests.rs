@@ -115,9 +115,16 @@ fn isolated_x11_capture_actions_and_replacement_stay_on_the_approved_window() {
     assert_eq!(snapshot.elements.len(),1);
     assert_eq!(snapshot.elements[0]["name"],"Approved fixture");
     assert!(!serde_json::to_string(&snapshot.elements).unwrap().contains("EXCLUDED"));
-    assert_eq!(snapshot.screenshot_status,"captured_selected_window_pixmap");
-    let red=std::iter::repeat_n([255u8,0,0],220*140).flatten().collect::<Vec<_>>();
-    assert_eq!(snapshot.screenshot.unwrap(),image::png(220,140,&red).unwrap());
+    if native.cua_runtime.is_some() {
+        assert_eq!(snapshot.screenshot_status,"captured_cua_selected_window");
+        let shot=snapshot.screenshot.unwrap();
+        assert_eq!(shot["source"],"cua_x11_composite_exact");
+        assert_eq!(shot["width"],220);
+        assert_eq!(shot["height"],140);
+    } else {
+        assert!(snapshot.screenshot.is_none());
+        assert_eq!(snapshot.screenshot_status,"unsupported_cua_runtime_unavailable");
+    }
     drain(&connection);
     let result=native.action(&Action::Click{selector:"control:1".into()}).unwrap();
     assert_eq!(result["dispatched"],true);assert_eq!(result["effect_verified"],false);
@@ -149,7 +156,7 @@ fn isolated_x11_uncomposited_and_foreign_children_fail_without_capture_fallback(
     let mut native=Native::from_connection(&selected(&server.number),server.connection(),0).unwrap();
     let snapshot=native.snapshot(options()).unwrap();
     assert!(snapshot.screenshot.is_none());
-    assert_eq!(snapshot.screenshot_status,"unsupported_window_not_composited");
+    assert_eq!(snapshot.screenshot_status,if native.cua_runtime.is_some(){"unsupported_cua_exact_capture_refused"}else{"unsupported_cua_runtime_unavailable"});
     let mut foreign=Foreign::start(&server.number,target);
     assert_eq!(native.snapshot(options()).err().unwrap().to_string(),"WINDOW_FOREIGN_CHILD_REFUSED");
     foreign.stop();
@@ -218,4 +225,51 @@ fn refuse_real_xwayland_before_reading_the_focused_window() {
     }
     let (connection, _) = x11rb::connect(Some(&format!(":{number}"))).unwrap();
     assert!(require_native_x11(&connection).unwrap_err().to_string().starts_with("WINDOW_WAYLAND_UNSUPPORTED"));
+}
+
+// The native test process owns only red/green disposable Xvfb windows.
+#[test]
+#[ignore = "requires the pinned Cua runtime and exact image proof"]
+fn scoped_x11_cua_capture_crosses_real_gateway() {
+    let path=std::env::var_os("AB_CUA_X11_TEST_PNG").expect("absolute image proof output");
+    use agent_bridge_gateway::{GatewayConfig,McpGateway};
+    use base64::{engine::general_purpose::STANDARD,Engine as _};
+    let server=Server::start();
+    let connection=server.connection();
+    let root=connection.setup().roots[0].root;
+    let approved=connection.generate_id().unwrap();
+    let unrelated=connection.generate_id().unwrap();
+    create(&connection,root,approved,"Approved fixture",0xff0000,true);
+    create(&connection,root,unrelated,"EXCLUDED fixture",0x00ff00,false);
+    focus(&connection,approved);
+    let selection=selected(&server.number);
+    let mut native=Native::from_connection(&selection,server.connection(),0).unwrap();
+    let approved_identity=native.inspect().unwrap().identity;
+    let mut catalog=Vec::new();let mut handlers=ToolMapHandler::new();
+    attach(LocalApproval{session:Session{selection,backend:Box::new(native),approved_identity,ticket:None,observation:None}},
+        &mut catalog,&mut handlers);
+    let gateway=McpGateway::new(GatewayConfig::new("x11-cua-fixture","1"),catalog,handlers);
+    let call=|name,args|{
+        let raw=serde_json::to_value(gateway.handle_value(json!({"jsonrpc":"2.0","id":1,
+            "method":"tools/call","params":{"name":name,"arguments":args}})).unwrap()).unwrap();
+        assert_ne!(raw["result"]["isError"],true,"{raw}");
+        serde_json::from_str::<Value>(raw["result"]["content"][0]["text"].as_str().unwrap()).unwrap()
+    };
+    let list=call("desktop_ui_windows",json!({}));
+    let result=call("desktop_ui_snapshot",json!({"window_id":list[0]["window_id"],
+        "include_tree":false,"include_screenshot":true}));
+    assert_eq!(result["screenshot_status"],"captured_cua_selected_window","{result}");
+    let shot=&result["screenshot"];
+    assert_eq!(shot["source"],"cua_x11_composite_exact");
+    assert_eq!((shot["width"].as_u64(),shot["height"].as_u64()),(Some(220),Some(140)));
+    std::fs::write(path,STANDARD.decode(shot["data_base64"].as_str().unwrap()).unwrap()).unwrap();
+    connection.stream().budget(REQUEST_BUDGET).unwrap();
+    assert_eq!(connection.get_input_focus().unwrap().reply().unwrap().focus,approved);
+    let mut foreign=Foreign::start(&server.number,approved);
+    let list=call("desktop_ui_windows",json!({}));
+    let blocked=call("desktop_ui_snapshot",json!({"window_id":list[0]["window_id"],
+        "include_tree":false,"include_screenshot":true}));
+    assert_eq!(blocked["screenshot_status"],"unsupported_cua_exact_capture_refused","{blocked}");
+    assert!(blocked.get("screenshot").is_none());
+    foreign.stop();
 }
