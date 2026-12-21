@@ -1,6 +1,6 @@
 --- /dev/null
 +++ b/crates/platform-windows/src/tools/agent_bridge_semantic.rs
-@@ -0,0 +1,112 @@
+@@ -0,0 +1,142 @@
 +// SPDX-License-Identifier: MIT
 +//! App-targeted semantic effects for the pinned Agent Bridge worker.
 +//! Never focuses, injects pointer/keyboard events or temporarily disables a window.
@@ -20,6 +20,23 @@
 +}
 +
 +pub(super) async fn effect(state: &ToolState, args: &Value, write: bool) -> ToolResult {
++    run(state,args,write,None).await
++}
++
++pub(super) async fn scroll(state: &ToolState, args: &Value) -> ToolResult {
++    let (horizontal,increase)=match args["direction"].as_str(){
++        Some("left")=>(true,false), Some("right")=>(true,true),
++        Some("up")=>(false,false), Some("down")=>(false,true),
++        _=>return ToolResult::error("Agent Bridge requires one explicit scroll direction"),
++    };
++    if args.get("x").is_some() || args.get("y").is_some() || args.get("scope").is_some()
++        || args.get("amount").is_some() || args.get("by").is_some() {
++        return ToolResult::error("Agent Bridge accepts only one semantic scroll step");
++    }
++    run(state,args,false,Some((horizontal,increase))).await
++}
++
++async fn run(state: &ToolState, args: &Value, write: bool, scroll:Option<(bool,bool)>) -> ToolResult {
 +    let refuse = || ToolResult::error("Agent Bridge requires an approved UIA control")
 +        .with_structured(json!({"effect":"refused","route":"agent_bridge_semantic"}));
 +    let Some(pid) = args["pid"].as_u64().and_then(|x| u32::try_from(x).ok()).filter(|x| *x > 0) else {
@@ -63,6 +80,17 @@
 +            root.0 as u64 == hwnd || GetWindow(root, GW_OWNER).is_ok_and(|owner| owner.0 as u64 == hwnd)
 +        };
 +        if !in_scope() { return None; }
++        if let Some((horizontal,increase))=scroll {
++            let pattern=element.GetCurrentPattern(UIA_ScrollPatternId).ok()?.cast::<IUIAutomationScrollPattern>().ok()?;
++            let position=|| if horizontal {pattern.CurrentHorizontalScrollPercent()} else {pattern.CurrentVerticalScrollPercent()};
++            let before=position().ok().filter(|p|(0. ..=100.).contains(p))?;
++            if !in_scope() { return None; }
++            let amount=if increase {ScrollAmount_LargeIncrement} else {ScrollAmount_LargeDecrement};
++            let (x,y)=if horizontal {(amount,ScrollAmount_NoAmount)} else {(ScrollAmount_NoAmount,amount)};
++            let confirmed=pattern.Scroll(x,y).is_ok() && in_scope() && position().is_ok_and(|after|
++                (0. ..=100.).contains(&after) && if increase {after>before} else {after<before});
++            return Some((if confirmed {ActionEffect::Confirmed}else{ActionEffect::Unverifiable},ActionTransport::WindowsUiaScroll));
++        }
 +        if let Some(value) = value {
 +            if element.CurrentControlType().ok() != Some(UIA_EditControlTypeId)
 +                || !element.CurrentIsPassword().is_ok_and(|password| !password.as_bool())
@@ -107,7 +135,9 @@
 +    let mut record=ActionExecutionRecord::builder(effect,transport,RequestedDelivery::Background)
 +        .actual_delivery(ActualDelivery::Background);
 +    if effect==ActionEffect::Confirmed {
-+        record=record.evidence(ActionEvidence{kind:EvidenceKind::ValueReadback,detail:"ValuePattern readback matched".into()});
++        let (kind,detail)=if scroll.is_some() {(EvidenceKind::AccessibilityReadback,"ScrollPattern position changed")}
++            else {(EvidenceKind::ValueReadback,"ValuePattern readback matched")};
++        record=record.evidence(ActionEvidence{kind,detail:detail.into()});
 +    }
 +    ToolResult::text("Agent Bridge submitted one scoped semantic effect")
 +        .with_structured(json!({"agent_bridge_semantic":true}))
@@ -220,3 +250,15 @@
      }
      // Surface the element's value separately from `label` (which collapses
      // name→value→automation_id→help): a control with both a name AND text
+--- a/crates/platform-windows/src/tools/scroll.rs
++++ b/crates/platform-windows/src/tools/scroll.rs
+@@ -58,6 +58,9 @@
+     }
+ 
+     async fn invoke(&self, args: Value) -> ToolResult {
++        if super::agent_bridge_semantic::enabled() {
++            return super::agent_bridge_semantic::scroll(&self.state,&args).await;
++        }
+         use crate::input::delivery::{DeliveryMode, EventKind};
+         use cua_driver_core::tool_args::ArgsExt;
+         // ── Window-less screen-absolute branch (desktop target) ───────────────

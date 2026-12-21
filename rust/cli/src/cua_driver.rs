@@ -21,6 +21,10 @@ pub(crate) struct Options {
 pub(crate) struct View {
     pub tree:Option<Value>, pub png:Option<(String,u64,u64)>, pub owned_windows:Vec<u64>,
 }
+pub(crate) enum Effect { Invoke, Edit(String), Scroll(String) }
+#[derive(Debug,PartialEq,Eq)]
+struct Selector {token:String, click:bool, edit:bool, scroll:bool}
+type Selectors = BTreeMap<String,Selector>;
 fn refused(s: &'static str) -> io::Error { io::Error::other(s) }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -33,7 +37,7 @@ impl Image {
         use std::io::Read;
         use sha2::{Digest,Sha256};
         #[cfg(all(target_os="windows",target_arch="x86_64"))]
-        const FILES:&[(&str,&str)]=&[("cua-driver.exe","c09d4a44bdcbe9a7031df11a340bd999489b69247960bc46bd1471c7a02acb1b"),
+        const FILES:&[(&str,&str)]=&[("cua-driver.exe","7ff00b10a083f3927337eccd3f85db7996bcbf510047c1a92f919783bc0c798d"),
                                  ("cua-driver-uia.exe","d0b1812ef18b8216fc840f5c387eb450add40758a5c09884b5737be221e1746b")];
         #[cfg(all(target_os="linux",target_arch="x86_64"))]
         const FILES:&[(&str,&str)]=&[("cua-driver","583e9f3eb54a9b8bb583fbfab919dd27fb008dff38aa2e6529479fef2c6fc6ce")];
@@ -111,7 +115,7 @@ pub(crate) struct Worker {
     generation: String,
     next: u64,
     target: Target,
-    selectors: BTreeMap<String,(String,bool,bool)>,
+    selectors: Selectors,
     idle: Option<(std::sync::mpsc::Sender<()>,std::thread::JoinHandle<()>)>,
 }
 impl Drop for Worker {
@@ -162,7 +166,7 @@ impl Worker {
             if Instant::now()>=deadline{return Err(refused("CUA_TIMEOUT"));}
             let mut slot=self.process.0.lock().map_err(|_|refused("CUA_STATE_UNAVAILABLE"))?;
             if slot.0 || !allowed() {return Err(refused("CUA_REVOKED"));}
-            if written==0 && matches!(name,Some("click"|"set_value")) {slot.2=true;}
+            if written==0 && matches!(name,Some("click"|"set_value"|"scroll")) {slot.2=true;}
             let process=slot.1.as_deref_mut().ok_or_else(||refused("CUA_REVOKED"))?;
             if written<bytes.len() { match process.write_stdin(&bytes[written..]) {
                 Ok(0)=>return Err(refused("CUA_PIPE_CLOSED")),Ok(n)=>written+=n,
@@ -202,11 +206,15 @@ impl Worker {
         })?;
         self.idle=Some((wake,reaper));Ok(())
     }
-    pub(crate) fn effect(&mut self, selector:&str, value:Option<&str>, allowed:&dyn Fn()->bool)->io::Result<bool>{
-        let (token,click,edit)=self.selectors.remove(selector).ok_or_else(||refused("CUA_UNKNOWN_SELECTOR"))?;
-        if !if value.is_some(){edit}else{click} {return Err(refused("CUA_SELECTOR_ACTION_UNSUPPORTED"));}
-        let mut args=json!({"pid":self.target.pid,"window_id":self.target.window,"element_token":token,"delivery_mode":"background"});
-        let tool=if let Some(value)=value{args["value"]=json!(value);"set_value"}else{"click"};
+    pub(crate) fn effect(&mut self, selector:&str, effect:&Effect, allowed:&dyn Fn()->bool)->io::Result<bool>{
+        let selected=self.selectors.remove(selector).ok_or_else(||refused("CUA_UNKNOWN_SELECTOR"))?;
+        let mut args=json!({"pid":self.target.pid,"window_id":self.target.window,"element_token":selected.token,"delivery_mode":"background"});
+        let tool=match effect {
+            Effect::Invoke if selected.click=>"click",
+            Effect::Edit(value) if selected.edit=>{args["value"]=json!(value);"set_value"},
+            Effect::Scroll(direction) if selected.scroll=>{args["direction"]=json!(direction);"scroll"},
+            _=>return Err(refused("CUA_SELECTOR_ACTION_UNSUPPORTED")),
+        };
         let reply=self.exchange("call",Some(tool),args,allowed)?;
         let receipt=&reply["structuredContent"];
         if receipt["route"]!="accessibility" || receipt["summary"]!="Agent Bridge submitted one scoped semantic effect" || !matches!(receipt["effect"].as_str(),Some("confirmed"|"unverifiable")){
@@ -216,7 +224,7 @@ impl Worker {
     }
 }
 
-fn read_view(reply:&Value,target:Target,opts:&Options,selectors:&mut BTreeMap<String,(String,bool,bool)>)->io::Result<View>{
+fn read_view(reply:&Value,target:Target,opts:&Options,selectors:&mut Selectors)->io::Result<View>{
     let frame=&reply["structuredContent"];
     let id=frame["window_id"].as_u64().or_else(||frame["window_id"].as_str()?.parse().ok());
     if frame["pid"]!=target.pid.get() || id!=Some(target.window.get()) {return Err(refused("CUA_WINDOW_CHANGED"));}
@@ -255,7 +263,7 @@ fn window_png(frame:&Value,part:&Value)->io::Result<(String,u64,u64)>{
     Ok((data.to_owned(),width,height))
 }
 
-fn project_tree(frame:&Value,maximum:usize,interactive:bool,selectors:&mut BTreeMap<String,(String,bool,bool)>)->io::Result<Value>{
+fn project_tree(frame:&Value,maximum:usize,interactive:bool,selectors:&mut Selectors)->io::Result<Value>{
     let rows=frame["elements"].as_array().filter(|rows|rows.len()<=maximum).ok_or_else(||refused("CUA_ELEMENT_LIMIT"))?;
     let mut elements=Vec::with_capacity(rows.len());
     for row in rows {
@@ -279,11 +287,13 @@ fn project_tree(frame:&Value,maximum:usize,interactive:bool,selectors:&mut BTree
                 _=>false,
             };
             let edit=role=="Edit" && row["is_password"]==false && offers("set_value");
-            if let Some(token)=row["element_token"].as_str().filter(|token|(click||edit)&&token.len()<=80){
+            let scroll=row["is_password"]!=true && offers("scroll");
+            if let Some(token)=row["element_token"].as_str().filter(|token|(click||edit||scroll)&&token.len()<=80){
                 let selector=format!("cua:{}",elements.len());
-                selectors.insert(selector.clone(),(token.to_owned(),click,edit));
+                selectors.insert(selector.clone(),Selector{token:token.to_owned(),click,edit,scroll});
                 projected.insert("selector".into(),json!(selector));
-                projected.insert("actions".into(),if edit {json!(["set_value"])} else {json!(["invoke","click"])});
+                let actions=[("invoke",click),("click",click),("set_value",edit),("scroll",scroll)];
+                projected.insert("actions".into(),json!(actions.into_iter().filter_map(|(name,yes)|yes.then_some(name)).collect::<Vec<_>>()));
             }
         }
         // No opaque Cua tokens, password values, raw tool advice or sibling windows cross the bridge.
@@ -320,7 +330,7 @@ mod tests {
         let opts=Options{tree:true,screenshot:false,interactive:false,maximum:3};
         assert_eq!(read_view(&reply,t,&opts,&mut selectors).unwrap().tree.unwrap()["elements"],json!([
             {"type":"Edit","isEnabled":true},{"type":"MenuItem","isEnabled":true,"name":"command","selector":"cua:1","actions":["invoke","click"]},{"type":"MenuItem","isEnabled":true}]));
-        assert_eq!(selectors,BTreeMap::from([("cua:1".into(),("menu".into(),true,false))]));
+        assert_eq!(selectors,BTreeMap::from([("cua:1".into(),Selector{token:"menu".into(),click:true,edit:false,scroll:false})]));
         reply["structuredContent"]["window_id"]=json!(7);assert!(read_view(&reply,t,&opts,&mut BTreeMap::new()).is_err());
         reply["structuredContent"]["window_id"]=json!(4);reply["content"][0]["type"]=json!("image");
         assert!(read_view(&reply,t,&opts,&mut BTreeMap::new()).is_err());

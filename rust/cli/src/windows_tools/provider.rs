@@ -22,8 +22,8 @@ struct State { epoch: u64, windows: BTreeMap<String, WindowRecord>, observations
 struct Runtime { runner: Runner, desktops: AgentDesktopHandle, profile: ProfileControl, state: Mutex<State>, serial: Mutex<()>,
     interactive_app: Option<std::path::PathBuf> }
 pub(super) struct InteractiveApp {pub(super) target: crate::cua_driver::Target, dialogs: Vec<u64>}
-use crate::cua_driver::Options as Capture;
-struct Action { name: String, wait: Duration, effect: Option<(String,Option<String>)> }
+use crate::cua_driver::{Effect,Options as Capture};
+struct Action { name: String, wait: Duration, effect: Option<(String,Effect)> }
 
 fn string<'a>(args: &'a Map<String, Value>, key: &str) -> Result<&'a str, RuntimeError> {
     args.get(key).and_then(Value::as_str).filter(|value| !value.contains('\0')).ok_or_else(|| format!("UI_ARGUMENT_REQUIRED_{key}").into())
@@ -213,7 +213,7 @@ impl Runtime {
         if let Some(tree) = view.as_ref().and_then(|view|view.tree.as_ref()) {
             metadata["semantic_tree_status"] = json!(if tree["degraded"] == true {"limited"} else {"available"});
             let actions=tree["elements"].as_array().into_iter().flatten().flat_map(|row|row["actions"].as_array().into_iter().flatten()).collect::<Vec<_>>();
-            let supported=["wait","invoke","click","set_value"].into_iter().filter(|action|*action=="wait" || actions.iter().any(|v|*v==*action)).collect::<Vec<_>>();
+            let supported=["wait","invoke","click","set_value","scroll"].into_iter().filter(|action|*action=="wait" || actions.iter().any(|v|*v==*action)).collect::<Vec<_>>();
             metadata["supported_actions"] = json!(supported);
             metadata["action_capability"] = json!(supported.len()>1);
             metadata["elements_truncated"] = tree["truncated"].clone();
@@ -284,10 +284,10 @@ impl Runtime {
         if let Err(error)=record.process.verify(&before){self.invalidate_window(id)?;return Err(error);}
         self.target_safe(&before, lease.as_ref())?;
         self.runner.admitted(epoch)?;
-        let confirmed=if let Some((selector,value))=&action.effect{
+        let confirmed=if let Some((selector,effect))=&action.effect{
             let current=WindowRecord{native:before.clone(),..record.clone()};
             self.interactive_scope(&current,lease.as_ref())?;
-            let result=self.runner.effect(observation_id,selector,value.as_deref(),epoch,allowed);
+            let result=self.runner.effect(observation_id,selector,effect,epoch,allowed);
             match result {
                 Ok(confirmed)=>confirmed,
                 Err(error)=>{
@@ -357,26 +357,30 @@ fn parse_action(args:&Map<String,Value>,profile:DesktopProfile)->Result<Action,R
     if args.get("transport").is_some() || flag(args,"allow_system_keys",false) {return Err("CUA_ACTION_ROUTE_UNQUALIFIED".into());}
     match name.as_str(){
         "wait"=>Ok(Action{name, wait:Duration::from_millis(number(args,"wait_ms",800)),effect:None}),
-        "set_value"|"invoke"|"click"=>{
+        "set_value"|"invoke"|"click"|"scroll"=>{
             if args.get("button").is_some_and(|v|v!="left") || flag(args,"double",false)
-                || args.contains_key("keys") || flag(args,"verbatim",false) || args.contains_key("from") || args.contains_key("drag_to") {
+                || args.contains_key("keys") || flag(args,"verbatim",false) || args.contains_key("from") || args.contains_key("drag_to")
+                || args.contains_key("wheel") || args.contains_key("to") || (name!="scroll" && args.contains_key("direction")) {
                 return Err("CUA_ACTION_ROUTE_UNQUALIFIED".into());
             }
             let selector=string(args,"selector")?;
             if !selector.strip_prefix("cua:").is_some_and(|n| n.parse::<usize>().is_ok_and(|i|i<200)){
                 return Err("CUA_UNKNOWN_SELECTOR".into());
             }
-            let value=if name=="set_value" {
+            let effect=if name=="set_value" {
                 let value=string(args,"value")?;
                 if value.encode_utf16().count()>4096 || value.chars().any(char::is_control){return Err("CUA_EDIT_TEXT_INVALID".into());}
-                Some(value.to_owned())
+                Effect::Edit(value.to_owned())
             }else{
                 if args.contains_key("value"){return Err("CUA_ACTION_ROUTE_UNQUALIFIED".into());}
-                None
+                if name=="scroll" {
+                    if args.contains_key("button"){return Err("CUA_ACTION_ROUTE_UNQUALIFIED".into());}
+                    Effect::Scroll(string(args,"direction")?.to_owned())
+                } else {Effect::Invoke}
             };
-            Ok(Action{name,wait:Duration::ZERO,effect:Some((selector.to_owned(),value))})
+            Ok(Action{name,wait:Duration::ZERO,effect:Some((selector.to_owned(),effect))})
         }
-        "hover"|"drag"|"scroll"|"send_keys"=>Err("CUA_ACTION_ROUTE_UNQUALIFIED".into()),
+        "hover"|"drag"|"send_keys"=>Err("CUA_ACTION_ROUTE_UNQUALIFIED".into()),
         _=>Err("UI_ACTION_INVALID".into())
     }
 }

@@ -200,6 +200,16 @@ fn cua_semantic_snapshot_and_refusals_cross_real_gateway(){
         "action":"set_value","selector":selectors(&fresh)["ValueBox"],"value":"must not change\n","observe_after":"none"}));
     assert_eq!(bad["result"]["content"][0]["text"],"CUA_EDIT_TEXT_INVALID");
     assert_eq!(fixture.read()["value"],"literal scoped proof");
+    let snap=text_value(&rig.snapshot(&id,None,false));
+    let scroller=&selectors(&snap)["ScrollHost"];
+    let before=fixture.read()["scroll_offset"].as_f64().unwrap();
+    let steps=json!({"window_id":id,"computer_observation_id":snap["computer_observation_id"],"action":"scroll",
+        "selector":scroller,"direction":"down","observe_after":"none"});
+    let scrolled=text_value(&rig.call("desktop_ui_action",steps.clone()));
+    assert!(matches!(scrolled["effect"].as_str(),Some("confirmed"|"unverifiable")));
+    let after=fixture.wait(|value|value["scroll_offset"].as_f64().is_some_and(|px|px>before));
+    eprintln!("Cua semantic scroll offset: {before} to {}; receipt: {}",after["scroll_offset"],scrolled["effect"]);
+    assert_eq!(rig.call("desktop_ui_action",steps)["result"]["content"][0]["text"],"UI_OBSERVATION_EXPIRED_OR_CONSUMED");
     let image=rig.call("desktop_ui_snapshot",json!({"window_id":id,"include_tree":false,"include_screenshot":true}));
     let meta=text_value(&image);
     assert!(meta.get("elements").is_none());

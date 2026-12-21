@@ -45,17 +45,18 @@ impl Runner {
         worker.bound_idle(std::time::Duration::from_secs(30))?;
         *slot=Some((id.to_owned(),worker));Ok(())
     }
-    pub(super) fn effect(&self,id:&str,selector:&str,value:Option<&str>,epoch:u64,allowed:&dyn Fn()->bool)->Result<bool,RuntimeError>{
+    pub(super) fn effect(&self,id:&str,selector:&str,effect:&crate::cua_driver::Effect,epoch:u64,allowed:&dyn Fn()->bool)->Result<bool,RuntimeError>{
         let mut worker={
             let mut slot=self.view.lock().map_err(|_|"CUA_STATE_UNAVAILABLE")?;
             self.admitted(epoch)?;
             if slot.as_ref().is_none_or(|(view_id,_)|view_id!=id){return Err("CUA_VIEW_EXPIRED".into());}
             slot.take().ok_or("CUA_VIEW_EXPIRED")?.1
         };
-        let operation=if value.is_some(){"cua_edit"}else{"cua_invoke"};
+        use crate::cua_driver::Effect;
+        let operation=match effect{Effect::Edit(_)=>"cua_edit",Effect::Invoke=>"cua_invoke",Effect::Scroll(_)=>"cua_scroll"};
         let trace=bundle::uuid()?;
         self.record(json!({"id":trace,"phase":"start","operation":operation}))?;
-        let result=worker.effect(selector,value,&||self.admitted(epoch).is_ok() && allowed());
+        let result=worker.effect(selector,effect,&||self.admitted(epoch).is_ok() && allowed());
         self.record(json!({"id":trace,"phase":"end","operation":operation,"confirmed":matches!(result,Ok(true))}))?;
         self.admitted(epoch)?;
         Ok(result?)
