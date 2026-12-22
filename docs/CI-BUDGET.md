@@ -22,7 +22,8 @@ by `ci_scope.py` for non-doc changes including `app/` and JS files):
   `session_profile::tests`, `runtime::stdio_output::tests`, `actor_proof::` and
   `terminal::unix_local_revision::`. Run `unix_stdio_actor_requires_a_separate_inherited_key_on_restart`
   and `unix_stdio_local_attempt_verifies_one_preapproved_revision_without_a_process`
-  against the CLI binary.
+  against the CLI binary. Tests with `on_demand` in their name cover the
+  optional short tool list over HTTP and `stdio`.
 - Build the CLI binary before verifying the real `stdio` dispatch contract
   (`portable-contract.test.mjs`).
 

@@ -69,7 +69,7 @@ profiles, bounded stdio output, actor proofs and signed Unix restarts.
 Build `agent-bridge` for the separate stdio dispatch contract.
 
 ```sh
-cargo test --locked -p agent-bridge --lib --test cli_and_gaps_regression -- runtime::catalogue_metadata_tests catalogue_selection::tests manifest_cli::tests capability_manifest::tests backend::tests::portable_unified_bearers client_sessions::tests session_profile::tests runtime::stdio_output::tests actor_proof:: unix_stdio_actor_requires_a_separate_inherited_key_on_restart terminal::unix_local_revision:: unix_stdio_local_attempt_verifies_one_preapproved_revision_without_a_process
+cargo test --locked -p agent-bridge --lib --test cli_and_gaps_regression -- runtime::catalogue_metadata_tests catalogue_selection::tests manifest_cli::tests capability_manifest::tests backend::tests::portable_unified_bearers client_sessions::tests session_profile::tests runtime::stdio_output::tests actor_proof:: unix_stdio_actor_requires_a_separate_inherited_key_on_restart terminal::unix_local_revision:: unix_stdio_local_attempt_verifies_one_preapproved_revision_without_a_process on_demand
 cargo build --locked -p agent-bridge --bin agent-bridge
 AGENT_BRIDGE_BIN=target/debug/agent-bridge node --test skills/agent-bridge-web-dispatch/portable-contract.test.mjs
 ```
