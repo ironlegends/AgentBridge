@@ -37,8 +37,10 @@ a similarly spelled name from a registry.
   Passing this limited contract is not proof of resource equivalence or production readiness.
   No change to release packaging, default engine, permission profiles, or installed software.
 
-Known remaining difference: QuickJS Math.random returns a per-process reproducible sequence
-under Agent Bridge's zero clock. Jillclimb's entropy service remains denied. Do not connect
-it to OS randomness or call these semantics equivalent. The reference implementation is the
+Math.random returns changing numbers in [0, 1) and resets for each fresh worker in both
+engines. The candidate uses a JS-local xorshift64* stream with an explicit seed (1).
+The exact sequence differs: its seed does not depend on QuickJS's internal startup. This is
+not a cryptographically secure generator. No OS entropy, clock, or Jillclimb host entropy
+service is enabled. Do not describe the sequences as identical. Reference sources:
 [QuickJS generator](https://github.com/quickjs-ng/quickjs/blob/8e7b152cc9749166d3b454ac12eb5e6adb013cf1/quickjs.c#L49512-L49536)
 plus the [rquickjs Wasm shim](https://github.com/DelSkayn/rquickjs/blob/3c02ca7bfb2b90f6102b4544977234e4abc6cb6b/sys/wasm-shim/shim.c#L45-L65).

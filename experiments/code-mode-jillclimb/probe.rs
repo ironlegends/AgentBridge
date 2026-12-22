@@ -27,4 +27,9 @@ fn main() {
     assert_eq!(value, Ok(json!([0, 42, 42, "ok"])));
     assert_eq!(calls, 1);
     assert_eq!(worker::run(code, deadline(), &|| false, |_| Err("denied")), Err("denied"));
+    let sample = || worker::run("return [Math.random(),Math.random()]", deadline(), &|| false, |_| Err("unexpected read")).unwrap();
+    let pair = sample();
+    assert_eq!(pair, sample(), "fresh workers must reset their JS-only stream");
+    assert_ne!(pair[0], pair[1]);
+    for i in 0..2 { assert!((0.0..1.0).contains(&pair[i].as_f64().unwrap())); }
 }

@@ -78,6 +78,17 @@ pub(super) fn run(
             now: {{value: {{now(){{return 0}}}}.now, enumerable:true}},
             timeOrigin: {{value:0, enumerable:true}}
         }});
+        // Only Math.random: a fresh, explicit, non-cryptographic JS stream. No host entropy.
+        Object.defineProperty(Math, 'random', {{configurable:true, writable:true, value:(() => {{
+            let state = 1n;
+            const bits = BigInt.asUintN, number = Number;
+            return {{random() {{
+                state ^= state >> 12n;
+                state ^= bits(64, state << 25n);
+                state ^= state >> 27n;
+                return number(bits(64, state * 2685821657736338717n) >> 12n) / 4503599627370496;
+            }}}}.random;
+        }})()}});
         JSON.stringify((function main() {{
             'use strict';
             const bridge = (() => {{
