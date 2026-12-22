@@ -311,6 +311,19 @@ The fixed Windows `git-revision` diagnostic in active Fully Unlocked uses the pi
 
 Changing a workspace-scoped capability to OS-user scope changes the unified authority seal. Qualify the new manifest and enroll the client with a new private OAuth state when required; do not transplant old grants or change the running legacy service in place. Keep the previous selection and state for rollback.
 
+### List fewer tools
+
+By default a client receives every tool definition at once. The on-demand list starts with status, directory listing, file reading, search and `bridge_execute`. Two more tools reach all the others. The selected catalogue, its seal and the permissions stay the same on Windows, macOS and Linux.
+
+- `agent_bridge_tool_call` names every other tool in its input schema and runs the one you choose.
+- `agent_bridge_tool_search` returns the description and full input schema of up to ten exact names. Words describing the task return the three best matches.
+
+To try it, add `--on-demand` to the `manifest generate` command for any edition except `web-code`. For an existing 43- to 50-tool selection, back up `unified-v1.json` and add `"on_demand": true`. Run `manifest check`, then start with fresh private OAuth state and authorize the client again. `agent_bridge_status` reports `"on_demand": true` and the same `total_tools`. For a foreground connection, pass `--on-demand` to `agent-bridge stdio`. To go back, restore the previous manifest and its OAuth state, or drop the flag.
+
+- **Server checks are unchanged.** The server replaces the wrapper with the ordinary call before the profile, actor proof, quota, confirmation and history steps. The request history names the real tool. A signed actor proof covers the named tool and its arguments. Calling a known tool directly still works.
+- **Client controls see one tool.** `agent_bridge_tool_call` is annotated as destructive and open-world. A client that asks before such tools also asks before a read made through it. Always allowing it covers every tool it names. Switches for individual tools in the client no longer apply. If you rely on them, keep the default list or start with a lower profile.
+- **The gain depends on the client.** The first list is 80% to 89% smaller in bytes, and unlisted tools need at least one more request. A client that already defers tool definitions gains little. See the [measurements](../experiments/context-eval/RESULTS.md#5-on-demand-list). The [missions view](MCP-MODERNIZATION.md#mcp-apps-missions-view-132) is unavailable with this list.
+
 ### Check Code Mode usage
 
 Open **Settings → Code Mode** in the attached desktop app. Filter by provider. **Live sessions** shows usage by client and session since startup, within the [24-hour request log](QUICKSTART.md). A `Code Mode` badge identifies a `bridge_execute` request in history. Check its outcome to confirm success. Discovery and grouped reads do not run JavaScript.

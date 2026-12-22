@@ -5,6 +5,7 @@ User-visible changes are grouped by version and dated using the UTC publication 
 ## [Unreleased]
 
 - The CLI and native desktop use the same outbound MCP SDK pin, rmcp 3.15.0.
+- An optional [on-demand list](docs/WORKSTATION-MODES.md#list-fewer-tools) announces at most seven tools and makes every other permitted tool searchable and callable. The default list, existing manifests and grants stay unchanged. [#54](https://github.com/ironlegends/AgentBridge/issues/54)
 
 ## [2.10.0] - 2026-12-15
 

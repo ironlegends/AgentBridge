@@ -474,13 +474,13 @@ const CIMD_CLIENT: (&str, &str) = (
 
 #[tokio::test]
 async fn portable_unified_bearers_obey_file_scope_and_live_downgrade() {
-    for pin in [Some(CIMD_CLIENT), None] {
+    for (pin, on_demand) in [(Some(CIMD_CLIENT), false), (None, false), (Some(CIMD_CLIENT), true)] {
         check_unified_bearer(pin, |private| serde_json::json!({
             "version": 1, "policy_version": 1, "private_root": private,
             "catalogue": "portable",
             "catalogue_sha256": crate::capability_manifest::PORTABLE_CODE_SHA256,
             "file_scope": {"kind":"os-user"}, "allow_import": false,
-            "read_batches": true, "code_mode": true
+            "read_batches": true, "code_mode": true, "on_demand": on_demand
         })).await;
     }
 }
@@ -515,6 +515,7 @@ async fn check_unified_bearer(
     let private=fixture.root.join("private");
     agent_bridge_lifecycle::initialize_operator_settings(&private).unwrap();
     let mut selection = select(&private);
+    let on_demand = selection["on_demand"] == true;
     let manifest=fixture.root.join("settings/unified-v1.json");
     crate::write_private(&manifest,selection.to_string());
     let external=fixture.root.join("marker.txt");
@@ -532,7 +533,11 @@ async fn check_unified_bearer(
     let token=backend_access_for(&mut owner._oauth.lock().unwrap(),&fixture.root.join("oauth-workstation"),pin);
     let port=fixture.port;
     let call=|name:&str,arguments:Value| {
-        let body=json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":name,"arguments":arguments}}).to_string();
+        let mut params=json!({"name":name,"arguments":arguments});
+        if on_demand {
+            params=json!({"name":agent_bridge_gateway::on_demand::CALL,"arguments":{"tool":name,"arguments":params["arguments"]}});
+        }
+        let body=json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":params}).to_string();
         let request=format!("POST /mcp HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nAuthorization: Bearer {token}\r\n\
             Content-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",body.len());
         tokio::task::spawn_blocking(move || {

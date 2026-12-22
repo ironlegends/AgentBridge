@@ -90,3 +90,28 @@ The TypeScript MCP SDK 1.32.2 negotiated `2025-11-25` on both paths and verified
 For each OAuth policy a separate local check issued two grants under one registration. Both read the same test document. After refresh and revocation of the first grant, its old and replacement access tokens returned HTTP 401. The second grant still listed tools, ran the program and refreshed successfully.
 
 The hosted probe in section 3 predates Code Mode. Successful server-side grant isolation and HTTPS refusal checks do not establish hosted ChatGPT or Gemini tool selection, client cache isolation or billed savings. Keep Code Mode opt-in pending those checks.
+
+## 5. On-demand list
+
+Measured on Windows x64 on December 22, 2026 with debug builds of the branch that adds the [on-demand list](../../docs/WORKSTATION-MODES.md#list-fewer-tools). Sizes are compact JSON-RPC replies to `tools/list`, as in section 1. The tool definitions behind both lists are identical.
+
+| Catalogue | Tools | Default list | On-demand list | Change |
+|---|---:|---:|---:|---:|
+| Windows bundle, `code-mode` (in-process router) | 50 | 65,602 B | 7,377 B | -89% |
+| Portable, `code-mode` (HTTP with OAuth) | 43 | 48,987 B | 7,215 B | -85% |
+| Stdio write | 27 | 51,858 B | 9,534 B | -82% |
+| Stdio read | 22 | 47,615 B | 9,424 B | -80% |
+
+The paired task listed the tools, read this repository's README, then created an actor context, a mission and a checkpoint. It ran over loopback HTTP with real OAuth on the portable catalogue. The simulated client asked for the three mission schemas in one search.
+
+| Same task, six rounds | Default list | On-demand list |
+|---|---:|---:|
+| Requests | 5 | 6 |
+| Request and reply bodies | 68,255 B | 29,690 B (-57%) |
+| Bodies without the list exchange | 19,210 B | 22,417 B (+17%) |
+| Median request time per round, rounds 2 to 6 | 106 ms | 114 ms |
+
+- The gain comes from the first list. Once a client has cached it, the on-demand task costs one more request and 17% more traffic.
+- Fetching one schema by exact name takes 474 to 4,840 bytes on the 50-tool catalogue. A search by words put the expected tool among its three matches for 19 of 26 plain requests, in replies of 1,967 to 10,686 bytes. The other seven missed it, such as `make a folder`. Exact names from `agent_bridge_tool_call` avoid ranking.
+- No hosted client, model or billing system took part. Tokens, model choices and cost are unknown. Section 2 shows that Claude Code already defers MCP tools, so it should gain little.
+- Reproduce the first row with `cargo test -p agent-bridge --lib on_demand_names_every -- --nocapture`.

@@ -1049,6 +1049,46 @@ async fn tasks_are_negotiated_per_request_and_bound_to_the_grant() {
     for private in [handle, &task["taskId"]] { assert!(!text.contains(private.as_str().unwrap())); }
 }
 
+/// La vue à la demande change la liste, jamais l'outil que voient les contrôles.
+#[tokio::test(flavor="multi_thread", worker_threads=2)]
+async fn on_demand_calls_are_confirmed_and_audited_as_the_tool_they_name() {
+    use agent_bridge_gateway::on_demand::{CALL, SEARCH};
+    const TOOL: &str = "agent_bridge_mission_subtask_create";
+    let fixture = Fixture::with_router(|root| {
+        let path = root.join("on-demand.sqlite");
+        drop(agent_bridge_core::CoreDatabase::initialize_new(&path).unwrap());
+        runtime::missions(&path).unwrap().with_on_demand(&["agent_bridge_status"])
+    });
+    let (app, access) = (&fixture.app, &fixture.unified_access);
+    let wrap = |tool: &str, args: &Value| json!({"name":CALL,"arguments":{"tool":tool,"arguments":args}});
+    let listed = task_wire(app, access, "tools/list", json!({}), json!({})).await;
+    let names: Vec<_> = listed["result"]["tools"].as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap()).collect();
+    assert_eq!(names, ["agent_bridge_status", CALL, SEARCH]);
+    let run = async |tool: &str, args: Value| -> Value {
+        let reply = task_wire(app, access, "tools/call", wrap(tool, &args), json!({})).await;
+        serde_json::from_str(reply["result"]["content"][0]["text"].as_str().unwrap()).unwrap()
+    };
+    let handle = run("agent_bridge_context_create", json!({})).await["context_handle"].clone();
+    let mission = run("agent_bridge_mission_create",
+        json!({"actor_context_handle":handle,"goal":"test","idempotency_key":"mission"})).await["mission_id"].clone();
+    let create = json!({"actor_context_handle":handle,"mission_id":mission,"idempotency_key":"task","goal":"verify"});
+    let caps = json!({"extensions":{"io.modelcontextprotocol/tasks":{}}, "elicitation":{"form":{}}});
+    let wrapped = task_wire(app, access, "tools/call", wrap(TOOL, &create), caps.clone()).await;
+    assert_eq!(wrapped["result"]["status"], "input_required");
+    let direct = task_wire(app, access, "tools/call", json!({"name":TOOL,"arguments":create}), caps).await;
+    assert_eq!(direct["result"]["taskId"], wrapped["result"]["taskId"], "same call, same task");
+
+    // Les en-têtes décrivent la requête reçue, pas l'outil qu'elle nomme.
+    let frame = modern("tools/call", wrap("agent_bridge_status", &json!({})), "2026-07-28");
+    let (status, _) = mcp_modern(app.clone(), Some(access), frame, &[("mcp-protocol-version", "2026-07-28"),
+        ("mcp-method", "tools/call"), ("mcp-name", "agent_bridge_status")]).await;
+    assert_eq!(status, 400);
+    assert_eq!(mcp(app.clone(), access, call(CALL, json!({"tool":"desktop_write_file"}))).await.1["result"]["isError"], true);
+    let log = serde_json::to_value(app.request_audit.snapshot()).unwrap();
+    let audited: Vec<_> = log["records"].as_array().unwrap().iter().filter_map(|r| r["tool_name"].as_str()).collect();
+    assert_eq!(audited, ["agent_bridge_context_create", "agent_bridge_mission_create", TOOL, TOOL, "agent_bridge_status", CALL]);
+}
+
 #[tokio::test(flavor="multi_thread",worker_threads=2)]
 async fn modern_requests_keep_oauth_and_selected_catalogue_and_refuse_mismatched_headers() {
     let fixture=Fixture::new();
@@ -1321,7 +1361,8 @@ async fn web_actor_proof_is_bound_to_admitted_http_grant() {
 
     let mut route = Arc::into_inner(fixture.app.unified.take().unwrap()).unwrap();
     drop(route.router);
-    route.router = Arc::new(runtime::recovery_fixture_router(&fixture._root.0.join("actor-proof.sqlite")).unwrap());
+    route.router = Arc::new(runtime::recovery_fixture_router(&fixture._root.0.join("actor-proof.sqlite")).unwrap()
+        .with_on_demand(&[]));
     drop(fixture.app.oauth);
     fixture.app.oauth = Arc::new(Mutex::new(OAuthServer::open_with_capability(
         OAuthConfig{state_dir:fixture._root.0.clone(),public_origin:ORIGIN.into(),audience:Audience::Workstation},
@@ -1330,8 +1371,10 @@ async fn web_actor_proof_is_bound_to_admitted_http_grant() {
     fixture.app.unified = Some(Arc::new(route));
     let observed = mcp(fixture.app.clone(), &owner, challenge.clone()).await.1;
     assert_eq!(text_value(&observed)["next_sequence"], 1);
-    let read = signed(&pair, 1, "agent_bridge_mission_get", json!({"mission_id":mission["mission_id"]}));
-    let reopened = mcp(fixture.app.clone(), &owner, read).await.1;
+    // La preuve signe l'outil nommé : elle vaut aussi par la vue à la demande.
+    let mut read = signed(&pair, 1, "agent_bridge_mission_get", json!({"mission_id":mission["mission_id"]}))["params"].take();
+    read["tool"] = read.as_object_mut().unwrap().remove("name").unwrap();
+    let reopened = mcp(fixture.app.clone(), &owner, call(agent_bridge_gateway::on_demand::CALL, read)).await.1;
     assert_eq!(text_value(&reopened)["mission_id"], mission["mission_id"]);
 
     let caps = json!({"extensions":{"io.modelcontextprotocol/tasks":{}}, "elicitation":{"form":{}}});

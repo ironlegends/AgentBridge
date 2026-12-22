@@ -558,6 +558,10 @@ pub(crate) struct Catalog {
 }
 
 impl Catalog {
+    pub(crate) fn into_tools(self) -> Vec<Value> {
+        match self.tools { Value::Array(tools) => tools, _ => Vec::new() }
+    }
+
     pub(crate) fn new(published: &[ToolDefinition], partition: Option<&str>, app: Option<&crate::apps::AppView>) -> Self {
         let mut tools: Vec<Value> = published.iter()
             .map(|tool| serde_json::to_value(tool).unwrap_or(Value::Null))
