@@ -27,11 +27,18 @@ a similarly spelled name from a registry.
 
 ## What this verifies
 
-- No wall clock: the compatibility service supplies the Unix epoch to Date, not the host time.
+- No wall clock: Date and performance.now/timeOrigin report zero, not the host time.
 - Direct eval sees local JS variables; Function uses the same guest realm's global scope.
+  The strict function receives the same synthetic argument ({}) and undefined this as the reference.
   Compiling strings reuses the engine's current execution budget and grants no host capabilities.
 - Reads still pass through the single parent broker. No direct files, network or imports are
   exposed. The child process, protocol, parent cancellation and deadline logic are unchanged.
 - Jillclimb's memory and work budgets count different things from QuickJS/Wasmi's.
   Passing this limited contract is not proof of resource equivalence or production readiness.
   No change to release packaging, default engine, permission profiles, or installed software.
+
+Known remaining difference: QuickJS Math.random returns a per-process reproducible sequence
+under Agent Bridge's zero clock. Jillclimb's entropy service remains denied. Do not connect
+it to OS randomness or call these semantics equivalent. The reference implementation is the
+[QuickJS generator](https://github.com/quickjs-ng/quickjs/blob/8e7b152cc9749166d3b454ac12eb5e6adb013cf1/quickjs.c#L49512-L49536)
+plus the [rquickjs Wasm shim](https://github.com/DelSkayn/rquickjs/blob/3c02ca7bfb2b90f6102b4544977234e4abc6cb6b/sys/wasm-shim/shim.c#L45-L65).

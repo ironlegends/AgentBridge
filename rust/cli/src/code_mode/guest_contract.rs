@@ -8,12 +8,14 @@ fn zero_clock_and_dynamic_js_stay_inside_the_call() {
         const scale = 7;
         return [Date.now(), new Date().getTime(), eval("scale * 6"),
                 Function("n", "return n * 7")(6), Function("return typeof bridge")(),
-                eval("bridge.readFile('fixture').content"), eval("typeof stringify")];
+                eval("bridge.readFile('fixture').content"), eval("typeof stringify"),
+                this === undefined, eval("this === undefined"), arguments.length, arguments[0],
+                performance.now(), performance.timeOrigin];
     "#, |args| {
         assert_eq!(args, json!({"operation":"read_file","path":"fixture"}));
         Some(json!({"content":"ok"}))
     });
-    assert_eq!(result, Some(json!([0, 0, 42, 42, "undefined", "ok", "undefined"])));
+    assert_eq!(result, Some(json!([0, 0, 42, 42, "undefined", "ok", "undefined", true, true, 1, {}, 0, 0])));
 }
 
 #[test]

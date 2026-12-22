@@ -73,21 +73,25 @@ pub(super) fn run(
     policy.set(Resource::MemoryBytes, Limit::Finite(12 << 20));
     let realm = Realm::new(&host, &policy);
     immediate(realm.install(None, "__abRead", HostBinding::Function { arity: 1, service: READ }))?.ok()?;
-    let script = format!(r#"(() => {{
-        'use strict';
-        return JSON.stringify((bridge => {{
+    let script = format!(r#"
+        globalThis.performance = Object.defineProperties({{}}, {{
+            now: {{value: {{now(){{return 0}}}}.now, enumerable:true}},
+            timeOrigin: {{value:0, enumerable:true}}
+        }});
+        JSON.stringify((function main() {{
+            'use strict';
+            const bridge = (() => {{
+                const read = globalThis.__abRead, parse = JSON.parse, stringify = JSON.stringify;
+                delete globalThis.__abRead;
+                const host = (_, args) => parse(read(stringify(args)));
+                return {{ {} }};
+            }})();
             const result = (() => {{
                 {source}
             }})();
             if (result === undefined || typeof result?.then === 'function') throw Error();
             return result;
-        }})((() => {{
-            const read = globalThis.__abRead, parse = JSON.parse, stringify = JSON.stringify;
-            delete globalThis.__abRead;
-            const host = (_, args) => parse(read(stringify(args)));
-            return {{ {} }};
-        }})()));
-    }})()"#, super::sdk());
+        }})({{}}))"#, super::sdk());
     let program = immediate(compile(&host, &script, CompileOptions::default(), &policy))?.ok()?;
     let ValueHandle::String(id) = immediate(realm.execute_value(&program))?.ok()? else { return None };
     let json = realm.with_string(id, |units| {
