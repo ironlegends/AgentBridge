@@ -39,7 +39,7 @@ The server returns the entire selected catalogue. Measure initial discovery sepa
 
 ## Outbound HTTP and negotiation
 
-The official [rmcp 3.13.0](https://github.com/modelcontextprotocol/rust-sdk/releases/tag/rmcp-v3.13.0) client (Apache-2.0) handles Streamable HTTP and the CLI’s contained stdio pipes. Agent Bridge validates destinations, credential policy, headers, catalogue bounds, descriptor pins and approvals.
+The official [rmcp 3.15.0](https://github.com/modelcontextprotocol/rust-sdk/releases/tag/rmcp-v3.15.0) client (Apache-2.0) handles Streamable HTTP and the CLI’s contained stdio pipes. Agent Bridge validates destinations, credential policy, headers, catalogue bounds, descriptor pins and approvals.
 
 - Probe `server/discover` once. The SDK can negotiate legacy support with one `initialize` on the same endpoint if the probe yields a legacy response. A correlated legacy JSON-RPC error can arrive on a non-success HTTP status. The client never follows a redirect. Both probes are read-only.
 - Refuse authentication errors, rate limiting, incompatible revisions, missing tool support and failed handshakes. The HTTP client uses no proxy or retries. A stalled probe times out without sending a second request. The connection timeout is four seconds. Opening a session takes at most 24 seconds. Each discovery request, listing and call has a 12-second deadline.

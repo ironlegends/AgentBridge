@@ -4,6 +4,8 @@ User-visible changes are grouped by version and dated using the UTC publication 
 
 ## [Unreleased]
 
+- The CLI and native desktop use the same outbound MCP SDK pin, rmcp 3.15.0.
+
 ### Fixed
 
 - Windows Codex reviews clear generated files after process cleanup and receipt persistence, so the next review can reuse the dedicated login. Bridge also accepts the `account/updated` notice from Codex 0.177. [#58](https://github.com/ironlegends/AgentBridge/issues/58)
