@@ -1,5 +1,9 @@
 //! Optional synchronous JavaScript over the four project-reader adapters.
 mod guest;
+#[cfg(test)]
+mod guest_contract;
+mod sdk;
+use sdk::{sdk, MAX_OUTPUT, MAX_SOURCE, READS};
 mod worker;
 pub(crate) use worker::{serve, ROLE};
 use crate::{read_batches, session_profile::ProfileControl};
@@ -10,24 +14,6 @@ use std::sync::Arc;
 
 pub(crate) const EXECUTE: &str = "bridge_execute";
 pub(crate) const TOOLS: [&str; 3] = ["bridge_search", "bridge_describe", EXECUTE];
-const MAX_OUTPUT: usize = 16 * 1024;
-const MAX_SOURCE: usize = 8192;
-
-// Public name, batch operation, required/optional parameters, return contract.
-const READS: [(&str, &str, &str, &str); 4] = [
-    ("readFile", "read_file", "path,offset?,length?", "{content:string, total_lines:number, truncated:boolean}"),
-    ("fileInfo", "file_info", "path", "{path:string, kind:string, bytes:number|null}"),
-    ("listDirectory", "list_directory", "path", "{entries:{path:string,kind:string}[]}"),
-    ("findFiles", "find_files", "path,pattern,max_results?", "{matches:{path:string}[],truncated:boolean}"),
-];
-
-fn sdk() -> String {
-    READS.map(|(name, op, params, _)| {
-        let keys = params.replace('?', "");
-        format!(r#"{name}({keys}){{return host("read",{{operation:"{op}",{keys}}})}}"#)
-    }).join(",")
-}
-
 fn discover(query: &str, describe: bool) -> ToolCallResult {
     let mut found = Vec::new();
     for (name, operation, params, result) in READS {
