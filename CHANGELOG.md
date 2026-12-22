@@ -11,6 +11,7 @@ User-visible changes are grouped by version and dated using the UTC publication 
 ### Changed
 
 - The Windows CLI (`agent-bridge.exe`) loads the libraries it links at startup only from System32, never from its own directory, the current directory or `PATH`. Install the Microsoft Visual C++ runtime system-wide; a copy beside the executable is no longer used. [#52](https://github.com/ironlegends/AgentBridge/issues/52)
+- The CLI and native desktop use the same outbound MCP SDK pin, rmcp 3.15.0.
 
 ## [2.10.0] - 2026-12-15
 
