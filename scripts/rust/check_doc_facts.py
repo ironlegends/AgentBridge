@@ -949,6 +949,7 @@ PORTABLE_CLI_FILTERS = (
     "unix_stdio_actor_requires_a_separate_inherited_key_on_restart",
     "terminal::unix_local_revision::",
     "unix_stdio_local_attempt_verifies_one_preapproved_revision_without_a_process",
+    "on_demand",
 )
 
 QUICK_CLIPPY_COMMANDS = (
