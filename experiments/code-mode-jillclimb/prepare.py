@@ -69,10 +69,11 @@ def main():
         names = ("tessera-quickjs-wasm =", "wasmi =", "flate2 =")
         manifest += "\n".join(s for s in (CLI.parent / "Cargo.toml").read_text(encoding="utf-8").splitlines() if s.startswith(names)) + "\n"
     if engine:
-        dependencies = (CLI.parent / "Cargo.toml").read_text(encoding="utf-8").splitlines()
         manifest += ('[[test]]\nname="resource_fixture"\npath="tests/resource_fixture.rs"\nharness=false\n'
-                     + "[target.'cfg(unix)'.dependencies]\n" + next(s for s in dependencies if s.startswith("libc =")) + "\n"
-                     + "[target.'cfg(windows)'.dependencies]\n" + next(s for s in dependencies if s.startswith("windows-sys =")) + "\n")
+                     + "[target.'cfg(unix)'.dependencies]\nlibc=\"0.2\"\n"
+                     + "[target.'cfg(windows)'.dependencies]\n"
+                     + 'windows-sys={version="=0.101.0",features=["Win32_Foundation","Win32_Security",'
+                       '"Win32_System_Threading","Win32_System_JobObjects","Win32_System_ProcessStatus"]}\n')
     (out / "Cargo.toml").write_text(manifest, encoding="utf-8")
 
 if __name__ == "__main__":

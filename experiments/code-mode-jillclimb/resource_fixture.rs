@@ -4,7 +4,7 @@ mod limits;
 use std::{hint::black_box, io::{BufRead, BufReader, Read, Write}, process::{Command, Stdio}, time::{Duration, Instant}};
 
 fn main() {
-    if let Some(case) = std::env::args().nth(1) {
+    if let Some(case) = std::env::args().nth(1).filter(|a| matches!(a.as_str(), "memory" | "cpu")) {
         limits::enter().unwrap();
         let mut start = [0]; std::io::stdin().read_exact(&mut start).unwrap();
         println!("READY"); std::io::stdout().flush().unwrap();
@@ -21,6 +21,14 @@ fn main() {
             _ => panic!("bad test case"),
         }
         return;
+    }
+    // A direct Cargo filter targets the test harness, never a blocked fixture child.
+    if std::env::args_os().len() != 1 { return; }
+    #[cfg(windows)]
+    {
+        assert_eq!(limits::remaining_commit(4096).unwrap(), (64 << 20) - 4096);
+        assert!(limits::remaining_commit(64 << 20).is_err());
+        assert!(limits::remaining_commit((64 << 20) + 1).is_err());
     }
     for case in ["memory", "cpu"] {
         let mut child = Command::new(std::env::current_exe().unwrap()).arg(case)

@@ -19,7 +19,7 @@ python3 experiments/code-mode-jillclimb/prepare.py ../ab-ref
 python3 experiments/code-mode-jillclimb/prepare.py ../ab-jill --jillclimb ../jillclimb
 ```
 
-In each generated directory run `cargo test --release guest_contract`
+In each generated directory run `cargo test --release --bin code-mode-qualification guest_contract`
 to run the same four contract tests (three pre-existing, one new), then `cargo run --release --locked`. The latter checks a brokered read and a denial in separate
 child processes; successful exit is the only output. Each harness starts with Agent Bridge's
 Cargo.lock. For the candidate, the engine is an upstream Cargo export, **not** a crate with
@@ -49,7 +49,7 @@ plus the [rquickjs Wasm shim](https://github.com/DelSkayn/rquickjs/blob/3c02ca7b
 ## Candidate-only process envelope (private qualification)
 
 The worker, not the broker or desktop process, gets a trial one-second CPU budget.
-Windows applies a private Job before sending any source: 64 MiB committed process memory,
+Windows applies a private Job before sending any source, reserving its observed private commit within a 64 MiB trial ceiling,
 per-process user-mode time and kill-on-close. The watchdog checks user CPU across watchdog
 ticks **and after exit** before accepting a result. Timing is OS-accounted, not an
 instantaneous cutoff. On Linux/macOS the child clamps inherited CPU and virtual-address-space
