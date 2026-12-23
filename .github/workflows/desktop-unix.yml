@@ -36,6 +36,10 @@ on:
         description: Run ID of the reviewed prepare-cua artifacts to package (required for stable)
         type: string
         default: ''
+      cua_artifact_commit:
+        description: Exact Agent Bridge commit of the reviewed prepare-cua run
+        type: string
+        default: ''
       expected_commit:
         description: Optional exact 40-character SHA of the selected final tag or branch
         type: string
@@ -120,7 +124,7 @@ jobs:
           CUA_TARGET: ${{ matrix.target }}
         run: |
           python3 scripts/rust/prepare-cua.py prepare --target "$CUA_TARGET" \
-            --run-id "$GITHUB_RUN_ID" --artifact-dir "$RUNNER_TEMP/cua-input"
+            --run-id "$GITHUB_RUN_ID" --builder-commit "$GITHUB_SHA" --artifact-dir "$RUNNER_TEMP/cua-input"
 
       - name: Upload Cua runtime and source receipt
         if: inputs.prepare_cua == true
@@ -129,6 +133,25 @@ jobs:
           name: cua-${{ matrix.platform }}-${{ github.run_id }}
           path: ${{ runner.temp }}/cua-input
           if-no-files-found: error
+
+      - name: Attest the exact Cua artifact workflow run
+        if: inputs.prepare_cua != true && inputs.cua_artifact_run_id != ''
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CUA_RUN_ID: ${{ inputs.cua_artifact_run_id }}
+          CUA_BUILD_SHA: ${{ inputs.cua_artifact_commit }}
+        run: |
+          [[ "$CUA_RUN_ID" =~ ^[0-9]+$ && "$CUA_BUILD_SHA" =~ ^[0-9a-f]{40}$ ]]
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$CUA_RUN_ID" | python3 -c '
+          import json, os, sys
+          r = json.load(sys.stdin)
+          assert r["head_repository"]["full_name"] == os.environ["GITHUB_REPOSITORY"]
+          assert str(r["id"]) == os.environ["CUA_RUN_ID"]
+          assert r["head_sha"] == os.environ["CUA_BUILD_SHA"]
+          assert r["event"] == "workflow_dispatch" and r["conclusion"] == "success"
+          assert r["path"].removesuffix("@" + r.get("head_branch", "")) == ".github/workflows/desktop-unix.yml"
+          '
 
       - name: Retrieve the reviewed Cua build
         if: inputs.prepare_cua != true && inputs.cua_artifact_run_id != ''
@@ -162,6 +185,7 @@ jobs:
           RELEASE_CHANNEL: ${{ inputs.release_channel || 'development' }}
           CUA_TARGET: ${{ matrix.target }}
           CUA_RUN_ID: ${{ inputs.cua_artifact_run_id }}
+          CUA_BUILD_SHA: ${{ inputs.cua_artifact_commit }}
         run: |
           test "$(uname -m)" = "$EXPECTED_ARCH"
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
@@ -177,7 +201,7 @@ jobs:
           cua=()
           if [[ -n "$CUA_RUN_ID" ]]; then
             python3 scripts/rust/prepare-cua.py verify --target "$CUA_TARGET" \
-              --run-id "$CUA_RUN_ID" --artifact-dir "$RUNNER_TEMP/cua-input"
+              --run-id "$CUA_RUN_ID" --builder-commit "$CUA_BUILD_SHA" --artifact-dir "$RUNNER_TEMP/cua-input"
             flag=--linux-cua-dir
             if [[ "$RUNNER_OS" == macOS ]]; then flag=--mac-cua-dir; fi
             cua=("$flag" "$RUNNER_TEMP/cua-input/runtime")

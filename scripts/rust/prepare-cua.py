@@ -4,6 +4,7 @@
 from argparse import ArgumentParser
 import json
 import os
+import re
 from pathlib import Path, PurePosixPath
 import shutil
 import stat
@@ -26,11 +27,14 @@ PATCHES = {
 }
 
 
-def receipt(repo, target, runtime, run_id):
+def receipt(repo, target, runtime, run_id, builder_commit, repository):
     patches = repo / "native/cua-patches"
     return {
         "source_commit": UPSTREAM, "source_archive_sha256": SOURCE_SHA,
         "target": target, "run_id": run_id,
+        "repository": repository, "builder_commit": builder_commit,
+        "workflow_sha256": digest(repo / ".github/workflows/desktop-unix.yml"),
+        "builder_sha256": digest(repo / "scripts/rust/prepare-cua.py"),
         "patches": {name: digest(patches / name) for name in PATCHES[target]},
         "runtime": {name: digest(runtime / name) for name in sorted(inventory(runtime))},
     }
@@ -43,7 +47,9 @@ def checked(runtime):
         raise ValueError("Cua source notices differ")
 
 
-def prepare(repo, output, target, run_id):
+def prepare(repo, output, target, run_id, builder_commit, repository):
+    if subprocess.check_output(["git", "-C", repo, "rev-parse", "HEAD"], text=True).strip() != builder_commit:
+        raise ValueError("Cua builder commit does not match checkout")
     if output.exists() or output.is_symlink():
         raise ValueError("Cua output already exists")
     with tempfile.TemporaryDirectory(prefix="ab-cua-", dir=output.parent) as tmp:
@@ -92,17 +98,17 @@ def prepare(repo, output, target, run_id):
         version_env = {**env, "HOME": str(root), "XDG_CONFIG_HOME": str(root), "CUA_DRIVER_RS_TELEMETRY_ENABLED": "false"}
         if subprocess.check_output([runtime / "cua-driver", "--version"], env=version_env, text=True).strip() != "cua-driver 0.85.0":
             raise ValueError("unexpected Cua executable version")
-        (runtime.parent / "receipt.json").write_text(json.dumps(receipt(repo, target, runtime, run_id), indent=2) + "\n")
+        (runtime.parent / "receipt.json").write_text(json.dumps(receipt(repo, target, runtime, run_id, builder_commit, repository), indent=2) + "\n")
         runtime.parent.rename(output)
 
 
-def verify(repo, root, target, run_id):
+def verify(repo, root, target, run_id, builder_commit, repository):
     runtime = root / "runtime"
     if inventory(root) != {"receipt.json", *("runtime/" + name for name in {"cua-driver", *CUA_NOTICE_PINS})}:
         raise ValueError("unexpected artifact files")
     checked(runtime)
     record = root / "receipt.json"
-    if record.stat().st_size > 16384 or json.loads(record.read_text()) != receipt(repo, target, runtime, run_id):
+    if record.stat().st_size > 16384 or json.loads(record.read_text()) != receipt(repo, target, runtime, run_id, builder_commit, repository):
         raise ValueError("Cua artifact provenance or bytes changed")
 
 
@@ -112,14 +118,18 @@ def main():
     parser.add_argument("--target", required=True, choices=PATCHES)
     parser.add_argument("--artifact-dir", type=Path, required=True)
     parser.add_argument("--run-id", required=True)
+    parser.add_argument("--builder-commit", required=True)
     args = parser.parse_args()
     repo = Path(__file__).resolve().parents[2]
-    if not args.artifact_dir.is_absolute() or not args.run_id.isdecimal():
-        raise ValueError("expected an absolute artifact directory and numeric GitHub run id")
+    repository = os.environ.get("GITHUB_REPOSITORY", "")
+    if (not args.artifact_dir.is_absolute() or not args.run_id.isdecimal()
+            or not re.fullmatch("[0-9a-f]{40}", args.builder_commit)
+            or not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", repository)):
+        raise ValueError("expected an absolute artifact directory, GitHub repository/run id and builder commit")
     if args.mode == "prepare":
-        prepare(repo, args.artifact_dir, args.target, args.run_id)
+        prepare(repo, args.artifact_dir, args.target, args.run_id, args.builder_commit, repository)
     else:
-        verify(repo, args.artifact_dir, args.target, args.run_id)
+        verify(repo, args.artifact_dir, args.target, args.run_id, args.builder_commit, repository)
 
 
 if __name__ == "__main__":

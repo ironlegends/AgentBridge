@@ -131,6 +131,9 @@ class PackagingTests(unittest.TestCase):
         repo, artifact = self.root / "repo", self.root / "artifact"
         runtime = artifact / "runtime"
         target = "x86_64-unknown-linux-gnu"
+        commit, repository = "a" * 40, "owner/repo"
+        pkg.put(repo / ".github/workflows/desktop-unix.yml", b"workflow")
+        pkg.put(repo / "scripts/rust/prepare-cua.py", b"builder")
         for name in prep.PATCHES[target]:
             pkg.put(repo / "native/cua-patches" / name, name.encode())
         pkg.put(runtime / "cua-driver", b"fixture", 0o755)
@@ -140,13 +143,15 @@ class PackagingTests(unittest.TestCase):
             name: pkg.COMMON.sha256_file(runtime / name) for name in prep.CUA_NOTICE_PINS
         }):
             pkg.put(artifact / "receipt.json",
-                    json.dumps(prep.receipt(repo, target, runtime, "123")).encode())
-            prep.verify(repo, artifact, target, "123")
+                    json.dumps(prep.receipt(repo, target, runtime, "123", commit, repository)).encode())
+            prep.verify(repo, artifact, target, "123", commit, repository)
             with self.assertRaisesRegex(ValueError, "provenance"):
-                prep.verify(repo, artifact, target, "124")
+                prep.verify(repo, artifact, target, "124", commit, repository)
+            with self.assertRaisesRegex(ValueError, "provenance"):
+                prep.verify(repo, artifact, target, "123", "b" * 40, repository)
             (runtime / "cua-driver").write_bytes(b"tampered")
             with self.assertRaisesRegex(ValueError, "provenance"):
-                prep.verify(repo, artifact, target, "123")
+                prep.verify(repo, artifact, target, "123", commit, repository)
 
 
     def test_cua_payload_covers_every_published_cli_arch(self):
