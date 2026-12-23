@@ -1,8 +1,163 @@
 diff --git a/crates/platform-windows/src/input/keyboard.rs b/crates/platform-windows/src/input/keyboard.rs
-index f66c84209591dfcadb7a0b2f15d1f212cc27cdc2..3cac637e5ab0d09dc7f3ce56153cb3aaa2eb3ebc 100644
+index f66c84209591dfcadb7a0b2f15d1f212cc27cdc2..e45adf817f159b6eee4a87d693637e098505cb81 100644
 --- a/crates/platform-windows/src/input/keyboard.rs
 +++ b/crates/platform-windows/src/input/keyboard.rs
-@@ -3307,3 +3307,38 @@ mod unfocused_text_control_tests {
+@@ -584,17 +584,18 @@ pub fn post_char(hwnd: u64, ch: char) -> Result<()> {
+ /// The previous `WM_CHAR(0x0A)`-as-newline path silently joined every
+ /// line of multi-line `type_text` input into a single run (visible in the
+ /// LibreOffice Writer ode-to-a-background-cursor screenshot).
+-unsafe fn post_enter_keystroke(h: HWND) -> Result<()> {
+-    post_vk_keystroke(h, windows::Win32::UI::Input::KeyboardAndMouse::VK_RETURN)
++unsafe fn post_enter_keystroke(h: HWND, guard:&dyn Fn()->Result<()>) -> Result<()> {
++    post_vk_keystroke(h, windows::Win32::UI::Input::KeyboardAndMouse::VK_RETURN, guard)
+ }
+ 
+ /// Post `vk` as a WM_KEYDOWN/WM_KEYUP pair to `h`, with the hold gap
+ /// [`post_enter_keystroke`] explains. Used for the keys `type_text` keeps
+ /// real: Return and Tab.
+-unsafe fn post_vk_keystroke(h: HWND, vk: VIRTUAL_KEY) -> Result<()> {
++unsafe fn post_vk_keystroke(h: HWND, vk: VIRTUAL_KEY, guard:&dyn Fn()->Result<()>) -> Result<()> {
+     let scan = MapVirtualKeyW(vk.0 as u32, MAPVK_VK_TO_VSC);
+     let lp_down = 1u32 | (scan << 16);
+     let lp_up = lp_down | (1u32 << 30) | (1u32 << 31);
++    guard()?;
+     PostMessageW(
+         Some(h),
+         WM_KEYDOWN,
+@@ -641,7 +642,7 @@ pub fn post_type_text_with_delay(hwnd: u64, text: &str, inter_char_ms: u64) -> R
+     // Resolve focused-child once at entry — re-querying per-character would
+     // race with text-insertion side effects on the focus.
+     let h = focused_descendant(h_parent).unwrap_or(h_parent);
+-    post_text_messages(h, text, inter_char_ms)
++    post_text_messages(h, text, inter_char_ms, &||Ok(()))
+ }
+ 
+ /// Post `text` to an already admitted native control, without retargeting to
+@@ -649,13 +650,17 @@ pub fn post_type_text_with_delay(hwnd: u64, text: &str, inter_char_ms: u64) -> R
+ /// thread has no focused HWND, so the frame route drops element-addressed
+ /// text; the control's own HWND still receives it (#6104).
+ pub fn post_type_text_to_hwnd_with_delay(hwnd: u64, text: &str, inter_char_ms: u64) -> Result<()> {
++    post_type_text_to_hwnd_guarded(hwnd,text,inter_char_ms,&||Ok(()))
++}
++
++pub(crate) fn post_type_text_to_hwnd_guarded(hwnd:u64,text:&str,inter_char_ms:u64,guard:&dyn Fn()->Result<()>)->Result<()> {
+     if let Some(msg) = crate::input::post_message_blocked_by_uipi(hwnd) {
+         anyhow::bail!(msg);
+     }
+-    post_text_messages(HWND(hwnd as *mut _), text, inter_char_ms)
++    post_text_messages(HWND(hwnd as *mut _), text, inter_char_ms,guard)
+ }
+ 
+-fn post_text_messages(h: HWND, text: &str, inter_char_ms: u64) -> Result<()> {
++fn post_text_messages(h: HWND, text: &str, inter_char_ms: u64,guard:&dyn Fn()->Result<()>) -> Result<()> {
+     let units = text_units(text);
+     let batched = type_pacing::is_batched(inter_char_ms);
+     // Batched: up to BATCH_UNITS posts, then one pump barrier, so the target
+@@ -682,9 +687,9 @@ fn post_text_messages(h: HWND, text: &str, inter_char_ms: u64) -> Result<()> {
+                         match unit {
+                             TextUnit::Tab => post_vk_keystroke(
+                                 h,
+-                                windows::Win32::UI::Input::KeyboardAndMouse::VK_TAB,
++                                windows::Win32::UI::Input::KeyboardAndMouse::VK_TAB,guard,
+                             )?,
+-                            _ => post_enter_keystroke(h)?,
++                            _ => post_enter_keystroke(h,guard)?,
+                         }
+                     }
+                     wait_for_target_pump(h);
+@@ -702,6 +707,7 @@ fn post_text_messages(h: HWND, text: &str, inter_char_ms: u64) -> Result<()> {
+                 // high then a low surrogate; posting the scalar value in a single
+                 // WM_CHAR is truncated by the target and shows up as garbage.
+                 TextUnit::Packet(code) => {
++                    guard()?;
+                     unsafe {
+                         PostMessageW(Some(h), WM_CHAR, WPARAM(*code as usize), LPARAM(1))?;
+                     }
+@@ -732,7 +738,7 @@ fn post_text_messages(h: HWND, text: &str, inter_char_ms: u64) -> Result<()> {
+         }
+     }
+     wait_for_target_pump(h);
+-    Ok(())
++    guard()
+ }
+ 
+ /// Drain time per posted unit at the end of a batched `WM_CHAR` batch.
+@@ -782,23 +788,31 @@ pub fn post_key(hwnd: u64, key: &str, modifiers: &[&str]) -> Result<()> {
+     // the renderer; mirror the WM_CHAR path and retarget to that child when
+     // the target thread exposes one.
+     let target = focused_descendant(hwnd_win).unwrap_or(hwnd_win);
+-    post_key_messages(target, key, modifiers)
++    post_key_messages(target, key, modifiers,&||Ok(()))
+ }
+ 
+ /// Post to an already admitted native control, without retargeting to a
+ /// focused descendant. Element-addressed background keys must not fall back
+ /// to the frame's previously focused (possibly different) control.
+ pub fn post_key_to_hwnd(hwnd: u64, key: &str, modifiers: &[&str]) -> Result<()> {
++    post_key_to_hwnd_with_guard(hwnd,key,modifiers,&||Ok(()))
++}
++
++pub(crate) fn post_key_to_hwnd_guarded(hwnd:u64,key:&str,guard:&dyn Fn()->Result<()>)->Result<()> {
++    post_key_to_hwnd_with_guard(hwnd,key,&[],guard)
++}
++
++fn post_key_to_hwnd_with_guard(hwnd:u64,key:&str,modifiers:&[&str],guard:&dyn Fn()->Result<()>)->Result<()> {
+     if let Some(msg) = crate::input::post_message_blocked_by_uipi(hwnd) {
+         anyhow::bail!(msg);
+     }
+-    post_key_messages(HWND(hwnd as *mut _), key, modifiers)
++    post_key_messages(HWND(hwnd as *mut _), key, modifiers,guard)
+ }
+ 
+-fn post_key_messages(target: HWND, key: &str, modifiers: &[&str]) -> Result<()> {
++fn post_key_messages(target: HWND, key: &str, modifiers: &[&str],guard:&dyn Fn()->Result<()>) -> Result<()> {
+     let (vk, scan) = match resolve_press(target, key, modifiers)? {
+         Press::Key { vk, scan } => (vk, scan),
+-        Press::Text(ch) => return post_text_messages(target, &ch.to_string(), 0),
++        Press::Text(ch) => return post_text_messages(target, &ch.to_string(), 0,guard),
+     };
+     let has_alt = modifiers.iter().any(|m| *m == "alt" || *m == "menu");
+ 
+@@ -833,7 +847,8 @@ fn post_key_messages(target: HWND, key: &str, modifiers: &[&str]) -> Result<()>
+                 repeat_lp(ms, false, false),
+             )?;
+         }
+-        // Press key.
++        // Scoped callers supply no modifiers; ordinary callers use a no-op guard.
++        guard()?;
+         PostMessageW(
+             Some(target),
+             down_msg,
+@@ -859,7 +874,7 @@ fn post_key_messages(target: HWND, key: &str, modifiers: &[&str]) -> Result<()>
+             )?;
+         }
+     }
+-    Ok(())
++    guard()
+ }
+ 
+ /// Press `key` (with optional `modifiers`) via `SendInput` against the system
+@@ -3082,6 +3097,19 @@ mod unfocused_text_control_tests {
+         assert_eq!(target, Some(edit));
+         post_type_text_to_hwnd_with_delay(edit, "hello", 0).expect("post to the edit");
+         assert_eq!(frame.text(edit), "hello");
++        // The first guarded Return is allowed; cancellation is observed after
++        // the pump barriers, before the next WM_CHAR, not at the end of the chunk.
++        let calls=std::cell::Cell::new(0);
++        let error=post_type_text_to_hwnd_guarded(edit,"\r\nX",0,&||{
++            calls.set(calls.get()+1);
++            anyhow::ensure!(calls.get()==1,"fixture revoked");
++            Ok(())
++        }).unwrap_err();
++        assert_eq!(error.to_string(),"fixture revoked");
++        assert_eq!(calls.get(),2);
++        assert!(!frame.text(edit).contains('X'));
++        assert_eq!(post_key_to_hwnd_guarded(edit,"End",&||anyhow::bail!("fixture revoked"))
++            .unwrap_err().to_string(),"fixture revoked");
+         frame.assert_no_focus();
+     }
+ 
+@@ -3307,3 +3335,38 @@ mod unfocused_text_control_tests {
          });
      }
  }
@@ -159,7 +314,7 @@ index aeebd1f0a313e3f37f1dc51a74c162e385251eef..9ef4e97cfd6166e73ca7ee5ba14e709a
 +    Ok(())
 +}
 diff --git a/crates/platform-windows/src/tools/agent_bridge_semantic.rs b/crates/platform-windows/src/tools/agent_bridge_semantic.rs
-index 1f1c569878f02c0a823a27d82df03a1d63f6eb4f..5e35a1cdd247bc85cdb4700ae3457116f84eca0a 100644
+index 1f1c569878f02c0a823a27d82df03a1d63f6eb4f..b9886258704acf5222764ded7061a01848184390 100644
 --- a/crates/platform-windows/src/tools/agent_bridge_semantic.rs
 +++ b/crates/platform-windows/src/tools/agent_bridge_semantic.rs
 @@ -1,6 +1,7 @@
@@ -182,16 +337,27 @@ index 1f1c569878f02c0a823a27d82df03a1d63f6eb4f..5e35a1cdd247bc85cdb4700ae3457116
      if named_desktop(){return named_keys(state,args).await;}
      if args["literal"]!=true||args.as_object().is_none_or(|obj|obj.keys().any(|k|
          !k.starts_with('_')&&!matches!(k.as_str(),"pid"|"window_id"|"element_token"|"delivery_mode"|"text"|"literal"))){
-@@ -388,7 +393,7 @@ pub(super) async fn named_keys(state:&ToolState,args:&Value)->ToolResult{
+@@ -386,13 +391,15 @@ pub(super) async fn named_keys(state:&ToolState,args:&Value)->ToolResult{
+     let Some((pid,root,child))=native_target(state,args,false)else{return refuse()};
+     let parent=native_parent(child);
      let result=cua_driver_core::desktop_state::spawn_blocking(move||->anyhow::Result<()>{
++        let guard=||->anyhow::Result<()>{
++            anyhow::ensure!(effect_admitted()&&named_target_live(pid,root,child)&&native_parent(child)==parent&&ordinary_edit(child)&&effect_admitted(),"exact Edit changed or revoked");
++            Ok(())
++        };
          for op in ops{
-             anyhow::ensure!(effect_admitted(),"revoked");
+-            anyhow::ensure!(effect_admitted(),"revoked");
 -            anyhow::ensure!(named_target_live(pid,root,child)&&native_parent(child)==parent&&ordinary_edit(child),"exact Edit changed");
-+            anyhow::ensure!(named_target_live(pid,root,child)&&native_parent(child)==parent&&ordinary_edit(child)&&effect_admitted(),"exact Edit changed or revoked");
              if let Some(key)=op.strip_prefix('k'){
-                 crate::input::keyboard::post_key_to_hwnd(child,key,&[])?;
+-                crate::input::keyboard::post_key_to_hwnd(child,key,&[])?;
++                crate::input::keyboard::post_key_to_hwnd_guarded(child,key,&guard)?;
              }else{
-@@ -421,7 +426,10 @@ async fn named_scroll(state:&ToolState,args:&Value)->ToolResult{
+-                crate::input::keyboard::post_type_text_to_hwnd_with_delay(child,&op[1..],0)?;
++                crate::input::keyboard::post_type_text_to_hwnd_guarded(child,&op[1..],0,&guard)?;
+             }
+         }
+         Ok(())
+@@ -421,7 +428,10 @@ async fn named_scroll(state:&ToolState,args:&Value)->ToolResult{
          anyhow::ensure!(native_class(handle)!="Edit"||ordinary_edit(handle),"password edit refused");
          anyhow::ensure!(style & (if msg==WM_HSCROLL{0x00100000}else{0x00200000})!=0
              || matches!(native_class(handle).as_str(),"ScrollBar"|"SysListView32"|"SysTreeView32"|"ListBox"),"control is not scrollable");
@@ -203,7 +369,7 @@ index 1f1c569878f02c0a823a27d82df03a1d63f6eb4f..5e35a1cdd247bc85cdb4700ae3457116
          Ok(())
      }).await;
      if !matches!(result,Ok(Ok(()))){return refuse()}
-@@ -472,3 +480,156 @@ pub(super) fn restrict_named_tree(pid:u32,root:u64,nodes:&mut [crate::uia::UiaNo
+@@ -472,3 +482,156 @@ pub(super) fn restrict_named_tree(pid:u32,root:u64,nodes:&mut [crate::uia::UiaNo
      }
      if let Ok(mut observed)=NAMED_OBSERVATION.lock(){*observed=witnesses;}
  }
