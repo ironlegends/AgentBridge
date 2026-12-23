@@ -7,7 +7,9 @@ has SHA-256 `c8f9a679260d078ffa719c7cff5d6452e16294344280383fb86848e7397a81c8`.
 Keep the original lockfile and local monorepo dependencies in `libs/cua`.
 From `libs/cua-driver/rust`, apply the platform patches with `git apply`.
 The Windows strict capture uses the upstream raw-frame path without desktop
-fallback. Apply `0001-app-scoped-effects.patch`, then `0001b-windows-named-desktop.patch` for Windows. The previous 0.81.1 qualification is historical; replacement
+fallback. Apply `0001-app-scoped-effects.patch`, `0001b-windows-named-desktop.patch`,
+and `0001c-windows-workstation-semantic.patch` in order for Windows.
+The previous 0.81.1 qualification is historical; replacement
 binary pins must be updated and qualified together before promotion.
 
 With the original lockfile, Rust 1.99.1 MSVC, MSVC 14.52.37025 with official x64
