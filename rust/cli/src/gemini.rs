@@ -1605,7 +1605,7 @@ pub(crate) async fn prepare_workstation(
         request.permitted,local_approval,docs_approval,learn_approval,
         #[cfg(any(windows, unix))] native_chrome_approval,
         &mut supervisors.items,extension_scope.as_ref(),active_profile.clone(),
-        #[cfg(not(windows))] effects.clone(),
+        effects.clone(),
     )?;
     let legacy_extension_status=ui_extension_status.clone();
     let scope=workstation_scope(&expected_base,&tools)?;

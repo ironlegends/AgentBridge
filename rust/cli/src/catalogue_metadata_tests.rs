@@ -649,6 +649,38 @@ fn code_mode_editions_retain_invitation_and_process_contracts() {
 }
 
 #[test]
+fn approved_foreground_has_a_distinct_exact_catalogue() {
+    let fixture=TempFixture::new("foreground-seal");
+    let baseline=build_portable_workstation(&fixture,DesktopProfile::FullyUnlocked,false);
+    let mut raw=baseline.clone();
+    crate::windows_tools::enable_foreground_contract(&mut raw).unwrap();
+    let passive=baseline.iter().find(|tool|tool.name=="desktop_ui_action").unwrap();
+    let foreground=raw.iter().find(|tool|tool.name=="desktop_ui_action").unwrap();
+    assert!(passive.input_schema.pointer("/properties/delivery_mode").is_none());
+    assert_eq!(foreground.input_schema["properties"]["delivery_mode"]["enum"],json!(["background","foreground"]));
+    for (edition,seal) in [("original",ORIGINAL_CATALOGUE_SHA256),
+        ("documented",DOCUMENTED_CATALOGUE_SHA256),("invitations",INVITATIONS_CATALOGUE_SHA256)]{
+        let mut expected=baseline.clone();
+        super::tool_docs::select_workstation_docs(&mut expected,seal).unwrap();
+        assert_eq!(catalogue_digest(&expected).unwrap(),seal);
+        crate::windows_tools::enable_foreground_contract(&mut expected).unwrap();
+        let next=catalogue_digest(&expected).unwrap();
+        let mut actual=raw.clone();
+        super::tool_docs::select_workstation_docs(&mut actual,&next).unwrap();
+        assert_eq!(catalogue_digest(&actual).unwrap(),next);
+        assert_ne!(next,seal);
+        println!("foreground-{edition}: {next}");
+    }
+    let mut code=build_portable_workstation(&fixture,DesktopProfile::FullyUnlocked,true);
+    let old=crate::capability_manifest::CODE_MODE_CATALOGUE_SHA256;
+    assert_eq!(catalogue_digest(&code).unwrap(),old);
+    crate::windows_tools::enable_foreground_contract(&mut code).unwrap();
+    let next=catalogue_digest(&code).unwrap();
+    assert_ne!(next,old);
+    println!("foreground-code-mode: {next}");
+}
+
+#[test]
 fn restricted_workstation_editions_preserve_the_process_boundary() {
     for startup in [DesktopProfile::WorkspaceWrite, DesktopProfile::ReadOnly, DesktopProfile::FullControl] {
         let fix = TempFixture::new("workstation-restricted");

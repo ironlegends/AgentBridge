@@ -160,7 +160,8 @@ pub(crate) fn decode_selection(bytes: &[u8]) -> Result<UnifiedSelection, Runtime
     if !strict_hash(&selected.catalogue_sha256) {
         return Err("Malformed catalogue_sha256: expected 64 lowercase hex characters".into());
     }
-    if selected.cua_interactive_foreground && (!cfg!(windows)||selected.cua_interactive_app.is_none()){
+    if selected.cua_interactive_foreground && (!cfg!(windows)||selected.cua_interactive_app.is_none()
+        ||!selected.catalogue.allows("desktop_ui_action")){
         return Err("CUA_FOREGROUND_APP_APPROVAL_REQUIRED".into());
     }
     if let Some(path) = &selected.cua_interactive_app {

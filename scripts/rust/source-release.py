@@ -168,6 +168,7 @@ REVIEWED_RELEASE_INPUTS = {
     "native/cua-patches/0001-app-scoped-effects.patch",
     "native/cua-patches/0001b-windows-named-desktop.patch",
     "native/cua-patches/0001c-windows-workstation-semantic.patch",
+    "native/cua-patches/0001d-windows-approved-foreground.patch",
     "native/cua-patches/0002-linux-agent-bridge-x11-capture.patch",
     "native/cua-patches/0003-linux-agent-bridge-x11-controls.patch",
     "native/cua-patches/0003b-linux-agent-bridge-x11-edit.patch",

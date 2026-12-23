@@ -19,8 +19,18 @@ pub(crate) struct WindowsToolsConfig {
     pub(crate) interactive_app: Option<PathBuf>,
     pub(crate) interactive_foreground:bool,
 }
-pub(crate) fn definitions() -> Result<Vec<ToolDefinition>, RuntimeError> {
-    Ok(serde_json::from_str(include_str!("../../../contracts/windows-tools-v1.json"))?)
+pub(crate) fn definitions(foreground:bool) -> Result<Vec<ToolDefinition>, RuntimeError> {
+    let mut tools:Vec<ToolDefinition>=serde_json::from_str(include_str!("../../../contracts/windows-tools-v1.json"))?;
+    if foreground{enable_foreground_contract(&mut tools)?;}
+    Ok(tools)
+}
+// Preserve the existing sealed passive catalogue byte-for-byte. Physical input
+// belongs only to the distinct, locally selected foreground capability.
+pub(crate) fn enable_foreground_contract(tools:&mut [ToolDefinition])->Result<(),RuntimeError>{
+    let action=tools.iter_mut().find(|tool|tool.name=="desktop_ui_action").ok_or("CUA_ACTION_SCHEMA_MISSING")?;
+    action.description=Some("Perform one serialized observed-window action. Background permits offered semantic or app-opt-in window effects; physical input requires the locally approved application and explicit delivery_mode foreground. Background drag uses client pixels; foreground pointer uses observed selectors or screen pixels. No automatic fallback.".into());
+    action.input_schema["properties"]["delivery_mode"]=serde_json::json!({"type":"string","enum":["background","foreground"],"default":"background"});
+    Ok(())
 }
 pub(crate) fn validate_arguments(schema: &Value, mut args: Map<String,Value>) -> Result<Map<String,Value>,ToolDispatchError> {
     let invalid=||ToolDispatchError::invalid_params("NATIVE_ARGUMENT_SCHEMA_INVALID");

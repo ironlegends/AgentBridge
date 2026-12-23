@@ -8,9 +8,13 @@ Keep the original lockfile and local monorepo dependencies in `libs/cua`.
 From `libs/cua-driver/rust`, apply the platform patches with `git apply`.
 The Windows strict capture uses the upstream raw-frame path without desktop
 fallback. Apply `0001-app-scoped-effects.patch`, `0001b-windows-named-desktop.patch`,
-and `0001c-windows-workstation-semantic.patch` in order for Windows.
+`0001c-windows-workstation-semantic.patch`, and `0001d-windows-approved-foreground.patch`
+in order for Windows.
 The previous 0.81.1 qualification is historical; replacement
 binary pins must be updated and qualified together before promotion.
+The Windows and Linux driver pins deliberately contain a non-hash
+qualification marker until their new verified artifacts exist; no old
+0.81.1 driver may be packaged as 0.85.0.
 
 With the original lockfile, Rust 1.99.1 MSVC, MSVC 14.52.37025 with official x64
 Spectre CRT and Windows SDK 10.0.26100.0, the qualification build used:

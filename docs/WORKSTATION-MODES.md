@@ -209,6 +209,12 @@ and cannot bind it atomically to an HWND; focus/target geometry and STOP are
 checked throughout, but the receipt is **unverifiable**, not proof that the
 application applied an action. Inspect the new state before proceeding.
 
+The ordinary catalogue remains byte-compatible and offers only the
+actions confirmed by its latest snapshot. A foreground grant adds
+`delivery_mode` to its distinct tool definition: use the exact reviewed
+foreground edition's catalogue SHA-256 and re-authorize only that
+selection. Do not reuse a passive catalogue seal for foreground.
+
 #### Change the Windows desktop pool
 
 End active leases first. Save the prior settings and private state for rollback. Edit the pool locally in `unified-v1.json`, run `manifest check` below and qualify the new selection. A pool change alters the authority seal even when the tool catalogue stays identical. Obtain fresh OAuth authorization for that selection. A client cannot edit the pool through MCP.

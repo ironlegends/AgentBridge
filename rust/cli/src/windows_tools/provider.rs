@@ -501,7 +501,7 @@ pub(super) fn attach(config: WindowsToolsConfig, profile: ProfileControl, deskto
     let runtime = Arc::new(Runtime { runner,desktops,profile,interactive_app:config.interactive_app,interactive_foreground:config.interactive_foreground,state:Mutex::new(State {epoch:1,windows:BTreeMap::new(),observations:BTreeMap::new()}),serial:Mutex::new(()) });
     let revoke = runtime.clone(); let shutdown = runtime.clone();
     let owner = ProviderOwner::new(Arc::new(move||revoke.runner.close(false)),Arc::new(move||shutdown.runner.close(true)));
-    for definition in super::definitions()?.into_iter().filter(|definition| definition.name.starts_with("desktop_ui_")) {
+    for definition in super::definitions(runtime.interactive_foreground)?.into_iter().filter(|definition| definition.name.starts_with("desktop_ui_")) {
         let provider = runtime.clone(); let name = definition.name.clone(); let schema=definition.input_schema.clone();
         handlers.register(definition.name.clone(),move|args| {
             let args=super::validate_arguments(&schema,args)?;

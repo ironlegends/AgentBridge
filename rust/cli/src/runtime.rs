@@ -651,7 +651,7 @@ pub(crate) fn workstation_router(
     supervisors: &mut Vec<crate::terminal::SessionSupervisor>,
     extension_authority: Option<&Value>,
     active_profile: ProfileControl,
-    #[cfg(not(windows))] effects: crate::operation_admission::OperationAdmission,
+    effects: crate::operation_admission::OperationAdmission,
 ) -> Result<WorkstationRuntime, RuntimeError> {
     if active_profile.startup_profile() != permitted.profile {
         return Err("Workstation live profile does not match its startup ceiling".into());
@@ -714,7 +714,6 @@ pub(crate) fn workstation_router(
         &mut catalog,&mut handlers,supervisors,extension_authority,Some(&active_profile),
     )?;
     if let Some(approval)=window_approval {
-        #[cfg(not(windows))]
         let approval={let mut approval=approval;approval.bind_workstation(effects,&active_profile);approval};
         crate::window_inspection::attach(approval,&mut catalog,&mut handlers);
     }
