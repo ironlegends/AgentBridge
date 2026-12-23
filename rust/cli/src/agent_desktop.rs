@@ -310,7 +310,7 @@ pub(crate) fn attach(mut config: AgentDesktopConfig, profile: ProfileControl, bi
     let revoke = runtime.clone(); let shutdown = runtime.clone();
     let owner = ProviderOwner::new(Arc::new(move || revoke.close(false)), Arc::new(move || shutdown.close(true)));
     client.start_monitor()?; client.qualify()?;
-    let definition = windows_tools::definitions()?.into_iter().find(|item| item.name == "desktop_agent_desktop").ok_or("NATIVE_CONTRACT_MISSING")?;
+    let definition = windows_tools::definitions(false)?.into_iter().find(|item| item.name == "desktop_agent_desktop").ok_or("NATIVE_CONTRACT_MISSING")?;
     let handler = runtime.clone(); let schema=definition.input_schema.clone();
     handlers.register(definition.name.clone(), move |args| {
         let args=windows_tools::validate_arguments(&schema,args)?;

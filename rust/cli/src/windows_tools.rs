@@ -65,8 +65,8 @@ pub(crate) fn validate_bundle(config: &WindowsToolsConfig) -> Result<(), Runtime
     bundle::Resources::verify(&config.bundle_root, &config.manifest_sha256).map(|_| ())
 }
 pub(crate) fn attach(config: WindowsToolsConfig, profile: ProfileControl, desktops: AgentDesktopHandle,
-    catalog: &mut Vec<ToolDefinition>, handlers: &mut ToolMapHandler) -> Result<ProviderOwner, RuntimeError> {
-    provider::attach(config, profile, desktops, catalog, handlers)
+    effects:crate::operation_admission::OperationAdmission, catalog: &mut Vec<ToolDefinition>, handlers: &mut ToolMapHandler) -> Result<ProviderOwner, RuntimeError> {
+    provider::attach(config, profile, desktops, effects, catalog, handlers)
 }
 
 #[cfg(all(test, windows, feature = "qualification"))]

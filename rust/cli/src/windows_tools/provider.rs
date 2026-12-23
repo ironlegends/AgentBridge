@@ -20,7 +20,7 @@ struct WindowRecord { native: NativeWindow, app: String, observed: Instant, proc
 struct Observation { window_id: String, window: NativeWindow, epoch: u64, created: Instant, lease: Option<(String, DesktopLease)>,stamp:crate::session_profile::ReviewStamp, drag_bounds: Option<[i32;2]>, foreground:bool }
 struct State { epoch: u64, windows: BTreeMap<String, WindowRecord>, observations: BTreeMap<String, Observation> }
 struct Runtime { runner: Runner, desktops: AgentDesktopHandle, profile: ProfileControl, state: Mutex<State>, serial: Mutex<()>,
-    interactive_app: Option<std::path::PathBuf>, interactive_foreground:bool }
+    interactive_app: Option<std::path::PathBuf>, interactive_foreground:bool,effects:crate::operation_admission::OperationAdmission }
 pub(super) struct InteractiveApp {pub(super) target: crate::cua_driver::Target, dialogs: Vec<u64>,pub(super) foreground:bool}
 use crate::cua_driver::{Effect,WorkstationEffect,Options as Capture};
 struct Action { name: String, wait: Duration, effect: Option<(String,WorkstationEffect)> }
@@ -372,7 +372,7 @@ impl Runtime {
         let _operation = self.serial.lock().map_err(|_| "UI_STATE_UNAVAILABLE")?;
         let authority=self.profile.review_authority();
         let stamp=authority.stamp();
-        let allowed=||!authority.stop_changed(stamp) && !authority.profile_changed(stamp);
+        let allowed=||self.effects.is_open()&&!authority.stop_changed(stamp) && !authority.profile_changed(stamp);
         let profile = *self.profile.read()?;
         if rank(profile) < rank(DesktopProfile::FullControl) { return Err("PROFILE_FULL_CONTROL_REQUIRED".into()); }
         if !allowed(){return Err("CUA_REVOKED".into());}
@@ -495,10 +495,10 @@ fn parse_action(args:&Map<String,Value>,profile:DesktopProfile,window:&NativeWin
 }
 
 pub(super) fn attach(config: WindowsToolsConfig, profile: ProfileControl, desktops: AgentDesktopHandle,
-    catalog: &mut Vec<ToolDefinition>, handlers: &mut ToolMapHandler) -> Result<ProviderOwner,RuntimeError> {
+    effects:crate::operation_admission::OperationAdmission,catalog: &mut Vec<ToolDefinition>, handlers: &mut ToolMapHandler) -> Result<ProviderOwner,RuntimeError> {
     let resources = Arc::new(Resources::verify(&config.bundle_root,&config.manifest_sha256)?);
     let runner = Runner::new(resources,&config.state_root)?;
-    let runtime = Arc::new(Runtime { runner,desktops,profile,interactive_app:config.interactive_app,interactive_foreground:config.interactive_foreground,state:Mutex::new(State {epoch:1,windows:BTreeMap::new(),observations:BTreeMap::new()}),serial:Mutex::new(()) });
+    let runtime = Arc::new(Runtime { runner,desktops,profile,interactive_app:config.interactive_app,interactive_foreground:config.interactive_foreground,effects,state:Mutex::new(State {epoch:1,windows:BTreeMap::new(),observations:BTreeMap::new()}),serial:Mutex::new(()) });
     let revoke = runtime.clone(); let shutdown = runtime.clone();
     let owner = ProviderOwner::new(Arc::new(move||revoke.runner.close(false)),Arc::new(move||shutdown.runner.close(true)));
     for definition in super::definitions(runtime.interactive_foreground)?.into_iter().filter(|definition| definition.name.starts_with("desktop_ui_")) {

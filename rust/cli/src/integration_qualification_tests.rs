@@ -98,7 +98,7 @@ fn attach(bench: &Bench) -> Attached {
     let mut supervisors=Vec::new();
     let mut providers=Vec::new();
     let runtime=unified_router(&manifest,&bench.db,None,&bench.settings,&bench.extension_authority,
-        profile.clone(),&mut supervisors,&mut providers).expect("all real providers must attach");
+        profile.clone(),crate::operation_admission::OperationAdmission::default(),&mut supervisors,&mut providers).expect("all real providers must attach");
     Attached {runtime,supervisors,providers,profile,manifest}
 }
 

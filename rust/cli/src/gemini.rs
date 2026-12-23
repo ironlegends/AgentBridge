@@ -1621,7 +1621,7 @@ pub(crate) async fn prepare_workstation(
         let shared_database=database.clone().or_else(|| retained_core_pin.as_ref()
             .and_then(crate::database_binding::DatabaseBinding::proven_owner));
         let assembled=runtime::unified_router(&manifest,request.database_boundary,
-            shared_database,request.settings_dir,&authority,active_profile.clone(),
+            shared_database,request.settings_dir,&authority,active_profile.clone(),effects.clone(),
             &mut supervisors.items,&mut supervisors.providers)?;
         let definitions=assembled.router.published_tools().into_iter().cloned().collect::<Vec<_>>();
         manifest.verify_catalogue(&definitions)?;

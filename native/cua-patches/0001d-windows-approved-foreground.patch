@@ -1,21 +1,22 @@
 diff --git a/crates/platform-windows/src/input/keyboard.rs b/crates/platform-windows/src/input/keyboard.rs
-index f66c84209591dfcadb7a0b2f15d1f212cc27cdc2..5916cfa52baafc06aa44bd13132c7d2b33ea05e2 100644
+index f66c84209591dfcadb7a0b2f15d1f212cc27cdc2..3cac637e5ab0d09dc7f3ce56153cb3aaa2eb3ebc 100644
 --- a/crates/platform-windows/src/input/keyboard.rs
 +++ b/crates/platform-windows/src/input/keyboard.rs
-@@ -3307,3 +3307,37 @@ mod unfocused_text_control_tests {
+@@ -3307,3 +3307,38 @@ mod unfocused_text_control_tests {
          });
      }
  }
 +
 +/// The already-focused approved client. Reuse Cua's native key encoding,
 +/// without activation/restore or desktop-scope routing.
-+pub(crate) fn approved_keys(hwnd:u64,operations:&[String],check:impl Fn()->Result<()>)->Result<()>{
++pub(crate) fn approved_keys(hwnd:u64,operations:&[String],check:impl Fn()->Result<()>,fast:impl Fn()->Result<()>)->Result<()>{
 +    use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState,VK_CONTROL,VK_SHIFT,VK_MENU,VK_LWIN,VK_RWIN};
 +    let pair=|down:INPUT,up:INPUT|{
 +        check()?;
 +        anyhow::ensure!(![VK_CONTROL,VK_SHIFT,VK_MENU,VK_LWIN,VK_RWIN].into_iter()
 +            .any(|key|unsafe{GetAsyncKeyState(i32::from(key.0))}<0),"operator modifier held");
 +        let size=std::mem::size_of::<INPUT>() as i32;
++        fast()?; // final non-COM scope/STOP check before the paired delivery
 +        let sent=unsafe{SendInput(&[down,up],size)};
 +        if sent==1{unsafe{SendInput(&[up],size)};}
 +        anyhow::ensure!(sent==2,"partial key dispatch");
@@ -158,7 +159,7 @@ index aeebd1f0a313e3f37f1dc51a74c162e385251eef..9ef4e97cfd6166e73ca7ee5ba14e709a
 +    Ok(())
 +}
 diff --git a/crates/platform-windows/src/tools/agent_bridge_semantic.rs b/crates/platform-windows/src/tools/agent_bridge_semantic.rs
-index 1f1c569878f02c0a823a27d82df03a1d63f6eb4f..0f8c337db9d13397d57d717d14b7157d738a86b8 100644
+index 1f1c569878f02c0a823a27d82df03a1d63f6eb4f..5e35a1cdd247bc85cdb4700ae3457116f84eca0a 100644
 --- a/crates/platform-windows/src/tools/agent_bridge_semantic.rs
 +++ b/crates/platform-windows/src/tools/agent_bridge_semantic.rs
 @@ -1,6 +1,7 @@
@@ -181,7 +182,28 @@ index 1f1c569878f02c0a823a27d82df03a1d63f6eb4f..0f8c337db9d13397d57d717d14b7157d
      if named_desktop(){return named_keys(state,args).await;}
      if args["literal"]!=true||args.as_object().is_none_or(|obj|obj.keys().any(|k|
          !k.starts_with('_')&&!matches!(k.as_str(),"pid"|"window_id"|"element_token"|"delivery_mode"|"text"|"literal"))){
-@@ -472,3 +477,155 @@ pub(super) fn restrict_named_tree(pid:u32,root:u64,nodes:&mut [crate::uia::UiaNo
+@@ -388,7 +393,7 @@ pub(super) async fn named_keys(state:&ToolState,args:&Value)->ToolResult{
+     let result=cua_driver_core::desktop_state::spawn_blocking(move||->anyhow::Result<()>{
+         for op in ops{
+             anyhow::ensure!(effect_admitted(),"revoked");
+-            anyhow::ensure!(named_target_live(pid,root,child)&&native_parent(child)==parent&&ordinary_edit(child),"exact Edit changed");
++            anyhow::ensure!(named_target_live(pid,root,child)&&native_parent(child)==parent&&ordinary_edit(child)&&effect_admitted(),"exact Edit changed or revoked");
+             if let Some(key)=op.strip_prefix('k'){
+                 crate::input::keyboard::post_key_to_hwnd(child,key,&[])?;
+             }else{
+@@ -421,7 +426,10 @@ async fn named_scroll(state:&ToolState,args:&Value)->ToolResult{
+         anyhow::ensure!(native_class(handle)!="Edit"||ordinary_edit(handle),"password edit refused");
+         anyhow::ensure!(style & (if msg==WM_HSCROLL{0x00100000}else{0x00200000})!=0
+             || matches!(native_class(handle).as_str(),"ScrollBar"|"SysListView32"|"SysTreeView32"|"ListBox"),"control is not scrollable");
+-        unsafe{PostMessageW(Some(hwnd),msg,WPARAM(code),LPARAM(0))?;PostMessageW(Some(hwnd),msg,WPARAM(8),LPARAM(0))?;}
++        anyhow::ensure!(named_target_live(pid,window,handle)&&effect_admitted(),"scroll revoked or target changed");
++        unsafe{PostMessageW(Some(hwnd),msg,WPARAM(code),LPARAM(0))?;}
++        anyhow::ensure!(named_target_live(pid,window,handle)&&effect_admitted(),"scroll revoked after dispatch");
++        unsafe{PostMessageW(Some(hwnd),msg,WPARAM(8),LPARAM(0))?;}
+         Ok(())
+     }).await;
+     if !matches!(result,Ok(Ok(()))){return refuse()}
+@@ -472,3 +480,156 @@ pub(super) fn restrict_named_tree(pid:u32,root:u64,nodes:&mut [crate::uia::UiaNo
      }
      if let Ok(mut observed)=NAMED_OBSERVATION.lock(){*observed=witnesses;}
  }
@@ -205,7 +227,7 @@ index 1f1c569878f02c0a823a27d82df03a1d63f6eb4f..0f8c337db9d13397d57d717d14b7157d
 +            || !IsWindowVisible(window).as_bool()||IsIconic(window).as_bool()||GetWindowRect(window,&mut rect).is_err(){return None;}
 +    }
 +    let bounds=[rect.left,rect.top,rect.right,rect.bottom];
-+    (rect.right>rect.left&&rect.bottom>rect.top).then_some((pid,hwnd,bounds))
++    (rect.right>rect.left&&rect.bottom>rect.top&&effect_admitted()).then_some((pid,hwnd,bounds))
 +}
 +pub(super) fn foreground_observation(pid:u32,hwnd:u64)->Option<Frame>{
 +    if let Ok(mut slot)=FOREGROUND_FRAME.lock(){*slot=None;}else{return None;}
@@ -326,7 +348,8 @@ index 1f1c569878f02c0a823a27d82df03a1d63f6eb4f..0f8c337db9d13397d57d717d14b7157d
 +                &&ax.CurrentHasKeyboardFocus()?.as_bool(),"field focus lost");
 +            Ok(())
 +        };
-+        crate::input::keyboard::approved_keys(frame.1,&ops,check)
++        let fast=||->anyhow::Result<()>{anyhow::ensure!(foreground_holds(frame),"approval revoked or target changed");Ok(())};
++        crate::input::keyboard::approved_keys(frame.1,&ops,check,fast)
 +    }).await;
 +    if !matches!(result,Ok(Ok(()))){return refuse()}
 +    foreground_receipt()

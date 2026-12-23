@@ -1054,7 +1054,7 @@ mod tests {
             let mut sessions=vec![];
             let authority=crate::runtime::workstation_extension_authority(&settings).unwrap();
             let runtime=crate::runtime::unified_router(&manifest,&fix.root.join("db/core.sqlite"),None,
-                &settings,&authority,profile.clone(),&mut sessions,&mut owners).unwrap();
+                &settings,&authority,profile.clone(),crate::operation_admission::OperationAdmission::default(),&mut sessions,&mut owners).unwrap();
             let tools:Vec<_>=runtime.router.published_tools().into_iter().cloned().collect();
             manifest.verify_catalogue(&tools).unwrap();
             assert_eq!(tools.len(),count);
@@ -1117,7 +1117,7 @@ mod tests {
         let runtime = crate::runtime::unified_router(&manifest, &fix.root.join("db/core.sqlite"), None,
             &fix.root.join("settings"), &json!({}),
             crate::session_profile::ProfileControl::new(agent_bridge_desktop::DesktopProfile::FullyUnlocked),
-            &mut supervisors, &mut providers).unwrap();
+            crate::operation_admission::OperationAdmission::default(),&mut supervisors, &mut providers).unwrap();
         assert!(runtime.extension_scope.is_none() && supervisors.is_empty());
         let router = runtime.router;
         let tools: Vec<_> = router.published_tools().into_iter().cloned().collect();
@@ -1157,7 +1157,7 @@ mod tests {
         let result = crate::runtime::unified_router(&manifest, &fix.root.join("db/core.sqlite"),
             Some(Arc::new(std::sync::Mutex::new(owner))), &fix.root.join("settings"), &json!({}),
             crate::session_profile::ProfileControl::new(agent_bridge_desktop::DesktopProfile::ReadOnly),
-            &mut supervisors, &mut providers);
+            crate::operation_admission::OperationAdmission::default(),&mut supervisors, &mut providers);
         assert!(result.err().unwrap().to_string().contains("DATABASE_AUTHORITY_CHANGED"));
     }
 
@@ -1265,7 +1265,7 @@ mod tests {
             let result=crate::runtime::unified_router(&fixture.manifest,&selected,
                 shared,&fixture.root.join("settings"),&json!({}),
                 crate::session_profile::ProfileControl::new(agent_bridge_desktop::DesktopProfile::FullyUnlocked),
-                &mut supervisors,&mut providers);
+                crate::operation_admission::OperationAdmission::default(),&mut supervisors,&mut providers);
             let refused=result.err().expect("a different database must be rejected");
             assert!(refused.to_string().contains("DATABASE_AUTHORITY_CHANGED"),
                 "database mismatch must be detected before any provider attachment, including legacy Core=None: {refused}");

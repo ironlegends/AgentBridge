@@ -7,6 +7,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 use crate::owned_children::{ChildSpec, OwnedChild};
+use crate::operation_admission::OperationAdmission;
 
 static TEST_ID: AtomicU64 = AtomicU64::new(1);
 fn config() -> WindowsToolsConfig {
@@ -53,7 +54,7 @@ fn four_native_handlers_cross_the_real_mcp_schema_boundary() {
     let (desktops, mut desktop_owner) = agent_desktop::attach(native_config(&config), profile.clone(),
         Arc::new(|_, _| Err("no task binding in this isolated test".into())), &mut catalog, &mut handlers)
         .expect("native desktop provider must attach real handlers");
-    let mut ui_owner = attach(config.clone(), profile.clone(), desktops, &mut catalog, &mut handlers).unwrap();
+    let mut ui_owner = attach(config.clone(), profile.clone(), desktops, OperationAdmission::default(), &mut catalog, &mut handlers).unwrap();
     profile.register_revoker(DesktopProfile::FullControl, ui_owner.revoker()).unwrap();
     profile.register_revoker(DesktopProfile::FullControl, desktop_owner.revoker()).unwrap();
     let gateway = McpGateway::new(GatewayConfig::new("native-test", "1"), catalog, handlers);
@@ -92,7 +93,7 @@ fn four_native_handlers_cross_the_real_mcp_schema_boundary() {
 
 struct Rig {
     gateway: McpGateway<ToolMapHandler>, desktops: crate::agent_desktop::AgentDesktopHandle,
-    ui_owner: ProviderOwner, desktop_owner: ProviderOwner, profile: ProfileControl, config:WindowsToolsConfig,
+    ui_owner: ProviderOwner, desktop_owner: ProviderOwner, profile: ProfileControl, config:WindowsToolsConfig,effects:OperationAdmission,
 }
 impl Rig {
     fn new(bindings: Vec<crate::agent_desktop::DesktopBinding>) -> Self {
@@ -107,11 +108,12 @@ impl Rig {
         let (desktops,desktop_owner)=agent_desktop::attach(native,profile.clone(),Arc::new(|task,context| {
             if task == "fixture-task" && context == "fixture-context" {Ok(())} else {Err("TEST_TASK_BINDING_INVALID".into())}
         }),&mut catalog,&mut handlers).unwrap();
-        let ui_owner=attach(config.clone(),profile.clone(),desktops.clone(),&mut catalog,&mut handlers).unwrap();
+        let effects=OperationAdmission::default();
+        let ui_owner=attach(config.clone(),profile.clone(),desktops.clone(),effects.clone(),&mut catalog,&mut handlers).unwrap();
         profile.register_revoker(DesktopProfile::FullControl,ui_owner.revoker()).unwrap();
         profile.register_revoker(DesktopProfile::FullControl,desktop_owner.revoker()).unwrap();
         let gateway=McpGateway::new(GatewayConfig::new("native-fixture-test","1"),catalog,handlers);
-        Self{gateway,desktops,ui_owner,desktop_owner,profile,config}
+        Self{gateway,desktops,ui_owner,desktop_owner,profile,config,effects}
     }
     fn call(&self,name:&str,args:Value)->Value { invoke(&self.gateway,name,args) }
     fn snapshot(&self,id:&str,lease:Option<&str>,image:bool)->Value {
@@ -426,7 +428,7 @@ fn cua_opt_in_window_drag_crosses_real_gateway() {
     let stopped=std::thread::scope(|scope|{
         let gesture=scope.spawn(||rig.call("desktop_ui_action",request.clone()));
         bystander.wait(|v|v["pressed"]==true && v["moves"]==1);
-        rig.profile.review_authority().latch_emergency_shutdown();
+        rig.effects.close();
         gesture.join().unwrap()
     });
     assert_eq!(stopped["result"]["isError"],true);
