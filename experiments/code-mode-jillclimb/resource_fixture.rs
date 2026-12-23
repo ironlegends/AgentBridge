@@ -23,7 +23,9 @@ fn main() {
         return;
     }
     // A direct Cargo filter targets the test harness, never a blocked fixture child.
-    if std::env::args_os().len() != 1 { return; }
+    if std::env::args_os().len() != 1 {
+        eprintln!("Run the unfiltered --test resource_fixture target"); std::process::exit(2);
+    }
     #[cfg(windows)]
     {
         assert_eq!(limits::remaining_commit(4096).unwrap(), (64 << 20) - 4096);
