@@ -6,18 +6,18 @@ The Windows OAuth workstation with bundled automation supports nine named editio
 
 | Edition | Catalogue SHA-256 | Summary |
 | --- | --- | --- |
-| `original` | `7603bc547b696a3c45e4cd3f5b0b98bbf0f51c9cad66bc31f5a75ae5259c349c` | Initial 46-tool definitions without documented overlay parameters or annotations |
-| `documented` | `6e3900f3fc7d8bf58aa1cf207bbb9139978c3aa002a6aef2927d2835d54a4f81` | Adds documented parameters and MCP annotations |
-| `invitations` | `29006b360dc887521c61073e4612c7a76338181c44875b06d31d3dbbed57c4f1` | Documented 46 tools plus `view: "invitations"` and `cursor` on `agent_bridge_mission_list` |
-| `restricted-original` | `35388f7da4988dab264d255d0946192d0e2dd2ba088c60d07f6ad8fef323ee24` | Restricted process schemas without the documentation overlay |
-| `restricted-documented` | `4dcbb36c82654f713441b35eea2fe3cb7e595cc88e8f780f524283b61df421f8` | Restricted schemas with parameter descriptions and MCP annotations |
-| `restricted-invitations` | `77eb45100fb212236b7613fc27f21eb96445fb1b78062fad25c09fcc0acf02aa` | Restricted documented schemas with the mission invitation view |
+| `original` | `b4199b102aec12f613a341e527db321e4f432996ebaa0d97fea3a7dc4a2ba379` | Initial 46-tool definitions without documented overlay parameters or annotations |
+| `documented` | `c86f311d95ea2f99eb1f1cf265cbbbae7b3c26ff49c85f84c6d38c72703002a0` | Adds documented parameters and MCP annotations |
+| `invitations` | `8e9b03956d9eb0475bf51761413e7ee9ce88cdb24c32dc5aade4fcfba085ac94` | Documented 46 tools plus `view: "invitations"` and `cursor` on `agent_bridge_mission_list` |
+| `restricted-original` | `8038479bda745b21962c0fbc348969b45a31aab1d646a9b6541f9f7ec8bce815` | Restricted process schemas without the documentation overlay |
+| `restricted-documented` | `5c6a5eb3da3d428e39875a428d34eb1d834c99d6199c542ee9012411c43728d9` | Restricted schemas with parameter descriptions and MCP annotations |
+| `restricted-invitations` | `c78929b05e64f82531edb7af9710764c43a8fc079d0a2d12d605866aa325cd1b` | Restricted documented schemas with the mission invitation view |
 | `web-code` | `6ad2e8436abbabc56cd4c6558e4f42920f0332cd0aea60abd93c7907bab7d7fe` | 10 project-read and discovery tools, workspace only |
-| `restricted-code-mode` | `8b8cc1bf826109faf796681d4bcb51dbc601f427c6eb290a026bb89ab79e3c62` | 50 tools, restricted invitations plus batches and Code Mode |
-| `code-mode` | `8059148f764dce46afffaec638a1e83b0b3715269cfc15c70725e6a827c50f8d` | 50 tools, fully unlocked invitations plus batches and Code Mode |
+| `restricted-code-mode` | `9aa555e59f539d83031447b4559e728e71ee6fd77d3af9d35829625b17f60c79` | 50 tools, restricted invitations plus batches and Code Mode |
+| `code-mode` | `f7cb010733c8dd582bc33371318ba95be4e5fce00cb200a6637686fdcb16d391` | 50 tools, fully unlocked invitations plus batches and Code Mode |
 
 Pass `--edition` to `agent-bridge manifest generate` to select the matching options and digest.
-Existing manifests continue to serve their original definitions. The [operator guide](WORKSTATION-MODES.md#enable-code-mode) covers opt-in, consent and rollback.
+The bundled Windows seals now include the temporary Virtual Desktop observation/wait-only contract. Previous Windows seals are not interchangeable with these seals. Existing manifests are not rewritten; select the matching new seal and obtain fresh OAuth consent. Portable and web-code seals are unchanged. The [operator guide](WORKSTATION-MODES.md#enable-code-mode) covers opt-in, consent and rollback.
 
 The foreground workspace `stdio` catalogue declares object output schemas for all 22 tools (16 mission and status tools, plus six workspace and artifact tools in the default read-only view). Read-only limits project files, not authorized mission state changes.
 Responses retain their original text and complete structured content when both fit

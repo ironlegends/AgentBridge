@@ -99,17 +99,17 @@ impl AttemptSelection {
 pub(crate) type RemoteAttemptSelection = agent_bridge_missions::attempts::remote::RemoteScope;
 
 pub(crate) const WEB_CODE_CATALOGUE_SHA256: &str = "6ad2e8436abbabc56cd4c6558e4f42920f0332cd0aea60abd93c7907bab7d7fe";
-pub(crate) const CODE_MODE_CATALOGUE_SHA256: &str = "8059148f764dce46afffaec638a1e83b0b3715269cfc15c70725e6a827c50f8d";
-pub(crate) const RESTRICTED_CODE_MODE_CATALOGUE_SHA256: &str = "8b8cc1bf826109faf796681d4bcb51dbc601f427c6eb290a026bb89ab79e3c62";
+pub(crate) const CODE_MODE_CATALOGUE_SHA256: &str = "f7cb010733c8dd582bc33371318ba95be4e5fce00cb200a6637686fdcb16d391";
+pub(crate) const RESTRICTED_CODE_MODE_CATALOGUE_SHA256: &str = "9aa555e59f539d83031447b4559e728e71ee6fd77d3af9d35829625b17f60c79";
 pub(crate) const PORTABLE_CODE_SHA256: &str = "f3bac25a813f779404d48637f4ad588bc3da14406cb3146a5ece0eeac5fc639a";
 pub(crate) const PORTABLE_RESTRICTED_SHA256: &str = "baeabe0d3f5a8a94f47fd90529b0e45a6aad94b2fc6a8e05b76145992a7f1be3";
-pub(crate) const ORIGINAL_CATALOGUE_SHA256: &str = "7603bc547b696a3c45e4cd3f5b0b98bbf0f51c9cad66bc31f5a75ae5259c349c";
-pub(crate) const DOCUMENTED_CATALOGUE_SHA256: &str = "6e3900f3fc7d8bf58aa1cf207bbb9139978c3aa002a6aef2927d2835d54a4f81";
-pub(crate) const INVITATIONS_CATALOGUE_SHA256: &str = "29006b360dc887521c61073e4612c7a76338181c44875b06d31d3dbbed57c4f1";
+pub(crate) const ORIGINAL_CATALOGUE_SHA256: &str = "b4199b102aec12f613a341e527db321e4f432996ebaa0d97fea3a7dc4a2ba379";
+pub(crate) const DOCUMENTED_CATALOGUE_SHA256: &str = "c86f311d95ea2f99eb1f1cf265cbbbae7b3c26ff49c85f84c6d38c72703002a0";
+pub(crate) const INVITATIONS_CATALOGUE_SHA256: &str = "8e9b03956d9eb0475bf51761413e7ee9ce88cdb24c32dc5aade4fcfba085ac94";
 
-pub(crate) const RESTRICTED_ORIGINAL_CATALOGUE_SHA256: &str = "35388f7da4988dab264d255d0946192d0e2dd2ba088c60d07f6ad8fef323ee24";
-pub(crate) const RESTRICTED_DOCUMENTED_CATALOGUE_SHA256: &str = "4dcbb36c82654f713441b35eea2fe3cb7e595cc88e8f780f524283b61df421f8";
-pub(crate) const RESTRICTED_INVITATIONS_CATALOGUE_SHA256: &str = "77eb45100fb212236b7613fc27f21eb96445fb1b78062fad25c09fcc0acf02aa";
+pub(crate) const RESTRICTED_ORIGINAL_CATALOGUE_SHA256: &str = "8038479bda745b21962c0fbc348969b45a31aab1d646a9b6541f9f7ec8bce815";
+pub(crate) const RESTRICTED_DOCUMENTED_CATALOGUE_SHA256: &str = "5c6a5eb3da3d428e39875a428d34eb1d834c99d6199c542ee9012411c43728d9";
+pub(crate) const RESTRICTED_INVITATIONS_CATALOGUE_SHA256: &str = "c78929b05e64f82531edb7af9710764c43a8fc079d0a2d12d605866aa325cd1b";
 
 impl UnifiedSelection {
     pub(crate) fn native_bundles(&self) -> Result<Option<NativeBundles<'_>>, RuntimeError> {
