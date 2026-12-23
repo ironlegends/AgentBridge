@@ -763,7 +763,17 @@ pub(crate) struct NamedDesktopWorker {
 impl NamedDesktopWorker{
     pub(crate) fn open(desktop:&str,target:Target,allowed:&dyn Fn()->bool)->io::Result<Self>{
         if !allowed(){return Err(refused("CUA_REVOKED"))}
-        let image_root=std::env::current_exe()?.parent().ok_or_else(||refused("CUA_RESOURCE_PATH"))?.join("cua-runtime");
+        let exe=std::env::current_exe()?;
+        let parent=exe.parent().ok_or_else(||refused("CUA_RESOURCE_PATH"))?;
+        let portable=parent.join("cua-runtime");
+        let workstation=parent.join("resources/automation/native/cua-runtime");
+        let exists=|path:&Path|match std::fs::symlink_metadata(path){
+            Ok(_)=>Ok(true),Err(e) if e.kind()==io::ErrorKind::NotFound=>Ok(false),Err(e)=>Err(e),
+        };
+        let image_root=match(exists(&portable)?,exists(&workstation)?){
+            (true,false)=>portable,(false,true)=>workstation,
+            _=>return Err(refused("CUA_SINGLE_RUNTIME_REQUIRED")),
+        };
         let image=Image::verify(&crate::windows_tools::bundle::ordinary(&image_root).map_err(|_|refused("CUA_RESOURCE_PATH"))?)?;
         let path=std::env::temp_dir().join(format!("agent-bridge-named-cua-{}",crate::windows_tools::bundle::uuid().map_err(|_|refused("CUA_RANDOM_FAILURE"))?));
         std::fs::create_dir(&path)?;

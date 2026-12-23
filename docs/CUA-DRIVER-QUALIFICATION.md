@@ -97,6 +97,16 @@ safe Cua execution. Report refusal without the qualified installation.
 The ordinary local AX prompt does not authorize pixels. Generic drag
 and arbitrary shortcuts are not qualified by the source projection.
 
+### Windows local named desktop (source candidate)
+
+The historical Win32 control and WM_PRINT engine has been removed from
+this route. The Cua worker is launched into the approved named desktop;
+the native host retains its identity, authorization, lease and status
+duties. A Workstation archive reuses its single Cua runtime under its
+verified resource tree; a standalone CLI archive has that runtime beside
+the CLI. Both layouts are checked against the same pins, and an ambiguous
+dual installation is refused. The exact named-desktop fixture must
+confirm capture and effects (including scrolling, keys and rejection of
+a sibling or revoked observation) before promotion.
+
 See [pinned inputs and app opt-ins](../native/cua-patches/README.md).
-The historical separate Windows local-window inspection route must
-also be migrated before claiming one engine everywhere.
