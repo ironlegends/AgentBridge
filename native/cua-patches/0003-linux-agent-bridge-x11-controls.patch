@@ -1,6 +1,8 @@
+diff --git a/crates/platform-linux/src/capture.rs b/crates/platform-linux/src/capture.rs
+index 25891e2..e833369 100644
 --- a/crates/platform-linux/src/capture.rs
 +++ b/crates/platform-linux/src/capture.rs
-@@ -960,6 +960,54 @@
+@@ -976,6 +976,54 @@ fn local_peer_pid(conn:&x11rb::rust_connection::RustConnection)->Option<libc::pi
      (ok==0 && len as usize==std::mem::size_of_val(&peer) && peer.pid>0).then_some(peer.pid)
  }
  
@@ -55,7 +57,7 @@
  /// Agent Bridge strict route: no window/desktop pixel fallback or overlay tricks.
  pub(crate) fn agent_bridge_exact_image(xid:u64,pid:u32)->Result<CapturedImage>{
      use x11rb::protocol::xproto::ConnectionExt as _;
-@@ -967,18 +1015,18 @@
+@@ -983,18 +1031,18 @@ pub(crate) fn agent_bridge_exact_image(xid:u64,pid:u32)->Result<CapturedImage>{
      // A one-shot connection releases the server grab on normal exit, panic,
      // or the host's bounded worker timeout. No reconnect or fallback.
      let mut session=XShmSession::connect(current_display())?;
@@ -81,6 +83,9 @@
      drop(session);
      raw?.into_image()
  }
+diff --git a/crates/platform-linux/src/tools/agent_bridge_x11.rs b/crates/platform-linux/src/tools/agent_bridge_x11.rs
+new file mode 100644
+index 0000000..5a53802
 --- /dev/null
 +++ b/crates/platform-linux/src/tools/agent_bridge_x11.rs
 @@ -0,0 +1,249 @@
@@ -333,9 +338,11 @@
 +    if !matches!(result,Ok(Ok(()))){return refuse()}
 +    dispatched("Agent Bridge queued one app-opted X11 window gesture")
 +}
+diff --git a/crates/platform-linux/src/tools/click.rs b/crates/platform-linux/src/tools/click.rs
+index 61bcb0e..d78e014 100644
 --- a/crates/platform-linux/src/tools/click.rs
 +++ b/crates/platform-linux/src/tools/click.rs
-@@ -908,7 +908,8 @@
+@@ -1221,7 +1221,8 @@ fn decide_foreground_element_placement(
  #[async_trait]
  impl Tool for ClickTool {
      fn def(&self) -> &ToolDef {
@@ -343,9 +350,9 @@
 +        CLICK_DEF.get_or_init(|| {
 +            let mut def=ToolDef {
              name: "click".into(),
-             description: "Click against a target pid. **Prefer `element_token` over pixel \
-                 coordinates** — element_token works on backgrounded / hidden windows, surfaces \
-@@ -966,10 +967,18 @@
+             description: "Prefer `pid` and `element_token` from the latest window tree. For a missing or \
+                 custom-drawn target, use window_id and window screenshot x/y (from_zoom:true for zoom \
+@@ -1259,10 +1260,18 @@ impl Tool for ClickTool {
                  },"additionalProperties":false
              }),
              read_only: false, destructive: true, idempotent: false, open_world: true,
@@ -364,9 +371,11 @@
          let cursor_id = resolve_cursor_key(&args);
          let modifiers: Vec<String> = args.str_array("modifier");
  
+diff --git a/crates/platform-linux/src/tools/drag.rs b/crates/platform-linux/src/tools/drag.rs
+index 292b10e..87bbfa8 100644
 --- a/crates/platform-linux/src/tools/drag.rs
 +++ b/crates/platform-linux/src/tools/drag.rs
-@@ -188,7 +188,8 @@
+@@ -206,7 +206,8 @@ impl Tool for DragTool {
      }
  
      fn def(&self) -> &ToolDef {
@@ -374,9 +383,9 @@
 +        DRAG_DEF.get_or_init(|| {
 +            let mut def=ToolDef {
              name: "drag".into(),
-             description: "Press-drag-release gesture from (from_x, from_y) to (to_x, to_y) in \
-                           window-local screenshot pixels. Background delivery on X11 is one real held \
-@@ -216,9 +217,17 @@
+             description: "Drag between window screenshot points. The X11 background virtual pointer (mpx_pointer) \
+                 holds the button through the path. A covering app causes target_occluded. A dialog in this app \
+@@ -231,9 +232,17 @@ impl Tool for DragTool {
                  "delivery_mode": crate::input::delivery::delivery_mode_schema()
              },"additionalProperties":false}),
              read_only: false, destructive: true, idempotent: false, open_world: true,
@@ -394,9 +403,11 @@
          let cursor_id = resolve_cursor_key(&args);
          let modifiers: Vec<String> = args.str_array("modifier");
          if args.opt_str("scope").as_deref() == Some("desktop")
+diff --git a/crates/platform-linux/src/tools/get_window_state.rs b/crates/platform-linux/src/tools/get_window_state.rs
+index a9c03db..8fcf0a5 100644
 --- a/crates/platform-linux/src/tools/get_window_state.rs
 +++ b/crates/platform-linux/src/tools/get_window_state.rs
-@@ -839,7 +839,9 @@
+@@ -778,7 +778,9 @@ impl Tool for GetWindowStateTool {
  
      async fn invoke(&self, args: Value) -> ToolResult {
          if std::env::var_os("CUA_AGENT_BRIDGE_SEMANTIC_ONLY").is_some_and(|v| v=="1") {
@@ -407,9 +418,11 @@
          }
          let display_only = match cua_driver_core::window_state_view::display_only(&args) {
              Ok(display_only) => display_only,
+diff --git a/crates/platform-linux/src/tools/mod.rs b/crates/platform-linux/src/tools/mod.rs
+index d13d698..05e6c0f 100644
 --- a/crates/platform-linux/src/tools/mod.rs
 +++ b/crates/platform-linux/src/tools/mod.rs
-@@ -14,6 +14,7 @@
+@@ -14,6 +14,7 @@ mod bring_to_front;
  #[cfg(target_os = "linux")]
  mod check_permissions;
  #[cfg(target_os = "linux")]
@@ -417,9 +430,11 @@
  mod click;
  #[cfg(target_os = "linux")]
  mod cursor_tools;
+diff --git a/crates/platform-linux/src/tools/press_key.rs b/crates/platform-linux/src/tools/press_key.rs
+index c3e26a4..9ae062f 100644
 --- a/crates/platform-linux/src/tools/press_key.rs
 +++ b/crates/platform-linux/src/tools/press_key.rs
-@@ -58,7 +58,8 @@
+@@ -112,7 +112,8 @@ fn press_key_wayland_foreground_uses_target_foreground_after_background_refusal(
  #[async_trait]
  impl Tool for PressKeyTool {
      fn def(&self) -> &ToolDef {
@@ -427,9 +442,9 @@
 +        PRESS_DEF.get_or_init(|| {
 +            let mut def=ToolDef {
              name: "press_key".into(),
-             description: "Press a key via XSendEvent to a window. No focus steal.".into(),
+             description: "Press and release a key in the target window.".into(),
              input_schema: json!({
-@@ -77,10 +78,18 @@
+@@ -131,10 +132,18 @@ impl Tool for PressKeyTool {
                  },"additionalProperties":false
              }),
              read_only: false, destructive: true, idempotent: false, open_world: true,
@@ -448,9 +463,11 @@
          use cua_driver_core::tool_args::ArgsExt;
          if (args.opt_str("scope").as_deref() == Some("desktop")
              || coordinate_frame_is_desktop(&args))
+diff --git a/crates/platform-linux/src/tools/scroll.rs b/crates/platform-linux/src/tools/scroll.rs
+index b756b38..ee8e368 100644
 --- a/crates/platform-linux/src/tools/scroll.rs
 +++ b/crates/platform-linux/src/tools/scroll.rs
-@@ -245,7 +245,8 @@
+@@ -269,7 +269,8 @@ static SCROLL_DEF: std::sync::OnceLock<ToolDef> = std::sync::OnceLock::new();
  #[async_trait]
  impl Tool for ScrollTool {
      fn def(&self) -> &ToolDef {
@@ -460,7 +477,7 @@
              name: "scroll".into(),
              description: "Scroll the target pid's focused region via XSendEvent Button4/5. \
                  direction required; by defaults to line, amount defaults to 3.".into(),
-@@ -270,10 +271,18 @@
+@@ -294,10 +295,18 @@ impl Tool for ScrollTool {
                  },"additionalProperties":false
              }),
              read_only: false, destructive: false, idempotent: false, open_world: true,
@@ -479,9 +496,11 @@
          let cursor_id = resolve_cursor_key(&args);
          if args.opt_str("scope").as_deref() == Some("desktop")
              && args.get("pid").is_none()
+diff --git a/crates/platform-linux/src/x11/mod.rs b/crates/platform-linux/src/x11/mod.rs
+index 5e42b9d..6098fc0 100644
 --- a/crates/platform-linux/src/x11/mod.rs
 +++ b/crates/platform-linux/src/x11/mod.rs
-@@ -884,9 +884,34 @@
+@@ -890,9 +890,34 @@ impl<'c> OwnerResolver<'c> {
      }
  }
  
@@ -517,7 +536,7 @@
      let resolver=OwnerResolver::new(conn);
      let geometry=conn.get_geometry(window)?.reply()?;
      let attributes=conn.get_window_attributes(window)?.reply()?;
-@@ -895,6 +920,11 @@
+@@ -901,6 +926,11 @@ pub(crate) fn agent_bridge_window(conn: &RustConnection, window: Window, pid: u3
          || geometry.width==0 || geometry.height==0 || geometry.width>4096 || geometry.height>4096 {
          anyhow::bail!("approved window unavailable");
      }
@@ -529,7 +548,7 @@
      let mut focused=conn.get_input_focus()?.reply()?.focus;
      for _ in 0..32 {
          if focused==window {break;}
-@@ -905,15 +935,15 @@
+@@ -911,15 +941,15 @@ pub(crate) fn agent_bridge_window(conn: &RustConnection, window: Window, pid: u3
      }
      if focused!=window {anyhow::bail!("approved window no longer foreground");}
      let mut remaining=vec![window];
@@ -542,11 +561,10 @@
          let tree=conn.query_tree(child)?.reply()?;
 -        if remaining.len()+visited+tree.children.len()>96 { anyhow::bail!("window drawable limit"); }
 -        remaining.extend(tree.children);
--    }
--    Ok(())
 +        if remaining.len()+visited.len()+tree.children.len()>96 { anyhow::bail!("window drawable limit"); }
 +        remaining.extend(tree.children.into_iter().rev());
-+    }
+     }
+-    Ok(())
 +    Ok(visited)
  }
  

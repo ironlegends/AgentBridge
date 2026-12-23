@@ -19,7 +19,7 @@ fn literal(value: &str) -> String {
 }
 fn lines(selection: &DedicatedWindow, pid: u32) -> io::Result<Vec<String>> {
     let identity = [
-        "Allow Agent Bridge to inspect and send supported events to this exact window?".to_owned(),
+        "Allow exact-window inspection, scoped input and opted-in text replacement?".to_owned(),
         format!("Executable: {}",literal(selection.executable.to_str().ok_or_else(invalid)?)),
         format!("WM_CLASS: {}",literal(&selection.class_name)),
         format!("Exact title: {}",literal(&selection.title)),

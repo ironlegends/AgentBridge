@@ -1,4 +1,4 @@
-//! Pinned Cua 0.81.1 private-worker protocol. No public socket or generic RPC.
+//! Pinned Cua 0.85.0 private-worker protocol. No public socket or generic RPC.
 //! Only the host supplies the process/window pair from its prevalidated lease.
 use serde_json::{json, Value};
 use crate::extensions::stdio_child::ContainedLauncher;
@@ -9,7 +9,7 @@ use std::path::Path;
 use std::sync::{Arc,Mutex};
 use std::time::{Duration, Instant};
 
-const VERSION: &str = "0.81.1";
+const VERSION: &str = "0.85.0";
 const HOST: &str = "org.agentbridge.desktop";
 const LIMIT: u64 = 4 * 1024 * 1024;
 const MAX_PNG_EDGE: u64 = 768;
@@ -117,6 +117,11 @@ impl Drop for X11State {
 #[cfg(target_os="linux")]
 pub(crate) struct X11Worker { worker:Worker, _state:X11State }
 #[cfg(target_os="linux")]
+#[derive(Default)]
+pub(crate) struct X11Offers {pub drag:Option<(u16,u16)>,pub edit:bool}
+#[cfg(target_os="linux")]
+pub(crate) enum X11Effect<'a>{Click(usize),Key(usize,&'a str),Scroll(usize,&'a str),Drag((i16,i16),(i16,i16)),Edit(&'a str)}
+#[cfg(target_os="linux")]
 impl X11Worker {
     pub(crate) fn capture(&mut self)->io::Result<Value>{
         let target=self.worker.target;
@@ -131,7 +136,7 @@ impl X11Worker {
         Ok(json!({"mime_type":"image/png","data_base64":data,"width":width,"height":height,
             "scope":"selected_window","source":"cua_x11_composite_exact"}))
     }
-    pub(crate) fn tree(&mut self,maximum:usize)->io::Result<(Vec<Value>,bool,Option<(u16,u16)>)>{
+    pub(crate) fn tree(&mut self,maximum:usize)->io::Result<(Vec<Value>,bool,X11Offers)>{
         let target=self.worker.target;
         let reply=self.worker.exchange("call",Some("get_window_state"),json!({
             "pid":target.pid,"window_id":target.window,"include_accessibility_tree":true,"include_screenshot":false,"max_elements":maximum
@@ -150,7 +155,7 @@ impl X11Worker {
             if !(1..=4096).contains(&w)||!(1..=4096).contains(&h){return Err(refused("CUA_INVALID_DRAG_OFFER"));}
             Some((w,h))
         };
-        Ok((controls.clone(),frame["truncated"]==true,bounds))
+        Ok((controls.clone(),frame["truncated"]==true,X11Offers{drag:bounds,edit:frame["agent_bridge_edit"]==true}))
     }
     pub(crate) fn keep(&mut self)->io::Result<()>{
         self.worker.bound_idle(Duration::from_secs(30))
@@ -162,38 +167,43 @@ impl X11Worker {
     }
     #[cfg(test)]
     pub(crate) fn test_control(&self)->Control {self.worker.process.clone()}
-    pub(crate) fn drag(&mut self,from:(i16,i16),to:(i16,i16))->io::Result<Value>{
+    pub(crate) fn effect(&mut self,effect:X11Effect<'_>)->io::Result<Value>{
         let target=self.worker.target;
-        let reply=self.worker.exchange("call",Some("drag"),json!({"pid":target.pid,"window_id":target.window,
-            "from_x":from.0,"from_y":from.1,"to_x":to.0,"to_y":to.1,
-            "delivery_mode":"background","agent_bridge_deadline_ms":Self::effect_deadline()?}),&||true)
-            .map_err(|_|refused("WINDOW_ACTION_OUTCOME_UNCERTAIN"))?;
-        let receipt=&reply["structuredContent"];
-        if receipt["effect"]!="unverifiable" || receipt["route"]!="synthetic_events"
-            || receipt["delivery"]["mode"]!="background" || receipt["summary"]!="Agent Bridge queued one app-opted X11 window gesture" {
-            return Err(refused("WINDOW_ACTION_OUTCOME_UNCERTAIN"));
-        }
-        Ok(json!({"dispatched":true,"effect_verified":false,"transport":"cua_x11_app_window_drag"}))
-    }
-    pub(crate) fn effect(&mut self,selector:&str,key:Option<&str>,direction:Option<&str>)->io::Result<Value>{
-        let target=self.worker.target;
-        let until=Self::effect_deadline()?;
-        let mut args=json!({"pid":target.pid,"window_id":target.window,"element_token":selector,
-            "delivery_mode":"background","agent_bridge_deadline_ms":until});
-        let name=match (key,direction) {
-            (Some(key),None)=>{args["key"]=json!(key);"press_key"}
-            (None,Some(direction))=>{args["direction"]=json!(direction);"scroll"}
-            (None,None)=>"click",
-            _=>return Err(refused("CUA_UNEXPECTED_INPUT")),
+        let mut args=json!({"pid":target.pid,"window_id":target.window,"delivery_mode":"background",
+            "agent_bridge_deadline_ms":Self::effect_deadline()?});
+        let element=|i|json!(format!("control:{i}"));
+        let (name,transport,summary)=match effect {
+            X11Effect::Drag((x,y),(end_x,end_y))=>{
+                args["from_x"]=json!(x);args["from_y"]=json!(y);args["to_x"]=json!(end_x);args["to_y"]=json!(end_y);
+                ("drag","cua_x11_app_window_drag","Agent Bridge queued one app-opted X11 window gesture")
+            },
+            X11Effect::Edit(value)=>{
+                args["value"]=json!(value);
+                ("set_value","cua_x11_app_window_edit","Agent Bridge submitted one app-opted X11 text edit")
+            },
+            input=>{
+                let (name,index)=match input{
+                    X11Effect::Click(i)=>("click",i),
+                    X11Effect::Key(i,key)=>{args["key"]=json!(key);("press_key",i)},
+                    X11Effect::Scroll(i,direction)=>{args["direction"]=json!(direction);("scroll",i)},
+                    _=>unreachable!("covered"),
+                };
+                args["element_token"]=element(index);
+                (name,"cua_x11_send_event_exact_window","Agent Bridge dispatched one scoped X11 effect")
+            },
         };
         let reply=self.worker.exchange("call",Some(name),args,&||true).map_err(|_|refused("WINDOW_ACTION_OUTCOME_UNCERTAIN"))?;
         let receipt=&reply["structuredContent"];
-        if receipt["effect"]!="unverifiable" || receipt["route"]!="synthetic_events"
-            || receipt["delivery"]["mode"]!="background" || receipt["summary"]!="Agent Bridge dispatched one scoped X11 effect"{
+        let edit=name=="set_value";
+        let verified=edit&&receipt["effect"]=="confirmed";
+        if !verified&&receipt["effect"]!="unverifiable"
+            || receipt["route"]!=if edit{"system_api"}else{"synthetic_events"}
+            || receipt["delivery"]["mode"]!="background" || receipt["summary"]!=summary{
             return Err(refused("WINDOW_ACTION_OUTCOME_UNCERTAIN"));
         }
-        Ok(json!({"dispatched":true,"effect_verified":false,"transport":"cua_x11_send_event_exact_window",
-            "synthetic_events_may_be_ignored":true}))
+        let mut result=json!({"dispatched":true,"effect_verified":verified,"transport":transport});
+        if transport=="cua_x11_send_event_exact_window"{result["synthetic_events_may_be_ignored"]=json!(true);}
+        Ok(result)
     }
 }
 /// Shared with the provider before spawning. Revocation serializes only with a
@@ -322,7 +332,7 @@ impl Worker {
         let mut bytes=serde_json::to_vec(&request)?;bytes.push(b'\n');
         let mut written=0;let mut response_bytes=Vec::new();let mut diagnostics=0usize;
         let mut chunk=[0;8192];
-        let budget=if self.strict_x11 && matches!(name,Some("get_window_state"|"click"|"press_key"|"scroll"|"drag")){Duration::from_millis(750)}else{Duration::from_secs(6)};
+        let budget=if self.strict_x11 && matches!(name,Some("get_window_state"|"click"|"press_key"|"scroll"|"drag"|"set_value")){Duration::from_millis(750)}else{Duration::from_secs(6)};
         let deadline=Instant::now()+budget;
         loop {
             if Instant::now()>=deadline{return Err(refused("CUA_TIMEOUT"));}

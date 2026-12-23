@@ -18,6 +18,21 @@ verify their actual root. Linux's scoped click/wheel/key receipts acknowledge
 delivery, not an application effect. Cancel cannot retract a Drop already
 admitted, and uncertain dispatch is never retried automatically.
 
+### Linux 0.85.0 candidate (not release evidence)
+
+The scoped X11 field edit was exercised in the **0.81.1** Xvfb fixture;
+0.85.0 still requires the rebuilt private worker and that fixture on its
+exact bytes. The application explicitly offers a field. An ordinary GTK
+or Qt field does not gain this contract from a driver update.
+
+Distinct Wayland routes exist upstream: GNOME WinRects API 9 or later can
+capture one actor (ID and PID); KWin can capture a window UUID; niri can
+capture a toplevel on compositors advertising an exact source. The generic
+niri route also falls back to a display crop, and generic input may use a
+compositor seat. Neither is an Agent Bridge exact-window operation. No
+Wayland route is advertised by this candidate. A native consent/selection
+bound to a particular compositor and surface is required first.
+
 ### Native Wayland boundary
 
 The X11 adapter refuses named or inherited Wayland sockets before X11

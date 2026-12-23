@@ -90,9 +90,9 @@ enum Action {
         selector:String,
     },
     SetValue {
-        #[cfg(target_os="macos")]
+        #[cfg(any(target_os="macos",target_os="linux"))]
         selector:String,
-        #[cfg(any(target_os="macos",test))]
+        #[cfg(any(target_os="macos",target_os="linux",test))]
         value:String,
     },
     Click {
@@ -125,8 +125,9 @@ trait Backend:Send {
     #[cfg(any(target_os="linux",target_os="macos"))]
     fn confirm(&mut self,selection:&DedicatedWindow)->io::Result<()>;
     fn capabilities(&self)->Capabilities;
-    fn can_offer_window_drag(&self)->bool {false}
+    fn can_offer_window_actions(&self)->bool {false}
     fn drag_client_bounds(&self)->Option<(u16,u16)> {None}
+    fn window_offers_edit(&self)->bool{false}
     fn snapshot(&mut self,options:SnapshotOptions)->io::Result<NativeSnapshot>;
     fn action(&mut self,action:&Action)->io::Result<Value>;
 }
@@ -189,6 +190,9 @@ impl Session {
         let captured=self.backend.snapshot(options)?;
         self.verify()?;
         let capabilities=self.backend.capabilities();
+        let mut actions=capabilities.actions.to_vec();
+        if self.backend.drag_client_bounds().is_some(){actions.push("drag");}
+        if self.backend.window_offers_edit(){actions.push("set_value");}
         let id=new_id()?;
         let mut result=json!({
             "captured_at_unix_ms":SystemTime::now().duration_since(UNIX_EPOCH)
@@ -197,11 +201,12 @@ impl Session {
             "elements_truncated":captured.truncated,
             "semantic_tree_status":if options.tree{capabilities.tree}else{"not_requested"},
             "screenshot_status":if options.screenshot{captured.screenshot_status}else{"not_requested"},
-            "computer_observation_id":id,"supported_actions":capabilities.actions,
-            "action_capability":capabilities.actions.iter().any(|action|*action!="wait"),
+            "computer_observation_id":id,"supported_actions":actions,
+            "action_capability":actions.iter().any(|action|*action!="wait"),
             "scoped_native_actions_only":true,
         });
         if let Some(bounds)=self.backend.drag_client_bounds(){result["drag_client_bounds"]=json!(bounds);}
+        if self.backend.window_offers_edit(){result["window_edit_selector"]=json!("window:edit");}
         if let Some(screenshot)=captured.screenshot {result["screenshot"]=screenshot;}
         self.observation=Some(Observation{id,window:window_id.to_owned(),issued:Instant::now()});
         Ok(result)
@@ -265,9 +270,9 @@ impl Session {
                 let _value=args.get("value").and_then(Value::as_str).filter(|v|v.len()<=65536&&!v.contains('\0')).ok_or_else(invalid)?;
                 let _selector=string(&args,"selector",128)?;
                 Action::SetValue {
-                    #[cfg(target_os="macos")]
+                    #[cfg(any(target_os="macos",target_os="linux"))]
                     selector:_selector.into(),
-                    #[cfg(any(target_os="macos",test))]
+                    #[cfg(any(target_os="macos",target_os="linux",test))]
                     value:_value.into(),
                 }
             }
@@ -301,7 +306,12 @@ impl Session {
             }
             _=>return Err(unsupported()),
         };
-        if !self.backend.capabilities().actions.contains(&action.name()){return Err(unsupported());}
+        let action_name=action.name();
+        if !self.backend.capabilities().actions.contains(&action_name)
+            && !(action_name=="drag"&&self.backend.drag_client_bounds().is_some()
+                ||action_name=="set_value"&&self.backend.window_offers_edit()){
+            return Err(unsupported());
+        }
         let after=match args.get("observe_after") {
             None=>"tree",
             Some(Value::String(value)) if ["none","tree","screenshot","both"].contains(&value.as_str())=>value,
@@ -361,8 +371,10 @@ fn tool_result(result:io::Result<Value>)->ToolCallResult {
 pub fn attach(approval:LocalApproval,catalog:&mut Vec<ToolDefinition>,handlers:&mut ToolMapHandler) {
     let capabilities=approval.session.backend.capabilities();
     let mut schema_actions=capabilities.actions.to_vec();
-    if approval.session.backend.can_offer_window_drag() && !schema_actions.contains(&"drag"){
-        schema_actions.push("drag");
+    if approval.session.backend.can_offer_window_actions() {
+        for name in ["drag","set_value"] {
+            if !schema_actions.contains(&name){schema_actions.push(name);}
+        }
     }
     let state=Arc::new(Mutex::new(approval.session));
     let windows=Arc::clone(&state);

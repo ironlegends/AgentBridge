@@ -3,6 +3,8 @@
 from pathlib import Path
 import argparse, hashlib, json, os, shutil, tempfile
 
+from release_components import CUA_NOTICE_PINS
+
 ROOT = Path(__file__).resolve().parents[2]
 PIN_DIR = ROOT / "native/cua-patches"
 
@@ -57,6 +59,9 @@ def main():
         "DESKMCP-APACHE-2.0.txt":plain_file(ROOT / "native/agent-bridge-native/notices/DESKMCP-APACHE-2.0.txt"),
         "NATIVE-PROVENANCE.md":ROOT/"native/agent-bridge-native/THIRD-PARTY-NOTICES.md",
     }
+    for name, pin in CUA_NOTICE_PINS.items():
+        if digest(plain_file(args.cua_notices / name)) != pin:
+            raise ValueError("Cua notices differ from the pinned upstream source")
     output.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix=".native-bundle-", dir=output.parent) as tmp:
         stage=Path(tmp)/"resources"

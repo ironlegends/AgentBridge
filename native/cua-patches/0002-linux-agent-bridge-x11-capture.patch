@@ -1,11 +1,11 @@
+diff --git a/crates/platform-linux/src/capture.rs b/crates/platform-linux/src/capture.rs
+index f44d473..25891e2 100644
 --- a/crates/platform-linux/src/capture.rs
 +++ b/crates/platform-linux/src/capture.rs
-@@ -950,6 +950,37 @@
- fn xshm_state() -> &'static Mutex<XShmState> {
-     static STATE: OnceLock<Mutex<XShmState>> = OnceLock::new();
+@@ -968,6 +968,37 @@ fn xshm_state() -> &'static Mutex<XShmState> {
      STATE.get_or_init(|| Mutex::new(XShmState::Uninit))
-+}
-+
+ }
+ 
 +fn local_peer_pid(conn:&x11rb::rust_connection::RustConnection)->Option<libc::pid_t>{
 +    use std::os::fd::AsRawFd;
 +    let mut peer:libc::ucred=unsafe{std::mem::zeroed()};
@@ -35,16 +35,19 @@
 +    session.conn.ungrab_server()?.check()?;
 +    drop(session);
 +    raw?.into_image()
- }
- 
++}
++
  fn capture_via_xshm_offscreen(xid: u64) -> Option<CapturedImage> {
+     let display = current_display();
+     let mut guard = lock_mutex(xshm_state());
+diff --git a/crates/platform-linux/src/tools/get_window_state.rs b/crates/platform-linux/src/tools/get_window_state.rs
+index ba270e7..a9c03db 100644
 --- a/crates/platform-linux/src/tools/get_window_state.rs
 +++ b/crates/platform-linux/src/tools/get_window_state.rs
-@@ -22,6 +22,26 @@
- use crate::routes::LinuxCapture as _;
+@@ -23,6 +23,26 @@ use crate::routes::LinuxCapture as _;
  
  // ── get_window_state ─────────────────────────────────────────────────────────
-+
+ 
 +async fn agent_bridge_window_image(args:&Value)->ToolResult{
 +    use base64::{engine::general_purpose::STANDARD as B64,Engine as _};
 +    use cua_driver_core::protocol::Content;
@@ -64,10 +67,11 @@
 +        ..ToolResult::default()
 +    }
 +}
- 
++
  /// The largest window screenshot delivered as-is. The Anthropic API downsizes
  /// any image above ~1.15 megapixels before the model sees it, so a 1568x861
-@@ -818,6 +838,9 @@
+ /// PNG reached the model as ~1447x795 while the driver still mapped its x/y
+@@ -757,6 +777,9 @@ impl Tool for GetWindowStateTool {
      }
  
      async fn invoke(&self, args: Value) -> ToolResult {
@@ -77,9 +81,11 @@
          let display_only = match cua_driver_core::window_state_view::display_only(&args) {
              Ok(display_only) => display_only,
              Err(refusal) => return refusal,
+diff --git a/crates/platform-linux/src/x11/mod.rs b/crates/platform-linux/src/x11/mod.rs
+index ac7ec8c..5e42b9d 100644
 --- a/crates/platform-linux/src/x11/mod.rs
 +++ b/crates/platform-linux/src/x11/mod.rs
-@@ -884,6 +884,38 @@
+@@ -890,6 +890,38 @@ impl<'c> OwnerResolver<'c> {
      }
  }
  

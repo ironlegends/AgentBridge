@@ -116,6 +116,42 @@ class PackagingTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "companion"):
             pkg.standalone_cli(self.root / "changed.tar.gz", *args)
 
+    def test_cua_payload_covers_every_published_cli_arch(self):
+        elf = b"\x7fELF\x02\x01" + b"\0" * 10 + struct.pack("<HH", 2, 62) + b"\0" * 44
+        macho = struct.pack("<IIII", 0xFEEDFACF, 0x0100000C, 0, 2) + b"\0" * 48
+        pe = bytearray(128)
+        pe[:2] = b"MZ"
+        struct.pack_into("<I", pe, 0x3c, 64)
+        pe[64:68] = b"PE\0\0"
+        struct.pack_into("<HHIIIHHH", pe, 68, 0x8664, 0, 0, 0, 0, 2, 2, 0x20b)
+        for target, flavor, drivers in (
+            ("x86_64-unknown-linux-gnu", "linux-x64", {"cua-driver": elf}),
+            ("aarch64-apple-darwin", "macos-arm64", {"cua-driver": macho}),
+            ("x86_64-pc-windows-msvc", "windows-x64",
+             {"cua-driver.exe": bytes(pe), "cua-driver-uia.exe": bytes(pe)}),
+        ):
+            repo, src = self.root / flavor / "repo", self.root / flavor / "input"
+            for name, data in drivers.items():
+                pkg.put(src / name, data, 0o755)
+                stem = name.removesuffix(".exe")
+                pkg.put(repo / f"native/cua-patches/{stem}-{flavor}.sha256",
+                        (pkg.COMMON.sha256_bytes(data) + "\n").encode())
+            notices = {"LICENSE.md": b"license", "THIRD_PARTY_NOTICES.md": b"notices"}
+            for name, data in notices.items():
+                pkg.put(src / name, data)
+            pins = {name: pkg.COMMON.sha256_bytes(data) for name, data in notices.items()}
+            payload = pkg.COMMON.cua_payload(repo, src, target, pins)
+            self.assertEqual(payload, {
+                **{"cua-runtime/" + name: (data, 0o755) for name, data in drivers.items()},
+                **{"notices/cua/" + name: (data, 0o644) for name, data in notices.items()},
+            })
+            driver = src / next(iter(drivers))
+            driver.write_bytes(driver.read_bytes() + b"tampered")
+            with self.assertRaisesRegex(ValueError, "pin"):
+                pkg.COMMON.cua_payload(repo, src, target, pins)
+
+
+
     def test_linux_cua_stages_only_pinned_bytes_and_licenses(self):
         inputs, repo, binaries, docs = (self.root / name for name in ("input", "repo", "bin", "docs"))
         elf = b"\x7fELF\x02\x01" + b"\0" * 10 + struct.pack("<HH", 2, 62) + b"\0" * 44
@@ -125,14 +161,14 @@ class PackagingTests(unittest.TestCase):
         for name, content in texts.items():
             pkg.put(inputs / name, content)
         with patch.dict(pkg.CUA_NOTICES, {name: pkg.COMMON.sha256_bytes(content) for name, content in texts.items()}):
-            driver = pkg.stage_linux_cua(repo, inputs, binaries, docs, "x86_64-unknown-linux-gnu")
+            driver = pkg.stage_unix_cua(repo, inputs, binaries, docs, "x86_64-unknown-linux-gnu")
             self.assertEqual(driver.relative_to(binaries), Path("cua-runtime/cua-driver"))
             self.assertEqual(driver.read_bytes(), elf)
             self.assertEqual(set(pkg.RES.inventory(driver.parent)), {"cua-driver"})
             self.assertEqual({name: (docs / "cua" / name).read_bytes() for name in texts}, texts)
             (inputs / "cua-driver").write_bytes(elf + b"changed")
             with self.assertRaisesRegex(ValueError, "pin"):
-                pkg.stage_linux_cua(repo, inputs, binaries, docs, "x86_64-unknown-linux-gnu")
+                pkg.stage_unix_cua(repo, inputs, binaries, docs, "x86_64-unknown-linux-gnu")
 
     @unittest.skipUnless(shutil.which("dpkg-deb"), "dpkg-deb is not installed")
     def test_channel_reaches_both_builds_and_receipts(self):

@@ -1,9 +1,15 @@
-# Cua Driver 0.81.1, scoped Windows derivative
+# Cua Driver 0.85.0, scoped derivative (candidate)
 
-The upstream source is the [Cua Driver v0.81.1 tag](https://github.com/trycua/cua/tree/cua-driver-rs-v0.81.1).
-Use the GitHub source ZIP for that tag (SHA-256 `f7d9c88f97650e4b5409bf70c8a95fde02b95eb931201e530034d45aa14d09f3`).
-From `libs/cua-driver/rust`, apply `0001-app-scoped-effects.patch` with `git apply`;
-it preserves the ordinary Cua behavior outside the private Agent Bridge worker.
+Upstream: [Cua Driver v0.85.0](https://github.com/trycua/cua/tree/cua-driver-rs-v0.85.0),
+commit `202c54051f97dd5f1533a4377aa9bb3860662232`. The source archive from
+[`zipball/<commit>`](https://api.github.com/repos/trycua/cua/zipball/202c54051f97dd5f1533a4377aa9bb3860662232)
+has SHA-256 `c8f9a679260d078ffa719c7cff5d6452e16294344280383fb86848e7397a81c8`.
+Keep the original lockfile and local monorepo dependencies in `libs/cua`.
+From `libs/cua-driver/rust`, apply the platform patches with `git apply`.
+The Windows strict capture uses the upstream raw-frame path without desktop
+fallback. The previous 0.81.1 qualification is historical; replacement
+binary pins must be updated and qualified together before promotion.
+
 With the original lockfile, Rust 1.99.1 MSVC, MSVC 14.52.37025 with official x64
 Spectre CRT and Windows SDK 10.0.26100.0, the qualification build used:
 
@@ -97,3 +103,33 @@ Agent Bridge offers this operation only in a fresh snapshot containing
 pixels. Cua rechecks the same XID, ownership, image, foreground and cookie
 under a short scoped grab on each phase. Private input closure interrupts
 it between phases; this does not qualify a Unix Workstation STOP surface.
+
+## Opt-in X11 plain-text field
+
+For the 0.85.0 candidate, apply 0003b-linux-agent-bridge-x11-edit.patch after 0002/0003. The
+host and private driver must be built and qualified together. Do not reuse
+the older edit qualification digest or substitute a stock binary.
+
+A trusted app may offer a single non-password plain-text field in an exact
+locally authorized window. Publish a fresh nonzero 32-bit CARDINAL in
+`_AGENT_BRIDGE_CUA_WINDOW_EDIT_V1` only while the app owns the matching
+abstract Unix stream listener `agent-bridge.cua.x11.edit.1.<x-server-pid>.<xid>.<cookie>`.
+All three suffix fields are decimal. This is an app opt-in, not a background
+Agent Bridge service and not authorization. Remove or rotate the property and
+close the listener on opt-out, window destruction, or field replacement.
+
+Use only trusted local clients under the same user; check peer credentials,
+the owning window, cookie and the nominated live non-password field. Do not
+forward input, grant privilege, run actions outside that field, or interpret
+the text as commands. Each connection carries one frame: little-endian XID
+u32, cookie u32, length u16, then exactly that many UTF-8 bytes and EOF. Reject
+incomplete/extra frames, controls and values longer than 1024 bytes. Reply
+with one byte 1 only after the chosen field reads back exactly; otherwise
+close without confirming. Do not return field content or echo the request.
+
+Agent Bridge verifies the socket peer PID/UID and the exact live X11 consent
+before sending the frame; text is not passed through X11 or typed by a
+pointer/keyboard fallback. Only a fresh snapshot offering `window:edit`
+allows the existing `set_value` action. The receipt is app-attested, not a
+generic accessibility guarantee. Revocation closes the route for new sends,
+not an app operation already accepted. Do not retry an uncertain outcome.

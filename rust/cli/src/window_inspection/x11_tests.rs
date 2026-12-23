@@ -365,6 +365,57 @@ fn scoped_x11_cua_capture_crosses_real_gateway() {
     assert!(unoffered["drag_client_bounds"].is_null());
     assert!(!unoffered["supported_actions"].as_array().unwrap().contains(&json!("drag")));
 
+    use std::os::{linux::net::SocketAddrExt,unix::net::{SocketAddr,UnixListener}};
+    let edit_atom=connection.intern_atom(false,b"_AGENT_BRIDGE_CUA_WINDOW_EDIT_V1").unwrap().reply().unwrap().atom;
+    let edit_cookie=851u32;
+    let socket_address=SocketAddr::from_abstract_name(format!("agent-bridge.cua.x11.edit.1.{}.{}.{}",server.child.id(),approved,edit_cookie)).unwrap();
+    let endpoint=UnixListener::bind_addr(&socket_address).unwrap();
+    connection.change_property32(PropMode::REPLACE,approved,edit_atom,AtomEnum::CARDINAL,&[edit_cookie]).unwrap().check().unwrap();
+    let ticket=call("desktop_ui_windows",json!({}));
+    let edit_id=ticket[0]["window_id"].clone();
+    let optin=call("desktop_ui_snapshot",json!({"window_id":edit_id,"include_tree":true}));
+    assert_eq!(optin["window_edit_selector"],"window:edit");
+    let value="étoile privée";
+    let command=json!({"window_id":edit_id,"computer_observation_id":optin["computer_observation_id"],
+        "action":"set_value","selector":"window:edit","value":value,"observe_after":"none"});
+    std::thread::scope(|scope|{
+        let app=scope.spawn(||{
+            endpoint.set_nonblocking(true).unwrap();
+            let until=Instant::now()+Duration::from_secs(2);
+            let mut peer=loop{
+                match endpoint.accept(){
+                    Ok((peer,_))=>break peer,
+                    Err(e) if e.kind()==io::ErrorKind::WouldBlock && Instant::now()<until=>{
+                        std::thread::sleep(Duration::from_millis(2))
+                    }
+                    other=>panic!("app did not receive the edit: {other:?}"),
+                }
+            };
+            peer.set_read_timeout(Some(Duration::from_secs(1))).unwrap();
+            let mut message=Vec::new();
+            (&mut peer).take(1035).read_to_end(&mut message).unwrap();
+            assert_eq!(&message[..4],&approved.to_le_bytes());
+            assert_eq!(&message[4..8],&edit_cookie.to_le_bytes());
+            assert_eq!(&message[8..10],&(value.len() as u16).to_le_bytes());
+            let mut app_fields=["initial entry".to_owned(),"unchanged sibling".to_owned()];
+            app_fields[0]=String::from_utf8(message[10..].to_vec()).unwrap();
+            peer.write_all(&[u8::from(app_fields[0].as_bytes()==&message[10..])]).unwrap();
+            app_fields
+        });
+        let result=call("desktop_ui_action",command.clone());
+        assert_eq!(result["effect_verified"],true);
+        assert!(!result.to_string().contains(value));
+        assert_eq!(app.join().unwrap(),[value,"unchanged sibling"]);
+    });
+    let replay=serde_json::to_value(gateway.handle_value(json!({"jsonrpc":"2.0","id":5,
+        "method":"tools/call","params":{"name":"desktop_ui_action","arguments":command}})).unwrap()).unwrap();
+    assert_eq!(replay["result"]["isError"],true);
+    let mut halted=Native::from_connection(&selection,server.connection(),0).unwrap();
+    halted.snapshot(SnapshotOptions{tree:true,screenshot:false,maximum:8}).unwrap();
+    halted.observation.as_ref().unwrap().0.test_control().cancel().unwrap();
+    assert!(halted.action(&Action::SetValue{selector:"window:edit".into(),value:"do not send".into()}).is_err());
+    assert_eq!(endpoint.accept().unwrap_err().kind(),io::ErrorKind::WouldBlock);
+
     let child=connection.generate_id().unwrap();
     create(&connection,approved,child,"Owned child",0xff0000,false);
     let list=call("desktop_ui_windows",json!({}));

@@ -30,6 +30,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+import release_components as resources
+
 PACKAGE_NAME = "agent-bridge"
 FIXED_MTIME = 1767225600  # 2026-01-01T00:00:00Z
 ZIP_FIXED_DATETIME = (2026, 1, 1, 0, 0, 0)
@@ -240,6 +242,41 @@ def verify_binary(binary_path: Path, target: str, package_name: str = PACKAGE_NA
         if filetype != 2 or cputype != MACHO_TARGETS[arch]:
             raise ValueError("Cargo Mach-O artifact does not match target architecture")
     return expected_name, binary
+
+
+CUA_NOTICE_PINS = resources.CUA_NOTICE_PINS
+
+
+def cua_payload(repo: Path, source: Path, target: str, notice_pins=CUA_NOTICE_PINS):
+    """Only the exact driver(s) and upstream notices pinned for a published target."""
+    flavor, names = {
+        "x86_64-pc-windows-msvc": ("windows-x64", ("cua-driver.exe", "cua-driver-uia.exe")),
+        "x86_64-unknown-linux-gnu": ("linux-x64", ("cua-driver",)),
+        "aarch64-apple-darwin": ("macos-arm64", ("cua-driver",)),
+    }.get(target, ("", ()))
+    if not names or not source.is_absolute():
+        raise ValueError("requires an absolute pinned Cua input for a published target")
+    if resources.inventory(source) != {*names, *notice_pins}:
+        raise ValueError("unexpected Cua runtime inventory")
+    result = {}
+    for name in names:
+        path = source / name
+        if not 0 < resources.plain(path, False).st_size <= 256 * 1024 * 1024:
+            raise ValueError("Cua driver exceeds the runtime byte limit")
+        _, data = verify_binary(path, target, name.removesuffix(".exe"))
+        pin = require_regular_file(
+            repo / "native/cua-patches" / f"{name.removesuffix('.exe')}-{flavor}.sha256",
+            "Cua pin", 66).decode("ascii").strip()
+        if sha256_bytes(data) != pin:
+            raise ValueError("Cua driver does not match its runtime pin")
+        result["cua-runtime/" + name] = (data, 0o755)
+    for name, digest in notice_pins.items():
+        data = require_regular_file(source / name, name, MAX_TEXT_FILE_BYTES)
+        if sha256_bytes(data) != digest:
+            raise ValueError("Cua notice does not match the archived source")
+        result["notices/cua/" + name] = (data, 0o644)
+    return result
+
 
 
 def configured_tools() -> tuple[str, str, dict[str, str]]:
@@ -900,6 +937,8 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
         default="auto",
         help="Archive format (default: zip for Windows targets, tar.gz otherwise).",
     )
+    ap.add_argument("--cua-runtime-dir", type=Path,
+                    help="Absolute input directory containing the exact pinned Cua runtime and upstream notices.")
     ap.add_argument(
         "--ack-review",
         action="append",
@@ -932,6 +971,10 @@ def main(argv: list[str]) -> int:
     workspace_root, cargo_package_id, version = cargo_workspace_package(
         manifest_path, cargo, tool_env,
     )
+    if args.release_channel == "stable" and args.cua_runtime_dir is None:
+        raise ValueError("stable CLI packaging requires the qualified Cua runtime")
+    cua = (cua_payload(workspace_root, args.cua_runtime_dir, args.target)
+           if args.cua_runtime_dir is not None else {})
     rustc_info, sysroot = rustc_identity(rustc, tool_env)
     fmt = ("zip" if os_family == "windows" else "tar.gz") if args.format == "auto" else args.format
     root_prefix = f"{PACKAGE_NAME}-{version}-{args.target}"
@@ -1025,6 +1068,8 @@ def main(argv: list[str]) -> int:
             "sqlite": index.get("sqlite", []),
             "acknowledged_reviews": ack_records,
         }
+        if cua:
+            packaged_index["cua_runtime"] = {path: sha256_bytes(data) for path, (data, _) in cua.items()}
         index_bytes = (json.dumps(packaged_index, indent=2, ensure_ascii=False) + "\n").encode("utf-8")
 
         entries: list[ArchiveEntry] = [
@@ -1039,9 +1084,12 @@ def main(argv: list[str]) -> int:
             *notice_entries,
         ]
         entries.extend(ArchiveEntry(f"{root_prefix}/{path}", data, 0o644) for path, data in usage.items())
-        assert_no_private_content(((entry.arcname, entry.data) for entry in entries),
-                                  [Path.home(), workspace_root, out_dir, Path(tmp_root), sysroot,
-                                   Path(tool_env.get("CARGO_HOME", Path.home() / ".cargo"))])
+        entries.extend(ArchiveEntry(f"{root_prefix}/{path}", data, mode) for path, (data, mode) in cua.items())
+        roots = [Path.home(), workspace_root, out_dir, Path(tmp_root), sysroot,
+                 Path(tool_env.get("CARGO_HOME", Path.home() / ".cargo"))]
+        if cua:
+            roots.append(args.cua_runtime_dir.resolve())
+        assert_no_private_content(((entry.arcname, entry.data) for entry in entries), roots)
 
         entries.sort(key=lambda e: e.arcname)
 
