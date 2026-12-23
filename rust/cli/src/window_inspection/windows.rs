@@ -2,6 +2,7 @@
 //! Native primitives authorize and pin the desktop; the pinned Cua driver
 //! alone performs inspection, capture and approved window effects.
 use agent_bridge_gateway::{ToolCallResult, ToolDefinition, ToolMapHandler};
+use crate::{operation_admission::OperationAdmission,session_profile::{ProfileControl,ReviewAuthority,ReviewStamp}};
 use serde_json::{json, Map, Value};
 use std::io;
 use std::path::{Component, PathBuf};
@@ -94,6 +95,12 @@ pub struct LocalApproval {
     // Captured BEFORE the local dialogue and revalidated after approval.
     // No later MCP call can substitute another HWND with matching title.
     approved_identity: Identity,
+    workstation: Option<(OperationAdmission,ReviewAuthority)>,
+}
+impl LocalApproval {
+    pub(crate) fn bind_workstation(&mut self,effects:OperationAdmission,profile:&ProfileControl){
+        self.workstation=Some((effects,profile.review_authority()));
+    }
 }
 
 /// Approve the actual, currently selected window incarnation, not merely a
@@ -107,7 +114,7 @@ pub fn confirm_local_selection(selection: DedicatedWindow) -> io::Result<LocalAp
     // MessageBox may take foreground focus; revalidate the SAVED local HWND,
     // never enumerate/search another window after the modal dialog closes.
     native::verify_selected_identity(&selection, &approved_identity)?;
-    Ok(LocalApproval { selection, approved_identity })
+    Ok(LocalApproval { selection, approved_identity,workstation:None })
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -167,6 +174,7 @@ struct Observation {
     issued: Instant,
     lease_id: Option<String>,
     worker: crate::cua_driver::NamedDesktopWorker,
+    stamp:Option<ReviewStamp>,
 }
 
 struct ActiveLease {
@@ -181,9 +189,14 @@ struct Session {
     observation: Option<Observation>,
     lease: Option<ActiveLease>,
     last_free_status: Option<Instant>,
+    workstation:Option<(OperationAdmission,ReviewAuthority)>,
 }
 
 impl Session {
+    fn workstation_admitted(&self,stamp:Option<ReviewStamp>)->bool{
+        self.workstation.as_ref().is_none_or(|(effects,authority)|stamp.is_some_and(|stamp|
+            effects.is_open()&&!authority.stop_changed(stamp)&&!authority.profile_changed(stamp)))
+    }
     /// A worker releases expired leases even without traffic. This cleanup
     /// additionally revokes all tokens when a later request sees expiration.
     fn expire_lease(&mut self) {
@@ -371,16 +384,19 @@ impl Session {
         }
         self.verify_active_lease()?;
         let id = native::new_id()?;
+        let stamp=self.workstation.as_ref().map(|(_,authority)|authority.stamp());
+        let allowed=||self.workstation_admitted(stamp)&&self.allowed(_transient.as_ref());
+        if !allowed(){return Err(denied());}
         let (result, worker) = snapshot_value(&observed, &ticket.opaque_id,
             &id, &self.selection, with_tree, screenshot, interactive, maximum as usize,
-            &||self.allowed(_transient.as_ref()))?;
+            &allowed)?;
         // A modal dialog, reparented child or replacement window must never
         // inherit the ticket simply because the caption happens to match.
-        if !self.allowed(_transient.as_ref()) {return Err(denied());}
+        if !allowed() {return Err(denied());}
         self.observation = Some(Observation {
             opaque_id: id, window_id: ticket.opaque_id,
             identity: observed.identity, issued: Instant::now(),
-            lease_id: ticket.lease_id, worker,
+            lease_id: ticket.lease_id, worker,stamp,
         });
         Ok(result)
     }
@@ -433,7 +449,9 @@ impl Session {
         }
         self.verify_active_lease()?;
 
-        let allowed=||self.allowed(_transient.as_ref());
+        let stamp=previous.stamp;
+        let allowed=||self.workstation_admitted(stamp)&&self.allowed(_transient.as_ref());
+        if !allowed(){return Err(denied());}
         let uncertain=|_:io::Error|io::Error::other("WINDOW_ACTION_OUTCOME_UNCERTAIN");
         use crate::cua_driver::Effect;
         let verified=match parse_ui_action(action,&args)?{
@@ -444,6 +462,7 @@ impl Session {
             ParsedUiAction::Wait=>{
                 let start=Instant::now();
                 loop{
+                    if !self.workstation_admitted(stamp){return Err(denied());}
                     if let Ok(observed)=native::foreground(&self.selection){
                         if observed.identity!=previous.identity||observed.identity!=self.approved_identity{return Err(denied());}
                         break;
@@ -457,7 +476,13 @@ impl Session {
         };
         // The consumed driver observation is never reused, even on refusal.
         drop(previous.worker);
-        if action!="wait"&&settle>0{std::thread::sleep(Duration::from_millis(settle));}
+        let settle_deadline=Instant::now()+Duration::from_millis(if action=="wait"{0}else{settle});
+        loop {
+            if !self.workstation_admitted(stamp){return Err(io::Error::other("WINDOW_ACTION_OUTCOME_UNCERTAIN"));}
+            let remaining=settle_deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero(){break;}
+            std::thread::sleep(remaining.min(Duration::from_millis(20)));
+        }
 
         // An action can legitimately close/rename its own approved window.
         // Report performed, but do NOT mint a successor capability for any
@@ -480,14 +505,14 @@ impl Session {
         let screenshot=matches!(after,"screenshot"|"both");
         let (snapshot,worker)=snapshot_value(
             &observed,&previous.window_id,&id,&self.selection,
-            include_tree,screenshot,true,80,&||self.allowed(_transient.as_ref()))?;
-        if !self.allowed(_transient.as_ref()) {
+            include_tree,screenshot,true,80,&allowed)?;
+        if !allowed() {
             result["snapshot_status"]=json!("stale_after_action");
             return Ok(result);
         }
         self.observation=Some(Observation {
             opaque_id:id,window_id:previous.window_id,identity:observed.identity,
-            issued:Instant::now(),lease_id:previous.lease_id,worker,
+            issued:Instant::now(),lease_id:previous.lease_id,worker,stamp,
         });
         result["snapshot"]=snapshot;
         Ok(result)
@@ -567,6 +592,7 @@ pub fn attach(
         observation: None,
         lease: None,
         last_free_status: None,
+        workstation:approval.workstation,
     }));
     let list = Arc::clone(&session);
     handlers.register("desktop_ui_windows", move |args| {
@@ -824,7 +850,10 @@ fn named_desktop_cua_fixture_preserves_controls_and_scope(){
     selected.validate().unwrap();
     let state_path=PathBuf::from(std::env::var_os("AB_NAMED_CUA_QA_STATE").unwrap());
     let identity=native::foreground(&selected).unwrap().identity;
-    let mut session=Session{selection:selected,approved_identity:identity,ticket:None,observation:None,lease:None,last_free_status:None};
+    let profile=ProfileControl::new(agent_bridge_desktop::DesktopProfile::FullyUnlocked);
+    let effects=OperationAdmission::default();
+    let mut session=Session{selection:selected,approved_identity:identity,ticket:None,observation:None,lease:None,last_free_status:None,
+        workstation:Some((effects.clone(),profile.review_authority()))};
     let args=|value:Value|value.as_object().unwrap().clone();
     assert_eq!(session.desktop(args(json!({"action":"status"}))).unwrap()["status"],"free");
     let lease=session.desktop(args(json!({"action":"start","desktop_number":2}))).unwrap()["lease_id"].clone();
@@ -876,5 +905,15 @@ fn named_desktop_cua_fixture_preserves_controls_and_scope(){
     let before=captured(&mut session,&lease,false);
     session.desktop(args(json!({"action":"stop","lease_id":lease}))).unwrap();
     assert!(session.action(args(json!({"window_id":before["window"]["window_id"],
-        "computer_observation_id":before["computer_observation_id"],"action":"wait"}))).is_err());
+        "computer_observation_id":before["computer_observation_id"],"action":"wait","agent_desktop_lease_id":lease}))).is_err());
+
+    // Even a freshly inspected exact target without an active lease loses
+    // authority when the HTTP Workstation generation closes.
+    let list=session.windows(Map::new()).unwrap();
+    let before=session.snapshot(args(json!({"window_id":list[0]["window_id"],"interactive_only":false}))).unwrap();
+    let selector=before["elements"].as_array().unwrap().iter().find(|row|row["automationId"]=="1104").unwrap()["selector"].clone();
+    effects.close();
+    assert!(session.action(args(json!({"action":"invoke","selector":selector,
+        "window_id":before["window"]["window_id"],"computer_observation_id":before["computer_observation_id"]}))).is_err());
+    assert_eq!(read()["clicks"],1,"generation revocation must precede any new effect");
 }
