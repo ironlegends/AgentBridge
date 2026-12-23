@@ -467,14 +467,12 @@ impl Worker {
             environment.extend(scope.environment(target));
             environment.insert("CUA_AGENT_BRIDGE_MAC_INTERACTIVE".into(),if scope.interactive{"1"}else{"0"}.into());
             if scope.capture{environment.insert("CUA_AGENT_BRIDGE_MAC_CAPTURE_WINDOW".into(),format!("{}:{}",target.pid,target.window).into());}
-            if scope.foreground{
-                use std::os::unix::fs::OpenOptionsExt;
-                let lease=state.join("foreground-owner-lease");
-                std::fs::OpenOptions::new().create_new(true).write(true).mode(0o600).open(&lease)?;
-                control.1.set(lease.clone()).map_err(|_|refused("CUA_FOREGROUND_LEASE_EXISTS"))?;
-                environment.insert("CUA_AGENT_BRIDGE_FOREGROUND".into(),"1".into());
-                environment.insert("CUA_AGENT_BRIDGE_FOREGROUND_LEASE".into(),lease.into_os_string());
-            }
+            use std::os::unix::fs::OpenOptionsExt;
+            let lease=state.join("mac-owner-lease");
+            std::fs::OpenOptions::new().create_new(true).write(true).mode(0o600).open(&lease)?;
+            control.1.set(lease.clone()).map_err(|_|refused("CUA_MAC_LEASE_EXISTS"))?;
+            environment.insert("CUA_AGENT_BRIDGE_MAC_LEASE".into(),lease.into_os_string());
+            if scope.foreground{environment.insert("CUA_AGENT_BRIDGE_FOREGROUND".into(),"1".into());}
         }
         for key in ["APPDATA","LOCALAPPDATA","HOME","XDG_CONFIG_HOME","XDG_STATE_HOME","TMP","TEMP","TMPDIR"] {environment.insert(key.into(),state.into());}
         for (key,val) in [("DO_NOT_TRACK","1"),("CUA_DRIVER_RS_DISABLE_A11Y_ADVERTISE","1"),("CUA_DRIVER_RS_TELEMETRY_ENABLED","false"),("CUA_TELEMETRY","0"),("CUA_DRIVER_DISABLE_RUN_SCRIPT","1"),("CUA_AGENT_BRIDGE_SEMANTIC_ONLY","1")] {
@@ -579,6 +577,8 @@ impl Worker {
         }
         let selected=self.selectors.remove(selector).ok_or_else(||refused("CUA_UNKNOWN_SELECTOR"))?;
         let mut args=json!({"pid":self.target.pid,"window_id":self.target.window,"element_token":selected.token,"delivery_mode":"background"});
+        #[cfg(target_os="macos")]
+        {args["agent_bridge_deadline_ms"]=json!(UnixWorker::effect_deadline()?);}
         let tool=match effect {
             Effect::Invoke if selected.click=>"click",
             Effect::Edit(value) if selected.edit=>{args["value"]=json!(value);"set_value"},

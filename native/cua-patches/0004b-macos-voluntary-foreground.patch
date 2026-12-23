@@ -84,7 +84,7 @@ index e264fb8..6093d99 100644
                  Ok(())
              },
 diff --git a/crates/platform-macos/src/tools/agent_bridge_scope.rs b/crates/platform-macos/src/tools/agent_bridge_scope.rs
-index f9ea03a..0b81594 100644
+index f9ea03a..f64c123 100644
 --- a/crates/platform-macos/src/tools/agent_bridge_scope.rs
 +++ b/crates/platform-macos/src/tools/agent_bridge_scope.rs
 @@ -1,5 +1,5 @@
@@ -149,7 +149,17 @@ index f9ea03a..0b81594 100644
      }).await;
      match result{
          Ok(Some(frame))=>ToolResult{content:vec![Content::text("Approved AX window")],structured_content:Some(frame),..ToolResult::default()},
-@@ -187,7 +203,7 @@ pub(super) async fn effect(args:&Value,tool:&'static str)->ToolResult{
+@@ -176,7 +192,8 @@ pub(super) async fn effect(args:&Value,tool:&'static str)->ToolResult{
+     let fail=||ToolResult::error("Exact AX effect unavailable or uncertain; observe again");
+     let Some(target)=target(args) else{return fail()};
+     let Some(index)=args["element_token"].as_str().and_then(|s|s.strip_prefix("control:")).and_then(|s|s.parse::<usize>().ok()).and_then(|n|n.checked_sub(1)) else{return fail()};
+-    if args["delivery_mode"]!="background"{return fail();}
++    if args["delivery_mode"]!="background"||!control_live(){return fail();}
++    let Some(end)=effect_deadline(args) else{return fail()};
+     let operation=match tool{
+         "click"=>Some("AXPress"),
+         "scroll"=>match args["direction"].as_str(){Some("up")=>Some("AXScrollUpByPage"),Some("down")=>Some("AXScrollDownByPage"),_=>None},
+@@ -187,21 +204,24 @@ pub(super) async fn effect(args:&Value,tool:&'static str)->ToolResult{
          Some(s.to_owned())
      }else{None};
      let effect=spawn_blocking(move||->Option<bool>{
@@ -157,8 +167,31 @@ index f9ea03a..0b81594 100644
 +        let Observation{target:approved,window,rows,issued,..}=OBSERVED.lock().ok()?.take()?;
          if approved!=target||issued.elapsed()>Duration::from_secs(30){return None;}
          let row=rows.get(index)?;
-         let deadline=Instant::now()+Duration::from_secs(2);
-@@ -210,3 +226,105 @@ pub(super) async fn effect(args:&Value,tool:&'static str)->ToolResult{
+-        let deadline=Instant::now()+Duration::from_secs(2);
+-        if !same(&window,&verify_focused_window(target.0,target.1)?){return None;}
++        let deadline=Instant::now()+Duration::from_millis(end.saturating_sub(ticks()?));
++        if !control_live()||ticks()? >= end||!same(&window,&verify_focused_window(target.0,target.1)?){return None;}
+         same_ancestry(&row.element,&window,target,deadline)?;
+         let fresh=inspect(&row.element,&window,target)?;
+         if fresh!=row.fingerprint||!match op{"AXPress"=>fresh.press,"AXValue"=>fresh.edit,"AXScrollUpByPage"=>fresh.up,"AXScrollDownByPage"=>fresh.down,_=>false}{return None;}
+         let raw=pointer(&row.element);
+-        if !same(&window,&verify_focused_window(target.0,target.1)?)||Instant::now()>=deadline||Dispatch::current().admit().is_err(){return None;}
++        if !same(&window,&verify_focused_window(target.0,target.1)?)||Dispatch::current().admit().is_err(){return None;}
++        // Private worker reads requests serially: Dispatch alone cannot see host STOP.
++        if !control_live()||ticks()? >= end{return None;}
+         let status=unsafe{if let Some(s)=&value{set_string_attr(raw,"AXValue",s)}else{perform_action(raw,op)}};
+-        if status!=kAXErrorSuccess{return None;}
+-        Some(value.as_ref().is_some_and(|s|same_ancestry(&row.element,&window,target,deadline).is_some()
++        if status!=kAXErrorSuccess||!control_live(){return None;}
++        let verified=value.as_ref().is_some_and(|s|same_ancestry(&row.element,&window,target,deadline).is_some()
+             &&verify_focused_window(target.0,target.1).is_some_and(|w|same(&w,&window))
+-            &&unsafe{copy_string_attr(raw,"AXValue")}.as_ref()==Some(s)))
++            &&unsafe{copy_string_attr(raw,"AXValue")}.as_ref()==Some(s));
++        control_live().then_some(verified)
+     }).await;
+     let Ok(Some(verified))=effect else{return fail()};
+     let mut record=ActionExecutionRecord::builder(if verified{ActionEffect::Confirmed}else{ActionEffect::Unverifiable},
+@@ -210,3 +230,110 @@ pub(super) async fn effect(args:&Value,tool:&'static str)->ToolResult{
      if verified{record=record.evidence(ActionEvidence{kind:EvidenceKind::ValueReadback,detail:"Exact retained AX field matched".into()});}
      ToolResult::text("Agent Bridge submitted one scoped semantic effect").with_action_record(record.build().expect("AX transport"))
  }
@@ -169,10 +202,15 @@ index f9ea03a..0b81594 100644
 +    (unsafe{libc::poll(&mut fd,1,0)}>=0)
 +        &&fd.revents&(libc::POLLHUP|libc::POLLERR|libc::POLLNVAL)==0
 +}
-+fn foreground_live()->bool{
-+    private_input_open()&&std::env::var_os("CUA_AGENT_BRIDGE_FOREGROUND").is_some_and(|s|s=="1")
-+        &&std::env::var_os("CUA_AGENT_BRIDGE_FOREGROUND_LEASE").and_then(|p|std::fs::symlink_metadata(p).ok())
++fn control_live()->bool{
++    private_input_open()&&std::env::var_os("CUA_AGENT_BRIDGE_MAC_LEASE").and_then(|p|std::fs::symlink_metadata(p).ok())
 +            .is_some_and(|m|m.is_file()&&m.uid()==unsafe{libc::getuid()}&&m.mode()&0o777==0o600)
++}
++fn foreground_live()->bool{
++    control_live()&&std::env::var_os("CUA_AGENT_BRIDGE_FOREGROUND").is_some_and(|s|s=="1")
++}
++fn effect_deadline(args:&Value)->Option<u64>{
++    args["agent_bridge_deadline_ms"].as_u64().filter(|n|ticks().is_some_and(|now|*n>now&&*n-now<=650))
 +}
 +fn ticks()->Option<u64>{
 +    let mut ts:libc::timespec=unsafe{std::mem::zeroed()};
@@ -190,7 +228,7 @@ index f9ea03a..0b81594 100644
 +        ||!same(&obs.window,&verify_focused_window(pid,id)?)||!live()
 +        ||crate::input::diagnostics::secure_event_input_enabled()!=Some(false)||!live()
 +        ||crate::security_prompt::refuse_frontmost_keys(cua_driver_core::security_prompt::PromptInput::Refuse).is_err(){return None;}
-+    (live()&&Dispatch::current().admit().is_ok()).then_some(())
++    (Dispatch::current().admit().is_ok()&&live()).then_some(())
 +}
 +fn guarded_point(obs:&Observation,bounds:&crate::windows::WindowBounds,deadline:u64,x:f64,y:f64)->Option<()>{
 +    use cua_driver_core::security_prompt::PromptInput;
@@ -216,7 +254,7 @@ index f9ea03a..0b81594 100644
 +    let fail=||ToolResult::error("Approved foreground effect unavailable or uncertain; observe again");
 +    if args["delivery_mode"]!="foreground"||!foreground_live(){return fail();}
 +    let Some(target)=target(args)else{return fail()};
-+    let Some(deadline)=args["agent_bridge_deadline_ms"].as_u64().filter(|n|ticks().is_some_and(|now|*n>now&&*n-now<=650))else{return fail()};
++    let Some(deadline)=effect_deadline(args)else{return fail()};
 +    let args=args.clone();
 +    let result=spawn_blocking(move||->Option<()>{
 +        let obs=OBSERVED.lock().ok()?.take()?;
