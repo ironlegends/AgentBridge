@@ -32,7 +32,7 @@ a similarly spelled name from a registry.
   The strict function receives the same synthetic argument ({}) and undefined this as the reference.
   Compiling strings reuses the engine's current execution budget and grants no host capabilities.
 - Reads still pass through the single parent broker. No direct files, network or imports are
-  exposed. The child process, protocol, parent cancellation and deadline logic are unchanged.
+  exposed. The single-use child and broker protocol remain; the parent still waits for exit, cancellation or its original deadline.
 - Jillclimb's memory and work budgets count different things from QuickJS/Wasmi's.
   Passing this limited contract is not proof of resource equivalence or production readiness.
   No change to release packaging, default engine, permission profiles, or installed software.
@@ -44,3 +44,21 @@ not a cryptographically secure generator. No OS entropy, clock, or Jillclimb hos
 service is enabled. Do not describe the sequences as identical. Reference sources:
 [QuickJS generator](https://github.com/quickjs-ng/quickjs/blob/8e7b152cc9749166d3b454ac12eb5e6adb013cf1/quickjs.c#L49512-L49536)
 plus the [rquickjs Wasm shim](https://github.com/DelSkayn/rquickjs/blob/3c02ca7bfb2b90f6102b4544977234e4abc6cb6b/sys/wasm-shim/shim.c#L45-L65).
+
+
+## Candidate-only process envelope (private qualification)
+
+The worker, not the broker or desktop process, gets a trial one-second CPU budget.
+Windows applies a private Job before sending any source: 64 MiB committed process memory,
+per-process user-mode time and kill-on-close. The watchdog checks user CPU across watchdog
+ticks **and after exit** before accepting a result. Timing is OS-accounted, not an
+instantaneous cutoff. On Linux/macOS the child clamps inherited CPU and virtual-address-space
+limits before reading input (trial: 192 MiB). Virtual address space is not RSS or Windows
+commit. Admission failure refuses execution; there is no guest/CLI budget override or fallback.
+No memory, clock, or other new host capabilities are exposed to JavaScript.
+
+Run `cargo test --release --test resource_fixture` in the candidate harness for the
+two bounded native probes. Also run the actual protocol smoke above (0/1/8 synthetic reads,
+permission refusal, cancellation, failed admission). Guest-only tests alone do not validate
+the process limits. Final CLI memory budgets still need qualification with its actual mappings:
+the qualification binary is smaller; these provisional numbers are not release defaults.

@@ -43,6 +43,16 @@ def main():
         copyfile(production / name, src / name)
     copyfile((HERE if engine else production) / "guest.rs", src / "guest.rs")
     copyfile(HERE / "probe.rs", src / "main.rs")
+    # One binary per engine: the reference still uses the shipping watchdog alone.
+    if engine:
+        copyfile(HERE / "worker_limits.rs", src / "worker_limits.rs")
+        (out / "tests").mkdir()
+        copyfile(HERE / "resource_fixture.rs", out / "tests/resource_fixture.rs")
+    else:
+        (src / "worker_limits.rs").write_text(
+            'pub fn enter() -> std::io::Result<()> { Ok(()) }\n'
+            'pub fn attach(_: &std::process::Child) -> std::io::Result<()> { Ok(()) }\n'
+            'pub fn within(_: &(), _: &std::process::Child) -> bool { true }\n', encoding="utf-8")
     copyfile(REPO / "Cargo.lock", out / "Cargo.lock")
     item = next(s for s in (CLI / "read_batches.rs").read_text(encoding="utf-8").splitlines() if s.startswith("pub(crate) const MAX_ITEM:"))
     (src / "read_batches.rs").write_text(item + "\n", encoding="utf-8")
@@ -58,6 +68,11 @@ def main():
         # Use the shipping declarations (including Wasmi features) and resolution.
         names = ("tessera-quickjs-wasm =", "wasmi =", "flate2 =")
         manifest += "\n".join(s for s in (CLI.parent / "Cargo.toml").read_text(encoding="utf-8").splitlines() if s.startswith(names)) + "\n"
+    if engine:
+        dependencies = (CLI.parent / "Cargo.toml").read_text(encoding="utf-8").splitlines()
+        manifest += ('[[test]]\nname="resource_fixture"\npath="tests/resource_fixture.rs"\nharness=false\n'
+                     + "[target.'cfg(unix)'.dependencies]\n" + next(s for s in dependencies if s.startswith("libc =")) + "\n"
+                     + "[target.'cfg(windows)'.dependencies]\n" + next(s for s in dependencies if s.startswith("windows-sys =")) + "\n")
     (out / "Cargo.toml").write_text(manifest, encoding="utf-8")
 
 if __name__ == "__main__":
