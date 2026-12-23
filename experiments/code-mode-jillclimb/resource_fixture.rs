@@ -4,7 +4,13 @@ mod limits;
 use std::{hint::black_box, io::{BufRead, BufReader, Read, Write}, process::{Command, Stdio}, time::{Duration, Instant}};
 
 fn main() {
-    if let Some(case) = std::env::args().nth(1).filter(|a| matches!(a.as_str(), "memory" | "cpu")) {
+    const CHILD: &str = "--ab191-resource-fixture-child";
+    let mut args = std::env::args().skip(1);
+    let first = args.next();
+    if first.as_deref() == Some(CHILD) {
+        let case = args.next();
+        if !matches!(case.as_deref(), Some("memory" | "cpu")) || args.next().is_some() { std::process::exit(2); }
+        let case = case.unwrap();
         limits::enter().unwrap();
         let mut start = [0]; std::io::stdin().read_exact(&mut start).unwrap();
         println!("READY"); std::io::stdout().flush().unwrap();
@@ -23,7 +29,7 @@ fn main() {
         return;
     }
     // A direct Cargo filter targets the test harness, never a blocked fixture child.
-    if std::env::args_os().len() != 1 {
+    if first.is_some() {
         eprintln!("Run the unfiltered --test resource_fixture target"); std::process::exit(2);
     }
     #[cfg(windows)]
@@ -33,7 +39,7 @@ fn main() {
         assert!(limits::remaining_commit((64 << 20) + 1).is_err());
     }
     for case in ["memory", "cpu"] {
-        let mut child = Command::new(std::env::current_exe().unwrap()).arg(case)
+        let mut child = Command::new(std::env::current_exe().unwrap()).args([CHILD, case])
             .stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
         // Withhold the start byte until the same admission used by the worker has succeeded.
         let _owner = match limits::attach(&child) { Ok(g) => g, Err(e) => {
