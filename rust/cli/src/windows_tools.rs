@@ -24,11 +24,11 @@ pub(crate) fn definitions(foreground:bool) -> Result<Vec<ToolDefinition>, Runtim
     if foreground{enable_foreground_contract(&mut tools)?;}
     Ok(tools)
 }
-// Preserve the existing sealed passive catalogue byte-for-byte. Physical input
-// belongs only to the distinct, locally selected foreground capability.
+// Physical input belongs only to the distinct, locally selected foreground
+// capability; the temporary Virtual Desktop restriction applies to both.
 pub(crate) fn enable_foreground_contract(tools:&mut [ToolDefinition])->Result<(),RuntimeError>{
     let action=tools.iter_mut().find(|tool|tool.name=="desktop_ui_action").ok_or("CUA_ACTION_SCHEMA_MISSING")?;
-    action.description=Some("Perform one serialized observed-window action. Background permits offered semantic or app-opt-in window effects; physical input requires the locally approved application and explicit delivery_mode foreground. Background drag uses client pixels; foreground pointer uses observed selectors or screen pixels. No automatic fallback.".into());
+    action.description=Some("Perform one serialized observed-window action. Virtual Desktop leases temporarily permit observation and wait only. Background application scope permits offered semantic or app-opt-in window effects; physical input requires the locally approved application and explicit delivery_mode foreground. Background drag uses client pixels; foreground pointer uses observed selectors or screen pixels. No automatic fallback.".into());
     action.input_schema["properties"]["delivery_mode"]=serde_json::json!({"type":"string","enum":["background","foreground"],"default":"background"});
     Ok(())
 }

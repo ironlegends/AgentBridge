@@ -150,6 +150,13 @@ impl AgentDesktopHandle {
         Ok(runtime.actual_desktops()?.0.into_iter().filter(|item| item.desktop_number != 1).collect())
     }
     #[cfg(all(test, windows, feature = "qualification"))]
+    pub(crate) fn local_cleanup_status(&self, owned_id:&str, initial_id:&str) -> Result<(bool,bool), RuntimeError> {
+        let runtime = self.runtime()?; let profile = runtime.profile.read().map_err(|_| "PROFILE_STATE_UNAVAILABLE")?;
+        if rank(*profile) < rank(DesktopProfile::FullControl) { return Err("PROFILE_FULL_CONTROL_REQUIRED".into()); }
+        let (all,current)=runtime.actual_desktops()?;
+        Ok((!all.iter().any(|desktop|desktop.desktop_id.eq_ignore_ascii_case(owned_id)),current.eq_ignore_ascii_case(initial_id)))
+    }
+    #[cfg(all(test, windows, feature = "qualification"))]
     pub(crate) fn local_create_desktop(&self) -> Result<DesktopBinding, RuntimeError> {
         let runtime = self.runtime()?; let profile = runtime.profile.read().map_err(|_| "PROFILE_STATE_UNAVAILABLE")?;
         if rank(*profile) < rank(DesktopProfile::FullControl) { return Err("PROFILE_FULL_CONTROL_REQUIRED".into()); }

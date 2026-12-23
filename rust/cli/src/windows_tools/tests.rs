@@ -286,7 +286,9 @@ struct DedicatedDesktop {handle:crate::agent_desktop::AgentDesktopHandle,binding
 impl DedicatedDesktop {
     fn create(handle:&agent_desktop::AgentDesktopHandle)->Self {
         assert!(handle.local_pool_candidates().unwrap().len()<127,"no room for another test desktop");
-        Self{binding:handle.local_create_desktop().unwrap(),handle:handle.clone()}
+        let binding=handle.local_create_desktop().unwrap();
+        eprintln!("created test desktop GUID={} number={}",binding.desktop_id,binding.desktop_number);
+        Self{binding,handle:handle.clone()}
     }
 }
 impl Drop for DedicatedDesktop {
@@ -330,32 +332,69 @@ fn disappeared_and_renumbered_desktops_require_a_new_selection() {
 
 #[test]
 fn dedicated_lease_preserves_passive_exact_semantics() {
-    let fixture=Fixture::passive();
     let creator=Rig::new(vec![]);
     let before=creator.desktops.current_desktop().unwrap();
     let dedicated=DedicatedDesktop::create(&creator.desktops);
+    let owned_id=dedicated.binding.desktop_id.clone();
+    let unchanged=||assert!(creator.desktops.current_desktop().is_ok_and(|id|id==before),"initial desktop changed");
+    unchanged();
     let rig=Rig::new(vec![dedicated.binding.clone()]);
+    // Fixture drops before rig and the disposable desktop even when an assertion fails.
+    let fixture=Fixture::passive();
+    let initial=fixture.read();
+    assert!(initial["value"].is_string()&&initial["changed"].is_u64(),"fictional fixture state unreadable");
+    unchanged();
     let started=text_value(&rig.call("desktop_agent_desktop",json!({"action":"start","desktop_number":dedicated.binding.desktop_number})));
     let lease=started["control"]["lease_id"].as_str().unwrap();
+    unchanged();
     let native=rig.desktops.verify_lease(lease).unwrap();
     rig.desktops.place_owned_tree(&native,&fixture.child,Duration::from_secs(5)).unwrap();
+    unchanged();
     let id=select_fixture(&rig,&fixture,Some(lease));
     let snap=text_value(&rig.snapshot(&id,Some(lease),false));
-    let edit=rig.call("desktop_ui_action",json!({"window_id":id,"computer_observation_id":snap["computer_observation_id"],
-        "agent_desktop_lease_id":lease,"action":"set_value","selector":selectors(&snap)["ValueBox"],
-        "value":"leased exact field","observe_after":"none"}));
-    assert_eq!(text_value(&edit)["effect"],"confirmed");
-    fixture.wait(|state|state["value"]=="leased exact field");
-    assert_eq!(rig.desktops.current_desktop().unwrap(),before);
+    unchanged();
+    let rows=snap["elements"].as_array().unwrap();
+    let edit_index=rows.iter().position(|row|row["automationId"]=="ValueBox").unwrap();
+    assert_eq!(snap["supported_actions"],json!(["wait"]));
+    assert_eq!(snap["action_capability"],false);
+    assert_eq!(snap["mutation_unavailable_reason"],"CUA_VIRTUAL_DESKTOP_PASSIVE_ROUTE_UNAVAILABLE");
+    assert!(rows.iter().all(|row|row.get("selector").is_none()&&row.get("actions").is_none()));
+    assert!(snap.get("foreground_actions").is_none()&&snap.get("drag_scope").is_none());
+    // The previously actionable WPF control must now be refused at admission,
+    // including an attempt to omit the lease from the action arguments.
+    let mut edit=json!({"window_id":id,"computer_observation_id":snap["computer_observation_id"],
+        "agent_desktop_lease_id":lease,"action":"set_value","selector":format!("cua:{edit_index}"),
+        "value":"must not land","observe_after":"none"});
+    let refused=rig.call("desktop_ui_action",edit.clone());
+    assert_eq!(refused["result"]["isError"],true);
+    assert_eq!(refused["result"]["content"][0]["text"],"CUA_VIRTUAL_DESKTOP_PASSIVE_ROUTE_UNAVAILABLE");
+    assert_eq!(rig.call("desktop_ui_action",edit.clone())["result"]["content"][0]["text"],"UI_OBSERVATION_EXPIRED_OR_CONSUMED");
+    let passive=||text_value(&rig.call("desktop_ui_snapshot",json!({"window_id":id,
+        "agent_desktop_lease_id":lease,"include_tree":false,"include_screenshot":false})));
+    let snap=passive();
+    assert_eq!(snap["supported_actions"],json!(["wait"]));
+    edit["computer_observation_id"]=snap["computer_observation_id"].clone();
+    edit.as_object_mut().unwrap().remove("agent_desktop_lease_id");
+    assert_eq!(rig.call("desktop_ui_action",edit)["result"]["content"][0]["text"],"CUA_VIRTUAL_DESKTOP_PASSIVE_ROUTE_UNAVAILABLE");
+    let snap=passive();
+    let wait=text_value(&rig.call("desktop_ui_action",json!({"window_id":id,"computer_observation_id":snap["computer_observation_id"],
+        "action":"wait","agent_desktop_lease_id":lease,"wait_ms":0,"observe_after":"none"})));
+    assert_eq!(wait["effect"],"confirmed");
+    unchanged();
     assert!(rig.desktops.verify_lease(lease).is_ok());
-    let snap=text_value(&rig.snapshot(&id,Some(lease),false));
+    assert_eq!(fixture.read()["value"],initial["value"]);
+    assert_eq!(fixture.read()["changed"],initial["changed"]);
+    let trace=std::fs::read_to_string(rig.config.state_root.join("diagnostics.jsonl")).unwrap();
+    assert!(trace.lines().all(|line|serde_json::from_str::<Value>(line).unwrap()["operation"]=="cua_view"),"a mutating worker operation was admitted");
+    let snap=passive();
     text_value(&rig.call("desktop_agent_desktop",json!({"action":"stop","lease_id":lease})));
     assert!(rig.desktops.verify_lease(lease).is_err());
     let stale=rig.call("desktop_ui_action",json!({"window_id":id,"computer_observation_id":snap["computer_observation_id"],
-        "agent_desktop_lease_id":lease,"action":"set_value","selector":selectors(&snap)["ValueBox"],"value":"must not land"}));
+        "agent_desktop_lease_id":lease,"action":"wait","wait_ms":0,"observe_after":"none"}));
     assert_eq!(stale["result"]["isError"],true);
-    assert_eq!(fixture.read()["value"],"leased exact field");
-    drop(fixture);rig.close();drop(dedicated);creator.close();
+    drop(fixture);rig.close();drop(dedicated);
+    assert_eq!(creator.desktops.local_cleanup_status(&owned_id,&before).ok(),Some((true,true)),"dedicated test desktop cleanup incomplete");
+    creator.close();
 }
 
 #[test]

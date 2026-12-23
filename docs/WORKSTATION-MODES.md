@@ -209,8 +209,13 @@ and cannot bind it atomically to an HWND; focus/target geometry and STOP are
 checked throughout, but the receipt is **unverifiable**, not proof that the
 application applied an action. Inspect the new state before proceeding.
 
-The ordinary catalogue remains byte-compatible and offers only the
-actions confirmed by its latest snapshot. A foreground grant adds
+Virtual Desktop (Task View) leases temporarily offer only window observation
+and `wait`. Mutating requests are refused before dispatch, even if the owner
+manually activates the leased desktop. The separately approved named Win32
+desktop mode and explicit application foreground grant remain distinct.
+
+Use the new reviewed catalogue seal and reauthorize clients after this
+description change. A foreground grant adds
 `delivery_mode` to its distinct tool definition: use the exact reviewed
 foreground edition's catalogue SHA-256 and re-authorize only that
 selection. Do not reuse a passive catalogue seal for foreground.

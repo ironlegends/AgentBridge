@@ -273,8 +273,14 @@ then re-observe. Cua's app-bound click and invoke are semantic actions; confirme
 value replacement requires successful readback of a non-password text input.
 An unconfirmed action may have executed and must not be automatically replayed.
 The app grant does not imply a desktop-wide screenshot, pointer or keyboard
-grant. The Workstation refuses screenshots, global keys and coordinate actions
-on this route. Agent Desktop lease and safety HUD controls are separate.
+grant. Exact-window capture requires backend support; physical input requires
+separate explicit foreground approval. Agent Desktop lease and safety HUD
+controls are separate.
+Virtual Desktop (Task View) leases temporarily permit window observation and
+`wait` only. UIA actions can activate a window on another desktop, so mutations
+are refused before dispatch with `CUA_VIRTUAL_DESKTOP_PASSIVE_ROUTE_UNAVAILABLE`.
+The bridge does not deliberately switch desktops or fall back to foreground input.
+This is not a restriction on the separately approved named Win32 desktop mode.
 
 The separate [dedicated work-window mode](QUICKSTART.md#dedicated-work-window-inspection-windows) uses `--local-window-read` and a native confirmation dialog that defaults to **No**. The last three rows describe this narrower mode.
 

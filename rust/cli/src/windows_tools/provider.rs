@@ -13,6 +13,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 const WINDOW_TTL: Duration = Duration::from_secs(300);
 const OBSERVATION_TTL: Duration = Duration::from_secs(30);
+const VIRTUAL_LEASE_MUTATION_UNAVAILABLE:&str="CUA_VIRTUAL_DESKTOP_PASSIVE_ROUTE_UNAVAILABLE";
 
 #[derive(Clone)]
 struct WindowRecord { native: NativeWindow, app: String, observed: Instant, process: Arc<ProcessPin> }
@@ -210,7 +211,7 @@ impl Runtime {
             if view.owned_windows.iter().any(|id|!scope.dialogs.contains(id)||!updated.dialogs.contains(id)){
                 return Err("CUA_OWNED_WINDOW_CHANGED".into());
             }
-            if options.tree { self.runner.remember(&observation,worker,epoch)?; }
+            if options.tree && lease.is_none() { self.runner.remember(&observation,worker,epoch)?; }
             Some(view)
         } else { None };
         let refreshed = self.recheck_capture(record,lease.as_ref(),epoch,&current_desktop)?;
@@ -224,7 +225,7 @@ impl Runtime {
         let drag_bounds=if lease.is_none()&&*self.profile.read()?==DesktopProfile::FullyUnlocked {
             view.as_ref().and_then(|v|v.drag_bounds)
         } else {None};
-        let foreground=view.as_ref().and_then(|view|view.tree.as_ref()).is_some_and(|tree|tree["foreground_scope"]==true)
+        let foreground=lease.is_none()&&view.as_ref().and_then(|view|view.tree.as_ref()).is_some_and(|tree|tree["foreground_scope"]==true)
             &&observed_action_target(&record.native,&refreshed,true);
         if foreground {
             metadata["foreground_actions"]=json!(["click","hover","drag","send_keys","scroll"]);
@@ -243,6 +244,19 @@ impl Runtime {
             metadata["action_capability"] = json!(supported.len()>1||foreground);
             metadata["elements_truncated"] = tree["truncated"].clone();
             metadata["elements"] = tree["elements"].clone();
+        }
+        if lease.is_some(){
+            // Task View is not a separate input desktop. UIA handlers can activate
+            // their window; no mutation has been qualified to remain passive here.
+            metadata["scope"]=json!("leased-desktop-exact-window");
+            metadata["supported_actions"]=json!(["wait"]);
+            metadata["action_capability"]=json!(false);
+            metadata["mutation_unavailable_reason"]=json!(VIRTUAL_LEASE_MUTATION_UNAVAILABLE);
+            if let Some(rows)=metadata.get_mut("elements").and_then(Value::as_array_mut){
+                for row in rows.iter_mut().filter_map(Value::as_object_mut){
+                    for key in ["selector","actions","foreground_point"]{row.remove(key);}
+                }
+            }
         }
         {
             let mut state = self.state.lock().map_err(|_| "UI_STATE_UNAVAILABLE")?;
@@ -288,6 +302,9 @@ impl Runtime {
         }
         let lease = observation.lease;
         let record = self.resolve(id, lease.as_ref())?;
+        if lease.is_some()&&args.get("action").and_then(Value::as_str)!=Some("wait"){
+            return Err(VIRTUAL_LEASE_MUTATION_UNAVAILABLE.into());
+        }
         let action = parse_action(args,profile,&observation.window)?;
         let physical=action.effect.as_ref().is_some_and(|(_,effect)|effect.foreground());
         if physical&&(!observation.foreground||lease.is_some()||!self.interactive_foreground
