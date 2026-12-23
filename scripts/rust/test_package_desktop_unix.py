@@ -161,14 +161,20 @@ class PackagingTests(unittest.TestCase):
             archive_with({driver: cua[driver]})
 
     def test_cua_ci_receipt_binds_artifact_run_patches_and_bytes(self):
+        for target in ("x86_64-unknown-linux-gnu", "x86_64-pc-windows-msvc"):
+            with self.subTest(target=target):
+                self.cua_receipt_contract(target)
+
+    def cua_receipt_contract(self, target):
         loader = importlib.util.spec_from_file_location(
             "prepare_cua", Path(__file__).with_name("prepare-cua.py"))
+        assert loader is not None and loader.loader is not None
         prep = importlib.util.module_from_spec(loader)
         loader.loader.exec_module(prep)
-        repo, artifact = self.root / "repo", self.root / "artifact"
+        repo, artifact = self.root / target / "repo", self.root / target / "artifact"
         runtime = artifact / "runtime"
-        target = "x86_64-unknown-linux-gnu"
-        repository = "owner/repo"
+        windows = target == prep.WINDOWS
+        repository, run_id = ("local", "local") if windows else ("owner/repo", "123")
         pkg.put(repo / ".github/workflows/desktop-unix.yml", b"workflow")
         pkg.put(repo / "scripts/rust/prepare-cua.py", b"builder")
         components = repo / "scripts/rust/release_components.py"
@@ -182,19 +188,51 @@ class PackagingTests(unittest.TestCase):
         git("-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
             "-c", "commit.gpgsign=false", "commit", "-qm", "producer")
         commit = git("rev-parse", "HEAD")
-        pkg.put(runtime / "cua-driver", b"fixture", 0o755)
+        if windows:
+            sysroot = self.root / "toolchains" / "selected"
+            with patch.object(subprocess, "check_output", return_value=str(sysroot) + "\n") as probe:
+                self.assertEqual(prep.tool_sysroot("selected-rustc", repo, {}), sysroot)
+                probe.assert_called_once_with(["selected-rustc", "--print", "sysroot"], cwd=repo, env={}, text=True)
+        with self.assertRaisesRegex(ValueError, "outside a Git repository"):
+            prep.prepare(repo, repo / "artifact", target, run_id, commit, repository, self.root / "unused.zip")
+        driver = prep.driver_name(target)
+        pkg.put(runtime / driver, b"fixture", 0o755)
         for name in prep.CUA_NOTICE_PINS:
             pkg.put(runtime / name, name.encode())
         with patch.dict(prep.CUA_NOTICE_PINS, {
             name: pkg.COMMON.sha256_file(runtime / name) for name in prep.CUA_NOTICE_PINS
         }):
+            identity = {"release": "1.100.0", "commit-hash": "a" * 40, "host": target}
+            build = {"recipe": prep.recipe(target), "rustc": identity, "cargo": identity}
+            if windows:
+                build["msvc"] = {"version": "14.52.37025", "sdk": "10.0.26100.0",
+                                 "cl_sha256": "d8c46a127d398eba987caecda686ec54f8563774535d364a784aaffac7daadee"}
             pkg.put(artifact / "receipt.json",
-                    json.dumps(prep.receipt(repo, target, runtime, "123", commit, repository)).encode())
-            prep.verify(repo, artifact, target, "123", commit, repository)
+                    json.dumps(prep.receipt(repo, target, runtime, run_id, commit, repository, build)).encode())
+            prep.verify(repo, artifact, target, run_id, commit, repository)
+            record = artifact / "receipt.json"
+            original = record.read_bytes()
+            damaged = json.loads(original)
+            damaged["build"]["recipe"]["lto"] = "fat" if windows else "thin"
+            record.write_text(json.dumps(damaged))
+            with self.assertRaisesRegex(ValueError, "build recipe"):
+                prep.verify(repo, artifact, target, run_id, commit, repository)
+            record.write_bytes(original)
+            self.assertEqual((build["recipe"]["lto"], build["recipe"]["codegen_units"], build["recipe"]["crt"]),
+                             ("thin", 4, "static") if windows else ("fat", 1, "target-default"))
+            if windows:
+                spec = importlib.util.spec_from_file_location("package_native", Path(__file__).with_name("package-native-tools.py"))
+                assert spec is not None and spec.loader is not None
+                native = importlib.util.module_from_spec(spec)
+                spec.loader.exec_module(native)
+                with self.assertRaisesRegex(ValueError, "qualified driver pin"):
+                    native.verified_cua_build(artifact, repo)
+                with patch.dict(native.PINS, {"cua": ("cua-runtime/cua-driver.exe", pkg.COMMON.sha256_file(runtime / driver))}):
+                    self.assertEqual(native.verified_cua_build(artifact, repo)["build"], build)
             with self.assertRaisesRegex(ValueError, "provenance"):
                 prep.verify(repo, artifact, target, "124", commit, repository)
             with self.assertRaisesRegex(ValueError, "provenance"):
-                prep.verify(repo, artifact, target, "123", "b" * 40, repository)
+                prep.verify(repo, artifact, target, run_id, "b" * 40, repository)
             components.write_bytes(b"modified")
             git("add", ".")
             git("-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
@@ -202,14 +240,14 @@ class PackagingTests(unittest.TestCase):
             # A fresh receipt forged from the consumer's own inputs must not pass.
             record = artifact / "receipt.json"
             original = record.read_bytes()
-            record.write_text(json.dumps(prep.receipt(repo, target, runtime, "123", commit, repository)))
+            record.write_text(json.dumps(prep.receipt(repo, target, runtime, run_id, commit, repository, build)))
             with self.assertRaisesRegex(ValueError, "provenance"):
-                prep.verify(repo, artifact, target, "123", commit, repository)
+                prep.verify(repo, artifact, target, run_id, commit, repository)
             git("reset", "--hard", commit)
             record.write_bytes(original)
-            (runtime / "cua-driver").write_bytes(b"tampered")
+            (runtime / driver).write_bytes(b"tampered")
             with self.assertRaisesRegex(ValueError, "provenance"):
-                prep.verify(repo, artifact, target, "123", commit, repository)
+                prep.verify(repo, artifact, target, run_id, commit, repository)
 
 
     def test_cua_payload_covers_every_published_cli_arch(self):
@@ -386,7 +424,9 @@ class PackagingTests(unittest.TestCase):
                 if channel == "stable":
                     prefix = cli_receipt["archive"].removesuffix(".tar.gz")
                     with tarfile.open(release / cli_receipt["archive"]) as tar:
-                        self.assertEqual(tar.extractfile(prefix + "/cua-runtime/cua-driver").read(), elf)
+                        driver_file = tar.extractfile(prefix + "/cua-runtime/cua-driver")
+                        assert driver_file is not None
+                        self.assertEqual(driver_file.read(), elf)
                         self.assertEqual(tar.getmember(prefix + "/cua-runtime/cua-driver").mode, 0o755)
                 self.assertEqual((extracted / pkg.LINUX_DOC / "app/ui/agent-bridge.svg").read_bytes(), b"<svg/>")
                 for relative in ("notices/index.json", f"{pkg.DESKTOP.INSPECTOR_NOTICE_ROOT}/index.json"):

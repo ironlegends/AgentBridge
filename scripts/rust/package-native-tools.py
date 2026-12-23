@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """Build Windows native resources from verified offline inputs."""
 from pathlib import Path
-import argparse, hashlib, json, os, shutil, tempfile
+import argparse, hashlib, json, os, runpy, shutil, tempfile
 
-from release_components import CUA_NOTICE_PINS
+from release_components import CUA_NOTICE_PINS, plain_root
 
 ROOT = Path(__file__).resolve().parents[2]
 PIN_DIR = ROOT / "native/cua-patches"
@@ -31,11 +31,26 @@ def copy_verified(source, target, expected):
         raise ValueError("input changed during copy or does not match its pin")
     return {"sha256": expected, "size": target.stat().st_size}
 
+def verified_cua_build(root, repo=ROOT):
+    # The local build receipt is operator evidence, not a CI attestation.
+    plain_root(root)
+    record = plain_file(root / "receipt.json")
+    if record.stat().st_size > 16384:
+        raise ValueError("Cua build receipt exceeds the budget")
+    prep = runpy.run_path(str(ROOT / "scripts/rust/prepare-cua.py"))
+    builder = json.loads(record.read_text())["builder_commit"]
+    evidence = prep["verify"](repo, root, prep["WINDOWS"], "local", builder, "local")
+    if evidence["runtime"]["cua-driver.exe"] != PINS["cua"][1]:
+        raise ValueError("Cua build receipt differs from the qualified driver pin")
+    return evidence
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     for name in ("helper-publish","cua-runtime","cua-notices","vda-dir","dotnet-dir","output"):
         ap.add_argument("--"+name, type=Path, required=True)
+    ap.add_argument("--cua-build-dir", type=Path, required=True)
     args = ap.parse_args()
+    cua_build = verified_cua_build(args.cua_build_dir.absolute())
     output=args.output.absolute()
     if os.path.lexists(output):
         raise FileExistsError(output)
@@ -73,7 +88,8 @@ def main():
         marker.write_text(json.dumps(manifest, sort_keys=True, indent=2)+"\n",encoding="utf-8",newline="\n")
         seal=digest(marker)
         stage.rename(output)
-        print(json.dumps({"bundle_root":str(output),"manifest_sha256":seal,"files":files}, indent=2))
+        print(json.dumps({"bundle_root":str(output),"manifest_sha256":seal,"files":files,
+                          "cua_build":cua_build}, indent=2))
 
 if __name__ == "__main__":
     main()
