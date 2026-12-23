@@ -11,6 +11,10 @@ use std::sync::Arc;
 use tokio::sync::{watch, RwLock};
 use tokio::task::JoinHandle;
 
+#[cfg(target_os = "linux")]
+#[doc(hidden)]
+pub use crate::code_mode::linux_image::bind_desktop_worker;
+
 pub type BackendError = Box<dyn std::error::Error + Send + Sync>;
 
 pub const APP_CONFIG_FILE: &str = "workstation-app.json";

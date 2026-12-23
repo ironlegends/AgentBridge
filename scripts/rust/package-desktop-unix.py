@@ -559,11 +559,15 @@ def main(argv: list[str]) -> int:
                      "release_channel": args.release_channel, "rustc": compiler}
             identities = {}
             for package, manifest, package_id, notice_root in (
-                    (APP, app_manifest, app_id, docs),
-                    (CLI, cli_manifest, cli_id, docs / DESKTOP.INSPECTOR_NOTICE_ROOT)):
+                    (CLI, cli_manifest, cli_id, docs / DESKTOP.INSPECTOR_NOTICE_ROOT),
+                    (APP, app_manifest, app_id, docs)):
                 index = notices(repo, manifest, package, version, target, temp, notice_root, env,
                                 root_files["NOTICE"].decode("utf-8"))
-                artifact = COMMON.cargo_build_artifact(manifest, target, cargo, env, package_id,
+                build_env = env.copy()
+                build_env.pop("AGENT_BRIDGE_PACKAGED_WORKER_SHA256", None)
+                if not mac and package == APP:
+                    build_env["AGENT_BRIDGE_PACKAGED_WORKER_SHA256"] = identities[CLI]["cargo_sha256"]
+                artifact = COMMON.cargo_build_artifact(manifest, target, cargo, build_env, package_id,
                                                        temp / (package + "-target"), False, package,
                                                        release_channel=build["release_channel"])
                 binary_name, data = COMMON.verify_binary(artifact, target, package)

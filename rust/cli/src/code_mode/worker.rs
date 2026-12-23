@@ -56,7 +56,7 @@ pub(super) fn run(
     mut read: impl FnMut(Value) -> Result<Value, &'static str>,
 ) -> Result<Value, &'static str> {
     #[cfg(target_os = "linux")]
-    let exe = std::path::PathBuf::from("/proc/self/exe");
+    let exe = super::linux_image::worker_path().map_err(|_| FAILED)?;
     #[cfg(not(target_os = "linux"))]
     let exe = std::env::current_exe().map_err(|_| FAILED)?;
     let mut command = Command::new(&exe);

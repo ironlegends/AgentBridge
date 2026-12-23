@@ -147,7 +147,7 @@ class PackagingTests(unittest.TestCase):
 
         def artifact(manifest, target, cargo, env, package_id, directory, zigbuild, package, **kwargs):
             path = directory / package
-            pkg.put(path, b"\x7fELF\x02\x01" + b"\0" * 10 + struct.pack("<HH", 2, 62) + b"\0" * 44, 0o755)
+            pkg.put(path, b"\x7fELF\x02\x01" + b"\0" * 10 + struct.pack("<HH", 2, 62) + b"\0" * 44 + package.encode(), 0o755)
             return path
 
         def notice_index(manifest, target, stage, env, package, repo):
@@ -166,7 +166,7 @@ class PackagingTests(unittest.TestCase):
                     (pkg.DESKTOP, "git_identity", lambda r: source),
                     (pkg.DESKTOP, "release_core_schema", lambda *a: 1),
                     (pkg, "frontend_sources", lambda *a: []),
-                    (pkg.COMMON, "configured_tools", lambda: ("cargo", "rustc", {})),
+                    (pkg.COMMON, "configured_tools", lambda: ("cargo", "rustc", {"AGENT_BRIDGE_PACKAGED_WORKER_SHA256": "inherited"})),
                     (pkg.COMMON, "rustc_identity", lambda *a: (compiler, self.root / "sysroot")),
                     (pkg.COMMON, "cargo_workspace_package", lambda m, c, e, p: (m.parent, p, "2.5.0")),
                     (pkg.COMMON, "runtime_notice", lambda *a: (b"fixture", "fixture")),
@@ -186,9 +186,13 @@ class PackagingTests(unittest.TestCase):
                     args += ["--release-channel", channel, "--standalone-cli"]
                 self.assertEqual(pkg.main(args), 0)
                 self.assertEqual([(c.args[7], c.kwargs["release_channel"]) for c in build.call_args_list],
-                                 [(pkg.APP, channel), (pkg.CLI, channel)])
+                                 [(pkg.CLI, channel), (pkg.APP, channel)])
                 release = next(output.iterdir())
                 receipt = json.loads((release / "receipt.json").read_text())
+                cli_build, app_build = build.call_args_list
+                self.assertNotIn("AGENT_BRIDGE_PACKAGED_WORKER_SHA256", cli_build.args[3])
+                self.assertEqual(app_build.args[3]["AGENT_BRIDGE_PACKAGED_WORKER_SHA256"],
+                                 receipt["binaries"][pkg.CLI]["packaged_sha256"])
                 self.assertEqual(receipt["build"]["release_channel"], channel)
                 self.assertEqual(receipt["release_status"], "candidate")
                 self.assertEqual(receipt["distribution"], "unsigned local Debian package")

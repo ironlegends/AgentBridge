@@ -1,6 +1,8 @@
 //! Optional synchronous JavaScript over the four project-reader adapters.
 mod guest;
 mod limits;
+#[cfg(target_os = "linux")]
+pub(crate) mod linux_image;
 #[cfg(test)]
 mod guest_contract;
 mod sdk;

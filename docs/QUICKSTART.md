@@ -123,6 +123,11 @@ On Windows, `--release <extracted-directory>` selects the existing bundled provi
 
 **Stop** requests cooperative shutdown and waits for the service ports to close. **Start** and **Restart** require a supported and validated Windows scheduled task. If the task cannot be reached or validated, **Stop** remains available when the Workstation is connected and advertises shutdown. The panel shows the pending phase immediately and reconciles the confirmed state or reports an error. [Attached lifecycle details](WORKSTATION-MODES.md#control-an-attached-workstation).
 
+The Ubuntu desktop's Code Mode worker uses the matching CLI from the installed
+Debian package, not the graphical executable. An unpacked or development desktop
+without that package and its build-time digest refuses Code Mode; use the
+standalone CLI for development. The CLI does not need a companion.
+
 ### Set up a standalone panel
 
 Use the panel without native `workstation-app.json` or `operator-connection.json` to set up its own local gateway. Choose your project and private paths, initialize SQLite and settings, and save a mode preference. Saving **Full** or **Unlock** in standalone mode requires confirmation. The local gateway has its own Start, Restart and Stop controls. Use the attached setup above for live Workstation mode or lifecycle control.

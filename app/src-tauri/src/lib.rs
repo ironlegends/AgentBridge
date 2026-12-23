@@ -452,6 +452,8 @@ fn toggle_main_window(app: &AppHandle) {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    #[cfg(target_os = "linux")]
+    agent_bridge_runtime::backend::bind_desktop_worker(option_env!("AGENT_BRIDGE_PACKAGED_WORKER_SHA256"));
     let args = std::env::args_os().skip(1).collect::<Vec<_>>();
     if let Err(error) = launch::parse(&args) {
         if launch::managed_argument_present(&args) {
