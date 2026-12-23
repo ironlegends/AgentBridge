@@ -22,8 +22,8 @@ struct State { epoch: u64, windows: BTreeMap<String, WindowRecord>, observations
 struct Runtime { runner: Runner, desktops: AgentDesktopHandle, profile: ProfileControl, state: Mutex<State>, serial: Mutex<()>,
     interactive_app: Option<std::path::PathBuf> }
 pub(super) struct InteractiveApp {pub(super) target: crate::cua_driver::Target, dialogs: Vec<u64>}
-use crate::cua_driver::{Effect,Options as Capture};
-struct Action { name: String, wait: Duration, effect: Option<(String,Effect)> }
+use crate::cua_driver::{Effect,WorkstationEffect,Options as Capture};
+struct Action { name: String, wait: Duration, effect: Option<(String,WorkstationEffect)> }
 
 fn string<'a>(args: &'a Map<String, Value>, key: &str) -> Result<&'a str, RuntimeError> {
     args.get(key).and_then(Value::as_str).filter(|value| !value.contains('\0')).ok_or_else(|| format!("UI_ARGUMENT_REQUIRED_{key}").into())
@@ -158,11 +158,15 @@ impl Runtime {
     }
     fn interactive_scope(&self, record:&WindowRecord, lease:Option<&(String,DesktopLease)>) -> Result<InteractiveApp,RuntimeError>{
         let root=&record.native;
-        if lease.is_some() || !self.interactive_app.as_ref().and_then(|p|p.to_str()).is_some_and(|p|p.replace('/',"\\").eq_ignore_ascii_case(&root.image)){
-            return Err("CUA_INTERACTIVE_APP_APPROVAL_REQUIRED".into());
-        }
-        if !root.visible || self.desktops.current_desktop()? != root.desktop_id {
-            return Err("CUA_APPROVED_APP_MUST_BE_ON_ACTIVE_DESKTOP".into());
+        if let Some((_,lease))=lease{
+            self.desktops.assert_window(root,lease)?;
+        }else{
+            if !self.interactive_app.as_ref().and_then(|p|p.to_str()).is_some_and(|p|p.replace('/',"\\").eq_ignore_ascii_case(&root.image)){
+                return Err("CUA_INTERACTIVE_APP_APPROVAL_REQUIRED".into());
+            }
+            if !root.visible||self.desktops.current_desktop()?!=root.desktop_id{
+                return Err("CUA_APPROVED_APP_MUST_BE_ON_ACTIVE_DESKTOP".into());
+            }
         }
         let mut dialogs=Vec::new();
         for (hwnd,pid) in self.desktops.window_candidates()? {
@@ -174,6 +178,7 @@ impl Runtime {
                 return Err("CUA_FOREIGN_OWNED_WINDOW".into());
             }
             record.process.verify(&dialog)?;
+            self.target_safe(&dialog,lease)?;
             dialogs.push(hwnd);
         }
         Ok(InteractiveApp{target:crate::cua_driver::Target{
@@ -193,7 +198,8 @@ impl Runtime {
         let stamp=self.profile.review_authority().stamp();
         let view = if options.tree || options.screenshot {
             let scope=self.interactive_scope(record,lease.as_ref())?;
-            let (view,worker)=self.runner.cua_view(&scope,&options,epoch,allowed)?;
+            let scoped=||allowed()&&self.recheck_capture(record,lease.as_ref(),epoch,&current_desktop).is_ok();
+            let (view,worker)=self.runner.cua_view(&scope,&options,epoch,&scoped)?;
             let native=self.recheck_capture(record,lease.as_ref(),epoch,&current_desktop)?;
             let updated=self.interactive_scope(&WindowRecord{native,..record.clone()},lease.as_ref())?;
             if view.owned_windows.iter().any(|id|!scope.dialogs.contains(id)||!updated.dialogs.contains(id)){
@@ -208,15 +214,15 @@ impl Runtime {
         let mut metadata = json!({"screenshot_capability":view.is_some(),"computer_observation_id":observation,"captured_at":timestamp()?,"window":public_window(id, &observed_record)});
         if view.is_some() {
             metadata["backend"] = json!("cua-driver");
-            metadata["scope"] = json!("interactive-app-with-owned-dialogs");
+            metadata["scope"] = json!(if lease.is_some(){"leased-desktop-exact-window"}else{"interactive-app-with-owned-dialogs"});
         }
-        let drag_bounds=if *self.profile.read()?==DesktopProfile::FullyUnlocked {
+        let drag_bounds=if lease.is_none()&&*self.profile.read()?==DesktopProfile::FullyUnlocked {
             view.as_ref().and_then(|v|v.drag_bounds)
         } else {None};
         if let Some(tree) = view.as_ref().and_then(|view|view.tree.as_ref()) {
             metadata["semantic_tree_status"] = json!(if tree["degraded"] == true {"limited"} else {"available"});
             let actions=tree["elements"].as_array().into_iter().flatten().flat_map(|row|row["actions"].as_array().into_iter().flatten()).collect::<Vec<_>>();
-            let mut supported=["wait","invoke","click","set_value","scroll"].into_iter().filter(|action|*action=="wait" || actions.iter().any(|v|*v==*action)).collect::<Vec<_>>();
+            let mut supported=["wait","invoke","click","set_value","scroll","send_keys"].into_iter().filter(|action|*action=="wait" || actions.iter().any(|v|*v==*action)).collect::<Vec<_>>();
             if let Some([width,height])=drag_bounds {
                 supported.push("drag");
                 metadata["drag_scope"]=json!({"mode":"app-opt-in-window","coordinates":"client_pixels","width":width,"height":height});
@@ -271,7 +277,7 @@ impl Runtime {
         let lease = observation.lease;
         let record = self.resolve(id, lease.as_ref())?;
         let action = parse_action(args,profile)?;
-        if let Some((_,Effect::Drag((x,y),(end_x,end_y))))=action.effect.as_ref() {
+        if let Some((_,WorkstationEffect::Shared(Effect::Drag((x,y),(end_x,end_y)))))=action.effect.as_ref() {
             let [width,height]=observation.drag_bounds.ok_or("CUA_WINDOW_DRAG_UNAVAILABLE")?;
             if [(*x,*y),(*end_x,*end_y)].into_iter().any(|(a,b)|a<0||b<0||i32::from(a)>=width||i32::from(b)>=height)
                 || (i32::from(*x)-i32::from(*end_x)).abs().max((i32::from(*y)-i32::from(*end_y)).abs())<12 {
@@ -301,7 +307,9 @@ impl Runtime {
         let confirmed=if let Some((selector,effect))=&action.effect{
             let current=WindowRecord{native:before.clone(),..record.clone()};
             self.interactive_scope(&current,lease.as_ref())?;
-            let result=self.runner.effect(observation_id,selector,effect,epoch,allowed);
+            let desktop=self.desktops.current_desktop()?;
+            let scoped=||allowed()&&self.recheck_capture(&current,lease.as_ref(),epoch,&desktop).is_ok();
+            let result=self.runner.effect(observation_id,selector,effect,epoch,&scoped);
             match result {
                 Ok(confirmed)=>confirmed,
                 Err(error)=>{
@@ -374,7 +382,7 @@ fn parse_action(args:&Map<String,Value>,profile:DesktopProfile)->Result<Action,R
         "set_value"|"invoke"|"click"|"scroll"=>{
             if args.get("button").is_some_and(|v|v!="left") || flag(args,"double",false)
                 || args.contains_key("keys") || flag(args,"verbatim",false) || args.contains_key("from") || args.contains_key("drag_to")
-                || args.contains_key("wheel") || args.contains_key("to") || (name!="scroll" && args.contains_key("direction")) {
+                || args.contains_key("wheel") || (name!="scroll" && (args.contains_key("direction")||args.contains_key("to"))) {
                 return Err("CUA_ACTION_ROUTE_UNQUALIFIED".into());
             }
             let selector=string(args,"selector")?;
@@ -383,14 +391,18 @@ fn parse_action(args:&Map<String,Value>,profile:DesktopProfile)->Result<Action,R
             }
             let effect=if name=="set_value" {
                 let value=string(args,"value")?;
-                if value.encode_utf16().count()>4096 || value.chars().any(char::is_control){return Err("CUA_EDIT_TEXT_INVALID".into());}
-                Effect::Edit(value.to_owned())
+                if value.encode_utf16().count()>32767 || value.chars().any(|c|c.is_control()&&!matches!(c,'\r'|'\n'|'\t')){return Err("CUA_EDIT_TEXT_INVALID".into());}
+                WorkstationEffect::Shared(Effect::Edit(value.to_owned()))
             }else{
                 if args.contains_key("value"){return Err("CUA_ACTION_ROUTE_UNQUALIFIED".into());}
                 if name=="scroll" {
                     if args.contains_key("button"){return Err("CUA_ACTION_ROUTE_UNQUALIFIED".into());}
-                    Effect::Scroll(string(args,"direction")?.to_owned())
-                } else {Effect::Invoke}
+                    match (args.get("direction"),args.get("to")){
+                        (Some(v),None)=>WorkstationEffect::Shared(Effect::Scroll(v.as_str().ok_or("UI_SCROLL_DIRECTION_REQUIRED")?.to_owned())),
+                        (None,Some(v))=>WorkstationEffect::ScrollTo(v.as_str().ok_or("UI_SCROLL_DIRECTION_REQUIRED")?.to_owned()),
+                        _=>return Err("UI_SCROLL_DIRECTION_REQUIRED".into()),
+                    }
+                } else {WorkstationEffect::Shared(Effect::Invoke)}
             };
             Ok(Action{name,wait:Duration::ZERO,effect:Some((selector.to_owned(),effect))})
         }
@@ -401,9 +413,21 @@ fn parse_action(args:&Map<String,Value>,profile:DesktopProfile)->Result<Action,R
                 Some((x.parse().ok()?,y.parse().ok()?))
             };
             let (Some(from),Some(to))=(point("from"),point("drag_to")) else {return Err("CUA_WINDOW_DRAG_BOUNDS".into())};
-            Ok(Action{name,wait:Duration::ZERO,effect:Some((String::new(),Effect::Drag(from,to)))})
+            Ok(Action{name,wait:Duration::ZERO,effect:Some((String::new(),WorkstationEffect::Shared(Effect::Drag(from,to))))})
         }
-        "hover"|"drag"|"send_keys"=>Err("CUA_ACTION_ROUTE_UNQUALIFIED".into()),
+        "send_keys"=>{
+            if args.keys().any(|key|matches!(key.as_str(),"button"|"double"|"direction"|"to"|"wheel"|"from"|"drag_to"|"hold_ms"|"dwell_ms"|"value"|"wait_ms")){
+                return Err("CUA_ACTION_ROUTE_UNQUALIFIED".into());
+            }
+            let selector=string(args,"selector")?;
+            let keys=string(args,"keys")?;
+            if keys.encode_utf16().count()>4096||keys.is_empty()||keys.chars().any(|c|c.is_control()&&!matches!(c,'\r'|'\n'|'\t'))
+                ||(!flag(args,"verbatim",false)&&(keys.contains('{')||keys.contains('}'))){
+                return Err("CUA_EDIT_TEXT_INVALID".into());
+            }
+            Ok(Action{name,wait:Duration::ZERO,effect:Some((selector.to_owned(),WorkstationEffect::Insert(keys.to_owned())))})
+        }
+        "hover"|"drag"=>Err("CUA_ACTION_ROUTE_UNQUALIFIED".into()),
         _=>Err("UI_ACTION_INVALID".into())
     }
 }

@@ -196,15 +196,26 @@ fn cua_semantic_snapshot_and_refusals_cross_real_gateway(){
     assert_eq!(clicked["effect"],"unverifiable","{clicked}");
     fixture.wait(|value|value["invoked"].as_u64()==Some(invoked+1));
     let fresh=text_value(&rig.snapshot(&id,None,false));
+    let literal="line one\r\nline two";
+    let multiline=rig.call("desktop_ui_action",json!({"window_id":id,"computer_observation_id":fresh["computer_observation_id"],
+        "action":"set_value","selector":selectors(&fresh)["ValueBox"],"value":literal,"observe_after":"none"}));
+    assert_eq!(text_value(&multiline)["effect"],"confirmed");
+    fixture.wait(|value|value["value"]==literal);
+    let fresh=text_value(&rig.snapshot(&id,None,false));
     let bad=rig.call("desktop_ui_action",json!({"window_id":id,"computer_observation_id":fresh["computer_observation_id"],
-        "action":"set_value","selector":selectors(&fresh)["ValueBox"],"value":"must not change\n","observe_after":"none"}));
+        "action":"set_value","selector":selectors(&fresh)["ValueBox"],"value":"😀".repeat(17000),"observe_after":"none"}));
     assert_eq!(bad["result"]["content"][0]["text"],"CUA_EDIT_TEXT_INVALID");
-    assert_eq!(fixture.read()["value"],"literal scoped proof");
+    assert_eq!(fixture.read()["value"],literal);
+    let fresh=text_value(&rig.snapshot(&id,None,false));
+    let typed=rig.call("desktop_ui_action",json!({"window_id":id,"computer_observation_id":fresh["computer_observation_id"],
+        "action":"send_keys","selector":selectors(&fresh)["KeysBox"],"keys":"native-key-proof","verbatim":true,"observe_after":"none"}));
+    assert_eq!(text_value(&typed)["effect"],"confirmed");
+    fixture.wait(|state|state["keys"]=="native-key-proof");
     let snap=text_value(&rig.snapshot(&id,None,false));
     let scroller=&selectors(&snap)["ScrollHost"];
     let before=fixture.read()["scroll_offset"].as_f64().unwrap();
     let steps=json!({"window_id":id,"computer_observation_id":snap["computer_observation_id"],"action":"scroll",
-        "selector":scroller,"direction":"down","observe_after":"none"});
+        "selector":scroller,"to":"bottom","observe_after":"none"});
     let scrolled=text_value(&rig.call("desktop_ui_action",steps.clone()));
     assert!(matches!(scrolled["effect"].as_str(),Some("confirmed"|"unverifiable")));
     let after=fixture.wait(|value|value["scroll_offset"].as_f64().is_some_and(|px|px>before));
@@ -268,24 +279,32 @@ fn disappeared_and_renumbered_desktops_require_a_new_selection() {
 }
 
 #[test]
-fn dedicated_lease_does_not_become_an_app_scope() {
+fn dedicated_lease_preserves_passive_exact_semantics() {
     let fixture=Fixture::passive();
     let creator=Rig::new(vec![]);
     let before=creator.desktops.current_desktop().unwrap();
     let dedicated=DedicatedDesktop::create(&creator.desktops);
-    let allowed=std::env::var_os("AGENT_BRIDGE_NATIVE_TEST_FIXTURE").unwrap().into();
-    let rig=Rig::for_app(vec![dedicated.binding.clone()],Some(allowed));
+    let rig=Rig::new(vec![dedicated.binding.clone()]);
     let started=text_value(&rig.call("desktop_agent_desktop",json!({"action":"start","desktop_number":dedicated.binding.desktop_number})));
     let lease=started["control"]["lease_id"].as_str().unwrap();
     let native=rig.desktops.verify_lease(lease).unwrap();
     rig.desktops.place_owned_tree(&native,&fixture.child,Duration::from_secs(5)).unwrap();
     let id=select_fixture(&rig,&fixture,Some(lease));
-    let reply=rig.snapshot(&id,Some(lease),false);
-    assert_eq!(reply["result"]["content"][0]["text"],"CUA_INTERACTIVE_APP_APPROVAL_REQUIRED");
+    let snap=text_value(&rig.snapshot(&id,Some(lease),false));
+    let edit=rig.call("desktop_ui_action",json!({"window_id":id,"computer_observation_id":snap["computer_observation_id"],
+        "agent_desktop_lease_id":lease,"action":"set_value","selector":selectors(&snap)["ValueBox"],
+        "value":"leased exact field","observe_after":"none"}));
+    assert_eq!(text_value(&edit)["effect"],"confirmed");
+    fixture.wait(|state|state["value"]=="leased exact field");
     assert_eq!(rig.desktops.current_desktop().unwrap(),before);
     assert!(rig.desktops.verify_lease(lease).is_ok());
+    let snap=text_value(&rig.snapshot(&id,Some(lease),false));
     text_value(&rig.call("desktop_agent_desktop",json!({"action":"stop","lease_id":lease})));
     assert!(rig.desktops.verify_lease(lease).is_err());
+    let stale=rig.call("desktop_ui_action",json!({"window_id":id,"computer_observation_id":snap["computer_observation_id"],
+        "agent_desktop_lease_id":lease,"action":"set_value","selector":selectors(&snap)["ValueBox"],"value":"must not land"}));
+    assert_eq!(stale["result"]["isError"],true);
+    assert_eq!(fixture.read()["value"],"leased exact field");
     drop(fixture);rig.close();drop(dedicated);creator.close();
 }
 

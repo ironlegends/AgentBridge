@@ -26,6 +26,10 @@ pub(crate) struct View {
     pub drag_bounds:Option<[i32;2]>,
 }
 pub(crate) enum Effect { Invoke, Edit(String), Scroll(String), Drag((i16,i16),(i16,i16)) }
+pub(crate) enum WorkstationEffect{
+    Shared(Effect),ScrollTo(String),Insert(String)
+}
+
 #[derive(Debug,PartialEq,Eq)]
 struct Selector {token:String, click:bool, edit:bool, scroll:bool, keys:bool}
 type Selectors = BTreeMap<String,Selector>;
@@ -569,6 +573,26 @@ impl Worker {
         })?;
         self.idle=Some((wake,reaper));Ok(())
     }
+    pub(crate) fn workstation_effect(&mut self,selector:&str,effect:&WorkstationEffect,allowed:&dyn Fn()->bool)->io::Result<bool>{
+        if let WorkstationEffect::Shared(effect)=effect{return self.effect(selector,effect,allowed);}
+        let selected=self.selectors.remove(selector).ok_or_else(||refused("CUA_UNKNOWN_SELECTOR"))?;
+        let mut args=json!({"pid":self.target.pid,"window_id":self.target.window,"element_token":selected.token,"delivery_mode":"background"});
+        let tool=match effect{
+            WorkstationEffect::Insert(text) if selected.keys=>{args["text"]=json!(text);args["literal"]=json!(true);"type_text"},
+            WorkstationEffect::ScrollTo(to) if selected.scroll=>{
+                args["direction"]=json!(if to=="top"{"up"}else{"down"});
+                args["agent_bridge_to"]=json!(to);"scroll"
+            },
+            _=>return Err(refused("CUA_SELECTOR_ACTION_UNSUPPORTED")),
+        };
+        let reply=self.exchange("call",Some(tool),args,allowed)?;
+        let receipt=&reply["structuredContent"];
+        if receipt["route"]!="accessibility"||receipt["summary"]!="Agent Bridge submitted one scoped semantic effect"
+            ||!matches!(receipt["effect"].as_str(),Some("confirmed"|"unverifiable")){
+            return Err(refused("CUA_EFFECT_UNVERIFIED"));
+        }
+        Ok(receipt["effect"]=="confirmed")
+    }
     pub(crate) fn effect(&mut self, selector:&str, effect:&Effect, allowed:&dyn Fn()->bool)->io::Result<bool>{
         if let Effect::Drag((x,y),(end_x,end_y))=effect {
             let offer=self.drag_offer.take().ok_or_else(||refused("CUA_WINDOW_DRAG_UNAVAILABLE"))?;
@@ -678,7 +702,7 @@ fn project_tree(frame:&Value,maximum:usize,interactive:bool,selectors:&mut Selec
             let edit=role=="Edit" && row["is_password"]==false && offers("set_value");
             let named=frame["agent_bridge_named_desktop"]==true;
             let scroll=row["is_password"]!=true && (if named{offers("agent_bridge_named_scroll")}else{offers("scroll") || (role=="ScrollBar" && offers("set_value"))});
-            let keys=named&&role=="Edit"&&row["is_password"]==false&&offers("agent_bridge_named_keys");
+            let keys=if named{role=="Edit"&&row["is_password"]==false&&offers("agent_bridge_named_keys")}else{cfg!(windows)&&edit};
             if let Some(token)=row["element_token"].as_str().filter(|token|(click||edit||scroll||keys)&&token.len()<=80){
                 let selector=format!("cua:{}",elements.len());
                 selectors.insert(selector.clone(),Selector{token:token.to_owned(),click,edit,scroll,keys});
