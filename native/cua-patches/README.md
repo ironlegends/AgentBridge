@@ -16,14 +16,39 @@ The Windows and Linux driver pins deliberately contain a non-hash
 qualification marker until their new verified artifacts exist; no old
 0.81.1 driver may be packaged as 0.85.0.
 
-With the original lockfile, Rust 1.99.1 MSVC, MSVC 14.52.37025 with official x64
-Spectre CRT and Windows SDK 10.0.26100.0, the qualification build used:
+Build the Windows driver with Rust 1.100.0 MSVC x64, MSVC 14.52.37025,
+the reviewed official x64 Spectre CRT and Windows SDK 10.0.26100.0. The
+qualification used the original lockfile, the four patches above, and:
 
-```text
-cargo build --offline --locked -p cua-driver --bin cua-driver --config profile.dev.debug=0
+```powershell
+$env:CARGO_PROFILE_RELEASE_LTO = "thin"
+$env:CARGO_PROFILE_RELEASE_CODEGEN_UNITS = "4"
+$env:CARGO_INCREMENTAL = "0"
+# Include -C target-feature=+crt-static and path remapping in the encoded Rust flags.
+cargo build --release --locked --offline -p cua-driver --bin cua-driver --target x86_64-pc-windows-msvc -j1
 ```
 
-The Windows packager and both verifiers use the checked-in
+Thin-LTO and four units were chosen to limit link cost. The resource
+difference from the upstream fat-LTO/one-unit recipe is not measured. This
+is a derivative build, not an identical upstream binary. The
+checked-in builder now accepts a **local** Windows preparation from the pinned
+archive and records the selected compiler identities, target, release recipe
+and binary hash. Run only after preparing and verifying the native toolchain,
+Spectre libraries and offline Cargo cache; select the exact Cargo and rustc
+executables with `CARGO` and `RUSTC`. For example, from the reviewed checkout:
+
+```powershell
+python scripts/rust/prepare-cua.py prepare --target x86_64-pc-windows-msvc --run-id local --builder-commit (git rev-parse HEAD) --artifact-dir $artifact --source-archive $sourceZip
+```
+
+Both paths must be absolute. The local receipt must be reviewed alongside the
+compiler/SDK provenance and qualification of the exact output; it is not an
+independent attestation, and a new build must not inherit old test results.
+Pass the prepared artifact directory to `package-native-tools.py` using
+`--cua-build-dir` and retain its JSON output with the release evidence.
+The existing native manifest format does not change.
+
+The packager and both verifiers share the checked-in
 [`cua-driver`](cua-driver-windows-x64.sha256) and [`UIA companion`](cua-driver-uia-windows-x64.sha256) pins.
 Different bytes require a new coordinated pin and qualification, not a fallback to
 the stock driver. Retain upstream MIT and third-party notices. The qualification
@@ -52,7 +77,7 @@ queued before STOP cannot be recalled; independently observe the app afterward.
 
 ## Linux local X11 capture and controls
 
-The Linux derivative applies 0002-linux-agent-bridge-x11-capture.patch and then 0003-linux-agent-bridge-x11-controls.patch to the
+The Linux derivative applies 0002, 0003 and 0003b in order to the
 same Cua source. The selected display and window come only from existing
 local foreground approval. The private worker reads the approved window's
 Composite backing pixmap, verifies the server-attested PID of its drawable
@@ -60,10 +85,14 @@ subtree under a bounded grab, and never reads root or screen pixels. No
 Wayland, XWayland, AT-SPI tree or mutation is provided by this capture tool.
 The local caller independently revalidates the window after capture.
 
-Ubuntu 24.04 x86_64 qualification builds from the pinned source and original
-lockfile using Rust 1.99.1 and a zero-debuginfo dev profile:
-
-    CARGO_PROFILE_DEV_DEBUG=0 cargo build --locked -p cua-driver --bin cua-driver
+Unix production candidates use the upstream release recipe (fat-LTO, one
+codegen unit, symbol stripping, incremental disabled), with locked offline
+builds using one Cargo job. The upstream archive declares Rust 1.97.1; the
+producer records the actual Cargo and rustc identities rather than assuming
+that declaration establishes the selected compiler. The earlier zero-debug-info
+development qualification is historical, not release evidence. GitHub retrieves
+the reviewed producer's artifact and verifies its receipt, including the recipe
+and locked source digest, before packaging.
 
 The CLI and Linux development packager share
 [cua-driver-linux-x64.sha256](cua-driver-linux-x64.sha256). Stage only that
