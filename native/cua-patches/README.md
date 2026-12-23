@@ -41,7 +41,8 @@ executables with `CARGO` and `RUSTC`. For example, from the reviewed checkout:
 python scripts/rust/prepare-cua.py prepare --target x86_64-pc-windows-msvc --run-id local --builder-commit (git rev-parse HEAD) --artifact-dir $artifact --source-archive $sourceZip
 ```
 
-Both paths must be absolute. The local receipt must be reviewed alongside the
+Both paths must be absolute; put the artifact directory outside any Git checkout.
+The local receipt must be reviewed alongside the
 compiler/SDK provenance and qualification of the exact output; it is not an
 independent attestation, and a new build must not inherit old test results.
 Pass the prepared artifact directory to `package-native-tools.py` using

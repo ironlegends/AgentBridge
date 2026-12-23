@@ -77,6 +77,13 @@ def tool_identity(command, source, env):
             if sep and key in fields}
 
 
+def tool_sysroot(rustc, source, env):
+    root = Path(subprocess.check_output([rustc, "--print", "sysroot"], cwd=source, env=env, text=True).strip())
+    if not root.is_absolute():
+        raise ValueError("expected an absolute compiler sysroot")
+    return root
+
+
 def verify_inputs(repo, target, builder_commit):
     """Bind the producer's Git objects to this checkout's exact inputs."""
     paths = ("scripts/rust/prepare-cua.py", "scripts/rust/release_components.py",
@@ -123,6 +130,10 @@ def prepare(repo, output, target, run_id, builder_commit, repository, source_arc
     verify_inputs(repo, target, builder_commit)
     if output.exists() or output.is_symlink():
         raise ValueError("Cua output already exists")
+    # git apply skips out-of-prefix paths when the source is nested in a checkout.
+    if subprocess.run(["git", "rev-parse", "--git-dir"], cwd=output.parent,
+                      stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode == 0:
+        raise ValueError("Cua artifact directory must be outside a Git repository")
     with tempfile.TemporaryDirectory(prefix="ab-cua-", dir=output.parent) as tmp:
         root = Path(tmp)
         archive = root / "source.zip"
@@ -163,7 +174,7 @@ def prepare(repo, output, target, run_id, builder_commit, repository, source_arc
         flags = []
         if target == WINDOWS:
             roots.extend((Path(env.get("CARGO_HOME") or Path.home() / ".cargo"),
-                          Path(shutil.which(rustc, path=env.get("PATH")) or rustc).resolve().parent))
+                          tool_sysroot(rustc, source, env)))
             flags.extend(("-C", "target-feature=+crt-static"))
             env.pop("CFLAGS", None)
             env.pop("CXXFLAGS", None)

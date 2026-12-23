@@ -188,6 +188,13 @@ class PackagingTests(unittest.TestCase):
         git("-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
             "-c", "commit.gpgsign=false", "commit", "-qm", "producer")
         commit = git("rev-parse", "HEAD")
+        if windows:
+            sysroot = self.root / "toolchains" / "selected"
+            with patch.object(subprocess, "check_output", return_value=str(sysroot) + "\n") as probe:
+                self.assertEqual(prep.tool_sysroot("selected-rustc", repo, {}), sysroot)
+                probe.assert_called_once_with(["selected-rustc", "--print", "sysroot"], cwd=repo, env={}, text=True)
+        with self.assertRaisesRegex(ValueError, "outside a Git repository"):
+            prep.prepare(repo, repo / "artifact", target, run_id, commit, repository, self.root / "unused.zip")
         driver = prep.driver_name(target)
         pkg.put(runtime / driver, b"fixture", 0o755)
         for name in prep.CUA_NOTICE_PINS:
