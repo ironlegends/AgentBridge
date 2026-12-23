@@ -408,7 +408,7 @@ impl Backend for Native {
         }
         Ok(NativeSnapshot { elements, truncated, screenshot, screenshot_status })
     }
-    fn action(&mut self, action: &Action) -> io::Result<Value> {
+    fn action(&mut self, action: &Action, allowed:&dyn Fn()->bool) -> io::Result<Value> {
         let observation=self.observation.take();
         self.inspect()?;
         let (mut worker,count,offers)=observation.ok_or_else(||error("WINDOW_CONTROL_STALE"))?;
@@ -419,15 +419,15 @@ impl Backend for Native {
                 let (width,height)=offers.drag.ok_or_else(unsupported)?;
                 let in_bounds=|(x,y):(i16,i16)|x>=0 && y>=0 && (x as u16)<width && (y as u16)<height;
                 if !in_bounds(*from)||!in_bounds(*to){return Err(invalid());}
-                worker.effect(crate::cua_driver::X11Effect::Drag(*from,*to))
+                worker.effect(crate::cua_driver::X11Effect::Drag(*from,*to),allowed)
             },
             Action::SetValue{selector,value} if offers.edit&&selector=="window:edit"=>{
                 if value.len()>1024 || value.chars().any(char::is_control){return Err(invalid());}
-                worker.effect(crate::cua_driver::X11Effect::Edit(value))
+                worker.effect(crate::cua_driver::X11Effect::Edit(value),allowed)
             },
-            Action::Click{selector}=>worker.effect(crate::cua_driver::X11Effect::Click(selected(selector)?)),
-            Action::SendKeys{selector,keys}=>worker.effect(crate::cua_driver::X11Effect::Key(selected(selector)?,keys)),
-            Action::Scroll{selector,direction}=>worker.effect(crate::cua_driver::X11Effect::Scroll(selected(selector)?,direction)),
+            Action::Click{selector}=>worker.effect(crate::cua_driver::X11Effect::Click(selected(selector)?),allowed),
+            Action::SendKeys{selector,keys}=>worker.effect(crate::cua_driver::X11Effect::Key(selected(selector)?,keys),allowed),
+            Action::Scroll{selector,direction}=>worker.effect(crate::cua_driver::X11Effect::Scroll(selected(selector)?,direction),allowed),
             _=>return Err(unsupported()),
         }?;
         self.inspect().map_err(|_|error("WINDOW_ACTION_OUTCOME_UNCERTAIN"))?;

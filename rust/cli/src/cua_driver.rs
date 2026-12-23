@@ -224,7 +224,7 @@ impl UnixWorker {
     }
     #[cfg(test)]
     pub(crate) fn test_control(&self)->Control {self.worker.process.clone()}
-    pub(crate) fn effect(&mut self,effect:X11Effect<'_>)->io::Result<Value>{
+    pub(crate) fn effect(&mut self,effect:X11Effect<'_>,allowed:&dyn Fn()->bool)->io::Result<Value>{
         let target=self.worker.target;
         let mut args=json!({"pid":target.pid,"window_id":target.window,"delivery_mode":"background",
             "agent_bridge_deadline_ms":Self::effect_deadline()?});
@@ -249,7 +249,7 @@ impl UnixWorker {
                 (name,"cua_x11_send_event_exact_window","Agent Bridge dispatched one scoped X11 effect")
             },
         };
-        let reply=self.worker.exchange("call",Some(name),args,&||true).map_err(|_|refused("WINDOW_ACTION_OUTCOME_UNCERTAIN"))?;
+        let reply=self.worker.exchange("call",Some(name),args,allowed).map_err(|_|refused("WINDOW_ACTION_OUTCOME_UNCERTAIN"))?;
         let receipt=&reply["structuredContent"];
         let edit=name=="set_value";
         let verified=edit&&receipt["effect"]=="confirmed";
@@ -293,7 +293,7 @@ impl UnixWorker {
     pub(crate) fn mac_foreground_key(&self)->bool{
         self.worker.selectors.values().any(|s|s.keys)
     }
-    pub(crate) fn mac_foreground_gesture(&mut self,gesture:MacForeground<'_>)->io::Result<Value>{
+    pub(crate) fn mac_foreground_gesture(&mut self,gesture:MacForeground<'_>,allowed:&dyn Fn()->bool)->io::Result<Value>{
         let target=self.worker.target;
         let mut args=json!({"pid":target.pid,"window_id":target.window,"delivery_mode":"foreground",
             "agent_bridge_deadline_ms":Self::effect_deadline()?});
@@ -319,7 +319,7 @@ impl UnixWorker {
                 "press_key"
             }
         };
-        let reply=self.worker.exchange("call",Some(tool),args,&||true)
+        let reply=self.worker.exchange("call",Some(tool),args,allowed)
             .map_err(|_|refused("WINDOW_ACTION_OUTCOME_UNCERTAIN"))?;
         let receipt=&reply["structuredContent"];
         if receipt["effect"]!="unverifiable"||receipt["route"]!="synthetic_events"
@@ -329,8 +329,8 @@ impl UnixWorker {
         }
         Ok(json!({"dispatched":true,"effect_verified":false,"transport":"cua_macos_foreground"}))
     }
-    pub(crate) fn mac_effect(&mut self,selector:&str,effect:&Effect)->io::Result<bool>{
-        self.worker.effect(selector,effect,&||true).map_err(|_|refused("WINDOW_ACTION_OUTCOME_UNCERTAIN"))
+    pub(crate) fn mac_effect(&mut self,selector:&str,effect:&Effect,allowed:&dyn Fn()->bool)->io::Result<bool>{
+        self.worker.effect(selector,effect,allowed).map_err(|_|refused("WINDOW_ACTION_OUTCOME_UNCERTAIN"))
     }
 }
 
@@ -519,7 +519,12 @@ impl Worker {
         loop {
             if Instant::now()>=deadline{return Err(refused("CUA_TIMEOUT"));}
             let mut slot=self.process.0.lock().map_err(|_|refused("CUA_STATE_UNAVAILABLE"))?;
-            if slot.0 || !allowed() {self.process.signal_drag_stop();return Err(refused("CUA_REVOKED"));}
+            if slot.0 || !allowed() {
+                self.process.signal_drag_stop();
+                slot.0=true;
+                if let Some(process)=slot.1.as_mut(){process.close_stdin();}
+                return Err(refused("CUA_REVOKED"));
+            }
             if written==0 && matches!(name,Some("click"|"set_value"|"scroll"|"drag"|"press_key"|"type_text")) {slot.2=true;}
             let process=slot.1.as_deref_mut().ok_or_else(||refused("CUA_REVOKED"))?;
             if written<bytes.len() { match process.write_stdin(&bytes[written..]) {
@@ -691,6 +696,37 @@ fn project_tree(frame:&Value,maximum:usize,interactive:bool,selectors:&mut Selec
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn worker_revocation_closes_stdin_before_another_pipe_write() {
+        use crate::operation_admission::OperationAdmission;
+        use std::sync::atomic::{AtomicUsize,Ordering};
+        struct Child {effects:OperationAdmission,writes:Arc<AtomicUsize>,closed:Arc<AtomicUsize>}
+        impl StdioChild for Child {
+            fn read_stdout(&mut self,_:&mut [u8])->io::Result<usize>{Err(io::ErrorKind::WouldBlock.into())}
+            fn read_stderr(&mut self,_:&mut [u8])->io::Result<usize>{Err(io::ErrorKind::WouldBlock.into())}
+            fn write_stdin(&mut self,bytes:&[u8])->io::Result<usize>{
+                self.writes.fetch_add(1,Ordering::SeqCst);
+                self.effects.close();
+                Ok(bytes.len().min(1)) // request never completed
+            }
+            fn close_stdin(&mut self){self.closed.store(1,Ordering::SeqCst);}
+            fn terminate(&mut self)->io::Result<()>{Ok(())}
+            fn finish(&mut self)->io::Result<bool>{Ok(true)}
+        }
+        let effects=OperationAdmission::default();
+        let writes=Arc::new(AtomicUsize::new(0));
+        let closed=Arc::new(AtomicUsize::new(0));
+        let control=Control::default();
+        control.0.lock().unwrap().1=Some(Box::new(Child{effects:effects.clone(),writes:writes.clone(),closed:closed.clone()}));
+        let mut worker=Worker{process:control.clone(),generation:"fixture".into(),next:0,
+            target:Target{pid:3.try_into().unwrap(),window:4.try_into().unwrap()},selectors:BTreeMap::new(),
+            drag_offer:None,strict_x11:false,idle:None};
+        assert_eq!(worker.exchange("call",Some("click"),json!({}),&||effects.is_open()).unwrap_err().to_string(),"CUA_REVOKED");
+        assert_eq!(writes.load(Ordering::SeqCst),1);
+        assert_eq!(closed.load(Ordering::SeqCst),1);
+        assert!(control.0.lock().unwrap().0);
+    }
+
     #[test] fn mac_tree_is_not_focus_only_and_never_accepts_a_foreign_window_or_stale_token(){
         let target=Target{pid:3.try_into().unwrap(),window:4.try_into().unwrap()};
         let row=|token:&str|json!({"role":"AXButton","name":"Save","element_token":token,"supports_invoke":true,"supports_set_value":false,"scroll_up":false,"scroll_down":false});

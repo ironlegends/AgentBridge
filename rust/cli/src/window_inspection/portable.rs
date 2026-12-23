@@ -5,6 +5,8 @@ use serde_json::{json, Map, Value};
 use std::io;
 use std::path::{Component, PathBuf};
 use std::sync::{Arc, Mutex};
+use crate::operation_admission::OperationAdmission;
+use crate::session_profile::{ReviewAuthority,ReviewStamp,ProfileControl};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 #[cfg(target_os="linux")]
@@ -133,14 +135,19 @@ trait Backend:Send {
         self.foreground_actions().contains(&name)
             && (name!="drag"||self.foreground_drag_client_bounds().is_some())
     }
-    fn foreground_action(&mut self,_action:&Action)->io::Result<Value>{Err(unsupported())}
+    fn foreground_action(&mut self,_action:&Action,_allowed:&dyn Fn()->bool)->io::Result<Value>{Err(unsupported())}
     fn drag_client_bounds(&self)->Option<(u16,u16)> {None}
     fn window_offers_edit(&self)->bool{false}
     fn snapshot(&mut self,options:SnapshotOptions)->io::Result<NativeSnapshot>;
-    fn action(&mut self,action:&Action)->io::Result<Value>;
+    fn action(&mut self,action:&Action,allowed:&dyn Fn()->bool)->io::Result<Value>;
 }
 
 pub struct LocalApproval {session:Session}
+impl LocalApproval {
+    pub(crate) fn bind_workstation(&mut self, effects:OperationAdmission, profile:&ProfileControl){
+        self.session.workstation=Some((effects,profile.review_authority()));
+    }
+}
 
 #[cfg(not(windows))]
 pub fn confirm_local_selection(selection:DedicatedWindow)->io::Result<LocalApproval> {
@@ -155,7 +162,7 @@ pub fn confirm_local_selection(selection:DedicatedWindow)->io::Result<LocalAppro
         backend.confirm(&selection)?;
         if backend.inspect()?.identity!=approved{return Err(error("WINDOW_IDENTITY_CHANGED"));}
         Ok(LocalApproval {session:Session {
-            selection,backend,approved_identity:approved,ticket:None,observation:None,
+            selection,backend,approved_identity:approved,ticket:None,observation:None,workstation:None,
         }})
     }
     #[cfg(not(any(target_os="linux",target_os="macos")))]
@@ -163,13 +170,14 @@ pub fn confirm_local_selection(selection:DedicatedWindow)->io::Result<LocalAppro
 }
 
 struct Ticket {id:String,issued:Instant}
-struct Observation {id:String,window:String,issued:Instant}
+struct Observation {id:String,window:String,issued:Instant,stamp:Option<ReviewStamp>}
 struct Session {
     selection:DedicatedWindow,
     backend:Box<dyn Backend>,
     approved_identity:String,
     ticket:Option<Ticket>,
     observation:Option<Observation>,
+    workstation:Option<(OperationAdmission,ReviewAuthority)>,
 }
 impl Session {
     fn verify(&mut self)->io::Result<NativeWindow> {
@@ -197,6 +205,7 @@ impl Session {
         Ok(result)
     }
     fn render(&mut self,window_id:&str,options:SnapshotOptions)->io::Result<Value> {
+        let stamp=self.workstation.as_ref().map(|(_,authority)|authority.stamp());
         let current=self.verify()?;
         let captured=self.backend.snapshot(options)?;
         self.verify()?;
@@ -227,7 +236,7 @@ impl Session {
         }
         if self.backend.window_offers_edit(){result["window_edit_selector"]=json!("window:edit");}
         if let Some(screenshot)=captured.screenshot {result["screenshot"]=screenshot;}
-        self.observation=Some(Observation{id,window:window_id.to_owned(),issued:Instant::now()});
+        self.observation=Some(Observation{id,window:window_id.to_owned(),issued:Instant::now(),stamp});
         Ok(result)
     }
     fn snapshot(&mut self,args:Map<String,Value>)->io::Result<Value> {
@@ -344,6 +353,11 @@ impl Session {
             _=>return Err(invalid()),
         };
         let settle=number(&args,"settle_ms",0,1000)?;
+        let gate=self.workstation.clone();
+        let allowed=||gate.as_ref().is_none_or(|(effects,authority)| previous.stamp.is_some_and(|stamp|
+            effects.is_open()&&!authority.stop_changed(stamp)&&!authority.profile_changed(stamp)));
+        let effect=!matches!(&action,Action::Wait{..});
+        if effect&&!allowed(){return Err(error("WINDOW_ACTION_REVOKED"));}
         self.verify()?;
         let mut result=if let Action::Wait{millis}=&action {
             let deadline=Instant::now()+Duration::from_millis(*millis);
@@ -352,8 +366,9 @@ impl Session {
                 self.verify()?;
             }
             json!({"completed":true})
-        }else if foreground{self.backend.foreground_action(&action)?}
-        else{self.backend.action(&action)?};
+        }else if foreground{self.backend.foreground_action(&action,&allowed)?}
+        else{self.backend.action(&action,&allowed)?};
+        if effect&&!allowed(){return Err(error("WINDOW_ACTION_OUTCOME_UNCERTAIN"));}
         result["action"]=json!(action.name());
         result["new_observation_required"]=json!(true);
         if settle>0{std::thread::sleep(Duration::from_millis(settle));}

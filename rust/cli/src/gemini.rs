@@ -1593,6 +1593,7 @@ pub(crate) async fn prepare_workstation(
 
     // Assemble ONLY authorized, executable tools, then seal the EXACT
     // published catalog (names + schemas) before binding the listener.
+    let effects=OperationAdmission::default();
     let runtime::WorkstationRuntime {
         router: tools,
         database,
@@ -1604,6 +1605,7 @@ pub(crate) async fn prepare_workstation(
         request.permitted,local_approval,docs_approval,learn_approval,
         #[cfg(any(windows, unix))] native_chrome_approval,
         &mut supervisors.items,extension_scope.as_ref(),active_profile.clone(),
+        #[cfg(not(windows))] effects.clone(),
     )?;
     let legacy_extension_status=ui_extension_status.clone();
     let scope=workstation_scope(&expected_base,&tools)?;
@@ -1650,7 +1652,6 @@ pub(crate) async fn prepare_workstation(
     // and distinct from the mission-only and four-tool project-read paths.
     let listener=agent_bridge_http::bind_loopback(request.port).await?;
     let requests = Arc::new(Semaphore::new(32));
-    let effects=OperationAdmission::default();
     if let (Some(seal), Some(shared_db)) = (local_agent_seal, database.as_ref()) {
         if crate::session_profile::rank(active_profile.startup_profile())
             >= crate::session_profile::rank(DesktopProfile::FullControl)

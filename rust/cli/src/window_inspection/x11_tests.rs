@@ -155,7 +155,7 @@ fn isolated_x11_capture_actions_and_replacement_stay_on_the_approved_window() {
     connection.destroy_window(target).unwrap().check().unwrap();
     create(&connection,root,target,"Approved fixture",0xff0000,true);
     focus(&connection,target);
-    assert_eq!(native.action(&Action::Click{selector:"control:1".into()}).unwrap_err().to_string(),"WINDOW_IDENTITY_CHANGED");
+    assert_eq!(native.action(&Action::Click{selector:"control:1".into()},&||true).unwrap_err().to_string(),"WINDOW_IDENTITY_CHANGED");
     assert!(native.inspect().is_err(),"same XID/title/process must not renew consent after destruction");
 }
 
@@ -238,7 +238,7 @@ fn scoped_x11_cua_capture_crosses_real_gateway() {
     let mut native=Native::from_connection(&selection,server.connection(),0).unwrap();
     let approved_identity=native.inspect().unwrap().identity;
     let mut catalog=Vec::new();let mut handlers=ToolMapHandler::new();
-    attach(LocalApproval{session:Session{selection:selection.clone(),backend:Box::new(native),approved_identity,ticket:None,observation:None}},
+    attach(LocalApproval{session:Session{selection:selection.clone(),backend:Box::new(native),approved_identity,ticket:None,observation:None,workstation:None}},
         &mut catalog,&mut handlers);
     let gateway=McpGateway::new(GatewayConfig::new("x11-cua-fixture","1"),catalog,handlers);
     let call=|name,args|{
@@ -344,7 +344,7 @@ fn scoped_x11_cua_capture_crosses_real_gateway() {
     let control=stopped.observation.as_ref().unwrap().0.test_control();
     let mut phases=Vec::new();
     std::thread::scope(|scope|{
-        let operation=scope.spawn(move||stopped.action(&Action::Drag{from:(25,30),to:(180,100)}));
+        let operation=scope.spawn(move||stopped.action(&Action::Drag{from:(25,30),to:(180,100)},&||true));
         let limit=Instant::now()+Duration::from_secs(1);
         while !phases.iter().any(|p:&[u32;3]|p[0]==1) && Instant::now()<limit{
             phases.extend(drag_messages(&connection,atom,approved,cookie));
@@ -413,7 +413,7 @@ fn scoped_x11_cua_capture_crosses_real_gateway() {
     let mut halted=Native::from_connection(&selection,server.connection(),0).unwrap();
     halted.snapshot(SnapshotOptions{tree:true,screenshot:false,maximum:8}).unwrap();
     halted.observation.as_ref().unwrap().0.test_control().cancel().unwrap();
-    assert!(halted.action(&Action::SetValue{selector:"window:edit".into(),value:"do not send".into()}).is_err());
+    assert!(halted.action(&Action::SetValue{selector:"window:edit".into(),value:"do not send".into()},&||true).is_err());
     assert_eq!(endpoint.accept().unwrap_err().kind(),io::ErrorKind::WouldBlock);
 
     let child=connection.generate_id().unwrap();

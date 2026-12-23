@@ -35,7 +35,7 @@ mod wire_tests {
         }
         #[cfg(any(target_os="linux",target_os="macos"))]
         fn confirm(&mut self, _: &DedicatedWindow) -> io::Result<()> { unreachable!() }
-        fn action(&mut self, _: &Action) -> io::Result<Value> { unreachable!() }
+        fn action(&mut self, _: &Action, _allowed:&dyn Fn()->bool) -> io::Result<Value> { unreachable!() }
     }
 
     #[test]
@@ -72,7 +72,7 @@ mod wire_tests {
             let capture = NativeSnapshot { truncated: elements.len() < 200, elements, screenshot: Some(image),
                 screenshot_status: "captured_cua_selected_window" };
             let mut session = Session { selection, approved_identity: "selected".into(), ticket: None,
-                observation: None, backend: Box::new(CapturedFixture { width, height, capture: Some(capture) }) };
+                observation: None, workstation:None, backend: Box::new(CapturedFixture { width, height, capture: Some(capture) }) };
             let snapshot = session.render(window_id, SnapshotOptions {
                 tree: true, screenshot: true,
                 #[cfg(target_os="macos")]

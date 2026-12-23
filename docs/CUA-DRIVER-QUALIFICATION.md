@@ -81,6 +81,11 @@ fallback or profile-based grant is permitted. A focus/scope change
 interrupts input; closing the local session revokes the lease. The
 candidate uses Cua's guarded input path and separate dispatch receipts,
 not a claim of application effect. A blocked OS call may delay cleanup.
+Both semantic and foreground effects recheck the private lease immediately
+before native mutation. Web Workstation admission closure or STOP/generation
+change invalidates the observation and interrupts the worker; the local
+stdio route remains bound to the selected session. An effect already submitted
+to the OS cannot be cancelled retroactively; never retry an uncertain receipt.
 
 Native Wayland remains unavailable for this scope until its compositor
 can attest an exact active surface and cancel/clean up a gesture without

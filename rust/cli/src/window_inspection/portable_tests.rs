@@ -22,11 +22,13 @@ impl Backend for Fake {
             truncated:false, screenshot:None, screenshot_status:"unsupported" })
     }
     fn foreground_actions(&self)->&'static [&'static str]{&["send_keys"]}
-    fn foreground_action(&mut self,_action:&Action)->io::Result<Value>{
+    fn foreground_action(&mut self,_action:&Action,allowed:&dyn Fn()->bool)->io::Result<Value>{
+        if !allowed(){return Err(error("WINDOW_ACTION_REVOKED"));}
         self.writes.fetch_add(1,Ordering::SeqCst);
         Ok(json!({"foreground_dispatched":true}))
     }
-    fn action(&mut self, action:&Action) -> io::Result<Value> {
+    fn action(&mut self, action:&Action,allowed:&dyn Fn()->bool) -> io::Result<Value> {
+        if !allowed(){return Err(error("WINDOW_ACTION_REVOKED"));}
         self.writes.fetch_add(1, Ordering::SeqCst);
         if let Action::SetValue { value, .. }=action { *self.last_value.lock().unwrap()=value.clone(); }
         Ok(json!({"completed":true}))
@@ -39,7 +41,7 @@ fn fixture() -> (Session, Arc<Mutex<String>>, Arc<AtomicUsize>, Arc<Mutex<String
     let selection=DedicatedWindow { foreground:false,desktop_name:"fixture".into(),
         executable:std::env::current_exe().unwrap(), class_name:"ExactClass".into(), title:"Exact title".into() };
     let backend=Box::new(Fake { identity:identity.clone(),writes:writes.clone(),last_value:value.clone() });
-    (Session {selection, backend, approved_identity:"original-window".into(),ticket:None,observation:None},
+    (Session {selection, backend, approved_identity:"original-window".into(),ticket:None,observation:None,workstation:None},
         identity,writes,value)
 }
 fn args(value:Value)->Map<String,Value>{value.as_object().unwrap().clone()}
@@ -165,5 +167,26 @@ fn foreground_needs_local_grant_explicit_action_and_fresh_exact_window(){
     *identity.lock().unwrap()="different-window".into();
     let mut action=form(&window,&obs);action["delivery_mode"]=json!("foreground");
     assert!(session.action(args(action)).is_err());
+    assert_eq!(writes.load(Ordering::SeqCst),1);
+}
+
+#[test]
+fn http_window_observation_cannot_outlive_stop_or_admission() {
+    let (mut session,_,writes,_)=fixture();
+    let effects=OperationAdmission::default();
+    let profile=ProfileControl::new(agent_bridge_desktop::DesktopProfile::FullControl);
+    let authority=profile.review_authority();
+    session.workstation=Some((effects.clone(),authority.clone()));
+    let request=|window,observation|args(json!({"action":"invoke","selector":"control:1",
+        "window_id":window,"computer_observation_id":observation,"observe_after":"none"}));
+    let (window,observation)=observe(&mut session);
+    {let _pending=authority.request_stop();authority.stop_gate().unwrap().stop();}
+    authority.stop_gate().unwrap().resume();
+    assert!(session.action(request(window,observation)).is_err());
+    let (window,observation)=observe(&mut session);
+    assert!(session.action(request(window,observation)).is_ok());
+    let (window,observation)=observe(&mut session);
+    effects.close();
+    assert!(session.action(request(window,observation)).is_err());
     assert_eq!(writes.load(Ordering::SeqCst),1);
 }

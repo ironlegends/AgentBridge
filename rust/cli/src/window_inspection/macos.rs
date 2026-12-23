@@ -312,7 +312,7 @@ impl Backend for Native {
         if options.tree{worker.keep()?;self.observed=Some(worker);}
         Ok(NativeSnapshot{elements,truncated,screenshot,screenshot_status:"captured"})
     }
-    fn foreground_action(&mut self,action:&Action)->io::Result<Value>{
+    fn foreground_action(&mut self,action:&Action,allowed:&dyn Fn()->bool)->io::Result<Value>{
         if !self.selection.foreground{return Err(error("WINDOW_FOREGROUND_NOT_APPROVED"));}
         let mut worker=self.observed.take().ok_or_else(||error("WINDOW_CONTROL_STALE"))?;
         self.inspect()?;
@@ -321,11 +321,11 @@ impl Backend for Native {
             Action::SendKeys{selector,keys}=>MacForeground::Key(selector,keys),
             _=>return Err(unsupported()),
         };
-        let result=worker.mac_foreground_gesture(gesture)?;
+        let result=worker.mac_foreground_gesture(gesture,allowed)?;
         self.inspect().map_err(|_|error("WINDOW_ACTION_OUTCOME_UNCERTAIN"))?;
         Ok(result)
     }
-    fn action(&mut self,action:&Action)->io::Result<Value>{
+    fn action(&mut self,action:&Action,allowed:&dyn Fn()->bool)->io::Result<Value>{
         let mut worker=self.observed.take().ok_or_else(||error("WINDOW_CONTROL_STALE"))?;
         self.inspect()?;
         let(selector,effect)=match action{
@@ -334,7 +334,7 @@ impl Backend for Native {
             Action::Scroll{selector,direction}=>(selector,Effect::Scroll(direction.to_owned())),
             _=>return Err(unsupported()),
         };
-        let verified=worker.mac_effect(selector,&effect)?;
+        let verified=worker.mac_effect(selector,&effect,allowed)?;
         Ok(json!({"dispatched":true,"transport":"cua_macos_window_ax","effect_verified":verified}))
     }
 }
