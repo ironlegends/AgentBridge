@@ -83,11 +83,14 @@ class PackagingTests(unittest.TestCase):
                  pkg.COMMON.RUST_STDLIB_NOTICE_ARCNAME: b"rust"}
         sha = pkg.COMMON.sha256_file(binary)
         args = (binary, sha, docs, files, index, [self.root])
-        result = pkg.standalone_cli(self.root / "cli.tar.gz", *args)
+        cua = {"cua-runtime/cua-driver": (b"pinned-driver", 0o755),
+               "notices/cua/LICENSE.md": (b"license", 0o644)}
+        result = pkg.standalone_cli(self.root / "cli.tar.gz", *args, cua=cua)
         archive = self.root / result["archive"]
         self.assertEqual(result["sha256"], pkg.COMMON.sha256_file(archive))
         with tarfile.open(archive) as tar:
-            expected = {**files, pkg.CLI: b"signed", notice: b"dependency"}
+            expected = {**files, pkg.CLI: b"signed", notice: b"dependency",
+                        **{path: data for path, (data, _) in cua.items()}}
             self.assertCountEqual(tar.getnames(), ["cli/" + f for f in [*expected, "notices/index.json"]])
             for name, data in expected.items():
                 stream = tar.extractfile("cli/" + name)
@@ -96,7 +99,11 @@ class PackagingTests(unittest.TestCase):
             self.assertEqual(tar.getmember("cli/" + pkg.CLI).mode, 0o755)
             index_file = tar.extractfile("cli/notices/index.json")
             assert index_file is not None
-            self.assertEqual(json.load(index_file)["binary"]["sha256"], sha)
+            manifest = json.load(index_file)
+            self.assertEqual(manifest["binary"]["sha256"], sha)
+            for path, (data, mode) in cua.items():
+                self.assertEqual(tar.getmember("cli/" + path).mode, mode)
+                self.assertEqual(manifest["cua_runtime"][path], pkg.COMMON.sha256_bytes(data))
         writer = pkg.COMMON.write_targz_archive
         with patch.object(pkg.COMMON, "write_targz_archive", lambda p, entries: writer(p, entries[:-1])):
             with self.assertRaisesRegex(ValueError, "round-trip"):
@@ -115,6 +122,32 @@ class PackagingTests(unittest.TestCase):
         binary.write_bytes(b"changed")
         with self.assertRaisesRegex(ValueError, "companion"):
             pkg.standalone_cli(self.root / "changed.tar.gz", *args)
+
+    def test_cua_ci_receipt_binds_artifact_run_patches_and_bytes(self):
+        loader = importlib.util.spec_from_file_location(
+            "prepare_cua", Path(__file__).with_name("prepare-cua.py"))
+        prep = importlib.util.module_from_spec(loader)
+        loader.loader.exec_module(prep)
+        repo, artifact = self.root / "repo", self.root / "artifact"
+        runtime = artifact / "runtime"
+        target = "x86_64-unknown-linux-gnu"
+        for name in prep.PATCHES[target]:
+            pkg.put(repo / "native/cua-patches" / name, name.encode())
+        pkg.put(runtime / "cua-driver", b"fixture", 0o755)
+        for name in prep.CUA_NOTICE_PINS:
+            pkg.put(runtime / name, name.encode())
+        with patch.dict(prep.CUA_NOTICE_PINS, {
+            name: pkg.COMMON.sha256_file(runtime / name) for name in prep.CUA_NOTICE_PINS
+        }):
+            pkg.put(artifact / "receipt.json",
+                    json.dumps(prep.receipt(repo, target, runtime, "123")).encode())
+            prep.verify(repo, artifact, target, "123")
+            with self.assertRaisesRegex(ValueError, "provenance"):
+                prep.verify(repo, artifact, target, "124")
+            (runtime / "cua-driver").write_bytes(b"tampered")
+            with self.assertRaisesRegex(ValueError, "provenance"):
+                prep.verify(repo, artifact, target, "123")
+
 
     def test_cua_payload_covers_every_published_cli_arch(self):
         elf = b"\x7fELF\x02\x01" + b"\0" * 10 + struct.pack("<HH", 2, 62) + b"\0" * 44
@@ -247,12 +280,11 @@ class PackagingTests(unittest.TestCase):
                     "stdout": f"{name} {v}\n", "binary_sha256": pkg.COMMON.sha256_file(binary)}))
                 stdout = stack.enter_context(redirect_stdout(StringIO()))
                 args = ["--repo", str(repo), "--out-dir", str(output)]
-                if channel == "development":
-                    args += ["--linux-cua-dir", str(cua)]
-                else:
-                    with self.assertRaisesRegex(ValueError, "Linux development"):
-                        pkg.main(args + ["--release-channel", channel, "--linux-cua-dir", str(cua)])
+                if channel == "stable":
+                    with self.assertRaisesRegex(ValueError, "qualified Cua runtime"):
+                        pkg.main(args + ["--release-channel", channel, "--standalone-cli"])
                     args += ["--release-channel", channel, "--standalone-cli"]
+                args += ["--linux-cua-dir", str(cua)]
                 self.assertEqual(pkg.main(args), 0)
                 self.assertEqual([(c.args[7], c.kwargs["release_channel"]) for c in build.call_args_list],
                                  [(pkg.APP, channel), (pkg.CLI, channel)])
@@ -285,13 +317,14 @@ class PackagingTests(unittest.TestCase):
                 extracted = self.root / (channel + "-extracted")
                 real_run("dpkg-deb", "--raw-extract", release / receipt["archive"], extracted)
                 driver = extracted / pkg.LINUX_BIN / pkg.CUA_RUNTIME
-                if channel == "development":
-                    self.assertEqual(driver.read_bytes(), elf)
-                    self.assertEqual(version_probe.call_args.args[0], temp.parent / "unpacked" / pkg.LINUX_BIN / pkg.CUA_RUNTIME)
-                    self.assertEqual(receipt["smoke"]["cua"]["binary_sha256"], pkg.COMMON.sha256_file(driver))
-                else:
-                    self.assertFalse(driver.exists())
-                    version_probe.assert_not_called()
+                self.assertEqual(driver.read_bytes(), elf)
+                self.assertEqual(version_probe.call_args.args[0], temp.parent / "unpacked" / pkg.LINUX_BIN / pkg.CUA_RUNTIME)
+                self.assertEqual(receipt["smoke"]["cua"]["binary_sha256"], pkg.COMMON.sha256_file(driver))
+                if channel == "stable":
+                    prefix = cli_receipt["archive"].removesuffix(".tar.gz")
+                    with tarfile.open(release / cli_receipt["archive"]) as tar:
+                        self.assertEqual(tar.extractfile(prefix + "/cua-runtime/cua-driver").read(), elf)
+                        self.assertEqual(tar.getmember(prefix + "/cua-runtime/cua-driver").mode, 0o755)
                 self.assertEqual((extracted / pkg.LINUX_DOC / "app/ui/agent-bridge.svg").read_bytes(), b"<svg/>")
                 for relative in ("notices/index.json", f"{pkg.DESKTOP.INSPECTOR_NOTICE_ROOT}/index.json"):
                     index = json.loads((extracted / pkg.LINUX_DOC / relative).read_text())

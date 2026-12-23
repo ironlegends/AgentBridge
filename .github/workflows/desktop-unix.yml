@@ -10,6 +10,7 @@ on:
       - 'scripts/rust/**'
       - 'app/**'
       - 'rust/**'
+      - 'native/cua-patches/**'
       - 'Cargo.toml'
       - 'Cargo.lock'
       - '.cargo/**'
@@ -27,6 +28,14 @@ on:
         type: choice
         options: [development, stable]
         default: development
+      prepare_cua:
+        description: Build the pinned Cua artifacts only (no Agent Bridge packaging or deployment)
+        type: boolean
+        default: false
+      cua_artifact_run_id:
+        description: Run ID of the reviewed prepare-cua artifacts to package (required for stable)
+        type: string
+        default: ''
       expected_commit:
         description: Optional exact 40-character SHA of the selected final tag or branch
         type: string
@@ -38,6 +47,7 @@ concurrency:
 
 permissions:
   contents: read
+  actions: read
 
 env:
   CARGO_TERM_COLOR: always
@@ -53,9 +63,11 @@ jobs:
         include:
           - os: macos-15
             platform: macos-arm64
+            target: aarch64-apple-darwin
             arch: arm64
           - os: ubuntu-24.04
             platform: linux-x64
+            target: x86_64-unknown-linux-gnu
             arch: x86_64
 
     steps:
@@ -93,6 +105,7 @@ jobs:
             sudo apt-get update -qq && sudo apt-get install -y --no-install-recommends \
               build-essential binutils dpkg-dev curl wget file pkg-config \
               libgtk-3-dev libwebkit2gtk-4.1-dev libxdo-dev libssl-dev \
+              libx11-dev libxi-dev libxtst-dev libxext-dev libwayland-dev libxkbcommon-dev \
               libayatana-appindicator3-dev librsvg2-dev \
               libwebkit2gtk-4.1-0 libayatana-appindicator3-1 \
               xvfb xauth x11-xkb-utils xfonts-base openbox x11-utils dbus-daemon dbus-x11 && break
@@ -100,7 +113,34 @@ jobs:
             sleep 30
           done
 
+      - name: Prepare pinned Cua candidate only
+        if: inputs.prepare_cua == true
+        shell: bash
+        env:
+          CUA_TARGET: ${{ matrix.target }}
+        run: |
+          python3 scripts/rust/prepare-cua.py prepare --target "$CUA_TARGET" \
+            --run-id "$GITHUB_RUN_ID" --artifact-dir "$RUNNER_TEMP/cua-input"
+
+      - name: Upload Cua runtime and source receipt
+        if: inputs.prepare_cua == true
+        uses: actions/upload-artifact@v7
+        with:
+          name: cua-${{ matrix.platform }}-${{ github.run_id }}
+          path: ${{ runner.temp }}/cua-input
+          if-no-files-found: error
+
+      - name: Retrieve the reviewed Cua build
+        if: inputs.prepare_cua != true && inputs.cua_artifact_run_id != ''
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: cua-${{ matrix.platform }}-${{ inputs.cua_artifact_run_id }}
+          path: ${{ runner.temp }}/cua-input
+          run-id: ${{ inputs.cua_artifact_run_id }}
+          github-token: ${{ github.token }}
+
       - name: Prepare locked Cargo inputs and Rust attribution
+        if: inputs.prepare_cua != true
         shell: bash
         run: |
           rustup component add rust-docs
@@ -109,15 +149,19 @@ jobs:
           cargo fetch --locked --manifest-path app/src-tauri/Cargo.toml
 
       - name: Test packaging contracts
+        if: inputs.prepare_cua != true
         shell: bash
         run: python3 scripts/rust/test_package_desktop_unix.py -v
 
       - name: Package and qualify native desktop
+        if: inputs.prepare_cua != true
         id: package
         shell: bash
         env:
           EXPECTED_ARCH: ${{ matrix.arch }}
           RELEASE_CHANNEL: ${{ inputs.release_channel || 'development' }}
+          CUA_TARGET: ${{ matrix.target }}
+          CUA_RUN_ID: ${{ inputs.cua_artifact_run_id }}
         run: |
           test "$(uname -m)" = "$EXPECTED_ARCH"
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
@@ -130,10 +174,19 @@ jobs:
           # Both PR and dispatch use the tracked exact-record notice review matrix.
           # The packager owns the sole private Xvfb/D-Bus/Openbox layer on Linux.
           # Both channels write the standalone CLI candidate beside the desktop archive.
+          cua=()
+          if [[ -n "$CUA_RUN_ID" ]]; then
+            python3 scripts/rust/prepare-cua.py verify --target "$CUA_TARGET" \
+              --run-id "$CUA_RUN_ID" --artifact-dir "$RUNNER_TEMP/cua-input"
+            flag=--linux-cua-dir
+            if [[ "$RUNNER_OS" == macOS ]]; then flag=--mac-cua-dir; fi
+            cua=("$flag" "$RUNNER_TEMP/cua-input/runtime")
+          fi
           python3 scripts/rust/package-desktop-unix.py --repo . --out-dir "$out_dir" \
-            --release-channel "$RELEASE_CHANNEL" --standalone-cli
+            --release-channel "$RELEASE_CHANNEL" --standalone-cli "${cua[@]}"
 
       - name: Run desktop tests and exercise the native panel
+        if: inputs.prepare_cua != true
         shell: bash
         env:
           CARGO_TARGET_DIR: ${{ runner.temp }}/panel-target
@@ -170,6 +223,7 @@ jobs:
       # Development archive names have a development-candidate suffix; stable
       # archives have canonical names but remain unpublished candidates.
       - name: Upload desktop archives and qualification evidence
+        if: inputs.prepare_cua != true
         uses: actions/upload-artifact@v7
         with:
           name: agent-bridge-desktop-${{ matrix.platform }}-${{ inputs.release_channel || 'development' }}-candidate-${{ github.sha }}

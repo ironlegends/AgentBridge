@@ -975,6 +975,9 @@ def main(argv: list[str]) -> int:
         raise ValueError("stable CLI packaging requires the qualified Cua runtime")
     cua = (cua_payload(workspace_root, args.cua_runtime_dir, args.target)
            if args.cua_runtime_dir is not None else {})
+    tool_env.pop("AGENT_BRIDGE_CUA_MAC_ARM64_SHA256", None)
+    if cua and args.target == "aarch64-apple-darwin":
+        tool_env["AGENT_BRIDGE_CUA_MAC_ARM64_SHA256"] = sha256_bytes(cua["cua-runtime/cua-driver"][0])
     rustc_info, sysroot = rustc_identity(rustc, tool_env)
     fmt = ("zip" if os_family == "windows" else "tar.gz") if args.format == "auto" else args.format
     root_prefix = f"{PACKAGE_NAME}-{version}-{args.target}"

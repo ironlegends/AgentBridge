@@ -584,9 +584,12 @@ def main(argv: list[str]) -> int:
                 app, binaries, docs = mac_layout(repo, stage, version)
             else:
                 binaries, docs = linux_layout(repo, stage)
+            env.pop("AGENT_BRIDGE_CUA_MAC_ARM64_SHA256", None)
             if cua_dir is not None:
                 cua = stage_unix_cua(repo, cua_dir, binaries, docs, target)
                 cua_sha = COMMON.sha256_file(cua)
+                if mac:
+                    env["AGENT_BRIDGE_CUA_MAC_ARM64_SHA256"] = cua_sha
             for filename, data in root_files.items():
                 put(docs / filename, data)
             put(docs / COMMON.RUST_STDLIB_NOTICE_ARCNAME, stdlib)
