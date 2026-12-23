@@ -85,7 +85,7 @@ def prepare(repo, output, target, run_id, builder_commit, repository):
             for info in z.infolist():
                 path = PurePosixPath(info.filename)
                 rel = PurePosixPath(*path.parts[1:])
-                if rel.as_posix() != "LICENSE.md" and not rel.as_posix().startswith(("libs/cua-driver/", "libs/cua/")):
+                if rel.as_posix() not in {"LICENSE.md", "libs/images/sandbox-images.json"} and not rel.as_posix().startswith(("libs/cua-driver/", "libs/cua/")):
                     continue
                 if path.is_absolute() or ".." in rel.parts or stat.S_ISLNK(info.external_attr >> 16):
                     raise ValueError("unsafe source archive path")
