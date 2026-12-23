@@ -141,7 +141,10 @@ jobs:
 
       - name: Precompile workspace tests for standard Windows test user (locked)
         if: runner.os == 'Windows'
-        run: cargo test --no-run --locked --workspace
+        run: |
+          cargo test --no-run --locked --workspace
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo test --no-run --locked -p agent-bridge --lib --features qualification
 
       - name: Compile native desktop tests (Windows, locked)
         if: runner.os == 'Windows'
