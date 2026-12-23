@@ -27,7 +27,7 @@ pub(crate) struct View {
 }
 pub(crate) enum Effect { Invoke, Edit(String), Scroll(String), Drag((i16,i16),(i16,i16)) }
 #[derive(Debug,PartialEq,Eq)]
-struct Selector {token:String, click:bool, edit:bool, scroll:bool}
+struct Selector {token:String, click:bool, edit:bool, scroll:bool, keys:bool}
 type Selectors = BTreeMap<String,Selector>;
 type DragOffer = (u32,[i32;2]);
 fn refused(s: &'static str) -> io::Error { io::Error::other(s) }
@@ -134,7 +134,8 @@ pub(crate) struct X11Binding<'a> {
 #[cfg(target_os="macos")]
 #[derive(Clone,Copy)]
 pub(crate) struct MacBinding<'a> {
-    pub title:&'a str, pub image:&'a Path, pub birth:(u64,u64), pub image_stamp:&'a str, pub capture:bool, pub interactive:bool,
+    pub title:&'a str, pub image:&'a Path, pub birth:(u64,u64), pub image_stamp:&'a str,
+    pub capture:bool, pub interactive:bool, pub foreground:bool,
 }
 #[cfg(target_os="macos")]
 impl MacBinding<'_>{
@@ -171,6 +172,11 @@ pub(crate) type X11Worker=UnixWorker;
 impl UnixWorker {
     pub(crate) fn keep(&mut self)->io::Result<()>{
         self.worker.bound_idle(Duration::from_secs(30))
+    }
+    fn effect_deadline()->io::Result<u64>{
+        let mut ts:libc::timespec=unsafe{std::mem::zeroed()};
+        if unsafe{libc::clock_gettime(libc::CLOCK_MONOTONIC,&mut ts)}!=0{return Err(io::Error::last_os_error());}
+        Ok(ts.tv_sec as u64*1000+ts.tv_nsec as u64/1_000_000+650)
     }
 }
 #[cfg(target_os="linux")]
@@ -214,11 +220,6 @@ impl UnixWorker {
         };
         Ok((controls.clone(),frame["truncated"]==true,X11Offers{drag:bounds,edit:frame["agent_bridge_edit"]==true}))
     }
-    fn effect_deadline()->io::Result<u64>{
-        let mut ts:libc::timespec=unsafe{std::mem::zeroed()};
-        if unsafe{libc::clock_gettime(libc::CLOCK_MONOTONIC,&mut ts)}!=0{return Err(io::Error::last_os_error());}
-        Ok(ts.tv_sec as u64*1000+ts.tv_nsec as u64/1_000_000+650)
-    }
     #[cfg(test)]
     pub(crate) fn test_control(&self)->Control {self.worker.process.clone()}
     pub(crate) fn effect(&mut self,effect:X11Effect<'_>)->io::Result<Value>{
@@ -261,11 +262,14 @@ impl UnixWorker {
     }
 }
 #[cfg(target_os="macos")]
+pub(crate) enum MacForeground<'a>{Drag((i16,i16),(i16,i16)),Key(&'a str,&'a str)}
+#[cfg(target_os="macos")]
 impl UnixWorker {
     pub(crate) fn mac_tree(&mut self,max:usize)->io::Result<(Vec<Value>,bool)>{
         let target=self.worker.target;
         let reply=self.worker.exchange("call",Some("get_window_state"),json!({"pid":target.pid,"window_id":target.window,
             "include_accessibility_tree":true,"include_screenshot":false,"max_elements":max}),&||true)?;
+        self.worker.drag_offer=drag_offer(exact_frame(&reply,target)?);
         mac_rows(&reply,target,max,&mut self.worker.selectors)
     }
     pub(crate) fn mac_capture(&mut self)->io::Result<Value>{
@@ -279,6 +283,49 @@ impl UnixWorker {
     }
     pub(crate) fn mac_limit_refs(&mut self,visible:usize){
         self.worker.selectors.retain(|token,_|token.strip_prefix("control:").and_then(|s|s.parse::<usize>().ok()).is_some_and(|n|n<=visible));
+    }
+    pub(crate) fn mac_foreground_bounds(&self)->Option<(u16,u16)>{
+        let (_, [w,h])=self.worker.drag_offer?;
+        ((1..=4096).contains(&w)&&(1..=4096).contains(&h)).then_some((w as u16,h as u16))
+    }
+    pub(crate) fn mac_foreground_key(&self)->bool{
+        self.worker.selectors.values().any(|s|s.keys)
+    }
+    pub(crate) fn mac_foreground_gesture(&mut self,gesture:MacForeground<'_>)->io::Result<Value>{
+        let target=self.worker.target;
+        let mut args=json!({"pid":target.pid,"window_id":target.window,"delivery_mode":"foreground",
+            "agent_bridge_deadline_ms":Self::effect_deadline()?});
+        let tool=match gesture{
+            MacForeground::Drag(from,to)=>{
+                let offer=self.worker.drag_offer.take().ok_or_else(||refused("CUA_WINDOW_DRAG_UNAVAILABLE"))?;
+                let [w,h]=offer.1;
+                if from==to||[from,to].into_iter().any(|(x,y)| x<0||y<0||i32::from(x)>=w||i32::from(y)>=h){
+                    return Err(refused("CUA_WINDOW_DRAG_BOUNDS"));
+                }
+                args["from_x"]=json!(from.0);args["from_y"]=json!(from.1);
+                args["to_x"]=json!(to.0);args["to_y"]=json!(to.1);
+                args["agent_bridge_drag_offer"]=json!(offer);
+                "drag"
+            },
+            MacForeground::Key(selector,key)=>{
+                let selected=self.worker.selectors.get(selector).filter(|s|s.keys)
+                    .ok_or_else(||refused("CUA_FOREGROUND_KEY_UNAVAILABLE"))?;
+                if !matches!(key,"Enter"|"Escape"|"Tab"|"ArrowUp"|"ArrowDown"|"ArrowLeft"|"ArrowRight"){
+                    return Err(refused("CUA_FOREGROUND_KEY_INVALID"));
+                }
+                args["element_token"]=json!(selected.token);args["key"]=json!(key);
+                "press_key"
+            }
+        };
+        let reply=self.worker.exchange("call",Some(tool),args,&||true)
+            .map_err(|_|refused("WINDOW_ACTION_OUTCOME_UNCERTAIN"))?;
+        let receipt=&reply["structuredContent"];
+        if receipt["effect"]!="unverifiable"||receipt["route"]!="synthetic_events"
+            ||receipt["delivery"]["mode"]!="foreground"
+            ||receipt["summary"]!="Agent Bridge dispatched one scoped foreground Mac effect"{
+            return Err(refused("WINDOW_ACTION_OUTCOME_UNCERTAIN"));
+        }
+        Ok(json!({"dispatched":true,"effect_verified":false,"transport":"cua_macos_foreground"}))
     }
     pub(crate) fn mac_effect(&mut self,selector:&str,effect:&Effect)->io::Result<bool>{
         self.worker.effect(selector,effect,&||true).map_err(|_|refused("WINDOW_ACTION_OUTCOME_UNCERTAIN"))
@@ -300,9 +347,13 @@ fn mac_rows(reply:&Value,target:Target,maximum:usize,selectors:&mut Selectors)->
         let (role,name)=(text("role")?,text("name")?);
         let (click,edit,up,down)=(flag("supports_invoke")?,flag("supports_set_value")?,flag("scroll_up")?,flag("scroll_down")?);
         if row["element_token"].as_str()!=Some(token.as_str())||!role.starts_with("AX")||edit&&!matches!(role.as_str(),"AXTextField"|"AXTextArea"){return Err(bad());}
+        let foreground_key=match row.get("supports_foreground_key"){
+            None=>false,Some(value)=>value.as_bool().ok_or_else(bad)?,
+        };
         out.push(json!({"ref":token,"role":role,"name":name,"supports_invoke":click,"supports_click":click,
-            "supports_set_value":edit,"supports_scroll":up||down,"scroll_up":up,"scroll_down":down}));
-        verified.insert(token.clone(),Selector{token,click,edit,scroll:up||down});
+            "supports_set_value":edit,"supports_scroll":up||down,"scroll_up":up,"scroll_down":down,
+            "supports_foreground_key":foreground_key}));
+        verified.insert(token.clone(),Selector{token,click,edit,scroll:up||down,keys:foreground_key});
     }
     *selectors=verified;Ok((out,truncated))
 }
@@ -342,11 +393,15 @@ pub(crate) struct Control(
     Arc<Mutex<(bool,Option<Box<dyn StdioChild>>,bool)>>,
     #[cfg(windows)]
     Arc<std::sync::OnceLock<DragStop>>,
+    #[cfg(target_os="macos")]
+    Arc<std::sync::OnceLock<std::path::PathBuf>>,
 );
 impl Control {
     fn signal_drag_stop(&self){
         #[cfg(windows)]
         if let Some(event)=self.1.get(){event.signal();}
+        #[cfg(target_os="macos")]
+        if let Some(lease)=self.1.get(){let _=std::fs::remove_file(lease);}
     }
     pub(crate) fn cancel(&self)->io::Result<()>{
         self.signal_drag_stop();
@@ -405,6 +460,14 @@ impl Worker {
             environment.extend(scope.environment(target));
             environment.insert("CUA_AGENT_BRIDGE_MAC_INTERACTIVE".into(),if scope.interactive{"1"}else{"0"}.into());
             if scope.capture{environment.insert("CUA_AGENT_BRIDGE_MAC_CAPTURE_WINDOW".into(),format!("{}:{}",target.pid,target.window).into());}
+            if scope.foreground{
+                use std::os::unix::fs::OpenOptionsExt;
+                let lease=state.join("foreground-owner-lease");
+                std::fs::OpenOptions::new().create_new(true).write(true).mode(0o600).open(&lease)?;
+                control.1.set(lease.clone()).map_err(|_|refused("CUA_FOREGROUND_LEASE_EXISTS"))?;
+                environment.insert("CUA_AGENT_BRIDGE_FOREGROUND".into(),"1".into());
+                environment.insert("CUA_AGENT_BRIDGE_FOREGROUND_LEASE".into(),lease.into_os_string());
+            }
         }
         for key in ["APPDATA","LOCALAPPDATA","HOME","XDG_CONFIG_HOME","XDG_STATE_HOME","TMP","TEMP","TMPDIR"] {environment.insert(key.into(),state.into());}
         for (key,val) in [("DO_NOT_TRACK","1"),("CUA_DRIVER_RS_DISABLE_A11Y_ADVERTISE","1"),("CUA_DRIVER_RS_TELEMETRY_ENABLED","false"),("CUA_TELEMETRY","0"),("CUA_DRIVER_DISABLE_RUN_SCRIPT","1"),("CUA_AGENT_BRIDGE_SEMANTIC_ONLY","1")] {
@@ -597,7 +660,7 @@ fn project_tree(frame:&Value,maximum:usize,interactive:bool,selectors:&mut Selec
             let scroll=row["is_password"]!=true && (offers("scroll") || (role=="ScrollBar" && offers("set_value")));
             if let Some(token)=row["element_token"].as_str().filter(|token|(click||edit||scroll)&&token.len()<=80){
                 let selector=format!("cua:{}",elements.len());
-                selectors.insert(selector.clone(),Selector{token:token.to_owned(),click,edit,scroll});
+                selectors.insert(selector.clone(),Selector{token:token.to_owned(),click,edit,scroll,keys:false});
                 projected.insert("selector".into(),json!(selector));
                 let actions=[("invoke",click),("click",click),("set_value",edit),("scroll",scroll)];
                 projected.insert("actions".into(),json!(actions.into_iter().filter_map(|(name,yes)|yes.then_some(name)).collect::<Vec<_>>()));
@@ -651,8 +714,8 @@ mod tests {
         assert_eq!(read_view(&reply,t,&opts,&mut selectors).unwrap().tree.unwrap()["elements"],json!([
             {"type":"Edit","isEnabled":true},{"type":"MenuItem","isEnabled":true,"name":"command","selector":"cua:1","actions":["invoke","click"]},{"type":"MenuItem","isEnabled":true},
             {"type":"ScrollBar","isEnabled":true,"selector":"cua:3","actions":["scroll"]},{"type":"Slider","isEnabled":true}]));
-        assert_eq!(selectors,BTreeMap::from([("cua:1".into(),Selector{token:"menu".into(),click:true,edit:false,scroll:false}),
-            ("cua:3".into(),Selector{token:"range".into(),click:false,edit:false,scroll:true})]));
+        assert_eq!(selectors,BTreeMap::from([("cua:1".into(),Selector{token:"menu".into(),click:true,edit:false,scroll:false,keys:false}),
+            ("cua:3".into(),Selector{token:"range".into(),click:false,edit:false,scroll:true,keys:false})]));
         reply["structuredContent"]["window_id"]=json!(7);assert!(read_view(&reply,t,&opts,&mut BTreeMap::new()).is_err());
         reply["structuredContent"]["window_id"]=json!(4);reply["content"][0]["type"]=json!("image");
         assert!(read_view(&reply,t,&opts,&mut BTreeMap::new()).is_err());

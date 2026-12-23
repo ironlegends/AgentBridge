@@ -57,7 +57,7 @@ mod wire_tests {
             let image=json!({"mime_type":"image/png","data_base64":"A".repeat(720_000),
                 "width":360,"height":360,"scope":"selected_window","source":"cua_x11_composite_exact"});
             let window_id = "00000000-0000-4000-8000-000000000001";
-            let mut selection = DedicatedWindow { desktop_name: "fixture".into(),
+            let mut selection = DedicatedWindow { foreground:false,desktop_name: "fixture".into(),
                 title: "Editor".into(), class_name: "Editor".into(), executable: std::env::current_exe().unwrap() };
             if width == 1024 {
                 // Exercise the validated byte ceilings and maximum JSON escaping.

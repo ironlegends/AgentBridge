@@ -137,8 +137,7 @@ not an app operation already accepted. Do not retry an uncertain outcome.
 
 ## macOS exact approved window
 
-Apply `0004-macos-exact-window.patch` to the same Cua 0.85.0 upstream
-source. The local host retains the exact consent and selection. The
+Apply `0004-macos-exact-window.patch` and then `0004b-macos-voluntary-foreground.patch` to the same Cua 0.85.0 upstream source. The local host retains the exact consent and selection. The
 private driver projects the retained window's non-sensitive AX tree,
 limited semantic effects and optionally the exact window's capture.
 No broad menu, foreground or desktop fallback is admitted as an

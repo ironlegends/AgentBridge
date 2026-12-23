@@ -23,7 +23,7 @@ PATCHES = {
         "0003-linux-agent-bridge-x11-controls.patch",
         "0003b-linux-agent-bridge-x11-edit.patch",
     ),
-    "aarch64-apple-darwin": ("0004-macos-exact-window.patch",),
+    "aarch64-apple-darwin": ("0004-macos-exact-window.patch", "0004b-macos-voluntary-foreground.patch"),
 }
 
 

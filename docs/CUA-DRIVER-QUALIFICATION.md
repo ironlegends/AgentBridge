@@ -71,6 +71,21 @@ cannot inherit an Agent Bridge X11 authorization.
 
 ### macOS installation boundary (source candidate)
 
+`--local-window-foreground` is a separate local selection mode on the
+Unix CLI and locally configured Web workstation. It requires the exact
+active window and a separate native owner prompt. Each optional drag or
+bounded navigation-key request must specify `delivery_mode:"foreground"`,
+use a current one-use observation and stay inside that window. A drag
+also needs the exact authorized screenshot. No automatic activation,
+fallback or profile-based grant is permitted. A focus/scope change
+interrupts input; closing the local session revokes the lease. The
+candidate uses Cua's guarded input path and separate dispatch receipts,
+not a claim of application effect. A blocked OS call may delay cleanup.
+
+Native Wayland remains unavailable for this scope until its compositor
+can attest an exact active surface and cancel/clean up a gesture without
+retargeting. No XWayland or desktop-pixel fallback is provided.
+
 Native tests on a Mac are not available here. The helper's source must be
 compiled and its exact signed arm64 artifact pinned before packaging. The
 installation must place the executable and its parent chain on a local,

@@ -874,7 +874,12 @@ pub(crate) fn scope_file(path: &Path) -> Result<serde_json::Value,RuntimeError> 
 fn selected_window_scope(
     window: &crate::window_inspection::DedicatedWindow,
 ) -> Result<serde_json::Value,RuntimeError> {
+    #[cfg(windows)]
+    let foreground=false;
+    #[cfg(not(windows))]
+    let foreground=window.foreground;
     Ok(serde_json::json!({
+        "foreground_owner_consent_requested":foreground,
         "desktop":window.desktop_name,
         "image":scope_file(&window.executable)?,
         "class":window.class_name,

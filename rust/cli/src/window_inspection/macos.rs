@@ -1,7 +1,7 @@
 //! Draft: local macOS consent and retained native identity. Cua is the only
 //! UI execution path; the shared verifier has no qualified macOS image.
 use super::*;
-use crate::cua_driver::{Effect,Image,MacBinding,Target,UnixWorker};
+use crate::cua_driver::{Effect,Image,MacBinding,MacForeground,Target,UnixWorker};
 use std::ffi::{c_void,CStr};
 use std::fs;
 use std::mem::{size_of,MaybeUninit};
@@ -190,17 +190,24 @@ set targetPath to item 1 of argv
 set targetBundle to item 2 of argv
 set targetTitle to item 3 of argv
 set targetPid to item 4 of argv
+set requestedMode to item 5 of argv
 set messageText to "Allow Agent Bridge to inspect and use supported controls in this exact foreground window?" & return & return & targetBundle & return & targetPath & return & "Window: " & targetTitle & return & "Process: " & targetPid & return & return & "Choose Controls only, or also allow captures of this window during this session. No other window or global input."
 set answer to display dialog messageText with title "Agent Bridge - Local window consent" buttons {"Deny", "Controls only", "Controls + captures"} default button "Deny" cancel button "Deny" giving up after 60 with icon caution
 if gave up of answer then error number -128
-if button returned of answer is "Controls + captures" then return "APPROVED_WITH_CAPTURE"
-if button returned of answer is "Controls only" then return "APPROVED"
-error number -128
+set response to button returned of answer
+if response is not "Controls + captures" and response is not "Controls only" then error number -128
+if requestedMode is "foreground" then
+  set foregroundAnswer to display dialog ("Allow explicit physical input in this exact active window?" & return & targetTitle & return & "Agent Bridge may move the pointer or send supported navigation keys only while this window remains the target. Switch focus to interrupt input, or close this local Agent Bridge session to revoke. No automatic activation, other window, credentials or global shortcuts.") with title "Agent Bridge - Foreground input consent" buttons {"Deny", "Allow focused input"} default button "Deny" cancel button "Deny" giving up after 60 with icon caution
+  if gave up of foregroundAnswer or button returned of foregroundAnswer is not "Allow focused input" then error number -128
+end if
+if response is "Controls + captures" then return "APPROVED_WITH_CAPTURE"
+return "APPROVED"
 end run"#;
 fn consent_command(selection:&DedicatedWindow,pid:i32)->Command {
     let mut command=Command::new("/usr/bin/osascript");
     command.args(["-l","AppleScript","-e",CONSENT_SCRIPT,"--"])
         .arg(&selection.executable).arg(&selection.class_name).arg(&selection.title).arg(pid.to_string())
+        .arg(if selection.foreground{"foreground"}else{"background"})
         .env_remove("DYLD_INSERT_LIBRARIES").env_remove("DYLD_LIBRARY_PATH").env_remove("DYLD_FRAMEWORK_PATH")
         .stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).current_dir("/");
     command
@@ -212,7 +219,7 @@ fn confirm_dialog(selection:&DedicatedWindow,pid:i32)->io::Result<bool>{
     let reader=std::thread::spawn(move||{
         let mut bytes=Vec::new();let _=output.take(128).read_to_end(&mut bytes);bytes
     });
-    let deadline=Instant::now()+Duration::from_secs(62);
+    let deadline=Instant::now()+Duration::from_secs(if selection.foreground{124}else{62});
     let status=loop {
         match child.try_wait() {
             Ok(Some(status))=>break Some(status),
@@ -277,19 +284,46 @@ impl Backend for Native {
         Capabilities{backend:"cua_macos_exact_window",tree:"cua_macos_window_ax",
             actions:&["wait","invoke","click","set_value","scroll"],screenshot:self.capture}
     }
+    fn foreground_actions(&self)->&'static [&'static str]{&["drag","send_keys"]}
+    fn foreground_drag_client_bounds(&self)->Option<(u16,u16)>{
+        self.selection.foreground.then_some(())?;
+        self.observed.as_ref()?.mac_foreground_bounds()
+    }
+    fn foreground_available(&self,name:&str)->bool{
+        if !self.selection.foreground{return false;}
+        match name{
+            "drag"=>self.foreground_drag_client_bounds().is_some(),
+            "send_keys"=>self.observed.as_ref().is_some_and(UnixWorker::mac_foreground_key),
+            _=>false,
+        }
+    }
     fn snapshot(&mut self,options:SnapshotOptions)->io::Result<NativeSnapshot>{
         self.observed=None;self.inspect()?;
         if options.screenshot&&!self.capture{return Err(error("WINDOW_SCREENSHOT_NOT_APPROVED"));}
         let p=&self.process;
         let stamp=format!("{}:{}:{}:{}:{}",p.device,p.inode,p.size,p.modified.0,p.modified.1);
         let mut worker=self.image.mac_worker(MacBinding{title:&self.selection.title,image:&p.path,
-            birth:p.started,image_stamp:&stamp,capture:self.capture&&options.screenshot,interactive:options.interactive},self.target)?;
+            birth:p.started,image_stamp:&stamp,capture:self.capture&&options.screenshot,
+            interactive:options.interactive,foreground:self.selection.foreground},self.target)?;
         let screenshot=if options.screenshot{Some(worker.mac_capture()?)}else{None};
         let(mut elements,mut truncated)=if options.tree{worker.mac_tree(options.maximum)?}else{(Vec::new(),false)};
         if options.screenshot{let count=elements.len();super::image::bound_screenshot_tree(&mut elements);truncated|=elements.len()<count;worker.mac_limit_refs(elements.len());}
         self.inspect()?;
         if options.tree{worker.keep()?;self.observed=Some(worker);}
         Ok(NativeSnapshot{elements,truncated,screenshot,screenshot_status:"captured"})
+    }
+    fn foreground_action(&mut self,action:&Action)->io::Result<Value>{
+        if !self.selection.foreground{return Err(error("WINDOW_FOREGROUND_NOT_APPROVED"));}
+        let mut worker=self.observed.take().ok_or_else(||error("WINDOW_CONTROL_STALE"))?;
+        self.inspect()?;
+        let gesture=match action{
+            Action::Drag{from,to}=>MacForeground::Drag(*from,*to),
+            Action::SendKeys{selector,keys}=>MacForeground::Key(selector,keys),
+            _=>return Err(unsupported()),
+        };
+        let result=worker.mac_foreground_gesture(gesture)?;
+        self.inspect().map_err(|_|error("WINDOW_ACTION_OUTCOME_UNCERTAIN"))?;
+        Ok(result)
     }
     fn action(&mut self,action:&Action)->io::Result<Value>{
         let mut worker=self.observed.take().ok_or_else(||error("WINDOW_CONTROL_STALE"))?;
@@ -322,7 +356,7 @@ mod tests {
     #[test]
     fn local_consent_keeps_untrusted_text_out_of_applescript_source(){
         let attack="\" & do shell script \"touch /tmp/not-allowed\" & \"";
-        let selection=DedicatedWindow{desktop_name:"macos".into(),executable:PathBuf::from("/Applications/Fixture.app/Contents/MacOS/Fixture"),
+        let selection=DedicatedWindow{foreground:false,desktop_name:"macos".into(),executable:PathBuf::from("/Applications/Fixture.app/Contents/MacOS/Fixture"),
             class_name:"test.fixture".into(),title:attack.into()};
         let command=consent_command(&selection,123);
         let args=command.get_args().collect::<Vec<_>>();

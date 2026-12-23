@@ -30,6 +30,7 @@ fn unsupported()->io::Error {
 #[derive(Clone)]
 pub struct DedicatedWindow {
     pub desktop_name:String,
+    pub foreground:bool, // local startup only; never inferred from a profile or MCP call.
     pub executable:PathBuf,
     pub class_name:String,
     pub title:String,
@@ -101,12 +102,12 @@ enum Action {
     },
     #[cfg(any(target_os="linux",target_os="macos"))]
     Scroll{selector:String,direction:String},
-    #[cfg(target_os="linux")]
+    #[cfg(any(target_os="linux",target_os="macos"))]
     Drag{from:(i16,i16),to:(i16,i16)},
     SendKeys {
-        #[cfg(target_os="linux")]
+        #[cfg(any(target_os="linux",target_os="macos"))]
         selector:String,
-        #[cfg(target_os="linux")]
+        #[cfg(any(target_os="linux",target_os="macos"))]
         keys:String,
     },
 }
@@ -116,7 +117,7 @@ impl Action {
         Self::Click{..}=>"click",Self::SendKeys{..}=>"send_keys",
         #[cfg(any(target_os="linux",target_os="macos"))]
         Self::Scroll{..}=>"scroll",
-        #[cfg(target_os="linux")]
+        #[cfg(any(target_os="linux",target_os="macos"))]
         Self::Drag{..}=>"drag",
     }}
 }
@@ -126,6 +127,13 @@ trait Backend:Send {
     fn confirm(&mut self,selection:&DedicatedWindow)->io::Result<()>;
     fn capabilities(&self)->Capabilities;
     fn can_offer_window_actions(&self)->bool {false}
+    fn foreground_actions(&self)->&'static [&'static str]{&[]}
+    fn foreground_drag_client_bounds(&self)->Option<(u16,u16)>{None}
+    fn foreground_available(&self,name:&str)->bool{
+        self.foreground_actions().contains(&name)
+            && (name!="drag"||self.foreground_drag_client_bounds().is_some())
+    }
+    fn foreground_action(&mut self,_action:&Action)->io::Result<Value>{Err(unsupported())}
     fn drag_client_bounds(&self)->Option<(u16,u16)> {None}
     fn window_offers_edit(&self)->bool{false}
     fn snapshot(&mut self,options:SnapshotOptions)->io::Result<NativeSnapshot>;
@@ -140,6 +148,9 @@ pub fn confirm_local_selection(selection:DedicatedWindow)->io::Result<LocalAppro
     #[cfg(any(target_os="linux",target_os="macos"))]
     {
         let mut backend:Box<dyn Backend>=Box::new(native::Native::connect(&selection)?);
+        if selection.foreground && backend.foreground_actions().is_empty(){
+            return Err(error("WINDOW_FOREGROUND_UNAVAILABLE"));
+        }
         let approved=backend.inspect()?.identity;
         backend.confirm(&selection)?;
         if backend.inspect()?.identity!=approved{return Err(error("WINDOW_IDENTITY_CHANGED"));}
@@ -193,6 +204,8 @@ impl Session {
         let mut actions=capabilities.actions.to_vec();
         if self.backend.drag_client_bounds().is_some(){actions.push("drag");}
         if self.backend.window_offers_edit(){actions.push("set_value");}
+        let foreground=self.backend.foreground_actions().iter().copied()
+            .filter(|name|self.selection.foreground&&self.backend.foreground_available(name)).collect::<Vec<_>>();
         let id=new_id()?;
         let mut result=json!({
             "captured_at_unix_ms":SystemTime::now().duration_since(UNIX_EPOCH)
@@ -204,8 +217,14 @@ impl Session {
             "computer_observation_id":id,"supported_actions":actions,
             "action_capability":actions.iter().any(|action|*action!="wait"),
             "scoped_native_actions_only":true,
+            "foreground_actions":foreground,
         });
         if let Some(bounds)=self.backend.drag_client_bounds(){result["drag_client_bounds"]=json!(bounds);}
+        if self.selection.foreground{
+            if let Some(bounds)=self.backend.foreground_drag_client_bounds(){
+                result["foreground_drag_client_bounds"]=json!(bounds);
+            }
+        }
         if self.backend.window_offers_edit(){result["window_edit_selector"]=json!("window:edit");}
         if let Some(screenshot)=captured.screenshot {result["screenshot"]=screenshot;}
         self.observation=Some(Observation{id,window:window_id.to_owned(),issued:Instant::now()});
@@ -235,11 +254,16 @@ impl Session {
         let previous=self.observation.take().ok_or_else(||error("WINDOW_OBSERVATION_REQUIRED"))?;
         self.ticket=None;
         keys(&args,&["action","window_id","computer_observation_id","selector","value","keys",
-            "wait_ms","settle_ms","observe_after","direction","from_x","from_y","to_x","to_y"])?;
+            "wait_ms","settle_ms","observe_after","direction","from_x","from_y","to_x","to_y","delivery_mode"])?;
         if string(&args,"window_id",36)?!=previous.window
             || string(&args,"computer_observation_id",36)?!=previous.id
             || previous.issued.elapsed()>TTL
         {return Err(error("WINDOW_OBSERVATION_STALE"));}
+        let foreground=match args.get("delivery_mode"){
+            None=>false,Some(v) if v=="background"=>false,Some(v) if v=="foreground"=>true,
+            Some(_)=>return Err(invalid()),
+        };
+        if foreground&&!self.selection.foreground{return Err(error("WINDOW_FOREGROUND_NOT_APPROVED"));}
         let kind=string(&args,"action",32)?;
         if kind!="scroll" && args.contains_key("direction"){return Err(invalid());}
         if kind!="drag" && ["from_x","from_y","to_x","to_y"].iter().any(|key|args.contains_key(*key)){
@@ -283,7 +307,7 @@ impl Session {
                 if !matches!(direction,"up"|"down"){return Err(invalid());}
                 Action::Scroll{selector:string(&args,"selector",128)?.into(),direction:direction.into()}
             }
-            #[cfg(target_os="linux")]
+            #[cfg(any(target_os="linux",target_os="macos"))]
             "drag"=>{
                 if ["selector","value","keys","wait_ms"].iter().any(|key|args.contains_key(*key)){return Err(invalid());}
                 let coord=|key:&str|args.get(key).and_then(Value::as_u64).filter(|v|*v<4096)
@@ -298,16 +322,18 @@ impl Session {
                 let _selector=string(&args,"selector",128)?;
                 let _keys=string(&args,"keys",32)?;
                 Action::SendKeys {
-                    #[cfg(target_os="linux")]
+                    #[cfg(any(target_os="linux",target_os="macos"))]
                     selector:_selector.into(),
-                    #[cfg(target_os="linux")]
+                    #[cfg(any(target_os="linux",target_os="macos"))]
                     keys:_keys.into(),
                 }
             }
             _=>return Err(unsupported()),
         };
         let action_name=action.name();
-        if !self.backend.capabilities().actions.contains(&action_name)
+        if foreground{
+            if !self.backend.foreground_available(action_name){return Err(unsupported());}
+        }else if !self.backend.capabilities().actions.contains(&action_name)
             && !(action_name=="drag"&&self.backend.drag_client_bounds().is_some()
                 ||action_name=="set_value"&&self.backend.window_offers_edit()){
             return Err(unsupported());
@@ -326,7 +352,8 @@ impl Session {
                 self.verify()?;
             }
             json!({"completed":true})
-        }else{self.backend.action(&action)?};
+        }else if foreground{self.backend.foreground_action(&action)?}
+        else{self.backend.action(&action)?};
         result["action"]=json!(action.name());
         result["new_observation_required"]=json!(true);
         if settle>0{std::thread::sleep(Duration::from_millis(settle));}
@@ -376,6 +403,11 @@ pub fn attach(approval:LocalApproval,catalog:&mut Vec<ToolDefinition>,handlers:&
             if !schema_actions.contains(&name){schema_actions.push(name);}
         }
     }
+    if approval.session.selection.foreground{
+        for &name in approval.session.backend.foreground_actions(){
+            if !schema_actions.contains(&name){schema_actions.push(name);}
+        }
+    }
     let state=Arc::new(Mutex::new(approval.session));
     let windows=Arc::clone(&state);
     handlers.register("desktop_ui_windows",move|args|Ok(tool_result(
@@ -414,7 +446,9 @@ pub fn attach(approval:LocalApproval,catalog:&mut Vec<ToolDefinition>,handlers:&
             "to_y":{"type":"integer","minimum":0,"maximum":4095},
             "wait_ms":{"type":"integer","minimum":0,"maximum":10000},
             "settle_ms":{"type":"integer","minimum":0,"maximum":1000},
-            "observe_after":{"type":"string","enum":["none","tree","screenshot","both"],"default":"tree"}
+            "observe_after":{"type":"string","enum":["none","tree","screenshot","both"],"default":"tree"},
+            "delivery_mode":{"type":"string","enum":["background","foreground"],"default":"background",
+                "description":"Foreground requires distinct local owner consent and an offered action. Never a fallback."}
         }})));
 }
 

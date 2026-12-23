@@ -80,7 +80,7 @@ fn test_connection(number:u16)->XConnection {
     RustConnection::connect_to_stream(BoundedStream {inner,deadline:Mutex::new(Instant::now()+REQUEST_BUDGET),dead:Default::default()},0).unwrap()
 }
 fn selected(number:&str)->DedicatedWindow {
-    DedicatedWindow {desktop_name:format!("x11:{number}"),executable:fs::canonicalize(std::env::current_exe().unwrap()).unwrap(),
+    DedicatedWindow {foreground:false,desktop_name:format!("x11:{number}"),executable:fs::canonicalize(std::env::current_exe().unwrap()).unwrap(),
         class_name:"BridgeFixture".into(),title:"Approved fixture".into()}
 }
 fn create(connection:&XConnection,parent:Window,id:Window,title:&str,color:u32,composite:bool) {

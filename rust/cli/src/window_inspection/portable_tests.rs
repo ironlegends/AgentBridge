@@ -21,6 +21,11 @@ impl Backend for Fake {
         Ok(NativeSnapshot { elements:if options.tree {vec![json!({"ref":"control:1","role":"text"})]}else{vec![]},
             truncated:false, screenshot:None, screenshot_status:"unsupported" })
     }
+    fn foreground_actions(&self)->&'static [&'static str]{&["send_keys"]}
+    fn foreground_action(&mut self,_action:&Action)->io::Result<Value>{
+        self.writes.fetch_add(1,Ordering::SeqCst);
+        Ok(json!({"foreground_dispatched":true}))
+    }
     fn action(&mut self, action:&Action) -> io::Result<Value> {
         self.writes.fetch_add(1, Ordering::SeqCst);
         if let Action::SetValue { value, .. }=action { *self.last_value.lock().unwrap()=value.clone(); }
@@ -31,7 +36,7 @@ fn fixture() -> (Session, Arc<Mutex<String>>, Arc<AtomicUsize>, Arc<Mutex<String
     let identity=Arc::new(Mutex::new("original-window".to_owned()));
     let writes=Arc::new(AtomicUsize::new(0));
     let value=Arc::new(Mutex::new(String::new()));
-    let selection=DedicatedWindow { desktop_name:"fixture".into(),
+    let selection=DedicatedWindow { foreground:false,desktop_name:"fixture".into(),
         executable:std::env::current_exe().unwrap(), class_name:"ExactClass".into(), title:"Exact title".into() };
     let backend=Box::new(Fake { identity:identity.clone(),writes:writes.clone(),last_value:value.clone() });
     (Session {selection, backend, approved_identity:"original-window".into(),ticket:None,observation:None},
@@ -137,4 +142,28 @@ fn portable_selection_rejects_aliases_unbounded_labels_and_controls() {
     selection.title="exact".into();
     selection.executable=PathBuf::from("relative/path");
     assert!(selection.validate().is_err());
+}
+
+#[test]
+fn foreground_needs_local_grant_explicit_action_and_fresh_exact_window(){
+    let(mut session,identity,writes,_)=fixture();
+    let form=|window:&str,observation:&str|json!({"action":"send_keys","selector":"control:1","keys":"Enter",
+        "window_id":window,"computer_observation_id":observation,"observe_after":"none"});
+    let(window,obs)=observe(&mut session);
+    let mut action=form(&window,&obs);
+    action["delivery_mode"]=json!("foreground");
+    assert_eq!(session.action(args(action)).unwrap_err().to_string(),"WINDOW_FOREGROUND_NOT_APPROVED");
+    session.selection.foreground=true; // Fixture only, represents distinct local approval.
+    let(window,obs)=observe(&mut session);
+    assert!(session.action(args(form(&window,&obs))).is_err());
+    assert_eq!(writes.load(Ordering::SeqCst),0);
+    let(window,obs)=observe(&mut session);
+    let mut action=form(&window,&obs);action["delivery_mode"]=json!("foreground");
+    assert_eq!(session.action(args(action.clone())).unwrap()["foreground_dispatched"],true);
+    assert!(session.action(args(action)).is_err()); // one-shot observation
+    let(window,obs)=observe(&mut session);
+    *identity.lock().unwrap()="different-window".into();
+    let mut action=form(&window,&obs);action["delivery_mode"]=json!("foreground");
+    assert!(session.action(args(action)).is_err());
+    assert_eq!(writes.load(Ordering::SeqCst),1);
 }
