@@ -153,14 +153,16 @@ impl MacBinding<'_>{
 #[derive(Clone,Copy)]
 enum Binding<'a>{
     Workstation,
+    #[cfg(windows)]
+    NamedDesktop(&'a str),
     #[cfg_attr(not(target_os="linux"),allow(dead_code))]
     X11(X11Binding<'a>),
     #[cfg(target_os="macos")]
     Mac(MacBinding<'a>),
 }
-#[cfg(any(target_os="linux",target_os="macos"))]
+#[cfg(any(windows,target_os="linux",target_os="macos"))]
 struct LocalState(std::path::PathBuf);
-#[cfg(any(target_os="linux",target_os="macos"))]
+#[cfg(any(windows,target_os="linux",target_os="macos"))]
 impl Drop for LocalState {
     fn drop(&mut self){let _=std::fs::remove_dir_all(&self.0);}
 }
@@ -436,6 +438,11 @@ impl Worker {
     fn open(executable: &Path, state: &Path, target: Target, control:Control, binding:Binding<'_>, allowed:&dyn Fn()->bool) -> io::Result<Self> {
         let generation = crate::windows_tools::bundle::uuid().map_err(|_|refused("CUA_RANDOM_FAILURE"))?;
         let mut environment=BTreeMap::<OsString,OsString>::new();
+        #[cfg(windows)]
+        let named=if let Binding::NamedDesktop(name)=&binding{
+            environment.insert("CUA_AGENT_BRIDGE_NAMED_DESKTOP".into(),(*name).into());Some(*name)
+        }else{None};
+
         for key in ["SystemRoot","WINDIR","DISPLAY","WAYLAND_DISPLAY","XAUTHORITY","XDG_RUNTIME_DIR","DBUS_SESSION_BUS_ADDRESS","LANG"] {
             if let Some(value)=std::env::var_os(key) {environment.insert(key.into(),value);}
         }
@@ -483,7 +490,14 @@ impl Worker {
         {
             let mut state_guard=control.0.lock().map_err(|_|refused("CUA_STATE_UNAVAILABLE"))?;
             if state_guard.0 || state_guard.1.is_some() || !allowed(){return Err(refused("CUA_REVOKED"));}
-            state_guard.1=Some(ContainedLauncher.launch(&StdioLaunch{executable,arguments:&arguments,cwd:state,environment:&environment})?);
+            #[cfg(windows)]
+            let child=if let Some(desktop)=named {
+                let named_arguments:Vec<OsString>=arguments.iter().map(OsString::from).collect();
+                Box::new(crate::owned_children::OwnedChild::spawn_with_desktop(executable,&named_arguments,state,&environment,desktop)?) as Box<dyn StdioChild>
+            }else{ContainedLauncher.launch(&StdioLaunch{executable,arguments:&arguments,cwd:state,environment:&environment})?};
+            #[cfg(not(windows))]
+            let child=ContainedLauncher.launch(&StdioLaunch{executable,arguments:&arguments,cwd:state,environment:&environment})?;
+            state_guard.1=Some(child);
         }
         let process=control;
         let mut worker = Self { process,generation,next:0,target,selectors:BTreeMap::new(),drag_offer:None,strict_x11:matches!(binding,Binding::X11(_)),idle:None };
@@ -508,7 +522,7 @@ impl Worker {
             if Instant::now()>=deadline{return Err(refused("CUA_TIMEOUT"));}
             let mut slot=self.process.0.lock().map_err(|_|refused("CUA_STATE_UNAVAILABLE"))?;
             if slot.0 || !allowed() {self.process.signal_drag_stop();return Err(refused("CUA_REVOKED"));}
-            if written==0 && matches!(name,Some("click"|"set_value"|"scroll"|"drag"|"press_key")) {slot.2=true;}
+            if written==0 && matches!(name,Some("click"|"set_value"|"scroll"|"drag"|"press_key"|"type_text")) {slot.2=true;}
             let process=slot.1.as_deref_mut().ok_or_else(||refused("CUA_REVOKED"))?;
             if written<bytes.len() { match process.write_stdin(&bytes[written..]) {
                 Ok(0)=>return Err(refused("CUA_PIPE_CLOSED")),Ok(n)=>written+=n,
@@ -657,12 +671,14 @@ fn project_tree(frame:&Value,maximum:usize,interactive:bool,selectors:&mut Selec
                 _=>false,
             };
             let edit=role=="Edit" && row["is_password"]==false && offers("set_value");
-            let scroll=row["is_password"]!=true && (offers("scroll") || (role=="ScrollBar" && offers("set_value")));
-            if let Some(token)=row["element_token"].as_str().filter(|token|(click||edit||scroll)&&token.len()<=80){
+            let named=frame["agent_bridge_named_desktop"]==true;
+            let scroll=row["is_password"]!=true && (if named{offers("agent_bridge_named_scroll")}else{offers("scroll") || (role=="ScrollBar" && offers("set_value"))});
+            let keys=named&&role=="Edit"&&row["is_password"]==false&&offers("agent_bridge_named_keys");
+            if let Some(token)=row["element_token"].as_str().filter(|token|(click||edit||scroll||keys)&&token.len()<=80){
                 let selector=format!("cua:{}",elements.len());
-                selectors.insert(selector.clone(),Selector{token:token.to_owned(),click,edit,scroll,keys:false});
+                selectors.insert(selector.clone(),Selector{token:token.to_owned(),click,edit,scroll,keys});
                 projected.insert("selector".into(),json!(selector));
-                let actions=[("invoke",click),("click",click),("set_value",edit),("scroll",scroll)];
+                let actions=[("invoke",click),("click",click&&!named),("set_value",edit),("scroll",scroll),("send_keys",keys)];
                 projected.insert("actions".into(),json!(actions.into_iter().filter_map(|(name,yes)|yes.then_some(name)).collect::<Vec<_>>()));
             }
         }
@@ -700,6 +716,20 @@ mod tests {
         r["structuredContent"]["screenshot_composited"]=json!(true);
         assert!(read_view(&r,target,&opts,&mut selectors).is_err());
     }
+    #[test] fn named_window_projects_only_private_observed_actions(){
+        let frame=json!({"agent_bridge_named_desktop":true,"elements":[
+            {"role":"Edit","enabled":true,"is_password":false,"element_token":"first","actions":["set_value","agent_bridge_named_keys","agent_bridge_named_scroll"]},
+            {"role":"Edit","enabled":true,"is_password":true,"element_token":"secret","actions":["agent_bridge_named_keys"]},
+            {"role":"Button","enabled":true,"element_token":"button","actions":["invoke"]},
+            {"role":"Edit","enabled":true,"is_password":false,"element_token":"other","actions":[]}]});
+        let mut selectors=BTreeMap::new();
+        let tree=project_tree(&frame,4,false,&mut selectors).unwrap();
+        assert_eq!(tree["elements"][0]["actions"],json!(["set_value","scroll","send_keys"]));
+        assert!(tree["elements"][1].get("selector").is_none());
+        assert_eq!(tree["elements"][2]["actions"],json!(["invoke"]));
+        assert!(tree["elements"][3].get("selector").is_none());
+        assert_eq!(selectors.len(),2);
+    }
     #[test] fn only_approved_window_and_projection(){
         let t=Target{pid:3.try_into().unwrap(),window:4.try_into().unwrap()};
         let mut reply=json!({"content":[{"type":"text","text":"ignored"}],"structuredContent":{
@@ -719,5 +749,72 @@ mod tests {
         reply["structuredContent"]["window_id"]=json!(7);assert!(read_view(&reply,t,&opts,&mut BTreeMap::new()).is_err());
         reply["structuredContent"]["window_id"]=json!(4);reply["content"][0]["type"]=json!("image");
         assert!(read_view(&reply,t,&opts,&mut BTreeMap::new()).is_err());
+    }
+}
+
+#[cfg(windows)]
+pub(crate) struct NamedDesktopWorker {
+    worker:Worker,
+    _pins:Vec<std::fs::File>,
+    _image:Image,
+    _state:LocalState,
+}
+#[cfg(windows)]
+impl NamedDesktopWorker{
+    pub(crate) fn open(desktop:&str,target:Target,allowed:&dyn Fn()->bool)->io::Result<Self>{
+        if !allowed(){return Err(refused("CUA_REVOKED"))}
+        let image_root=std::env::current_exe()?.parent().ok_or_else(||refused("CUA_RESOURCE_PATH"))?.join("cua-runtime");
+        let image=Image::verify(&crate::windows_tools::bundle::ordinary(&image_root).map_err(|_|refused("CUA_RESOURCE_PATH"))?)?;
+        let path=std::env::temp_dir().join(format!("agent-bridge-named-cua-{}",crate::windows_tools::bundle::uuid().map_err(|_|refused("CUA_RANDOM_FAILURE"))?));
+        std::fs::create_dir(&path)?;
+        let cleanup=LocalState(path.clone());
+        let (state,pins)=crate::windows_tools::bundle::private_directory(&path).map_err(|_|refused("CUA_PRIVATE_STATE_REQUIRED"))?;
+        let worker=Worker::open(&image.executable,&state,target,Control::default(),Binding::NamedDesktop(desktop),allowed)?;
+        Ok(Self{worker,_pins:pins,_image:image,_state:cleanup})
+    }
+    pub(crate) fn snapshot(&mut self,options:&Options,allowed:&dyn Fn()->bool)->io::Result<View>{
+        let target=self.worker.target;
+        if !options.tree&&!options.screenshot {
+            self.worker.bound_idle(Duration::from_secs(30))?;
+            return Ok(View{tree:None,png:None,owned_windows:Vec::new(),drag_bounds:None});
+        }
+        let reply=self.worker.exchange("call",Some("get_window_state"),json!({"pid":target.pid,"window_id":target.window,
+            "tree_format":"elements","include_accessibility_tree":options.tree,"include_screenshot":options.screenshot,
+            "max_image_dimension":MAX_PNG_EDGE,"max_elements":options.maximum,"timeout_ms":1200}),allowed)?;
+        let frame=&reply["structuredContent"];
+        if frame["agent_bridge_named_desktop"]!=true{return Err(refused("CUA_NAMED_SCOPE_REQUIRED"))}
+        let reduced=Options{tree:options.tree,interactive:options.interactive,maximum:options.maximum,
+            screenshot:options.screenshot&&frame.get("screenshot_error").is_none()};
+        let view=read_view(&reply,target,&reduced,&mut self.worker.selectors)?;
+        if !view.owned_windows.is_empty(){return Err(refused("CUA_NAMED_WINDOW_HAS_POPUP"));}
+        self.worker.bound_idle(Duration::from_secs(30))?;
+        Ok(view)
+    }
+    pub(crate) fn effect(&mut self,selector:&str,effect:&Effect,allowed:&dyn Fn()->bool)->io::Result<bool>{
+        self.worker.effect(selector,effect,allowed)
+    }
+    pub(crate) fn keys_or_scroll(&mut self,selector:Option<&str>,keys:Option<(&str,bool)>,
+        direction:Option<&str>,to:Option<&str>,allowed:&dyn Fn()->bool)->io::Result<bool>{
+        let target=self.worker.target;
+        let mut args=json!({"pid":target.pid,"window_id":target.window,"delivery_mode":"background"});
+        if let Some(selector)=selector{
+            let sel=self.worker.selectors.remove(selector).ok_or_else(||refused("CUA_UNKNOWN_SELECTOR"))?;
+            if if keys.is_some(){!sel.keys}else{!sel.scroll}{return Err(refused("CUA_SELECTOR_ACTION_UNSUPPORTED"));}
+            args["element_token"]=json!(sel.token);
+        }else if keys.is_some(){return Err(refused("CUA_UNKNOWN_SELECTOR"));}
+        let (tool,summary)=if let Some((text,literal))=keys{
+            args["text"]=json!(text);args["literal"]=json!(literal);
+            ("type_text","Agent Bridge submitted scoped Edit keys")
+        }else{
+            args["direction"]=json!(direction.unwrap_or(if to==Some("top"){"up"}else{"down"}));
+            if let Some(to)=to{args["agent_bridge_to"]=json!(to);}
+            ("scroll","Agent Bridge submitted scoped window scroll")
+        };
+        let reply=self.worker.exchange("call",Some(tool),args,allowed)?;
+        let receipt=&reply["structuredContent"];
+        if receipt["route"]!="synthetic_events"||receipt["effect"]!="unverifiable"||receipt["summary"]!=summary{
+            return Err(refused("CUA_NAMED_RECEIPT"));
+        }
+        Ok(false)
     }
 }

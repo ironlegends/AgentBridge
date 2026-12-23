@@ -553,16 +553,27 @@ impl Process {
         executable: &Path, arguments: &[OsString], cwd: &Path,
         environment: &BTreeMap<OsString, OsString>,
     ) -> io::Result<Self> {
-        Self::check_launch(executable, cwd)?;
-        let mut command = literal_command_line(executable, arguments)?;
-        let mut block = exact_environment_block(environment)?;
-        Self::spawn_prepared(executable, &mut command, cwd, Some(&mut block), false)
+        Self::spawn_with_desktop(executable,arguments,cwd,environment,None)
+    }
+
+    pub(super) fn spawn_with_desktop(executable:&Path,arguments:&[OsString],cwd:&Path,
+        environment:&BTreeMap<OsString,OsString>,desktop:Option<&str>)->io::Result<Self>{
+        Self::check_launch(executable,cwd)?;
+        let mut command=literal_command_line(executable,arguments)?;
+        let mut block=exact_environment_block(environment)?;
+        Self::spawn_prepared_on_desktop(executable,&mut command,cwd,Some(&mut block),false,desktop)
     }
 
     pub(super) fn spawn_prepared(
         executable: &Path, command: &mut [u16], cwd_path: &Path,
         environment: Option<&mut [u16]>, visible_console: bool,
     ) -> io::Result<Self> {
+        Self::spawn_prepared_on_desktop(executable,command,cwd_path,environment,visible_console,None)
+    }
+
+    fn spawn_prepared_on_desktop(executable:&Path,command:&mut[u16],cwd_path:&Path,
+        environment:Option<&mut[u16]>,visible_console:bool,desktop:Option<&str>)->io::Result<Self>{
+        let mut desktop=desktop.map(|name|wide(std::ffi::OsStr::new(name))).transpose()?;
         if !executable.is_absolute() || !cwd_path.is_absolute()
             || command.last() != Some(&0) || command.len() > 32_767
             || command[..command.len().saturating_sub(1)].contains(&0)
@@ -579,6 +590,7 @@ impl Process {
         let attributes = Attributes::new(handles, job.raw())?;
         let mut startup: STARTUPINFOEXW = unsafe { zeroed() };
         startup.StartupInfo.cb = size_of::<STARTUPINFOEXW>() as u32;
+        startup.StartupInfo.lpDesktop=desktop.as_mut().map_or(ptr::null_mut(),|name|name.as_mut_ptr());
         if let Some([input, output, error]) = handles {
             startup.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
             startup.StartupInfo.hStdInput = input;

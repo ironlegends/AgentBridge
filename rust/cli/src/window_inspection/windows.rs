@@ -1,12 +1,6 @@
-//! Local consent pins one named-desktop work window and its process/thread
-//! incarnation. Observations expose bounded native child controls or a PNG of
-//! only that selected HWND. Actions use bounded control messages, never global
-//! mouse, keyboard, desktop pixels or general UI Automation.
-//!
-//! Only the explicit LOCAL stdio startup option may request the exact target;
-//! confirmation is a native Windows Yes/No dialog, defaulting to No. MCP
-//! traffic has no operation for selecting a target or requesting consent.
-
+//! A locally approved named Windows desktop and one window incarnation.
+//! Native primitives authorize and pin the desktop; the pinned Cua driver
+//! alone performs inspection, capture and approved window effects.
 use agent_bridge_gateway::{ToolCallResult, ToolDefinition, ToolMapHandler};
 use serde_json::{json, Map, Value};
 use std::io;
@@ -172,7 +166,7 @@ struct Observation {
     identity: Identity,
     issued: Instant,
     lease_id: Option<String>,
-    controls: Vec<native::ControlRef>,
+    worker: crate::cua_driver::NamedDesktopWorker,
 }
 
 struct ActiveLease {
@@ -377,26 +371,30 @@ impl Session {
         }
         self.verify_active_lease()?;
         let id = native::new_id()?;
-        let (result, controls) = snapshot_value(&observed, &ticket.opaque_id,
-            &id, &self.selection, with_tree, screenshot, interactive, maximum as usize)?;
+        let (result, worker) = snapshot_value(&observed, &ticket.opaque_id,
+            &id, &self.selection, with_tree, screenshot, interactive, maximum as usize,
+            &||self.allowed(_transient.as_ref()))?;
         // A modal dialog, reparented child or replacement window must never
         // inherit the ticket simply because the caption happens to match.
-        if native::foreground(&self.selection)?.identity != self.approved_identity {
-            return Err(denied());
-        }
+        if !self.allowed(_transient.as_ref()) {return Err(denied());}
         self.observation = Some(Observation {
             opaque_id: id, window_id: ticket.opaque_id,
             identity: observed.identity, issued: Instant::now(),
-            lease_id: ticket.lease_id, controls,
+            lease_id: ticket.lease_id, worker,
         });
         Ok(result)
     }
 
-    /// One serialized, observation-scoped operation. Physical input remains
-    /// unavailable; only native Button.invoke, Edit.set_value and wait work.
+    fn allowed(&self,transient:Option<&native::DesktopLease>)->bool{
+        self.verify_active_lease().is_ok()
+            && transient.is_none_or(|lease|lease.verify(&self.selection).is_ok())
+            && native::foreground(&self.selection).is_ok_and(|window|window.identity==self.approved_identity)
+    }
+
+    /// One serialized observation-scoped operation through Cua only.
     fn action(&mut self, args: Map<String, Value>) -> io::Result<Value> {
         self.expire_lease();
-        let previous = self.observation.take().ok_or_else(denied)?;
+        let mut previous = self.observation.take().ok_or_else(denied)?;
         self.ticket = None;
         if args.keys().any(|key| !matches!(key.as_str(),
             "action" | "window_id" | "computer_observation_id"
@@ -435,49 +433,37 @@ impl Session {
         }
         self.verify_active_lease()?;
 
-        match parse_ui_action(action, &args)? {
-            ParsedUiAction::Invoke { selector } => {
-                native::act(&self.selection,&previous.identity,
-                    &previous.controls,selector,"invoke",None)?;
-                if settle > 0 {std::thread::sleep(Duration::from_millis(settle));}
-            }
-            ParsedUiAction::SetValue { selector, value } => {
-                native::act(&self.selection,&previous.identity,
-                    &previous.controls,selector,"set_value",Some(value))?;
-                if settle > 0 {std::thread::sleep(Duration::from_millis(settle));}
-            }
-            ParsedUiAction::Wait => {
+        let allowed=||self.allowed(_transient.as_ref());
+        let uncertain=|_:io::Error|io::Error::other("WINDOW_ACTION_OUTCOME_UNCERTAIN");
+        use crate::cua_driver::Effect;
+        let verified=match parse_ui_action(action,&args)?{
+            ParsedUiAction::Invoke{selector}=>previous.worker.effect(selector,&Effect::Invoke,&allowed).map_err(uncertain)?,
+            ParsedUiAction::SetValue{selector,value}=>previous.worker.effect(selector,&Effect::Edit(value.to_owned()),&allowed).map_err(uncertain)?,
+            ParsedUiAction::Scroll{selector,direction,to}=>previous.worker.keys_or_scroll(selector,None,direction,to,&allowed).map_err(uncertain)?,
+            ParsedUiAction::SendKeys{selector,keys,verbatim}=>previous.worker.keys_or_scroll(Some(selector),Some((keys,verbatim)),None,None,&allowed).map_err(uncertain)?,
+            ParsedUiAction::Wait=>{
                 let start=Instant::now();
-                loop {
-                    if let Ok(observed)=native::foreground(&self.selection) {
-                        if observed.identity != previous.identity
-                            || observed.identity != self.approved_identity {
-                            return Err(denied());
-                        }
+                loop{
+                    if let Ok(observed)=native::foreground(&self.selection){
+                        if observed.identity!=previous.identity||observed.identity!=self.approved_identity{return Err(denied());}
                         break;
                     }
                     let remaining=Duration::from_millis(wait).saturating_sub(start.elapsed());
-                    if remaining.is_zero() {return Err(denied());}
+                    if remaining.is_zero(){return Err(denied());}
                     std::thread::sleep(remaining.min(Duration::from_millis(100)));
                 }
-            }
-            ParsedUiAction::Scroll { selector, direction, to } => {
-                native::scroll(&self.selection,&previous.identity,&previous.controls,
-                    selector,direction,to)?;
-                if settle > 0 {std::thread::sleep(Duration::from_millis(settle));}
-            }
-            ParsedUiAction::SendKeys { selector, keys, verbatim } => {
-                native::send_keys(&self.selection,&previous.identity,&previous.controls,
-                    selector,keys,verbatim)?;
-                if settle > 0 {std::thread::sleep(Duration::from_millis(settle));}
-            }
-        }
+                true
+            },
+        };
+        // The consumed driver observation is never reused, even on refusal.
+        drop(previous.worker);
+        if action!="wait"&&settle>0{std::thread::sleep(Duration::from_millis(settle));}
 
         // An action can legitimately close/rename its own approved window.
         // Report performed, but do NOT mint a successor capability for any
         // different HWND/process/thread incarnation or non-foreground app.
         let mut result=json!({"action":action,"completed":true,
-            "transport":"bounded_selected_window_message",
+            "transport":"cua_exact_window","effect_verified":verified,
             "new_observation_required":true});
         if after=="none" {return Ok(result);}
         let Ok(observed)=native::foreground(&self.selection) else {
@@ -492,16 +478,16 @@ impl Session {
         let id=native::new_id()?;
         let include_tree=matches!(after,"tree"|"both");
         let screenshot=matches!(after,"screenshot"|"both");
-        let (snapshot,controls)=snapshot_value(
+        let (snapshot,worker)=snapshot_value(
             &observed,&previous.window_id,&id,&self.selection,
-            include_tree,screenshot,true,80)?;
-        if native::foreground(&self.selection)?.identity!=self.approved_identity {
+            include_tree,screenshot,true,80,&||self.allowed(_transient.as_ref()))?;
+        if !self.allowed(_transient.as_ref()) {
             result["snapshot_status"]=json!("stale_after_action");
             return Ok(result);
         }
         self.observation=Some(Observation {
             opaque_id:id,window_id:previous.window_id,identity:observed.identity,
-            issued:Instant::now(),lease_id:previous.lease_id,controls,
+            issued:Instant::now(),lease_id:previous.lease_id,worker,
         });
         result["snapshot"]=snapshot;
         Ok(result)
@@ -509,43 +495,36 @@ impl Session {
 }
 
 fn snapshot_value(
-    observed: &WindowObservation, window_id: &str, observation_id: &str,
-    selection: &DedicatedWindow, include_tree: bool, include_screenshot: bool,
-    interactive_only: bool, maximum: usize,
-) -> io::Result<(Value, Vec<native::ControlRef>)> {
-    let captured_at_unix_ms = u64::try_from(
-        SystemTime::now().duration_since(UNIX_EPOCH)
-            .map_err(|_| denied())?.as_millis()
-    ).map_err(|_| denied())?;
-    let (elements, refs, truncated) = if include_tree {
-        let result = native::controls(selection, &observed.identity, maximum, interactive_only)?;
-        (result.nodes, result.refs, result.truncated)
-    } else { (Vec::new(), Vec::new(), false) };
+    observed:&WindowObservation,window_id:&str,observation_id:&str,
+    selection:&DedicatedWindow,include_tree:bool,include_screenshot:bool,
+    interactive_only:bool,maximum:usize,allowed:&dyn Fn()->bool,
+)->io::Result<(Value,crate::cua_driver::NamedDesktopWorker)>{
+    use crate::cua_driver::{NamedDesktopWorker,Options,Target};
+    let target=Target{
+        pid:observed.identity.process_id.try_into().map_err(|_|denied())?,
+        window:(observed.identity.hwnd as usize as u64).try_into().map_err(|_|denied())?,
+    };
+    let mut worker=NamedDesktopWorker::open(&selection.desktop_name,target,allowed)?;
+    let view=worker.snapshot(&Options{tree:include_tree,screenshot:include_screenshot,interactive:interactive_only,maximum},allowed)?;
+    if !allowed(){return Err(denied());}
+    let captured_at_unix_ms=SystemTime::now().duration_since(UNIX_EPOCH).map_err(|_|denied())?.as_millis() as u64;
+    let tree=view.tree.unwrap_or_default();
     let mut snapshot=json!({
-        "captured_at_unix_ms":captured_at_unix_ms,
-        "window":observed.summary(window_id,selection),
-        "elements":elements,
-        "elements_truncated":truncated,
-        "semantic_tree_status":if include_tree {"win32_native_controls"} else {"not_requested"},
-        "screenshot_status":"not_requested",
+        "captured_at_unix_ms":captured_at_unix_ms,"window":observed.summary(window_id,selection),
+        "elements":tree.get("elements").cloned().unwrap_or_else(||json!([])),
+        "elements_truncated":tree["truncated"]==true,
+        "semantic_tree_status":if include_tree{"cua_exact_window"}else{"not_requested"},
+        "screenshot_status":if include_screenshot{"unsupported_for_selected_window"}else{"not_requested"},
         "computer_observation_id":observation_id,
-        "action_capability":true,
-        "supported_actions":["wait","invoke","set_value","scroll","send_keys"],
+        "action_capability":true,"supported_actions":["wait","invoke","set_value","scroll","send_keys"],
         "targeted_win32_actions_only":true
     });
-    if include_screenshot {
-        match native::screenshot(selection,&observed.identity) {
-            Ok((png,width,height)) => {
-                snapshot["screenshot_status"]=json!("captured_selected_window_only");
-                snapshot["screenshot"]=json!({
-                    "mime_type":"image/png","data_base64":png,
-                    "width":width,"height":height,"source":"selected_window_wm_print"
-                });
-            }
-            Err(_) => snapshot["screenshot_status"]=json!("unsupported_for_selected_window"),
-        }
+    if let Some((png,width,height))=view.png{
+        snapshot["screenshot_status"]=json!("captured_selected_window_only");
+        snapshot["screenshot"]=json!({"mime_type":"image/png","data_base64":png,
+            "width":width,"height":height,"source":"cua_exact_window"});
     }
-    Ok((snapshot,refs))
+    Ok((snapshot,worker))
 }
 
 fn number_arg(args: &Map<String,Value>, key: &str, default: u64, maximum: u64) -> io::Result<u64> {
@@ -630,6 +609,8 @@ pub fn attach(
                 ToolCallResult::tool_error("REQUIRES_FOREGROUND_INPUT"),
             Err(error) if error.kind() == io::ErrorKind::Unsupported =>
                 ToolCallResult::tool_error("WINDOW_ACTION_UNSUPPORTED"),
+            Err(error) if error.to_string()=="WINDOW_ACTION_OUTCOME_UNCERTAIN"=>
+                ToolCallResult::tool_error("WINDOW_ACTION_OUTCOME_UNCERTAIN"),
             Err(error) if error.kind() == io::ErrorKind::TimedOut =>
                 ToolCallResult::tool_error("WINDOW_ACTION_TIMEOUT"),
             Err(_) => ToolCallResult::tool_error("WINDOW_ACTION_REFUSED"),
@@ -647,7 +628,7 @@ pub fn attach(
     ));
     catalog.push(ToolDefinition::new(
         "desktop_ui_snapshot",
-        Some("Inspect only the exact locally approved work window: bounded Win32 native control tree and optional window-only WM_PRINT PNG. No unrelated HWND or desktop capture.".into()),
+        Some("Inspect only the exact locally approved work window: bounded Cua control tree and optional window-only PNG. No unrelated HWND or desktop capture.".into()),
         json!({"type":"object","additionalProperties":false,"required":["window_id"],"properties":{
             "window_id":{"type":"string","minLength":36,"maxLength":36},
             "app":{"type":"string","minLength":1,"maxLength":256},
@@ -702,49 +683,6 @@ pub fn attach(
 #[path = "../window_inspection_win32.rs"]
 mod native;
 
-#[cfg(not(windows))]
-mod native {
-    use super::*;
-    #[derive(Clone)]
-    pub(super) struct ControlRef;
-    pub(super) struct Tree {
-        pub(super) nodes: Vec<Value>,
-        pub(super) refs: Vec<ControlRef>,
-        pub(super) truncated: bool,
-    }
-    pub(super) fn controls(_: &DedicatedWindow, _: &Identity, _: usize, _: bool)
-        -> io::Result<Tree> { Err(denied()) }
-    pub(super) fn screenshot(_: &DedicatedWindow, _: &Identity)
-        -> io::Result<(String,usize,usize)> { Err(denied()) }
-    pub(super) fn act(_: &DedicatedWindow, _: &Identity, _: &[ControlRef],
-        _: &str, _: &str, _: Option<&str>) -> io::Result<()> { Err(denied()) }
-    pub(super) fn scroll(_: &DedicatedWindow, _: &Identity, _: &[ControlRef],
-        _: Option<&str>, _: Option<&str>, _: Option<&str>) -> io::Result<()> { Err(denied()) }
-    pub(super) fn send_keys(_: &DedicatedWindow, _: &Identity, _: &[ControlRef],
-        _: &str, _: &str, _: bool) -> io::Result<()> { Err(denied()) }
-    pub(super) struct DesktopLease;
-    impl DesktopLease {
-        pub(super) fn acquire(_: &DedicatedWindow) -> io::Result<Self> { Err(denied()) }
-        pub(super) fn is_expired(&self) -> bool { true }
-        pub(super) fn verify(&self, _: &DedicatedWindow) -> io::Result<()> { Err(denied()) }
-        pub(super) fn release(self) -> io::Result<()> { Err(denied()) }
-    }
-    pub(super) fn desktop_availability(_: &DedicatedWindow) -> DesktopAvailability {
-        DesktopAvailability::Unavailable
-    }
-    pub(super) fn confirm_local_dialog(_: &DedicatedWindow, _: &Identity) -> io::Result<()> {
-        Err(denied())
-    }
-    pub(super) fn verify_selected_identity(_: &DedicatedWindow, _: &Identity) -> io::Result<()> {
-        Err(denied())
-    }
-    pub(super) fn foreground(_: &DedicatedWindow) -> io::Result<WindowObservation> {
-        Err(denied())
-    }
-    pub(super) fn new_id() -> io::Result<String> {
-        Err(denied())
-    }
-}
 #[derive(Debug, PartialEq, Eq)]
 enum ParsedUiAction<'a> {
     Invoke { selector: &'a str },
@@ -875,4 +813,68 @@ mod action_guard_tests {
             ParsedUiAction::SendKeys { selector: "control:1", keys: "abc", verbatim: true }
         );
     }
+}
+#[cfg(all(test,feature="qualification"))]
+#[test]
+#[ignore = "requires pinned named-desktop QA fixture, foreground selection and Cua runtime"]
+fn named_desktop_cua_fixture_preserves_controls_and_scope(){
+    let (executable,_image_pin)=crate::test_process_fixture::native_gui_fixture();
+    let selected=DedicatedWindow{desktop_name:std::env::var("AB_NAMED_CUA_QA_DESKTOP").unwrap(),
+        executable,class_name:"AB_CUA_NAMED_QA_V1".into(),title:"Agent Bridge Named CUA QA".into()};
+    selected.validate().unwrap();
+    let state_path=PathBuf::from(std::env::var_os("AB_NAMED_CUA_QA_STATE").unwrap());
+    let identity=native::foreground(&selected).unwrap().identity;
+    let mut session=Session{selection:selected,approved_identity:identity,ticket:None,observation:None,lease:None,last_free_status:None};
+    let args=|value:Value|value.as_object().unwrap().clone();
+    assert_eq!(session.desktop(args(json!({"action":"status"}))).unwrap()["status"],"free");
+    let lease=session.desktop(args(json!({"action":"start","desktop_number":2}))).unwrap()["lease_id"].clone();
+    fn captured(session:&mut Session,lease:&Value,image:bool)->Value{
+        let list=session.windows(json!({"agent_desktop_lease_id":lease}).as_object().unwrap().clone()).unwrap();
+        session.snapshot(json!({"window_id":list[0]["window_id"],"agent_desktop_lease_id":lease,
+            "include_tree":true,"include_screenshot":image,"max_elements":200,"interactive_only":false}).as_object().unwrap().clone()).unwrap()
+    }
+    fn action(session:&mut Session,lease:&Value,snapshot:&Value,id:&str,mut effect:Value)->Value{
+        let row=snapshot["elements"].as_array().unwrap().iter()
+            .find(|row|row["automationId"]==id).expect("expected exact native control");
+        assert!(row["selector"].is_string(),"missing action on {id}");
+        effect["selector"]=row["selector"].clone();effect["window_id"]=snapshot["window"]["window_id"].clone();
+        effect["computer_observation_id"]=snapshot["computer_observation_id"].clone();
+        effect["agent_desktop_lease_id"]=lease.clone();effect["observe_after"]=json!("none");
+        session.action(effect.as_object().unwrap().clone()).unwrap()
+    }
+    let read=||serde_json::from_slice::<Value>(&std::fs::read(&state_path).unwrap()).unwrap();
+    let snap=captured(&mut session,&lease,true);
+    assert_eq!(snap["screenshot_status"],"captured_selected_window_only");
+    assert!(snap["elements"].as_array().unwrap().iter().all(|r|r["automationId"]!="1201"));
+    assert!(snap["elements"].as_array().unwrap().iter().filter(|r|r["automationId"]=="1103").all(|r|r.get("selector").is_none()));
+    action(&mut session,&lease,&snap,"1101",json!({"action":"set_value","value":"hello"}));
+    let snap=captured(&mut session,&lease,false);
+    action(&mut session,&lease,&snap,"1101",json!({"action":"send_keys","keys":"{END}_ab{BACKSPACE}"}));
+    std::thread::sleep(Duration::from_millis(180));
+    assert_eq!(read()["edit"],"hello_a");
+    assert!(session.action(args(json!({"action":"send_keys","window_id":snap["window"]["window_id"],
+        "computer_observation_id":snap["computer_observation_id"],"keys":"repeat"}))).is_err());
+    let snap=captured(&mut session,&lease,false);
+    action(&mut session,&lease,&snap,"1101",json!({"action":"set_value","value":""}));
+    let snap=captured(&mut session,&lease,false);
+    action(&mut session,&lease,&snap,"1101",json!({"action":"send_keys","keys":"{ENTER}","verbatim":true}));
+    std::thread::sleep(Duration::from_millis(180));assert_eq!(read()["edit"],"{ENTER}");
+    let snap=captured(&mut session,&lease,false);
+    action(&mut session,&lease,&snap,"1102",json!({"action":"scroll","direction":"down"}));
+    std::thread::sleep(Duration::from_millis(180));assert!(read()["line"].as_u64().unwrap()>0);
+
+    let snap=captured(&mut session,&lease,false);
+    action(&mut session,&lease,&snap,"1102",json!({"action":"scroll","to":"bottom"}));
+    std::thread::sleep(Duration::from_millis(180));assert!(read()["line"].as_u64().unwrap()>0);
+    let snap=captured(&mut session,&lease,false);
+    action(&mut session,&lease,&snap,"1102",json!({"action":"scroll","to":"top"}));
+    std::thread::sleep(Duration::from_millis(180));assert_eq!(read()["line"],0);
+    let snap=captured(&mut session,&lease,false);
+    action(&mut session,&lease,&snap,"1104",json!({"action":"invoke"}));
+    std::thread::sleep(Duration::from_millis(180));assert_eq!(read()["clicks"],1);
+    assert_eq!(read()["password"],"protected-marker");assert_eq!(read()["sibling"],"untouched-sibling");
+    let before=captured(&mut session,&lease,false);
+    session.desktop(args(json!({"action":"stop","lease_id":lease}))).unwrap();
+    assert!(session.action(args(json!({"window_id":before["window"]["window_id"],
+        "computer_observation_id":before["computer_observation_id"],"action":"wait"}))).is_err());
 }

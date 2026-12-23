@@ -1,5 +1,5 @@
 //! Native window adapters share the existing public selection API.
-//! Windows retains its original implementation and consent flow unchanged.
+//! Windows retains its local consent and desktop lease; Cua supplies window effects.
 #[cfg(windows)]
 #[path = "window_inspection/windows.rs"]
 mod windows;
