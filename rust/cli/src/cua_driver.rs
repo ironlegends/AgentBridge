@@ -9,6 +9,9 @@ use std::path::Path;
 use std::sync::{Arc,Mutex};
 use std::time::{Duration, Instant};
 
+#[cfg(target_os="macos")]
+mod macos_install;
+
 const VERSION: &str = "0.85.0";
 const HOST: &str = "org.agentbridge.desktop";
 const LIMIT: u64 = 4 * 1024 * 1024;
@@ -56,8 +59,11 @@ impl Image {
         if !root.is_absolute() {return Err(refused("CUA_RESOURCE_PATH"));}
         let pin=|p:&Path,dir:bool|crate::windows_tools::bundle::pin(p,dir).map_err(|_|refused("CUA_RESOURCE_PIN_FAILED"));
         let mut pins=Vec::new();
-        for parent in root.ancestors().filter(|p|p.parent().is_some()).collect::<Vec<_>>().into_iter().rev() {
-            pins.push(if parent==root {pin(parent,true)?} else {crate::windows_tools::bundle::pin_ancestor(parent).map_err(|_|refused("CUA_RESOURCE_PIN_FAILED"))?});
+        for parent in root.ancestors().filter(|p|cfg!(target_os="macos") || p.parent().is_some()).collect::<Vec<_>>().into_iter().rev() {
+            let dir=if parent==root {pin(parent,true)?} else {crate::windows_tools::bundle::pin_ancestor(parent).map_err(|_|refused("CUA_RESOURCE_PIN_FAILED"))?};
+            // Authorize the directory before using it to reach the next path component.
+            #[cfg(target_os="macos")] macos_install::immutable(&dir)?;
+            pins.push(dir);
         }
         #[allow(unused_mut)] let mut executable_path=root.join(executable);
 
@@ -66,7 +72,9 @@ impl Image {
             if !FILES.iter().any(|(n,_)|name.to_str()==Some(*n)){return Err(refused("CUA_UNEXPECTED_RESOURCE"));}
         }
         for (name,digest) in FILES {
-            let mut file=pin(&root.join(name),false)?;let mut hash=Sha256::new();
+            let mut file=pin(&root.join(name),false)?;
+            #[cfg(target_os="macos")] macos_install::immutable(&file)?;
+            let mut hash=Sha256::new();
             let mut buf=[0;65536];
             if file.metadata()?.len()>256*1024*1024{return Err(refused("CUA_IMAGE_SIZE"));}
             #[cfg(target_os="linux")]
@@ -86,15 +94,6 @@ impl Image {
                 let fd=sealed.as_raw_fd();
                 if unsafe{libc::fcntl(fd,libc::F_ADD_SEALS,libc::F_SEAL_SHRINK|libc::F_SEAL_GROW|libc::F_SEAL_WRITE|libc::F_SEAL_SEAL)}<0{return Err(io::Error::last_os_error());}
                 executable_path=format!("/proc/self/fd/{fd}").into();pins.push(sealed);
-            }
-        }
-        #[cfg(target_os="macos")]
-        {
-            use std::os::unix::fs::MetadataExt;
-            if unsafe{libc::geteuid()}==0
-                || pins.iter().any(|f|f.metadata().map_or(true,|m|m.uid()!=0 || m.mode()&0o022!=0))
-            {
-                return Err(refused("CUA_IMMUTABLE_INSTALL_REQUIRED"));
             }
         }
         Ok(Self{executable:executable_path,_pins:pins})
