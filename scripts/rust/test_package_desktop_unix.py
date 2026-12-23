@@ -7,6 +7,7 @@ import os
 import plistlib
 import shutil
 import struct
+import subprocess
 import sys
 import tarfile
 import tempfile
@@ -123,6 +124,42 @@ class PackagingTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "companion"):
             pkg.standalone_cli(self.root / "changed.tar.gz", *args)
 
+    def test_standalone_cua_download_verifier_round_trip(self):
+        from test_verify_release_downloads import ver
+        binary = self.root / pkg.CLI
+        pkg.put(binary, b"fixture", 0o755)
+        target = "x86_64-unknown-linux-gnu"
+        archive = self.root / f"agent-bridge-2.9.0-{target}-0123456789ab.tar.gz"
+        files = {"LICENSE": b"license", "NOTICE": b"notice", "README.md": b"usage",
+                 pkg.COMMON.RUST_STDLIB_NOTICE_ARCNAME: b"rust"}
+        index = {"package": pkg.CLI, "version": "2.9.0", "target": target,
+                 "build": {"release_channel": "stable"}, "binary": {},
+                 "rust_stdlib_notice": {"packaged": pkg.COMMON.RUST_STDLIB_NOTICE_ARCNAME,
+                                        "sha256": pkg.COMMON.sha256_bytes(b"rust")}, "packages": []}
+        driver = "cua-runtime/cua-driver"
+        cua = {driver: (b"driver", 0o755),
+               **{"notices/cua/" + name: (name.encode(), 0o644) for name in pkg.COMMON.CUA_NOTICE_PINS}}
+        def archive_with(payload):
+            archive.unlink(missing_ok=True)
+            pkg.standalone_cli(archive, binary, pkg.COMMON.sha256_file(binary),
+                               self.root, files, index, [], payload)
+            return ver.check_cli(archive.name, archive.read_bytes(), [])
+        self.assertEqual(archive_with(cua)["binary_sha256"], pkg.COMMON.sha256_file(binary))
+        with pkg.COMMON.open_cli_archive(archive.read_bytes()) as tar:
+            entries = [pkg.COMMON.ArchiveEntry(m.name,
+                        b"tampered" if m.name.endswith("/notices/cua/LICENSE.md") else tar.extractfile(m).read(),
+                        m.mode) for m in tar]
+        archive.unlink()
+        pkg.COMMON.write_targz_archive(archive, entries)
+        with self.assertRaisesRegex(ValueError, "notice index"):
+            ver.check_cli(archive.name, archive.read_bytes(), [])
+        with self.assertRaisesRegex(ValueError, "mode"):
+            archive_with({**cua, driver: (b"driver", 0o644)})
+        with self.assertRaisesRegex(ValueError, "inventory"):
+            archive_with({**cua, "cua-runtime/stray": (b"stray", 0o644)})
+        with self.assertRaisesRegex(ValueError, "inventory"):
+            archive_with({driver: cua[driver]})
+
     def test_cua_ci_receipt_binds_artifact_run_patches_and_bytes(self):
         loader = importlib.util.spec_from_file_location(
             "prepare_cua", Path(__file__).with_name("prepare-cua.py"))
@@ -131,11 +168,20 @@ class PackagingTests(unittest.TestCase):
         repo, artifact = self.root / "repo", self.root / "artifact"
         runtime = artifact / "runtime"
         target = "x86_64-unknown-linux-gnu"
-        commit, repository = "a" * 40, "owner/repo"
+        repository = "owner/repo"
         pkg.put(repo / ".github/workflows/desktop-unix.yml", b"workflow")
         pkg.put(repo / "scripts/rust/prepare-cua.py", b"builder")
+        components = repo / "scripts/rust/release_components.py"
+        pkg.put(components, b"components")
         for name in prep.PATCHES[target]:
             pkg.put(repo / "native/cua-patches" / name, name.encode())
+        def git(*args):
+            return subprocess.check_output(["git", "-C", str(repo), *args], text=True).strip()
+        git("init", "-q")
+        git("add", ".")
+        git("-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
+            "-c", "commit.gpgsign=false", "commit", "-qm", "producer")
+        commit = git("rev-parse", "HEAD")
         pkg.put(runtime / "cua-driver", b"fixture", 0o755)
         for name in prep.CUA_NOTICE_PINS:
             pkg.put(runtime / name, name.encode())
@@ -149,6 +195,18 @@ class PackagingTests(unittest.TestCase):
                 prep.verify(repo, artifact, target, "124", commit, repository)
             with self.assertRaisesRegex(ValueError, "provenance"):
                 prep.verify(repo, artifact, target, "123", "b" * 40, repository)
+            components.write_bytes(b"modified")
+            git("add", ".")
+            git("-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
+                "-c", "commit.gpgsign=false", "commit", "-qm", "consumer")
+            # A fresh receipt forged from the consumer's own inputs must not pass.
+            record = artifact / "receipt.json"
+            original = record.read_bytes()
+            record.write_text(json.dumps(prep.receipt(repo, target, runtime, "123", commit, repository)))
+            with self.assertRaisesRegex(ValueError, "provenance"):
+                prep.verify(repo, artifact, target, "123", commit, repository)
+            git("reset", "--hard", commit)
+            record.write_bytes(original)
             (runtime / "cua-driver").write_bytes(b"tampered")
             with self.assertRaisesRegex(ValueError, "provenance"):
                 prep.verify(repo, artifact, target, "123", commit, repository)

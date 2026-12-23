@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """Prepare or verify one exact Unix Cua build artifact; never publish a release."""
 from argparse import ArgumentParser
+from hashlib import sha256
 import json
 import os
 import re
@@ -27,6 +28,24 @@ PATCHES = {
 }
 
 
+def verify_inputs(repo, target, builder_commit):
+    """Bind the authenticated producer's Git objects to this checkout's exact inputs."""
+    paths = (".github/workflows/desktop-unix.yml", "scripts/rust/prepare-cua.py",
+             "scripts/rust/release_components.py",
+             *("native/cua-patches/" + name for name in PATCHES[target]))
+    try:
+        if not re.fullmatch(r"[0-9a-f]{40}", builder_commit):
+            raise ValueError("invalid producer commit")
+        for path in paths:
+            expected = digest(repo / path)
+            for commit in (builder_commit, "HEAD"):
+                blob = subprocess.check_output(["git", "-C", repo, "cat-file", "blob", f"{commit}:{path}"])
+                if sha256(blob).hexdigest() != expected:
+                    raise ValueError("source input differs")
+    except (OSError, subprocess.CalledProcessError, ValueError) as exc:
+        raise ValueError("Cua artifact provenance: producer and consumer inputs differ") from exc
+
+
 def receipt(repo, target, runtime, run_id, builder_commit, repository):
     patches = repo / "native/cua-patches"
     return {
@@ -35,6 +54,7 @@ def receipt(repo, target, runtime, run_id, builder_commit, repository):
         "repository": repository, "builder_commit": builder_commit,
         "workflow_sha256": digest(repo / ".github/workflows/desktop-unix.yml"),
         "builder_sha256": digest(repo / "scripts/rust/prepare-cua.py"),
+        "components_sha256": digest(repo / "scripts/rust/release_components.py"),
         "patches": {name: digest(patches / name) for name in PATCHES[target]},
         "runtime": {name: digest(runtime / name) for name in sorted(inventory(runtime))},
     }
@@ -50,6 +70,7 @@ def checked(runtime):
 def prepare(repo, output, target, run_id, builder_commit, repository):
     if subprocess.check_output(["git", "-C", repo, "rev-parse", "HEAD"], text=True).strip() != builder_commit:
         raise ValueError("Cua builder commit does not match checkout")
+    verify_inputs(repo, target, builder_commit)
     if output.exists() or output.is_symlink():
         raise ValueError("Cua output already exists")
     with tempfile.TemporaryDirectory(prefix="ab-cua-", dir=output.parent) as tmp:
@@ -103,6 +124,7 @@ def prepare(repo, output, target, run_id, builder_commit, repository):
 
 
 def verify(repo, root, target, run_id, builder_commit, repository):
+    verify_inputs(repo, target, builder_commit)
     runtime = root / "runtime"
     if inventory(root) != {"receipt.json", *("runtime/" + name for name in {"cua-driver", *CUA_NOTICE_PINS})}:
         raise ValueError("unexpected artifact files")

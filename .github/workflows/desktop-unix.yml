@@ -152,6 +152,10 @@ jobs:
           assert r["event"] == "workflow_dispatch" and r["conclusion"] == "success"
           assert r["path"].removesuffix("@" + r.get("head_branch", "")) == ".github/workflows/desktop-unix.yml"
           '
+          # Retrieve the authenticated producer commit, not a moving branch or artifact
+          # receipt claim; prepare-cua.py verifies every build input against its Git blob.
+          git fetch --no-tags --depth=1 origin "$CUA_BUILD_SHA"
+          test "$(git rev-parse FETCH_HEAD)" = "$CUA_BUILD_SHA"
 
       - name: Retrieve the reviewed Cua build
         if: inputs.prepare_cua != true && inputs.cua_artifact_run_id != ''
