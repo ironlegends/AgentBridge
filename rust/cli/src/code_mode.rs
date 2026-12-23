@@ -1,5 +1,6 @@
 //! Optional synchronous JavaScript over the four project-reader adapters.
 mod guest;
+mod limits;
 #[cfg(test)]
 mod guest_contract;
 mod sdk;

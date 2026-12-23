@@ -228,6 +228,42 @@ def find_notices(crate_dir: Path, license_file: str | None, package_name: str = 
     return [found[k] for k in sorted(found)]
 
 
+JILL_NOTICES = {
+    "LICENSE": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
+    "NOTICE": "3b51704136c1cf73667f659f34161730828332e8da2e54ccf55f389078a4d928",
+    "legal/CLDR-LICENSE": "65eb33419e22a297550a811b5b535f5e532f9a7e0114b516c0ea18afd53c3804",
+    "legal/lunar-LICENSE": "f367c1b8e1aa262435251e442901da4607b4650e0e63a026f5044473ecfb90f2",
+    "legal/timezone-LICENSE": "0613408568889f5739e5ae252b722a2659c02002839ad970a63dc5e9174b27cf",
+    "legal/ucd-LICENSE": "fe5c62b543e287981db198f2acfa0ca732d12591a1024536dc8fd85dacd77104",
+}
+
+def jill_package(project: Path, pkg: dict, crate: Path) -> bool:
+    vendor = project / "third_party/jillclimb"
+    expected = (vendor / "storage" if pkg["name"] == "jillclimb_local_storage" else
+                vendor / "generated/bazel-bin/cargo_workspace/crates" / pkg["name"])
+    return (pkg.get("source") is None and pkg["version"] == "0.0.0" and pkg.get("license") == "Apache-2.0"
+            and crate == expected and crate.resolve() == expected)
+
+def jill_notices(project: Path, out: Path) -> list[dict]:
+    # A single upstream source export, not hundreds of separate publishers. Verify its full
+    # materialized tree before granting the narrow exception to registry-only attribution.
+    import runpy
+    vendor = project / "third_party/jillclimb"
+    runpy.run_path(str(Path(__file__).with_name("prepare-jillclimb.py")))["verify_tree"](vendor / "generated")
+    checked_cached_blob(vendor, "storage/Cargo.toml", "2d11e1e8d93a21b44f84489b5f2d810ca2d7acc2d87ce27bb445c12fe3978d49")
+    copied = []
+    for name, expected in JILL_NOTICES.items():
+        data = read_notice(vendor, vendor / name)
+        if data is None or hashlib.sha256(data).hexdigest() != expected:
+            raise ValueError("reviewed Jillclimb attribution mismatch")
+        destination = out / "notices/jillclimb" / name
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        with destination.open("xb") as f:
+            f.write(data)
+        copied.append({"source": "third_party/jillclimb/" + name, "packaged": destination.relative_to(out).as_posix(), "sha256": expected})
+    return copied
+
+
 def detect_sqlite(pkg: dict, crate_dir: Path, features: list[str]) -> dict | None:
     links = pkg.get("links")
     amalg = crate_dir.is_dir() and any((crate_dir / p).is_file() for p in ("sqlite3/sqlite3.c", "sqlite3/sqlite3.h", "sqlcipher/sqlite3.c", "sqlite3.c", "sqlite3.h"))
@@ -297,11 +333,17 @@ def main(argv: list[str]) -> int:
     # without them missing crate notices remain blocking.
     pins_path = attribution_root / PINNED_NOTICE_ROOT / "pins.json"
     pins = pinned_notice_manifest(attribution_root) if pins_path.exists() else {}
+    jill_shared = None
     for pid in sorted(closure, key=lambda i: (pkgs[i]["name"], pkgs[i]["version"], i)):
         pkg, info = pkgs[pid], closure[pid]
         is_ws, label, crate_dir, copied = pid in ws_ids, f"{pkg['name']}@{pkg['version']}", Path(pkg["manifest_path"]).parent, []
+        is_jill = jill_package(attribution_root, pkg, crate_dir)
         if not crate_dir.is_dir():
             to_verify.append({"package": label, "code": "missing_cached_source"})
+        elif is_jill:
+            if jill_shared is None:
+                jill_shared = jill_notices(attribution_root, out_dir)
+            copied = jill_shared
         else:
             base = notices_dir / f"{safe(pkg['name'])}-{safe(pkg['version'])}"
             if base.exists():
@@ -341,7 +383,7 @@ def main(argv: list[str]) -> int:
             to_verify.append({"package": label, "code": "license_exception_present", "license": lic})
         if not is_ws and not copied:
             to_verify.append({"package": label, "code": "no_notice_file_found", "license": lic})
-        if not is_ws and not str(pkg.get("source") or "").startswith("registry+"):
+        if not is_ws and not is_jill and not str(pkg.get("source") or "").startswith("registry+"):
             to_verify.append({"package": label, "code": "non_registry_source"})
 
         sq = detect_sqlite(pkg, crate_dir, info["features"])

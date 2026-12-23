@@ -10,6 +10,7 @@ on:
       - 'scripts/rust/**'
       - 'app/**'
       - 'rust/**'
+      - 'third_party/jillclimb/**'
       - 'Cargo.toml'
       - 'Cargo.lock'
       - '.cargo/**'
@@ -65,6 +66,9 @@ jobs:
         uses: actions/checkout@v7
         with:
           persist-credentials: false
+
+      - name: Prepare pinned Jillclimb source (offline)
+        run: python scripts/rust/prepare-jillclimb.py
 
       - name: Verify checked-out source
         shell: bash

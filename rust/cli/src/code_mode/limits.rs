@@ -1,4 +1,4 @@
-//! Private qualification only. Fixed host-owned limits, never read from guest input or environment.
+//! Fixed child-process limits, never read from guest input or environment.
 use std::{io, process::Child};
 
 const CPU_SECONDS: u64 = 1;

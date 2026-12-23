@@ -3,12 +3,6 @@
 version = 4
 
 [[package]]
-name = "adler2"
-version = "2.0.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "320119579fcad9c21884f5c4861d16174d0e06250625266f50fe6898340abefa"
-
-[[package]]
 name = "agent-bridge"
 version = "2.10.0"
 dependencies = [
@@ -24,9 +18,10 @@ dependencies = [
  "agent-bridge-oauth-server",
  "agent-bridge-web-launch",
  "axum",
- "flate2",
  "getrandom 0.4.4",
  "hex",
+ "jillclimb",
+ "jillclimb_local_storage",
  "libc",
  "regex",
  "ring",
@@ -34,10 +29,8 @@ dependencies = [
  "serde_json",
  "sha2",
  "subtle",
- "tessera-quickjs-wasm",
  "tokio",
  "url",
- "wasmi",
  "windows-sys 0.101.0",
  "x11rb",
  "zeroize",
@@ -401,6 +394,40 @@ dependencies = [
 ]
 
 [[package]]
+name = "climb_buffer_bytes"
+version = "0.0.0"
+dependencies = [
+ "climb_mirror",
+]
+
+[[package]]
+name = "climb_byte_location"
+version = "0.0.0"
+
+[[package]]
+name = "climb_credit"
+version = "0.0.0"
+
+[[package]]
+name = "climb_float"
+version = "0.0.0"
+
+[[package]]
+name = "climb_fuel_pump"
+version = "0.0.0"
+dependencies = [
+ "climb_credit",
+]
+
+[[package]]
+name = "climb_identity"
+version = "0.0.0"
+
+[[package]]
+name = "climb_mirror"
+version = "0.0.0"
+
+[[package]]
 name = "cmov"
 version = "0.5.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -546,16 +573,8 @@ version = "1.1.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "626d4928326b646e70f65ed36fc7cf9f206bdb68a0019ee7c6b4709da4e084c4"
 dependencies = [
- "crc32fast",
- "miniz_oxide",
  "zlib-rs",
 ]
-
-[[package]]
-name = "foldhash"
-version = "0.1.5"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d9c4f5dac5e15c24eb999c26181a6ca40b39fe946cbe4c263c7209467bc83af2"
 
 [[package]]
 name = "foldhash"
@@ -718,20 +737,11 @@ dependencies = [
 
 [[package]]
 name = "hashbrown"
-version = "0.15.5"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "9229cfe53dfd69f0609a49f65461bd93001ea1ef889cd5529dd176593f5338a1"
-dependencies = [
- "foldhash 0.1.5",
-]
-
-[[package]]
-name = "hashbrown"
 version = "0.17.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ed5909b6e89a2db4456e54cd5f673791d7eca6732202bbf2a9cc504fe2f9b84a"
 dependencies = [
- "foldhash 0.2.0",
+ "foldhash",
 ]
 
 [[package]]
@@ -740,7 +750,7 @@ version = "0.12.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "a596f1b20ed2cc5ecac41a164aaebc7258057060f06c0cf7a2ba3991ee7990fb"
 dependencies = [
- "hashbrown 0.17.1",
+ "hashbrown",
 ]
 
 [[package]]
@@ -982,7 +992,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "cc4e190f5d26ca7051642629da2c52fc03bde85a03197c99408dcd291734c855"
 dependencies = [
  "equivalent",
- "hashbrown 0.17.1",
+ "hashbrown",
  "serde",
  "serde_core",
 ]
@@ -1057,6 +1067,6515 @@ dependencies = [
 ]
 
 [[package]]
+name = "jillclimb"
+version = "0.0.0"
+dependencies = [
+ "climb_fuel_pump",
+ "jillclimb_bigint_store",
+ "jillclimb_bootstrap",
+ "jillclimb_buffers",
+ "jillclimb_builtin",
+ "jillclimb_bytecode",
+ "jillclimb_cache",
+ "jillclimb_call",
+ "jillclimb_collation",
+ "jillclimb_collection",
+ "jillclimb_compile_permission",
+ "jillclimb_cursor",
+ "jillclimb_dynamic",
+ "jillclimb_environment",
+ "jillclimb_extension",
+ "jillclimb_frames",
+ "jillclimb_gc",
+ "jillclimb_heap",
+ "jillclimb_host_roots",
+ "jillclimb_import_permission",
+ "jillclimb_jobs",
+ "jillclimb_json_module",
+ "jillclimb_module_graph",
+ "jillclimb_module_state",
+ "jillclimb_parsed",
+ "jillclimb_parser",
+ "jillclimb_policy",
+ "jillclimb_programs",
+ "jillclimb_realm_permission",
+ "jillclimb_shared_wait",
+ "jillclimb_snapshot",
+ "jillclimb_suspension",
+ "jillclimb_text_module",
+ "jillclimb_trace_display",
+ "jillclimb_value",
+ "jillclimb_vm",
+ "jillclimb_vm_call",
+]
+
+[[package]]
+name = "jillclimb_access"
+version = "0.0.0"
+dependencies = [
+ "jillclimb_call",
+ "jillclimb_heap",
+ "jillclimb_policy",
+ "jillclimb_property",
+ "jillclimb_to_object",
+ "jillclimb_value",
+]
+
+[[package]]
+name = "jillclimb_access_vm"
+version = "0.0.0"
+dependencies = [
+ "jillclimb_access",
+ "jillclimb_bigint",
+ "jillclimb_bigint_format",
+ "jillclimb_bigint_store",
+ "jillclimb_call",
+ "jillclimb_coerce",
+ "jillclimb_descriptor_value",
+ "jillclimb_heap",
+ "jillclimb_intrinsic",
+ "jillclimb_length",
+ "jillclimb_policy",
+ "jillclimb_primitive",
+ "jillclimb_property",
+ "jillclimb_property_definition",
+ "jillclimb_proxy_trap",
+ "jillclimb_to_object",
+ "jillclimb_typed_index",
+ "jillclimb_value",
+]
+
+[[package]]
+name = "jillclimb_activation_site"
+version = "0.0.0"
+dependencies = [
+ "jillclimb_bytecode",
+ "jillclimb_cursor",
+ "jillclimb_heap",
+ "jillclimb_policy",
+ "jillclimb_programs",
+]
+
+[[package]]
+name = "jillclimb_activation_snapshot"
+version = "0.0.0"
+dependencies = [
+ "jillclimb_activation_site",
+ "jillclimb_array_await",
+ "jillclimb_bigint_store",
+ "jillclimb_bytecode",
+ "jillclimb_cursor",
+ "jillclimb_environment",
+ "jillclimb_frames",
+ "jillclimb_gc",
+ "jillclimb_heap",
+ "jillclimb_jobs",
+ "jillclimb_parked_owner",
+ "jillclimb_parked_registers",
+ "jillclimb_policy",
+ "jillclimb_programs",
+ "jillclimb_snapshot",
+ "jillclimb_suspension",
+ "jillclimb_value",
+ "jillclimb_vm_call",
+]
+
+[[package]]
+name = "jillclimb_aggregate_builtin"
+version = "0.0.0"
+dependencies = [
+ "jillclimb_call",
+ "jillclimb_error_builtin",
+ "jillclimb_error_object",
+ "jillclimb_heap",
+ "jillclimb_iterator_list",
+ "jillclimb_policy",
+ "jillclimb_value",
+]
+
+[[package]]
+name = "jillclimb_arguments"
+version = "0.0.0"
+dependencies = [
+ "jillclimb_bytecode",
+ "jillclimb_environment",
+ "jillclimb_heap",
+ "jillclimb_lexical",
+ "jillclimb_policy",
+ "jillclimb_programs",
+ "jillclimb_snapshot",
+ "jillclimb_value",
+]
+
+[[package]]
+name = "jillclimb_array_await"
+version = "0.0.0"
+dependencies = [
+ "jillclimb_array_from",
+ "jillclimb_array_from_async",
+ "jillclimb_constructors",
+ "jillclimb_gc",
+ "jillclimb_heap",
+ "jillclimb_intrinsic",
+ "jillclimb_jobs",
+ "jillclimb_length",
+ "jillclimb_object_receiver",
+ "jillclimb_parked_owner",
+ "jillclimb_policy",
+ "jillclimb_programs",
+ "jillclimb_promise_objects",
+ "jillclimb_snapshot",
+ "jillclimb_value",
+ "jillclimb_vm_call",
+]
+
+[[package]]
+name = "jillclimb_array_builtin"
+version = "0.0.0"
+dependencies = [
+ "jillclimb_array_concat",
+ "jillclimb_array_deque",
+ "jillclimb_array_edit",
+ "jillclimb_array_like",
+ "jillclimb_array_search",
+ "jillclimb_array_slice",
+ "jillclimb_array_species",
+ "jillclimb_array_splice",
+ "jillclimb_call",
+ "jillclimb_constructor_prototype",
+ "jillclimb_heap",
+ "jillclimb_intrinsic",
+ "jillclimb_length",
+ "jillclimb_policy",
+ "jillclimb_value",
+]
+
+[[package]]
+name = "jillclimb_array_callback"
+version = "0.0.0"
+dependencies = [
+ "jillclimb_array_length",
+ "jillclimb_array_read",
+ "jillclimb_array_species",
+ "jillclimb_array_visit",
+ "jillclimb_array_write",
+ "jillclimb_call",
+ "jillclimb_coerce",
+ "jillclimb_heap",
+ "jillclimb_intrinsic",
+ "jillclimb_length",
+ "jillclimb_policy",
+ "jillclimb_to_object",
+ "jillclimb_value",
+]
+
+[[package]]
+name = "jillclimb_array_compare"
+version = "0.0.0"
+dependencies = [
+ "jillclimb_bigint_format",
+ "jillclimb_bigint_store",
+ "jillclimb_call",
+ "jillclimb_coerce",
+ "jillclimb_heap",
+ "jillclimb_policy",
+ "jillclimb_primitive",
+ "jillclimb_value",
+]
+
+[[package]]
+name = "jillclimb_array_concat"
+version = "0.0.0"
+dependencies = [
+ "jillclimb_array_copy",
+ "jillclimb_array_length",
+ "jillclimb_array_like",
+ "jillclimb_array_species",
+ "jillclimb_array_write",
+ "jillclimb_call",
+ "jillclimb_coerce",
+ "jillclimb_heap",
+ "jillclimb_intrinsic",
+ "jillclimb_length",
+ "jillclimb_policy",
+ "jillclimb_proxy_trap",
+ "jillclimb_value",
+]
+
+[[package]]
+name = "jillclimb_array_copy"
+version = "0.0.0"
+dependencies = [
+ "jillclimb_array_read",
+ "jillclimb_array_visit",
+ "jillclimb_array_write",
+ "jillclimb_call",
+ "jillclimb_heap",
+ "jillclimb_length",
+ "jillclimb_policy",
+ "jillclimb_value",
+]
+
+[[package]]
+name = "jillclimb_array_dense"
+version = "0.0.0"
+dependencies = [
+ "jillclimb_array_length",
+ "jillclimb_array_species",
+ "jillclimb_binary",
+ "jillclimb_call",
+ "jillclimb_coerce",
+ "jillclimb_heap",
+ "jillclimb_intrinsic",
+ "jillclimb_length",
+ "jillclimb_object_receiver",
+ "jillclimb_policy",
+ "jillclimb_primitive",
+ "jillclimb_value",
+]
+
+[[package]]
+name = "jillclimb_array_deque"
+version = "0.0.0"
+dependencies = [
+ "jillclimb_array_copy",
+ "jillclimb_array_length",
+ "jillclimb_array_like",
+ "jillclimb_array_read",
+ "jillclimb_array_write",
+ "jillclimb_call",
+ "jillclimb_heap",
+ "jillclimb_length",
+ "jillclimb_object_receiver",
+ "jillclimb_policy",
+ "jillclimb_to_object",
+ "jillclimb_value",
+]
+
+[[package]]
+name = "jillclimb_array_edit"
+version = "0.0.0"
+dependencies = [
+ "jillclimb_array_copy",
+ "jillclimb_array_length",
+ "jillclimb_array_read",
+ "jillclimb_array_write",
+ "jillclimb_binary",
+ "jillclimb_call",
+ "jillclimb_coerce",
+ "jillclimb_heap",
+ "jillclimb_length",
+ "jillclimb_object_receiver",
+ "jillclimb_policy",
+ "jillclimb_primitive",
+ "jillclimb_to_object",
+ "jillclimb_value",
+]
+
+[[package]]
+name = "jillclimb_array_flat"
+version = "0.0.0"
+dependencies = [
+ "jillclimb_array_length",
+ "jillclimb_array_like",
+ "jillclimb_array_read",
+ "jillclimb_array_species",
+ "jillclimb_array_write",
+ "jillclimb_binary",
+ "jillclimb_call",
+ "jillclimb_coerce",
+ "jillclimb_heap",
+ "jillclimb_length",
+ "jillclimb_object_receiver",
+ "jillclimb_policy",
+ "jillclimb_primitive",
+ "jillclimb_value",
+]
+
+[[package]]
+name = "jillclimb_array_from"
+version = "0.0.0"
+dependencies = [
+ "jillclimb_array_length",
+ "jillclimb_array_species",
+ "jillclimb_array_write",
+ "jillclimb_call",
+ "jillclimb_gc",
+ "jillclimb_heap",
+ "jillclimb_intrinsic",
+ "jillclimb_iterator_record",
+ "jillclimb_jobs",
+ "jillclimb_length",
+ "jillclimb_object_receiver",
+ "jillclimb_policy",
+ "jillclimb_proxy_trap",
+ "jillclimb_value",
+]
+
+[[package]]
+name = "jillclimb_array_from_async"
+version = "0.0.0"
+dependencies = [
+ "jillclimb_array_from",
+ "jillclimb_async_iterator",
+ "jillclimb_async_step",
+ "jillclimb_bootstrap",
+ "jillclimb_call",
+ "jillclimb_gc",
+ "jillclimb_heap",
+ "jillclimb_intrinsic",
+ "jillclimb_iterator_record",
+ "jillclimb_jobs",
+ "jillclimb_policy",
+ "jillclimb_promise_objects",
+ "jillclimb_proxy_trap",
+ "jillclimb_value",
+]
+
+[[package]]
+name = "jillclimb_array_iterator"
+version = "0.0.0"
+dependencies = [
+ "jillclimb_array_length",
+ "jillclimb_array_like",
+ "jillclimb_array_read",
+ "jillclimb_call",
+ "jillclimb_heap",
+ "jillclimb_intrinsic",
+ "jillclimb_iterator_result",
+ "jillclimb_length",
+ "jillclimb_policy",
+ "jillclimb_to_object",
+ "jillclimb_value",
+]
+
+[[package]]
+name = "jillclimb_array_join"
+version = "0.0.0"
+dependencies = [
+ "jillclimb_array_length",
+ "jillclimb_array_read",
+ "jillclimb_bigint_store",
+ "jillclimb_buffers",
+ "jillclimb_call",
+ "jillclimb_coerce",
+ "jillclimb_error_object",
+ "jillclimb_heap",
+ "jillclimb_join_text",
+ "jillclimb_length",
+ "jillclimb_object_receiver",
+ "jillclimb_object_tag",
+ "jillclimb_policy",
+ "jillclimb_proxy_trap",
+ "jillclimb_string_unit",
+ "jillclimb_text_primitive",
+ "jillclimb_to_object",
+ "jillclimb_typed_index",
+ "jillclimb_value",
+ "jillclimb_view_access",
+]
+
+[[package]]
+name = "jillclimb_array_length"
+version = "0.0.0"
+dependencies = [
+ "jillclimb_call",
+ "jillclimb_coerce",
+ "jillclimb_heap",
+ "jillclimb_length",
+ "jillclimb_object_receiver",
+ "jillclimb_policy",
+ "jillclimb_primitive",
+ "jillclimb_value",
+]
+
+[[package]]
+name = "jillclimb_array_like"
+version = "0.0.0"
+dependencies = [
+ "jillclimb_access",
+ "jillclimb_coerce",
+ "jillclimb_heap",
+ "jillclimb_intrinsic",
+ "jillclimb_length",
+ "jillclimb_policy",
+ "jillclimb_property",
+ "jillclimb_value",
+]
+
+[[package]]
+name = "jillclimb_array_read"
+version = "0.0.0"
+dependencies = [
+ "jillclimb_access",
+ "jillclimb_call",
+ "jillclimb_heap",
+ "jillclimb_object_receiver",
+ "jillclimb_policy",
+ "jillclimb_value",
+]
+
+[[package]]
+name = "jillclimb_array_search"
+version = "0.0.0"
+dependencies = [
+ "jillclimb_array_length",
+ "jillclimb_array_read",
+ "jillclimb_array_visit",
+ "jillclimb_binary",
+ "jillclimb_call",
+ "jillclimb_coerce",
+ "jillclimb_heap",
+ "jillclimb_length",
+ "jillclimb_object_receiver",
+ "jillclimb_policy",
+ "jillclimb_primitive",
+ "jillclimb_value",
+]
+
+[[package]]
+name = "jillclimb_array_slice"
+version = "0.0.0"
+dependencies = [
+ "jillclimb_array_copy",
+ "jillclimb_array_length",
+ "jillclimb_array_species",
+ "jillclimb_array_write",
+ "jillclimb_binary",
+ "jillclimb_call",
+ "jillclimb_coerce",
+ "jillclimb_heap",
+ "jillclimb_length",
+ "jillclimb_object_receiver",
+ "jillclimb_policy",
+ "jillclimb_primitive",
+ "jillclimb_value",
+]
+
+[[package]]
+name = "jillclimb_array_sort"
+version = "0.0.0"
+dependencies = [
+ "jillclimb_array_compare",
+ "jillclimb_array_length",
+ "jillclimb_array_like",
+ "jillclimb_array_read",
+ "jillclimb_array_write",
+ "jillclimb_bigint_store",
+ "jillclimb_call",
+ "jillclimb_heap",
+ "jillclimb_intrinsic",
+ "jillclimb_policy",
+ "jillclimb_stable_sort",
+ "jillclimb_to_object",
+ "jillclimb_value",
+]
+
+[[package]]
+name = "jillclimb_array_species"
+version = "0.0.0"
+dependencies = [
+ "jillclimb_array_like",
+ "jillclimb_call",
+ "jillclimb_function_realm",
+ "jillclimb_heap",
+ "jillclimb_intrinsic",
+ "jillclimb_length",
+ "jillclimb_policy",
+ "jillclimb_proxy_trap",
+ "jillclimb_to_object",
+ "jillclimb_value",
+]
+
+[[package]]
+name = "jillclimb_array_splice"
+version = "0.0.0"
+dependencies = [
+ "jillclimb_array_copy",
+ "jillclimb_array_length",
+ "jillclimb_array_like",
+ "jillclimb_array_species",
+ "jillclimb_array_write",
+ "jillclimb_binary",
+ "jillclimb_call",
+ "jillclimb_coerce",
+ "jillclimb_heap",
+ "jillclimb_intrinsic",
+ "jillclimb_length",
+ "jillclimb_object_receiver",
+ "jillclimb_policy",
+ "jillclimb_primitive",
+ "jillclimb_value",
+]
+
+[[package]]
+name = "jillclimb_array_visit"
+version = "0.0.0"
+dependencies = [
+ "jillclimb_call",
+ "jillclimb_coerce",
+ "jillclimb_heap",
+ "jillclimb_length",
+ "jillclimb_policy",
+ "jillclimb_value",
+]
+
+[[package]]
+name = "jillclimb_array_write"
+version = "0.0.0"
+dependencies = [
+ "jillclimb_access",
+ "jillclimb_call",
+ "jillclimb_descriptor_value",
+ "jillclimb_heap",
+ "jillclimb_length",
+ "jillclimb_policy",
+ "jillclimb_property",
+ "jillclimb_proxy_trap",
+ "jillclimb_value",
+]
+
+[[package]]
+name = "jillclimb_async_dispose"
+version = "0.0.0"
+dependencies = [
+ "jillclimb_async_step",
+ "jillclimb_bootstrap",
+ "jillclimb_call",
+ "jillclimb_disposable_builtin",
+ "jillclimb_disposal",
+ "jillclimb_heap",
+ "jillclimb_jobs",
+ "jillclimb_policy",
+ "jillclimb_promise_objects",
+ "jillclimb_value",
+]
+
+[[package]]
+name = "jillclimb_async_iterator"
+version = "0.0.0"
+dependencies = [
+ "jillclimb_bootstrap",
+ "jillclimb_call",
+ "jillclimb_coerce",
+ "jillclimb_heap",
+ "jillclimb_intrinsic",
+ "jillclimb_iterator_record",
+ "jillclimb_iterator_result",
+ "jillclimb_jobs",
+ "jillclimb_policy",
+ "jillclimb_promise_objects",
+ "jillclimb_proxy_trap",
+ "jillclimb_value",
+]
+
+[[package]]
+name = "jillclimb_async_iterator_dispose"
+version = "0.0.0"
+dependencies = [
+ "jillclimb_async_step",
+ "jillclimb_bootstrap",
+ "jillclimb_call",
+ "jillclimb_heap",
+ "jillclimb_intrinsic",
+ "jillclimb_policy",
+ "jillclimb_promise_objects",
+ "jillclimb_proxy_trap",
+ "jillclimb_value",
+]
+
+[[package]]
+name = "jillclimb_async_record"
+version = "0.0.0"
+dependencies = [
+ "jillclimb_jobs",
+ "jillclimb_object_kind",
+ "jillclimb_policy",
+ "jillclimb_snapshot",
+ "jillclimb_value",
+]
+
+[[package]]
+name = "jillclimb_async_step"
+version = "0.0.0"
+dependencies = [
+ "jillclimb_call",
+ "jillclimb_policy",
+ "jillclimb_promise_objects",
+ "jillclimb_value",
+]
+
+[[package]]
+name = "jillclimb_atomics"
+version = "0.0.0"
+dependencies = [
+ "jillclimb_bigint_ops",
+ "jillclimb_bigint_store",
+ "jillclimb_binary",
+ "jillclimb_buffer_builtin",
+ "jillclimb_buffers",
+ "jillclimb_call",
+ "jillclimb_heap",
+ "jillclimb_math",
+ "jillclimb_policy",
+ "jillclimb_value",
+ "jillclimb_view_access",
+]
+
+[[package]]
+name = "jillclimb_atomics_builtin"
+version = "0.0.0"
+dependencies = [
+ "jillclimb_atomics",
+ "jillclimb_atomics_wait",
+ "jillclimb_bigint_store",
+ "jillclimb_buffer_builtin",
+ "jillclimb_buffers",
+ "jillclimb_call",
+ "jillclimb_clock",
+ "jillclimb_heap",
+ "jillclimb_intrinsic",
+ "jillclimb_policy",
+ "jillclimb_primitive",
+ "jillclimb_shared_wait",
+ "jillclimb_value",
+ "jillclimb_view_access",
+]
+
+[[package]]
+name = "jillclimb_atomics_wait"
+version = "0.0.0"
+dependencies = [
+ "jillclimb_atomics",
+ "jillclimb_binary",
+ "jillclimb_buffers",
+ "jillclimb_call",
+ "jillclimb_clock",
+ "jillclimb_heap",
+ "jillclimb_intrinsic",
+ "jillclimb_jobs",
+ "jillclimb_math",
+ "jillclimb_policy",
+ "jillclimb_promise_objects",
+ "jillclimb_property",
+ "jillclimb_realm_lease",
+ "jillclimb_shared_wait",
+ "jillclimb_value",
+]
+
+[[package]]
+name = "jillclimb_bigint"
+version = "0.0.0"
+dependencies = [
+ "jillclimb_bigint_square",
+]
+
+[[package]]
+name = "jillclimb_bigint_bits"
+version = "0.0.0"
+dependencies = [
+ "jillclimb_bigint",
+]
+
+[[package]]
+name = "jillclimb_bigint_builtin"
+version = "0.0.0"
+dependencies = [
+ "jillclimb_bigint",
+ "jillclimb_bigint_convert",
+ "jillclimb_bigint_format",
+ "jillclimb_bigint_ops",
+ "jillclimb_bigint_store",
+ "jillclimb_binary",
+ "jillclimb_call",
+ "jillclimb_coerce",
+ "jillclimb_heap",
+ "jillclimb_intrinsic",
+ "jillclimb_length",
+ "jillclimb_policy",
+ "jillclimb_primitive",
+ "jillclimb_value",
+]
+
+[[package]]
+name = "jillclimb_bigint_convert"
+version = "0.0.0"
+dependencies = [
+ "jillclimb_bigint",
+ "jillclimb_binary_round",
+ "jillclimb_character",
+]
+
+[[package]]
+name = "jillclimb_bigint_format"
+version = "0.0.0"
+dependencies = [
+ "jillclimb_bigint",
+ "jillclimb_bigint_convert",
+ "jillclimb_heap",
+ "jillclimb_policy",
+ "jillclimb_value",
+]
+
+[[package]]
+name = "jillclimb_bigint_ops"
+version = "0.0.0"
+dependencies = [
+ "jillclimb_bigint",
+ "jillclimb_bigint_bits",
+ "jillclimb_bigint_convert",
+ "jillclimb_bigint_store",
+ "jillclimb_bytecode",
+ "jillclimb_call",
+ "jillclimb_policy",
+ "jillclimb_value",
+]
+
+[[package]]
+name = "jillclimb_bigint_result"
+version = "0.0.0"
+dependencies = [
+ "jillclimb_array_iterator",
+ "jillclimb_bigint_storage",
+ "jillclimb_descriptor_value",
+ "jillclimb_heap",
+ "jillclimb_policy",
+ "jillclimb_property",
+ "jillclimb_value",
+]
+
+[[package]]
+name = "jillclimb_bigint_square"
+version = "0.0.0"
+
+[[package]]
+name = "jillclimb_bigint_storage"
+version = "0.0.0"
+dependencies = [
+ "jillclimb_bigint",
+ "jillclimb_gc",
+ "jillclimb_index_sort",
+ "jillclimb_policy",
+ "jillclimb_snapshot",
+ "jillclimb_value",
+]
+
+[[package]]
+name = "jillclimb_bigint_store"
+version = "0.0.0"
+dependencies = [
+ "jillclimb_bigint_storage",
+]
+
+[[package]]
+name = "jillclimb_binary"
+version = "0.0.0"
+dependencies = [
+ "climb_float",
+]
+
+[[package]]
+name = "jillclimb_binary_round"
+version = "0.0.0"
+
+[[package]]
+name = "jillclimb_boolean_builtin"
+version = "0.0.0"
+dependencies = [
+ "jillclimb_call",
+ "jillclimb_coerce",
+ "jillclimb_constructor_prototype",
+ "jillclimb_heap",
+ "jillclimb_intrinsic",
+ "jillclimb_policy",
+ "jillclimb_value",
+]
+
+[[package]]
+name = "jillclimb_bootstrap"
+version = "0.0.0"
+dependencies = [
+ "jillclimb_call",
+ "jillclimb_heap",
+ "jillclimb_intrinsic",
+ "jillclimb_policy",
+ "jillclimb_property",
+ "jillclimb_value",
+]
+
+[[package]]
+name = "jillclimb_buffer_builtin"
+version = "0.0.0"
+dependencies = [
+ "jillclimb_buffer_ops",
+ "jillclimb_buffers",
+ "jillclimb_call",
+ "jillclimb_constructor_prototype",
+ "jillclimb_heap",
+ "jillclimb_intrinsic",
+ "jillclimb_length",
+ "jillclimb_policy",
+ "jillclimb_primitive",
+ "jillclimb_proxy_trap",
+ "jillclimb_species_constructor",
+ "jillclimb_typed_array",
+ "jillclimb_value",
+]
+
+[[package]]
+name = "jillclimb_buffer_ops"
+version = "0.0.0"
+dependencies = [
+ "jillclimb_access",
+ "jillclimb_binary",
+ "jillclimb_buffer_span",
+ "jillclimb_buffers",
+ "jillclimb_call",
+ "jillclimb_coerce",
+ "jillclimb_heap",
+ "jillclimb_length",
+ "jillclimb_policy",
+ "jillclimb_typed_array",
+ "jillclimb_value",
+]
+
+[[package]]
+name = "jillclimb_buffer_snapshot"
+version = "0.0.0"
+dependencies = [
+ "jillclimb_heap",
+]
+
+[[package]]
+name = "jillclimb_buffer_span"
+version = "0.0.0"
+dependencies = [
+ "jillclimb_binary",
+ "jillclimb_buffers",
+ "jillclimb_heap_storage",
+ "jillclimb_policy",
+ "jillclimb_typed_array",
+]
+
+[[package]]
+name = "jillclimb_buffers"
+version = "0.0.0"
+dependencies = [
+ "climb_buffer_bytes",
+ "climb_identity",
+ "climb_mirror",
+ "jillclimb_gc",
+ "jillclimb_heap_storage",
+ "jillclimb_policy",
+ "jillclimb_shared_lane",
+ "jillclimb_shared_memory",
+ "jillclimb_shared_wait",
+ "jillclimb_snapshot",
+ "jillclimb_typed_array",
+]
+
+[[package]]
+name = "jillclimb_builtin"
+version = "0.0.0"
+dependencies = [
+ "jillclimb_array_builtin",
+ "jillclimb_array_callback",
+ "jillclimb_array_iterator",
+ "jillclimb_boolean_builtin",
+ "jillclimb_call",
+ "jillclimb_clock",
+ "jillclimb_date_builtin",
+ "jillclimb_disposable_builtin",
+ "jillclimb_entropy",
+ "jillclimb_error_builtin",
+ "jillclimb_error_stack",
+ "jillclimb_forward",
+ "jillclimb_frame_slots",
+ "jillclimb_function_builtin",
+ "jillclimb_heap",
+ "jillclimb_instanceof",
+ "jillclimb_intl_dispatch",
+ "jillclimb_intrinsic",
+ "jillclimb_iterator_builtin",
+ "jillclimb_json_builtin",
+ "jillclimb_key_scope",
+ "jillclimb_math_builtin",
+ "jillclimb_number_builtin",
+ "jillclimb_object_builtin",
+ "jillclimb_policy",
+ "jillclimb_reflect_builtin",
+ "jillclimb_regexp_builtin",
+ "jillclimb_string_call",
+ "jillclimb_symbol_builtin",
+ "jillclimb_uri_builtin",
+ "jillclimb_value",
+]
+
+[[package]]
+name = "jillclimb_builtin_work"
+version = "0.0.0"
+dependencies = [
+ "jillclimb_aggregate_builtin",
+ "jillclimb_array_dense",
+ "jillclimb_array_flat",
+ "jillclimb_array_from",
+ "jillclimb_array_join",
+ "jillclimb_array_sort",
+ "jillclimb_bigint_store",
+ "jillclimb_buffers",
+ "jillclimb_call",
+ "jillclimb_constructors",
+ "jillclimb_frame_slots",
+ "jillclimb_heap",
+ "jillclimb_intrinsic",
+ "jillclimb_iterator_buffered",
+ "jillclimb_iterator_join",
+ "jillclimb_iterator_joint",
+ "jillclimb_iterator_joint_step",
+ "jillclimb_iterator_list",
+ "jillclimb_iterator_state",
+ "jillclimb_list_format_call",
+ "jillclimb_locale_array",
+ "jillclimb_math_sum",
+ "jillclimb_policy",
+ "jillclimb_programs",
+ "jillclimb_regexp_exec",
+ "jillclimb_regexp_match_call",
+ "jillclimb_regexp_protocol",
+ "jillclimb_regexp_replace_call",
+ "jillclimb_regexp_split_call",
+ "jillclimb_string_arguments",
+ "jillclimb_string_call",
+ "jillclimb_temporal_compare",
+ "jillclimb_typed_factory",
+ "jillclimb_typed_sort",
+ "jillclimb_typed_transform",
+ "jillclimb_value",
+ "jillclimb_view_access",
+]
+
+[[package]]
+name = "jillclimb_bytecode"
+version = "0.0.0"
+dependencies = [
+ "jillclimb_errors",
+ "jillclimb_flow",
+ "jillclimb_image_snapshot",
+ "jillclimb_image_storage",
+ "jillclimb_module_rows",
+ "jillclimb_patches",
+ "jillclimb_pattern_verify",
+ "jillclimb_policy",
+ "jillclimb_records",
+ "jillclimb_regexp_host",
+ "jillclimb_sections",
+ "jillclimb_snapshot",
+ "jillclimb_utf16",
+ "jillclimb_validation",
+ "jillclimb_verification_storage",
+]
+
+[[package]]
+name = "jillclimb_cache"
+version = "0.0.0"
+dependencies = [
+ "jillclimb_bytecode",
+ "jillclimb_policy",
+ "jillclimb_sections",
+]
+
+[[package]]
+name = "jillclimb_calendar"
+version = "0.0.0"
+dependencies = [
+ "jillclimb_calendar_year",
+ "jillclimb_gregorian",
+]
+
+[[package]]
+name = "jillclimb_calendar_fields"
+version = "0.0.0"
+dependencies = [
+ "jillclimb_temporal",
+]
+
+[[package]]
+name = "jillclimb_calendar_math"
+version = "0.0.0"
+dependencies = [
+ "jillclimb_binary",
+ "jillclimb_calendar",
+ "jillclimb_duration",
+ "jillclimb_gregorian",
+ "jillclimb_temporal",
+]
+
+[[package]]
+name = "jillclimb_calendar_year"
+version = "0.0.0"
+dependencies = [
+ "jillclimb_gregorian",
+ "jillclimb_lunar",
+]
+
+[[package]]
+name = "jillclimb_call"
+version = "0.0.0"
+dependencies = [
+ "jillclimb_intrinsic",
+ "jillclimb_value",
+]
+
+[[package]]
+name = "jillclimb_canonical_tag"
+version = "0.0.0"
+dependencies = [
+ "jillclimb_language_tag",
+]
+
+[[package]]
+name = "jillclimb_case_mapping"
+version = "0.0.0"
+dependencies = [
+ "jillclimb_utf16",
+]
+
+[[package]]
+name = "jillclimb_character"
+version = "0.0.0"
+
+[[package]]
+name = "jillclimb_civil_time"
+version = "0.0.0"
+
+[[package]]
+name = "jillclimb_clock"
+version = "0.0.0"
+dependencies = [
+ "jillclimb_date",
+ "jillclimb_policy",
+]
+
+[[package]]
+name = "jillclimb_coerce"
+version = "0.0.0"
+dependencies = [
+ "jillclimb_heap",
+ "jillclimb_immediate",
+ "jillclimb_number",
+ "jillclimb_number_parse",
+ "jillclimb_policy",
+ "jillclimb_value",
+]
+
+[[package]]
+name = "jillclimb_collation"
+version = "0.0.0"
+dependencies = [
+ "jillclimb_collator_style",
+ "jillclimb_language_tag",
+ "jillclimb_normalize",
+ "jillclimb_policy",
+ "jillclimb_utf16",
+ "jillclimb_wide_primary",
+]
+
+[[package]]
+name = "jillclimb_collator_builtin"
+version = "0.0.0"
+dependencies = [
+ "jillclimb_call",
+ "jillclimb_coerce",
+ "jillclimb_collation",
+ "jillclimb_collator_style",
+ "jillclimb_constructor_prototype",
+ "jillclimb_format_object",
+ "jillclimb_heap",
+ "jillclimb_intl_available",
+ "jillclimb_intl_option",
+ "jillclimb_intl_record",
+ "jillclimb_intrinsic",
+ "jillclimb_language_tag",
+ "jillclimb_locale_list",
+ "jillclimb_locale_request",
+ "jillclimb_policy",
+ "jillclimb_utf16",
+ "jillclimb_value",
+]
+
+[[package]]
+name = "jillclimb_collator_style"
+version = "0.0.0"
+dependencies = [
+ "jillclimb_intl_choice",
+]
+
+[[package]]
+name = "jillclimb_collection"
+version = "0.0.0"
+dependencies = [
+ "climb_identity",
+ "jillclimb_gc",
+ "jillclimb_heap_storage",
+ "jillclimb_integer_id",
+ "jillclimb_policy",
+ "jillclimb_snapshot",
+ "jillclimb_value",
+]
+
+[[package]]
+name = "jillclimb_collection_builtin"
+version = "0.0.0"
+dependencies = [
+ "jillclimb_array_like",
+ "jillclimb_call",
+ "jillclimb_collection",
+ "jillclimb_collection_constructor",
+ "jillclimb_error_object",
+ "jillclimb_heap",
+ "jillclimb_intrinsic",
+ "jillclimb_iterator_result",
+ "jillclimb_map_group",
+ "jillclimb_policy",
+ "jillclimb_set_operation",
+ "jillclimb_value",
+ "jillclimb_weak_builtin",
+ "jillclimb_weak_cell",
+]
+
+[[package]]
+name = "jillclimb_collection_constructor"
+version = "0.0.0"
+dependencies = [
+ "jillclimb_call",
+ "jillclimb_collection",
+ "jillclimb_constructor_prototype",
+ "jillclimb_heap",
+ "jillclimb_intrinsic",
+ "jillclimb_iterable_entries",
+ "jillclimb_policy",
+ "jillclimb_proxy_trap",
+ "jillclimb_value",
+]
+
+[[package]]
+name = "jillclimb_compile_permission"
+version = "0.0.0"
+dependencies = [
+ "jillclimb_policy",
+]
+
+[[package]]
+name = "jillclimb_constructor_prototype"
+version = "0.0.0"
+dependencies = [
+ "jillclimb_call",
+ "jillclimb_function_realm",
+ "jillclimb_heap",
+ "jillclimb_intrinsic",
+ "jillclimb_policy",
+ "jillclimb_proxy_trap",
+ "jillclimb_value",
+]
+
+[[package]]
+name = "jillclimb_constructors"
+version = "0.0.0"
+dependencies = [
+ "jillclimb_bytecode",
+ "jillclimb_heap",
+ "jillclimb_policy",
+ "jillclimb_programs",
+ "jillclimb_value",
+]
+
+[[package]]
+name = "jillclimb_copy_properties"
+version = "0.0.0"
+dependencies = [
+ "jillclimb_access_vm",
+ "jillclimb_call",
+ "jillclimb_heap",
+ "jillclimb_key_list",
+ "jillclimb_key_scope",
+ "jillclimb_policy",
+ "jillclimb_proxy_trap",
+ "jillclimb_to_object",
+ "jillclimb_value",
+]
+
+[[package]]
+name = "jillclimb_cursor"
+version = "0.0.0"
+dependencies = [
+ "jillclimb_bytecode",
+ "jillclimb_environment",
+ "jillclimb_jobs",
+ "jillclimb_policy",
+ "jillclimb_value",
+]
+
+[[package]]
+name = "jillclimb_data_access"
+version = "0.0.0"
+dependencies = [
+ "jillclimb_bigint_store",
+ "jillclimb_binary",
+ "jillclimb_buffer_builtin",
+ "jillclimb_buffers",
+ "jillclimb_call",
+ "jillclimb_coerce",
+ "jillclimb_heap",
+ "jillclimb_policy",
+ "jillclimb_typed_array",
+ "jillclimb_value",
+ "jillclimb_view_access",
+]
+
+[[package]]
+name = "jillclimb_data_builtin"
+version = "0.0.0"
+dependencies = [
+ "jillclimb_bigint_store",
+ "jillclimb_binary",
+ "jillclimb_buffer_builtin",
+ "jillclimb_buffers",
+ "jillclimb_call",
+ "jillclimb_constructor_prototype",
+ "jillclimb_data_access",
+ "jillclimb_heap",
+ "jillclimb_intrinsic",
+ "jillclimb_length",
+ "jillclimb_policy",
+ "jillclimb_primitive",
+ "jillclimb_typed_array",
+ "jillclimb_value",
+ "jillclimb_view_access",
+]
+
+[[package]]
+name = "jillclimb_date"
+version = "0.0.0"
+dependencies = [
+ "jillclimb_binary",
+ "jillclimb_gregorian",
+ "jillclimb_math",
+]
+
+[[package]]
+name = "jillclimb_date_builtin"
+version = "0.0.0"
+dependencies = [
+ "jillclimb_call",
+ "jillclimb_clock",
+ "jillclimb_date",
+ "jillclimb_date_call",
+ "jillclimb_date_locale",
+ "jillclimb_date_string",
+ "jillclimb_heap",
+ "jillclimb_intrinsic",
+ "jillclimb_policy",
+ "jillclimb_value",
+]
+
+[[package]]
+name = "jillclimb_date_calendar"
+version = "0.0.0"
+dependencies = [
+ "jillclimb_calendar",
+ "jillclimb_date_style",
+ "jillclimb_gregorian",
+]
+
+[[package]]
+name = "jillclimb_date_call"
+version = "0.0.0"
+dependencies = [
+ "jillclimb_call",
+ "jillclimb_coerce",
+ "jillclimb_constructor_prototype",
+ "jillclimb_date",
+ "jillclimb_date_fields",
+ "jillclimb_date_string",
+ "jillclimb_heap",
+ "jillclimb_intrinsic",
+ "jillclimb_policy",
+ "jillclimb_primitive",
+ "jillclimb_proxy_trap",
+ "jillclimb_text_primitive",
+ "jillclimb_to_object",
+ "jillclimb_value",
+]
+
+[[package]]
+name = "jillclimb_date_fields"
+version = "0.0.0"
+dependencies = [
+ "jillclimb_date",
+ "jillclimb_value",
+]
+
+[[package]]
+name = "jillclimb_date_format_builtin"
+version = "0.0.0"
+dependencies = [
+ "jillclimb_date_locale",
+ "jillclimb_date_style",
+ "jillclimb_heap",
+ "jillclimb_intl_record",
+ "jillclimb_policy",
+ "jillclimb_utf16",
+ "jillclimb_value",
+]
+
+[[package]]
+name = "jillclimb_date_format_call"
+version = "0.0.0"
+dependencies = [
+ "jillclimb_call",
+ "jillclimb_clock",
+ "jillclimb_coerce",
+ "jillclimb_constructor_prototype",
+ "jillclimb_date_format_builtin",
+ "jillclimb_date_locale",
+ "jillclimb_date_operand",
+ "jillclimb_date_parts",
+ "jillclimb_date_style",
+ "jillclimb_format_object",
+ "jillclimb_heap",
+ "jillclimb_intl_legacy",
+ "jillclimb_intrinsic",
+ "jillclimb_locale_list",
+ "jillclimb_policy",
+ "jillclimb_primitive",
+ "jillclimb_temporal_object",
+ "jillclimb_value",
+]
+
+[[package]]
+name = "jillclimb_date_language"
+version = "0.0.0"
+
+[[package]]
+name = "jillclimb_date_layout"
+version = "0.0.0"
+dependencies = [
+ "jillclimb_date_style",
+]
+
+[[package]]
+name = "jillclimb_date_locale"
+version = "0.0.0"
+dependencies = [
+ "jillclimb_call",
+ "jillclimb_coerce",
+ "jillclimb_date",
+ "jillclimb_date_pattern",
+ "jillclimb_date_style",
+ "jillclimb_heap",
+ "jillclimb_intl_available",
+ "jillclimb_intl_option",
+ "jillclimb_language_tag",
+ "jillclimb_locale_list",
+ "jillclimb_locale_request",
+ "jillclimb_policy",
+ "jillclimb_utf16",
+ "jillclimb_value",
+]
+
+[[package]]
+name = "jillclimb_date_operand"
+version = "0.0.0"
+dependencies = [
+ "jillclimb_call",
+ "jillclimb_date",
+ "jillclimb_date_style",
+ "jillclimb_temporal",
+]
+
+[[package]]
+name = "jillclimb_date_parts"
+version = "0.0.0"
+dependencies = [
+ "jillclimb_date",
+ "jillclimb_date_pattern",
+ "jillclimb_date_style",
+ "jillclimb_heap",
+ "jillclimb_intl_record",
+ "jillclimb_policy",
+ "jillclimb_value",
+]
+
+[[package]]
+name = "jillclimb_date_pattern"
+version = "0.0.0"
+dependencies = [
+ "jillclimb_date",
+ "jillclimb_date_calendar",
+ "jillclimb_date_layout",
+ "jillclimb_date_style",
+ "jillclimb_utf16",
+ "jillclimb_zone_label",
+]
+
+[[package]]
+name = "jillclimb_date_record"
+version = "0.0.0"
+dependencies = [
+ "jillclimb_date_style",
+ "jillclimb_policy",
+ "jillclimb_snapshot",
+]
+
+[[package]]
+name = "jillclimb_date_string"
+version = "0.0.0"
+dependencies = [
+ "jillclimb_date",
+ "jillclimb_utf16",
+]
+
+[[package]]
+name = "jillclimb_date_style"
+version = "0.0.0"
+dependencies = [
+ "jillclimb_calendar",
+ "jillclimb_civil_time",
+ "jillclimb_date_language",
+ "jillclimb_intl_choice",
+ "jillclimb_numbering_system",
+ "jillclimb_time_zone",
+ "jillclimb_zone_rules",
+]
+
+[[package]]
+name = "jillclimb_decimal"
+version = "0.0.0"
+
+[[package]]
+name = "jillclimb_default_export"
+version = "0.0.0"
+dependencies = [
+ "jillclimb_patches",
+ "jillclimb_policy",
+ "jillclimb_records",
+]
+
+[[package]]
+name = "jillclimb_derived"
+version = "0.0.0"
+dependencies = [
+ "jillclimb_bytecode",
+ "jillclimb_call",
+ "jillclimb_environment",
+ "jillclimb_functions",
+ "jillclimb_heap",
+ "jillclimb_policy",
+ "jillclimb_programs",
+ "jillclimb_value",
+]
+
+[[package]]
+name = "jillclimb_descriptor_read"
+version = "0.0.0"
+dependencies = [
+ "jillclimb_access",
+ "jillclimb_call",
+ "jillclimb_coerce",
+ "jillclimb_heap",
+ "jillclimb_policy",
+ "jillclimb_property",
+ "jillclimb_proxy_trap",
+ "jillclimb_value",
+]
+
+[[package]]
+name = "jillclimb_descriptor_value"
+version = "0.0.0"
+dependencies = [
+ "jillclimb_call",
+ "jillclimb_coerce",
+ "jillclimb_error_object",
+ "jillclimb_heap",
+ "jillclimb_intrinsic",
+ "jillclimb_length",
+ "jillclimb_policy",
+ "jillclimb_property",
+ "jillclimb_proxy_trap",
+ "jillclimb_value",
+]
+
+[[package]]
+name = "jillclimb_display_builtin"
+version = "0.0.0"
+dependencies = [
+ "jillclimb_call",
+ "jillclimb_coerce",
+ "jillclimb_constructor_prototype",
+ "jillclimb_display_names",
+ "jillclimb_display_style",
+ "jillclimb_heap",
+ "jillclimb_intl_available",
+ "jillclimb_intl_option",
+ "jillclimb_intl_record",
+ "jillclimb_intrinsic",
+ "jillclimb_locale_list",
+ "jillclimb_locale_request",
+ "jillclimb_policy",
+ "jillclimb_value",
+]
+
+[[package]]
+name = "jillclimb_display_names"
+version = "0.0.0"
+dependencies = [
+ "jillclimb_canonical_tag",
+ "jillclimb_display_style",
+ "jillclimb_language_tag",
+ "jillclimb_number_data",
+ "jillclimb_number_unit",
+]
+
+[[package]]
+name = "jillclimb_display_style"
+version = "0.0.0"
+dependencies = [
+ "jillclimb_intl_choice",
+]
+
+[[package]]
+name = "jillclimb_disposable_builtin"
+version = "0.0.0"
+dependencies = [
+ "jillclimb_call",
+ "jillclimb_constructor_prototype",
+ "jillclimb_disposal",
+ "jillclimb_error_object",
+ "jillclimb_heap",
+ "jillclimb_intrinsic",
+ "jillclimb_policy",
+ "jillclimb_proxy_trap",
+ "jillclimb_value",
+]
+
+[[package]]
+name = "jillclimb_disposal"
+version = "0.0.0"
+dependencies = [
+ "jillclimb_gc",
+ "jillclimb_policy",
+ "jillclimb_snapshot",
+ "jillclimb_value",
+]
+
+[[package]]
+name = "jillclimb_duration"
+version = "0.0.0"
+dependencies = [
+ "jillclimb_binary",
+ "jillclimb_math",
+ "jillclimb_temporal",
+]
+
+[[package]]
+name = "jillclimb_duration_format"
+version = "0.0.0"
+dependencies = [
+ "jillclimb_duration",
+ "jillclimb_duration_style",
+ "jillclimb_list_style",
+ "jillclimb_number_localize",
+ "jillclimb_number_round",
+ "jillclimb_number_style",
+ "jillclimb_number_unit",
+ "jillclimb_numbering_system",
+ "jillclimb_policy",
+]
+
+[[package]]
+name = "jillclimb_duration_format_builtin"
+version = "0.0.0"
+dependencies = [
+ "jillclimb_bigint_store",
+ "jillclimb_call",
+ "jillclimb_constructor_prototype",
+ "jillclimb_duration",
+ "jillclimb_duration_format",
+ "jillclimb_duration_options",
+ "jillclimb_duration_style",
+ "jillclimb_heap",
+ "jillclimb_intl_record",
+ "jillclimb_intl_render",
+ "jillclimb_intrinsic",
+ "jillclimb_locale_list",
+ "jillclimb_locale_request",
+ "jillclimb_policy",
+ "jillclimb_temporal_input",
+ "jillclimb_temporal_object",
+ "jillclimb_temporal_read",
+ "jillclimb_value",
+]
+
+[[package]]
+name = "jillclimb_duration_options"
+version = "0.0.0"
+dependencies = [
+ "jillclimb_bigint_store",
+ "jillclimb_binary",
+ "jillclimb_call",
+ "jillclimb_coerce",
+ "jillclimb_duration",
+ "jillclimb_duration_style",
+ "jillclimb_heap",
+ "jillclimb_intl_record",
+ "jillclimb_locale_list",
+ "jillclimb_numbering_system",
+ "jillclimb_policy",
+ "jillclimb_temporal_object",
+ "jillclimb_temporal_read",
+ "jillclimb_value",
+]
+
+[[package]]
+name = "jillclimb_duration_record"
+version = "0.0.0"
+dependencies = [
+ "jillclimb_duration_style",
+ "jillclimb_number_record",
+ "jillclimb_policy",
+ "jillclimb_snapshot",
+]
+
+[[package]]
+name = "jillclimb_duration_string"
+version = "0.0.0"
+dependencies = [
+ "jillclimb_binary",
+ "jillclimb_decimal",
+ "jillclimb_duration",
+ "jillclimb_temporal",
+ "jillclimb_temporal_format",
+ "jillclimb_temporal_parse",
+ "jillclimb_utf16",
+]
+
+[[package]]
+name = "jillclimb_duration_style"
+version = "0.0.0"
+dependencies = [
+ "jillclimb_duration",
+ "jillclimb_number_locale",
+ "jillclimb_numbering_system",
+ "jillclimb_snapshot",
+ "jillclimb_snapshot_derive",
+]
+
+[[package]]
+name = "jillclimb_dynamic"
+version = "0.0.0"
+dependencies = [
+ "jillclimb_bytecode",
+ "jillclimb_coerce",
+ "jillclimb_compile_permission",
+ "jillclimb_guest_source",
+ "jillclimb_heap",
+ "jillclimb_parsed",
+ "jillclimb_parser",
+ "jillclimb_policy",
+ "jillclimb_utf16",
+ "jillclimb_value",
+]
+
+[[package]]
+name = "jillclimb_entropy"
+version = "0.0.0"
+dependencies = [
+ "jillclimb_binary",
+ "jillclimb_policy",
+]
+
+[[package]]
+name = "jillclimb_enumerate"
+version = "0.0.0"
+dependencies = [
+ "jillclimb_call",
+ "jillclimb_descriptor_value",
+ "jillclimb_heap",
+ "jillclimb_key_list",
+ "jillclimb_key_scope",
+ "jillclimb_policy",
+ "jillclimb_proxy_trap",
+ "jillclimb_to_object",
+ "jillclimb_value",
+]
+
+[[package]]
+name = "jillclimb_environment"
+version = "0.0.0"
+dependencies = [
+ "climb_identity",
+ "jillclimb_gc",
+ "jillclimb_heap_storage",
+ "jillclimb_module_owner",
+ "jillclimb_policy",
+ "jillclimb_realm_permission",
+ "jillclimb_snapshot",
+ "jillclimb_value",
+]
+
+[[package]]
+name = "jillclimb_error_builtin"
+version = "0.0.0"
+dependencies = [
+ "jillclimb_call",
+ "jillclimb_coerce",
+ "jillclimb_constructor_prototype",
+ "jillclimb_error_object",
+ "jillclimb_heap",
+ "jillclimb_intrinsic",
+ "jillclimb_policy",
+ "jillclimb_proxy_trap",
+ "jillclimb_text_primitive",
+ "jillclimb_value",
+]
+
+[[package]]
+name = "jillclimb_error_object"
+version = "0.0.0"
+dependencies = [
+ "jillclimb_array_like",
+ "jillclimb_coerce",
+ "jillclimb_heap",
+ "jillclimb_intrinsic",
+ "jillclimb_policy",
+ "jillclimb_property",
+ "jillclimb_value",
+]
+
+[[package]]
+name = "jillclimb_error_stack"
+version = "0.0.0"
+dependencies = [
+ "jillclimb_call",
+ "jillclimb_coerce",
+ "jillclimb_heap",
+ "jillclimb_policy",
+ "jillclimb_prototype_setter",
+ "jillclimb_value",
+]
+
+[[package]]
+name = "jillclimb_errors"
+version = "0.0.0"
+
+[[package]]
+name = "jillclimb_expressions"
+version = "0.0.0"
+dependencies = [
+ "jillclimb_bytecode",
+ "jillclimb_call",
+ "jillclimb_coerce",
+ "jillclimb_heap",
+ "jillclimb_operators",
+ "jillclimb_policy",
+ "jillclimb_value",
+]
+
+[[package]]
+name = "jillclimb_extension"
+version = "0.0.0"
+dependencies = [
+ "climb_identity",
+ "climb_mirror",
+ "jillclimb_bigint",
+ "jillclimb_bigint_store",
+ "jillclimb_buffers",
+ "jillclimb_call",
+ "jillclimb_coerce",
+ "jillclimb_collection",
+ "jillclimb_collection_constructor",
+ "jillclimb_frame_slots",
+ "jillclimb_function_realm",
+ "jillclimb_heap",
+ "jillclimb_host_roots",
+ "jillclimb_host_value",
+ "jillclimb_intrinsic",
+ "jillclimb_iterable_entries",
+ "jillclimb_jobs",
+ "jillclimb_object_kind",
+ "jillclimb_policy",
+ "jillclimb_promise_objects",
+ "jillclimb_property",
+ "jillclimb_snapshot",
+ "jillclimb_typed_array",
+ "jillclimb_value",
+]
+
+[[package]]
+name = "jillclimb_flow"
+version = "0.0.0"
+dependencies = [
+ "jillclimb_errors",
+ "jillclimb_policy",
+ "jillclimb_records",
+ "jillclimb_sections",
+]
+
+[[package]]
+name = "jillclimb_for_in"
+version = "0.0.0"
+dependencies = [
+ "jillclimb_value",
+]
+
+[[package]]
+name = "jillclimb_format_object"
+version = "0.0.0"
+dependencies = [
+ "jillclimb_heap",
+ "jillclimb_intrinsic",
+ "jillclimb_policy",
+ "jillclimb_property",
+ "jillclimb_value",
+]
+
+[[package]]
+name = "jillclimb_forward"
+version = "0.0.0"
+dependencies = [
+ "jillclimb_call",
+ "jillclimb_heap",
+ "jillclimb_policy",
+ "jillclimb_proxy_trap",
+ "jillclimb_value",
+]
+
+[[package]]
+name = "jillclimb_frame_slots"
+version = "0.0.0"
+dependencies = [
+ "jillclimb_value",
+]
+
+[[package]]
+name = "jillclimb_frames"
+version = "0.0.0"
+dependencies = [
+ "jillclimb_frame_slots",
+ "jillclimb_heap_storage",
+ "jillclimb_host_value",
+ "jillclimb_policy",
+ "jillclimb_registers",
+ "jillclimb_value",
+]
+
+[[package]]
+name = "jillclimb_function_builtin"
+version = "0.0.0"
+dependencies = [
+ "jillclimb_access",
+ "jillclimb_call",
+ "jillclimb_heap",
+ "jillclimb_math",
+ "jillclimb_policy",
+ "jillclimb_property",
+ "jillclimb_proxy_trap",
+ "jillclimb_value",
+]
+
+[[package]]
+name = "jillclimb_function_realm"
+version = "0.0.0"
+dependencies = [
+ "jillclimb_heap",
+ "jillclimb_jobs",
+ "jillclimb_policy",
+ "jillclimb_value",
+]
+
+[[package]]
+name = "jillclimb_function_source"
+version = "0.0.0"
+dependencies = [
+ "jillclimb_bytecode",
+ "jillclimb_call",
+ "jillclimb_heap",
+ "jillclimb_policy",
+ "jillclimb_programs",
+ "jillclimb_value",
+]
+
+[[package]]
+name = "jillclimb_functions"
+version = "0.0.0"
+dependencies = [
+ "jillclimb_bytecode",
+ "jillclimb_cursor",
+ "jillclimb_environment",
+ "jillclimb_heap",
+ "jillclimb_intrinsic",
+ "jillclimb_policy",
+ "jillclimb_programs",
+ "jillclimb_property",
+ "jillclimb_to_object",
+ "jillclimb_value",
+]
+
+[[package]]
+name = "jillclimb_gc"
+version = "0.0.0"
+dependencies = [
+ "climb_identity",
+ "jillclimb_policy",
+ "jillclimb_string_unit",
+ "jillclimb_value",
+]
+
+[[package]]
+name = "jillclimb_generator_close"
+version = "0.0.0"
+dependencies = [
+ "jillclimb_policy",
+ "jillclimb_value",
+]
+
+[[package]]
+name = "jillclimb_gregorian"
+version = "0.0.0"
+
+[[package]]
+name = "jillclimb_guest_realm"
+version = "0.0.0"
+dependencies = [
+ "jillclimb_bootstrap",
+ "jillclimb_environment",
+ "jillclimb_extension",
+ "jillclimb_heap",
+ "jillclimb_policy",
+ "jillclimb_realm_permission",
+ "jillclimb_value",
+]
+
+[[package]]
+name = "jillclimb_guest_source"
+version = "0.0.0"
+dependencies = [
+ "jillclimb_policy",
+]
+
+[[package]]
+name = "jillclimb_handler"
+version = "0.0.0"
+dependencies = [
+ "jillclimb_bytecode",
+ "jillclimb_policy",
+]
+
+[[package]]
+name = "jillclimb_heap"
+version = "0.0.0"
+dependencies = [
+ "climb_identity",
+ "jillclimb_binary",
+ "jillclimb_buffers",
+ "jillclimb_canonical_tag",
+ "jillclimb_collection",
+ "jillclimb_date",
+ "jillclimb_date_record",
+ "jillclimb_disposal",
+ "jillclimb_duration",
+ "jillclimb_for_in",
+ "jillclimb_gc",
+ "jillclimb_generator_close",
+ "jillclimb_heap_record",
+ "jillclimb_heap_sequence",
+ "jillclimb_heap_storage",
+ "jillclimb_index_sort",
+ "jillclimb_intrinsic",
+ "jillclimb_iterator_state",
+ "jillclimb_jobs",
+ "jillclimb_json",
+ "jillclimb_length",
+ "jillclimb_module_owner",
+ "jillclimb_namespace",
+ "jillclimb_number_record",
+ "jillclimb_object_kind",
+ "jillclimb_policy",
+ "jillclimb_private_element",
+ "jillclimb_promise_elements",
+ "jillclimb_property",
+ "jillclimb_property_index",
+ "jillclimb_regexp",
+ "jillclimb_regexp_record",
+ "jillclimb_segment",
+ "jillclimb_shared_wait",
+ "jillclimb_snapshot",
+ "jillclimb_string_index",
+ "jillclimb_string_unit",
+ "jillclimb_typed_array",
+ "jillclimb_typed_index",
+ "jillclimb_utf16",
+ "jillclimb_value",
+ "jillclimb_weak_cell",
+]
+
+[[package]]
+name = "jillclimb_heap_fields"
+version = "0.0.0"
+dependencies = [
+ "jillclimb_policy",
+ "jillclimb_private_element",
+ "jillclimb_property",
+ "jillclimb_snapshot",
+ "jillclimb_value",
+]
+
+[[package]]
+name = "jillclimb_heap_record"
+version = "0.0.0"
+dependencies = [
+ "jillclimb_async_record",
+ "jillclimb_buffers",
+ "jillclimb_collator_style",
+ "jillclimb_collection",
+ "jillclimb_date",
+ "jillclimb_date_record",
+ "jillclimb_display_style",
+ "jillclimb_disposal",
+ "jillclimb_duration_record",
+ "jillclimb_for_in",
+ "jillclimb_heap_fields",
+ "jillclimb_intrinsic",
+ "jillclimb_iterator_state",
+ "jillclimb_jobs",
+ "jillclimb_length",
+ "jillclimb_list_style",
+ "jillclimb_namespace",
+ "jillclimb_number_record",
+ "jillclimb_object_kind",
+ "jillclimb_policy",
+ "jillclimb_private_element",
+ "jillclimb_property",
+ "jillclimb_regexp_record",
+ "jillclimb_relative_record",
+ "jillclimb_snapshot",
+ "jillclimb_temporal_record",
+ "jillclimb_typed_array",
+ "jillclimb_value",
+ "jillclimb_weak_cell",
+]
+
+[[package]]
+name = "jillclimb_heap_sequence"
+version = "0.0.0"
+dependencies = [
+ "jillclimb_heap_record",
+ "jillclimb_intrinsic",
+ "jillclimb_object_kind",
+ "jillclimb_policy",
+ "jillclimb_snapshot",
+ "jillclimb_value",
+]
+
+[[package]]
+name = "jillclimb_heap_storage"
+version = "0.0.0"
+dependencies = [
+ "climb_byte_location",
+ "jillclimb_policy",
+]
+
+[[package]]
+name = "jillclimb_host_roots"
+version = "0.0.0"
+dependencies = [
+ "jillclimb_gc",
+ "jillclimb_integer_id",
+ "jillclimb_policy",
+ "jillclimb_realm_lease",
+ "jillclimb_snapshot",
+ "jillclimb_value",
+]
+
+[[package]]
+name = "jillclimb_host_value"
+version = "0.0.0"
+dependencies = [
+ "jillclimb_value",
+]
+
+[[package]]
+name = "jillclimb_image_snapshot"
+version = "0.0.0"
+dependencies = [
+ "jillclimb_errors",
+ "jillclimb_policy",
+ "jillclimb_records",
+ "jillclimb_sections",
+ "jillclimb_snapshot",
+ "jillclimb_utf16",
+]
+
+[[package]]
+name = "jillclimb_image_storage"
+version = "0.0.0"
+dependencies = [
+ "climb_byte_location",
+ "jillclimb_policy",
+]
+
+[[package]]
+name = "jillclimb_immediate"
+version = "0.0.0"
+dependencies = [
+ "jillclimb_policy",
+ "jillclimb_value",
+]
+
+[[package]]
+name = "jillclimb_import_permission"
+version = "0.0.0"
+
+[[package]]
+name = "jillclimb_index_sort"
+version = "0.0.0"
+dependencies = [
+ "jillclimb_policy",
+]
+
+[[package]]
+name = "jillclimb_inputs"
+version = "0.0.0"
+dependencies = [
+ "jillclimb_call",
+ "jillclimb_coerce",
+ "jillclimb_constructor_prototype",
+ "jillclimb_heap",
+ "jillclimb_intl_available",
+ "jillclimb_intl_option",
+ "jillclimb_intrinsic",
+ "jillclimb_locale_list",
+ "jillclimb_locale_request",
+ "jillclimb_policy",
+ "jillclimb_segment",
+ "jillclimb_value",
+]
+
+[[package]]
+name = "jillclimb_instanceof"
+version = "0.0.0"
+dependencies = [
+ "jillclimb_call",
+ "jillclimb_coerce",
+ "jillclimb_heap",
+ "jillclimb_intrinsic",
+ "jillclimb_policy",
+ "jillclimb_proxy_trap",
+ "jillclimb_value",
+]
+
+[[package]]
+name = "jillclimb_integer_id"
+version = "0.0.0"
+
+[[package]]
+name = "jillclimb_intl_available"
+version = "0.0.0"
+dependencies = [
+ "jillclimb_collator_style",
+ "jillclimb_date_language",
+ "jillclimb_display_style",
+ "jillclimb_number_locale",
+ "jillclimb_plural_rules",
+ "jillclimb_segment_locale",
+]
+
+[[package]]
+name = "jillclimb_intl_builtin"
+version = "0.0.0"
+dependencies = [
+ "jillclimb_calendar",
+ "jillclimb_call",
+ "jillclimb_coerce",
+ "jillclimb_collator_style",
+ "jillclimb_heap",
+ "jillclimb_inputs",
+ "jillclimb_intl_record",
+ "jillclimb_intrinsic",
+ "jillclimb_iterator_result",
+ "jillclimb_length",
+ "jillclimb_locale_list",
+ "jillclimb_normalize",
+ "jillclimb_number_data",
+ "jillclimb_number_unit",
+ "jillclimb_numbering_system",
+ "jillclimb_policy",
+ "jillclimb_segment",
+ "jillclimb_time_zone",
+ "jillclimb_value",
+]
+
+[[package]]
+name = "jillclimb_intl_choice"
+version = "0.0.0"
+
+[[package]]
+name = "jillclimb_intl_dispatch"
+version = "0.0.0"
+dependencies = [
+ "jillclimb_call",
+ "jillclimb_clock",
+ "jillclimb_collator_builtin",
+ "jillclimb_date_format_call",
+ "jillclimb_display_builtin",
+ "jillclimb_heap",
+ "jillclimb_intl_builtin",
+ "jillclimb_intrinsic",
+ "jillclimb_locale_builtin",
+ "jillclimb_policy",
+ "jillclimb_relative_call",
+ "jillclimb_value",
+]
+
+[[package]]
+name = "jillclimb_intl_legacy"
+version = "0.0.0"
+dependencies = [
+ "jillclimb_call",
+ "jillclimb_descriptor_value",
+ "jillclimb_heap",
+ "jillclimb_instanceof",
+ "jillclimb_intrinsic",
+ "jillclimb_policy",
+ "jillclimb_property",
+ "jillclimb_proxy_trap",
+ "jillclimb_value",
+]
+
+[[package]]
+name = "jillclimb_intl_option"
+version = "0.0.0"
+dependencies = [
+ "jillclimb_call",
+ "jillclimb_heap",
+ "jillclimb_object_receiver",
+ "jillclimb_policy",
+ "jillclimb_primitive",
+ "jillclimb_text_primitive",
+ "jillclimb_value",
+]
+
+[[package]]
+name = "jillclimb_intl_part"
+version = "0.0.0"
+
+[[package]]
+name = "jillclimb_intl_record"
+version = "0.0.0"
+dependencies = [
+ "jillclimb_array_like",
+ "jillclimb_heap",
+ "jillclimb_intl_part",
+ "jillclimb_intrinsic",
+ "jillclimb_policy",
+ "jillclimb_property",
+ "jillclimb_value",
+]
+
+[[package]]
+name = "jillclimb_intl_render"
+version = "0.0.0"
+dependencies = [
+ "jillclimb_heap",
+ "jillclimb_intl_part",
+ "jillclimb_intl_record",
+ "jillclimb_policy",
+ "jillclimb_value",
+]
+
+[[package]]
+name = "jillclimb_intrinsic"
+version = "0.0.0"
+
+[[package]]
+name = "jillclimb_iterable_entries"
+version = "0.0.0"
+dependencies = [
+ "jillclimb_call",
+ "jillclimb_heap",
+ "jillclimb_iterator_record",
+ "jillclimb_length",
+ "jillclimb_policy",
+ "jillclimb_property",
+ "jillclimb_proxy_trap",
+ "jillclimb_string_unit",
+ "jillclimb_value",
+]
+
+[[package]]
+name = "jillclimb_iterator_argument"
+version = "0.0.0"
+dependencies = [
+ "jillclimb_error_object",
+ "jillclimb_heap",
+ "jillclimb_iterator_state",
+ "jillclimb_length",
+ "jillclimb_policy",
+ "jillclimb_value",
+]
+
+[[package]]
+name = "jillclimb_iterator_buffered"
+version = "0.0.0"
+dependencies = [
+ "jillclimb_array_like",
+ "jillclimb_call",
+ "jillclimb_error_object",
+ "jillclimb_heap",
+ "jillclimb_intrinsic",
+ "jillclimb_iterator_argument",
+ "jillclimb_iterator_record",
+ "jillclimb_iterator_result",
+ "jillclimb_iterator_state",
+ "jillclimb_policy",
+ "jillclimb_value",
+]
+
+[[package]]
+name = "jillclimb_iterator_builtin"
+version = "0.0.0"
+dependencies = [
+ "jillclimb_call",
+ "jillclimb_coerce",
+ "jillclimb_constructor_prototype",
+ "jillclimb_error_object",
+ "jillclimb_heap",
+ "jillclimb_intrinsic",
+ "jillclimb_iterator_lazy",
+ "jillclimb_iterator_visit",
+ "jillclimb_iterator_wrap",
+ "jillclimb_policy",
+ "jillclimb_prototype_setter",
+ "jillclimb_value",
+]
+
+[[package]]
+name = "jillclimb_iterator_close"
+version = "0.0.0"
+dependencies = [
+ "jillclimb_call",
+ "jillclimb_heap",
+ "jillclimb_iterator_record",
+ "jillclimb_policy",
+ "jillclimb_value",
+]
+
+[[package]]
+name = "jillclimb_iterator_join"
+version = "0.0.0"
+dependencies = [
+ "jillclimb_call",
+ "jillclimb_coerce",
+ "jillclimb_error_object",
+ "jillclimb_heap",
+ "jillclimb_iterator_record",
+ "jillclimb_join_text",
+ "jillclimb_policy",
+ "jillclimb_string_unit",
+ "jillclimb_text_primitive",
+ "jillclimb_value",
+]
+
+[[package]]
+name = "jillclimb_iterator_joint"
+version = "0.0.0"
+dependencies = [
+ "jillclimb_call",
+ "jillclimb_heap",
+ "jillclimb_intrinsic",
+ "jillclimb_iterator_argument",
+ "jillclimb_iterator_close",
+ "jillclimb_iterator_record",
+ "jillclimb_key_list",
+ "jillclimb_key_scope",
+ "jillclimb_policy",
+ "jillclimb_proxy_trap",
+ "jillclimb_value",
+]
+
+[[package]]
+name = "jillclimb_iterator_joint_step"
+version = "0.0.0"
+dependencies = [
+ "jillclimb_array_like",
+ "jillclimb_call",
+ "jillclimb_error_object",
+ "jillclimb_heap",
+ "jillclimb_iterator_close",
+ "jillclimb_iterator_record",
+ "jillclimb_iterator_result",
+ "jillclimb_iterator_state",
+ "jillclimb_policy",
+ "jillclimb_property",
+ "jillclimb_value",
+]
+
+[[package]]
+name = "jillclimb_iterator_lazy"
+version = "0.0.0"
+dependencies = [
+ "jillclimb_call",
+ "jillclimb_coerce",
+ "jillclimb_error_object",
+ "jillclimb_heap",
+ "jillclimb_intrinsic",
+ "jillclimb_iterator_argument",
+ "jillclimb_iterator_close",
+ "jillclimb_iterator_record",
+ "jillclimb_iterator_result",
+ "jillclimb_iterator_state",
+ "jillclimb_policy",
+ "jillclimb_primitive",
+ "jillclimb_value",
+]
+
+[[package]]
+name = "jillclimb_iterator_list"
+version = "0.0.0"
+dependencies = [
+ "jillclimb_array_species",
+ "jillclimb_call",
+ "jillclimb_heap",
+ "jillclimb_intrinsic",
+ "jillclimb_iterator_record",
+ "jillclimb_policy",
+ "jillclimb_value",
+]
+
+[[package]]
+name = "jillclimb_iterator_record"
+version = "0.0.0"
+dependencies = [
+ "jillclimb_call",
+ "jillclimb_coerce",
+ "jillclimb_heap",
+ "jillclimb_intrinsic",
+ "jillclimb_iterator_argument",
+ "jillclimb_policy",
+ "jillclimb_proxy_trap",
+ "jillclimb_value",
+]
+
+[[package]]
+name = "jillclimb_iterator_result"
+version = "0.0.0"
+dependencies = [
+ "jillclimb_heap",
+ "jillclimb_intrinsic",
+ "jillclimb_policy",
+ "jillclimb_property",
+ "jillclimb_value",
+]
+
+[[package]]
+name = "jillclimb_iterator_state"
+version = "0.0.0"
+dependencies = [
+ "jillclimb_length",
+ "jillclimb_policy",
+ "jillclimb_snapshot",
+ "jillclimb_value",
+]
+
+[[package]]
+name = "jillclimb_iterator_visit"
+version = "0.0.0"
+dependencies = [
+ "jillclimb_call",
+ "jillclimb_coerce",
+ "jillclimb_error_object",
+ "jillclimb_heap",
+ "jillclimb_intrinsic",
+ "jillclimb_iterator_argument",
+ "jillclimb_iterator_record",
+ "jillclimb_policy",
+ "jillclimb_value",
+]
+
+[[package]]
+name = "jillclimb_iterator_wrap"
+version = "0.0.0"
+dependencies = [
+ "jillclimb_call",
+ "jillclimb_heap",
+ "jillclimb_instanceof",
+ "jillclimb_intrinsic",
+ "jillclimb_iterator_record",
+ "jillclimb_iterator_result",
+ "jillclimb_policy",
+ "jillclimb_proxy_trap",
+ "jillclimb_value",
+]
+
+[[package]]
+name = "jillclimb_job_snapshot"
+version = "0.0.0"
+dependencies = [
+ "jillclimb_function_realm",
+ "jillclimb_heap",
+ "jillclimb_jobs",
+ "jillclimb_policy",
+ "jillclimb_programs",
+ "jillclimb_promise_elements",
+ "jillclimb_snapshot",
+ "jillclimb_value",
+]
+
+[[package]]
+name = "jillclimb_jobs"
+version = "0.0.0"
+dependencies = [
+ "climb_identity",
+ "jillclimb_date",
+ "jillclimb_gc",
+ "jillclimb_heap_storage",
+ "jillclimb_module_owner",
+ "jillclimb_policy",
+ "jillclimb_promise_elements",
+ "jillclimb_snapshot",
+ "jillclimb_value",
+]
+
+[[package]]
+name = "jillclimb_join_text"
+version = "0.0.0"
+dependencies = [
+ "jillclimb_coerce",
+ "jillclimb_heap",
+ "jillclimb_intrinsic",
+ "jillclimb_policy",
+ "jillclimb_value",
+]
+
+[[package]]
+name = "jillclimb_json"
+version = "0.0.0"
+dependencies = [
+ "jillclimb_utf16",
+]
+
+[[package]]
+name = "jillclimb_json_builtin"
+version = "0.0.0"
+dependencies = [
+ "jillclimb_bigint_format",
+ "jillclimb_call",
+ "jillclimb_coerce",
+ "jillclimb_error_object",
+ "jillclimb_heap",
+ "jillclimb_intrinsic",
+ "jillclimb_json",
+ "jillclimb_json_revive",
+ "jillclimb_json_stringify",
+ "jillclimb_json_work",
+ "jillclimb_number_parse",
+ "jillclimb_policy",
+ "jillclimb_primitive",
+ "jillclimb_property",
+ "jillclimb_value",
+]
+
+[[package]]
+name = "jillclimb_json_children"
+version = "0.0.0"
+dependencies = [
+ "jillclimb_array_length",
+ "jillclimb_array_like",
+ "jillclimb_call",
+ "jillclimb_descriptor_value",
+ "jillclimb_heap",
+ "jillclimb_json_output",
+ "jillclimb_json_work",
+ "jillclimb_key_list",
+ "jillclimb_own_properties",
+ "jillclimb_policy",
+ "jillclimb_value",
+]
+
+[[package]]
+name = "jillclimb_json_module"
+version = "0.0.0"
+dependencies = [
+ "jillclimb_bytecode",
+ "jillclimb_default_export",
+ "jillclimb_image_storage",
+ "jillclimb_json",
+ "jillclimb_number_parse",
+ "jillclimb_patches",
+ "jillclimb_policy",
+]
+
+[[package]]
+name = "jillclimb_json_options"
+version = "0.0.0"
+dependencies = [
+ "jillclimb_array_length",
+ "jillclimb_array_like",
+ "jillclimb_call",
+ "jillclimb_coerce",
+ "jillclimb_heap",
+ "jillclimb_json_output",
+ "jillclimb_json_work",
+ "jillclimb_policy",
+ "jillclimb_primitive",
+ "jillclimb_value",
+]
+
+[[package]]
+name = "jillclimb_json_output"
+version = "0.0.0"
+dependencies = [
+ "jillclimb_binary",
+ "jillclimb_call",
+ "jillclimb_coerce",
+ "jillclimb_heap",
+ "jillclimb_json",
+ "jillclimb_key_list",
+ "jillclimb_number",
+ "jillclimb_policy",
+ "jillclimb_proxy_trap",
+ "jillclimb_value",
+]
+
+[[package]]
+name = "jillclimb_json_revive"
+version = "0.0.0"
+dependencies = [
+ "jillclimb_array_like",
+ "jillclimb_call",
+ "jillclimb_descriptor_value",
+ "jillclimb_heap",
+ "jillclimb_intrinsic",
+ "jillclimb_json_children",
+ "jillclimb_json_work",
+ "jillclimb_policy",
+ "jillclimb_property",
+ "jillclimb_proxy_trap",
+ "jillclimb_value",
+]
+
+[[package]]
+name = "jillclimb_json_stringify"
+version = "0.0.0"
+dependencies = [
+ "jillclimb_call",
+ "jillclimb_error_object",
+ "jillclimb_heap",
+ "jillclimb_json_children",
+ "jillclimb_json_options",
+ "jillclimb_json_output",
+ "jillclimb_json_value",
+ "jillclimb_json_work",
+ "jillclimb_policy",
+ "jillclimb_value",
+]
+
+[[package]]
+name = "jillclimb_json_value"
+version = "0.0.0"
+dependencies = [
+ "jillclimb_access",
+ "jillclimb_array_like",
+ "jillclimb_call",
+ "jillclimb_coerce",
+ "jillclimb_heap",
+ "jillclimb_intrinsic",
+ "jillclimb_json_output",
+ "jillclimb_json_work",
+ "jillclimb_policy",
+ "jillclimb_primitive",
+ "jillclimb_proxy_trap",
+ "jillclimb_value",
+]
+
+[[package]]
+name = "jillclimb_json_work"
+version = "0.0.0"
+dependencies = [
+ "climb_identity",
+ "jillclimb_bigint",
+ "jillclimb_bigint_format",
+ "jillclimb_bigint_store",
+ "jillclimb_heap",
+ "jillclimb_heap_storage",
+ "jillclimb_intrinsic",
+ "jillclimb_json",
+ "jillclimb_json_output",
+ "jillclimb_policy",
+ "jillclimb_property",
+ "jillclimb_value",
+]
+
+[[package]]
+name = "jillclimb_key_list"
+version = "0.0.0"
+dependencies = [
+ "jillclimb_array_like",
+ "jillclimb_heap",
+ "jillclimb_key_scope",
+ "jillclimb_policy",
+ "jillclimb_value",
+]
+
+[[package]]
+name = "jillclimb_key_scope"
+version = "0.0.0"
+dependencies = [
+ "jillclimb_call",
+ "jillclimb_heap",
+ "jillclimb_policy",
+ "jillclimb_value",
+]
+
+[[package]]
+name = "jillclimb_language_tag"
+version = "0.0.0"
+
+[[package]]
+name = "jillclimb_length"
+version = "0.0.0"
+dependencies = [
+ "jillclimb_binary",
+]
+
+[[package]]
+name = "jillclimb_lexer"
+version = "0.0.0"
+dependencies = [
+ "jillclimb_character",
+ "jillclimb_decimal",
+ "jillclimb_literal",
+]
+
+[[package]]
+name = "jillclimb_lexical"
+version = "0.0.0"
+dependencies = [
+ "jillclimb_access",
+ "jillclimb_bytecode",
+ "jillclimb_call",
+ "jillclimb_environment",
+ "jillclimb_error_object",
+ "jillclimb_heap",
+ "jillclimb_intrinsic",
+ "jillclimb_policy",
+ "jillclimb_value",
+]
+
+[[package]]
+name = "jillclimb_link"
+version = "0.0.0"
+dependencies = [
+ "jillclimb_bytecode",
+ "jillclimb_environment",
+ "jillclimb_heap",
+ "jillclimb_lexical",
+ "jillclimb_policy",
+ "jillclimb_table",
+ "jillclimb_value",
+]
+
+[[package]]
+name = "jillclimb_list_format"
+version = "0.0.0"
+dependencies = [
+ "jillclimb_heap",
+ "jillclimb_intl_record",
+ "jillclimb_list_style",
+ "jillclimb_policy",
+ "jillclimb_value",
+]
+
+[[package]]
+name = "jillclimb_list_format_call"
+version = "0.0.0"
+dependencies = [
+ "jillclimb_call",
+ "jillclimb_constructor_prototype",
+ "jillclimb_heap",
+ "jillclimb_intl_option",
+ "jillclimb_intrinsic",
+ "jillclimb_iterator_list",
+ "jillclimb_list_format",
+ "jillclimb_list_style",
+ "jillclimb_locale_list",
+ "jillclimb_locale_request",
+ "jillclimb_policy",
+ "jillclimb_value",
+]
+
+[[package]]
+name = "jillclimb_list_style"
+version = "0.0.0"
+dependencies = [
+ "jillclimb_number_locale",
+]
+
+[[package]]
+name = "jillclimb_literal"
+version = "0.0.0"
+dependencies = [
+ "jillclimb_utf16",
+]
+
+[[package]]
+name = "jillclimb_local_storage"
+version = "0.0.0"
+dependencies = [
+ "jillclimb",
+]
+
+[[package]]
+name = "jillclimb_locale_array"
+version = "0.0.0"
+dependencies = [
+ "jillclimb_call",
+ "jillclimb_heap",
+ "jillclimb_intl_option",
+ "jillclimb_intrinsic",
+ "jillclimb_locale_list",
+ "jillclimb_locale_request",
+ "jillclimb_policy",
+ "jillclimb_value",
+]
+
+[[package]]
+name = "jillclimb_locale_builtin"
+version = "0.0.0"
+dependencies = [
+ "jillclimb_call",
+ "jillclimb_canonical_tag",
+ "jillclimb_constructor_prototype",
+ "jillclimb_heap",
+ "jillclimb_intl_option",
+ "jillclimb_intrinsic",
+ "jillclimb_language_tag",
+ "jillclimb_locale_info",
+ "jillclimb_locale_list",
+ "jillclimb_locale_options",
+ "jillclimb_policy",
+ "jillclimb_value",
+]
+
+[[package]]
+name = "jillclimb_locale_data"
+version = "0.0.0"
+dependencies = [
+ "jillclimb_canonical_tag",
+ "jillclimb_language_tag",
+]
+
+[[package]]
+name = "jillclimb_locale_info"
+version = "0.0.0"
+dependencies = [
+ "jillclimb_array_like",
+ "jillclimb_collator_style",
+ "jillclimb_heap",
+ "jillclimb_intl_available",
+ "jillclimb_intl_record",
+ "jillclimb_intrinsic",
+ "jillclimb_language_tag",
+ "jillclimb_locale_data",
+ "jillclimb_locale_options",
+ "jillclimb_number_data",
+ "jillclimb_number_locale",
+ "jillclimb_policy",
+ "jillclimb_time_zone",
+ "jillclimb_value",
+]
+
+[[package]]
+name = "jillclimb_locale_list"
+version = "0.0.0"
+dependencies = [
+ "jillclimb_access",
+ "jillclimb_array_like",
+ "jillclimb_call",
+ "jillclimb_canonical_tag",
+ "jillclimb_coerce",
+ "jillclimb_heap",
+ "jillclimb_intl_available",
+ "jillclimb_language_tag",
+ "jillclimb_number_locale",
+ "jillclimb_numbering_system",
+ "jillclimb_policy",
+ "jillclimb_to_object",
+ "jillclimb_value",
+]
+
+[[package]]
+name = "jillclimb_locale_options"
+version = "0.0.0"
+dependencies = [
+ "jillclimb_binary",
+ "jillclimb_call",
+ "jillclimb_canonical_tag",
+ "jillclimb_coerce",
+ "jillclimb_heap",
+ "jillclimb_intl_option",
+ "jillclimb_language_tag",
+ "jillclimb_locale_list",
+ "jillclimb_policy",
+ "jillclimb_value",
+]
+
+[[package]]
+name = "jillclimb_locale_request"
+version = "0.0.0"
+dependencies = [
+ "jillclimb_array_length",
+ "jillclimb_call",
+ "jillclimb_coerce",
+ "jillclimb_heap",
+ "jillclimb_locale_list",
+ "jillclimb_object_receiver",
+ "jillclimb_policy",
+ "jillclimb_primitive",
+ "jillclimb_value",
+]
+
+[[package]]
+name = "jillclimb_lower"
+version = "0.0.0"
+dependencies = [
+ "jillclimb_bytecode",
+ "jillclimb_lower_binding",
+ "jillclimb_lower_class",
+ "jillclimb_lower_core",
+ "jillclimb_lower_expr",
+ "jillclimb_lower_function",
+ "jillclimb_lower_literal",
+ "jillclimb_lower_member",
+ "jillclimb_lower_module",
+ "jillclimb_lower_pattern",
+ "jillclimb_lower_ref",
+ "jillclimb_lower_stmt",
+ "jillclimb_lower_try",
+ "jillclimb_policy",
+ "jillclimb_syntax",
+ "jillclimb_utf16",
+]
+
+[[package]]
+name = "jillclimb_lower_binding"
+version = "0.0.0"
+dependencies = [
+ "jillclimb_lower_core",
+ "jillclimb_lower_function",
+ "jillclimb_lower_module",
+ "jillclimb_lower_pattern",
+ "jillclimb_lower_try",
+ "jillclimb_policy",
+ "jillclimb_syntax",
+]
+
+[[package]]
+name = "jillclimb_lower_class"
+version = "0.0.0"
+dependencies = [
+ "jillclimb_lexer",
+ "jillclimb_lower_class_method",
+ "jillclimb_lower_core",
+ "jillclimb_lower_function",
+ "jillclimb_policy",
+ "jillclimb_syntax",
+]
+
+[[package]]
+name = "jillclimb_lower_class_method"
+version = "0.0.0"
+dependencies = [
+ "jillclimb_lower_core",
+ "jillclimb_lower_function",
+ "jillclimb_policy",
+ "jillclimb_syntax",
+]
+
+[[package]]
+name = "jillclimb_lower_core"
+version = "0.0.0"
+dependencies = [
+ "jillclimb_bigint",
+ "jillclimb_bigint_convert",
+ "jillclimb_errors",
+ "jillclimb_lexer",
+ "jillclimb_literal",
+ "jillclimb_patches",
+ "jillclimb_policy",
+ "jillclimb_records",
+ "jillclimb_regexp_text",
+ "jillclimb_sections",
+ "jillclimb_syntax",
+ "jillclimb_utf16",
+]
+
+[[package]]
+name = "jillclimb_lower_elements"
+version = "0.0.0"
+dependencies = [
+ "jillclimb_lower_core",
+ "jillclimb_lower_iterator",
+ "jillclimb_policy",
+]
+
+[[package]]
+name = "jillclimb_lower_expr"
+version = "0.0.0"
+dependencies = [
+ "jillclimb_lexer",
+ "jillclimb_lower_core",
+ "jillclimb_lower_iterator",
+ "jillclimb_number_parse",
+ "jillclimb_policy",
+ "jillclimb_syntax",
+]
+
+[[package]]
+name = "jillclimb_lower_function"
+version = "0.0.0"
+dependencies = [
+ "jillclimb_lexer",
+ "jillclimb_lower_core",
+ "jillclimb_lower_pattern",
+ "jillclimb_policy",
+ "jillclimb_syntax",
+]
+
+[[package]]
+name = "jillclimb_lower_iteration"
+version = "0.0.0"
+dependencies = [
+ "jillclimb_lower_core",
+ "jillclimb_lower_iterator",
+ "jillclimb_lower_pattern",
+ "jillclimb_lower_try",
+ "jillclimb_policy",
+ "jillclimb_syntax",
+]
+
+[[package]]
+name = "jillclimb_lower_iterator"
+version = "0.0.0"
+dependencies = [
+ "jillclimb_lower_core",
+ "jillclimb_policy",
+]
+
+[[package]]
+name = "jillclimb_lower_literal"
+version = "0.0.0"
+dependencies = [
+ "jillclimb_lower_core",
+ "jillclimb_lower_function",
+ "jillclimb_lower_iterator",
+ "jillclimb_policy",
+ "jillclimb_syntax",
+]
+
+[[package]]
+name = "jillclimb_lower_member"
+version = "0.0.0"
+dependencies = [
+ "jillclimb_lexer",
+ "jillclimb_lower_core",
+ "jillclimb_lower_iterator",
+ "jillclimb_lower_ref",
+ "jillclimb_policy",
+ "jillclimb_syntax",
+]
+
+[[package]]
+name = "jillclimb_lower_module"
+version = "0.0.0"
+dependencies = [
+ "jillclimb_lower_core",
+ "jillclimb_lower_function",
+ "jillclimb_lower_pattern",
+ "jillclimb_policy",
+ "jillclimb_syntax",
+]
+
+[[package]]
+name = "jillclimb_lower_pattern"
+version = "0.0.0"
+dependencies = [
+ "jillclimb_lexer",
+ "jillclimb_lower_core",
+ "jillclimb_lower_elements",
+ "jillclimb_lower_ref",
+ "jillclimb_policy",
+ "jillclimb_syntax",
+]
+
+[[package]]
+name = "jillclimb_lower_ref"
+version = "0.0.0"
+dependencies = [
+ "jillclimb_lower_core",
+ "jillclimb_lower_expr",
+ "jillclimb_policy",
+ "jillclimb_syntax",
+]
+
+[[package]]
+name = "jillclimb_lower_resource"
+version = "0.0.0"
+dependencies = [
+ "jillclimb_lower_core",
+ "jillclimb_policy",
+ "jillclimb_syntax",
+]
+
+[[package]]
+name = "jillclimb_lower_stmt"
+version = "0.0.0"
+dependencies = [
+ "jillclimb_lexer",
+ "jillclimb_lower_binding",
+ "jillclimb_lower_core",
+ "jillclimb_lower_function",
+ "jillclimb_lower_iteration",
+ "jillclimb_lower_pattern",
+ "jillclimb_lower_try",
+ "jillclimb_policy",
+ "jillclimb_syntax",
+]
+
+[[package]]
+name = "jillclimb_lower_try"
+version = "0.0.0"
+dependencies = [
+ "jillclimb_lower_core",
+ "jillclimb_lower_pattern",
+ "jillclimb_lower_resource",
+ "jillclimb_policy",
+ "jillclimb_syntax",
+]
+
+[[package]]
+name = "jillclimb_lunar"
+version = "0.0.0"
+dependencies = [
+ "jillclimb_gregorian",
+]
+
+[[package]]
+name = "jillclimb_map_group"
+version = "0.0.0"
+dependencies = [
+ "jillclimb_array_like",
+ "jillclimb_call",
+ "jillclimb_collection",
+ "jillclimb_collection_constructor",
+ "jillclimb_heap",
+ "jillclimb_intrinsic",
+ "jillclimb_iterable_entries",
+ "jillclimb_policy",
+ "jillclimb_value",
+]
+
+[[package]]
+name = "jillclimb_math"
+version = "0.0.0"
+dependencies = [
+ "climb_float",
+]
+
+[[package]]
+name = "jillclimb_math_builtin"
+version = "0.0.0"
+dependencies = [
+ "jillclimb_binary",
+ "jillclimb_call",
+ "jillclimb_coerce",
+ "jillclimb_heap",
+ "jillclimb_intrinsic",
+ "jillclimb_math",
+ "jillclimb_policy",
+ "jillclimb_primitive",
+ "jillclimb_value",
+]
+
+[[package]]
+name = "jillclimb_math_sum"
+version = "0.0.0"
+dependencies = [
+ "jillclimb_binary",
+ "jillclimb_binary_round",
+ "jillclimb_call",
+ "jillclimb_heap",
+ "jillclimb_iterator_record",
+ "jillclimb_policy",
+ "jillclimb_value",
+]
+
+[[package]]
+name = "jillclimb_method"
+version = "0.0.0"
+dependencies = [
+ "jillclimb_bytecode",
+ "jillclimb_functions",
+ "jillclimb_heap",
+ "jillclimb_policy",
+ "jillclimb_property",
+ "jillclimb_value",
+]
+
+[[package]]
+name = "jillclimb_migration"
+version = "0.0.0"
+
+[[package]]
+name = "jillclimb_module_graph"
+version = "0.0.0"
+dependencies = [
+ "jillclimb_bytecode",
+ "jillclimb_environment",
+ "jillclimb_heap",
+ "jillclimb_heap_storage",
+ "jillclimb_link",
+ "jillclimb_modules",
+ "jillclimb_policy",
+ "jillclimb_programs",
+ "jillclimb_requests",
+ "jillclimb_table",
+ "jillclimb_value",
+]
+
+[[package]]
+name = "jillclimb_module_import"
+version = "0.0.0"
+dependencies = [
+ "jillclimb_bigint_store",
+ "jillclimb_bootstrap",
+ "jillclimb_bytecode",
+ "jillclimb_call",
+ "jillclimb_heap",
+ "jillclimb_import_permission",
+ "jillclimb_intrinsic",
+ "jillclimb_jobs",
+ "jillclimb_operand",
+ "jillclimb_own_properties",
+ "jillclimb_policy",
+ "jillclimb_programs",
+ "jillclimb_property",
+ "jillclimb_proxy_trap",
+ "jillclimb_value",
+]
+
+[[package]]
+name = "jillclimb_module_jobs"
+version = "0.0.0"
+dependencies = [
+ "jillclimb_bytecode",
+ "jillclimb_environment",
+ "jillclimb_error_object",
+ "jillclimb_heap",
+ "jillclimb_import_permission",
+ "jillclimb_jobs",
+ "jillclimb_json",
+ "jillclimb_module_graph",
+ "jillclimb_module_state",
+ "jillclimb_policy",
+ "jillclimb_programs",
+ "jillclimb_snapshot",
+ "jillclimb_value",
+]
+
+[[package]]
+name = "jillclimb_module_owner"
+version = "0.0.0"
+dependencies = [
+ "climb_identity",
+ "jillclimb_gc",
+ "jillclimb_policy",
+ "jillclimb_value",
+]
+
+[[package]]
+name = "jillclimb_module_rows"
+version = "0.0.0"
+dependencies = [
+ "jillclimb_errors",
+ "jillclimb_flow",
+ "jillclimb_index_sort",
+ "jillclimb_policy",
+ "jillclimb_records",
+ "jillclimb_sections",
+]
+
+[[package]]
+name = "jillclimb_module_state"
+version = "0.0.0"
+dependencies = [
+ "jillclimb_bytecode",
+ "jillclimb_environment",
+ "jillclimb_gc",
+ "jillclimb_heap",
+ "jillclimb_heap_storage",
+ "jillclimb_import_permission",
+ "jillclimb_intrinsic",
+ "jillclimb_jobs",
+ "jillclimb_module_graph",
+ "jillclimb_modules",
+ "jillclimb_policy",
+ "jillclimb_programs",
+ "jillclimb_promise_objects",
+ "jillclimb_snapshot",
+ "jillclimb_value",
+]
+
+[[package]]
+name = "jillclimb_modules"
+version = "0.0.0"
+dependencies = [
+ "jillclimb_bytecode",
+ "jillclimb_cursor",
+ "jillclimb_environment",
+ "jillclimb_functions",
+ "jillclimb_heap",
+ "jillclimb_lexical",
+ "jillclimb_policy",
+ "jillclimb_programs",
+ "jillclimb_snapshot",
+ "jillclimb_value",
+]
+
+[[package]]
+name = "jillclimb_namespace"
+version = "0.0.0"
+dependencies = [
+ "jillclimb_policy",
+ "jillclimb_property",
+ "jillclimb_value",
+]
+
+[[package]]
+name = "jillclimb_normalize"
+version = "0.0.0"
+dependencies = [
+ "jillclimb_language_tag",
+ "jillclimb_utf16",
+]
+
+[[package]]
+name = "jillclimb_number"
+version = "0.0.0"
+dependencies = [
+ "jillclimb_character",
+ "jillclimb_decimal",
+]
+
+[[package]]
+name = "jillclimb_number_builtin"
+version = "0.0.0"
+dependencies = [
+ "jillclimb_bigint_format",
+ "jillclimb_bigint_ops",
+ "jillclimb_bigint_store",
+ "jillclimb_binary",
+ "jillclimb_call",
+ "jillclimb_coerce",
+ "jillclimb_constructor_prototype",
+ "jillclimb_heap",
+ "jillclimb_intrinsic",
+ "jillclimb_number",
+ "jillclimb_number_format",
+ "jillclimb_number_format_builtin",
+ "jillclimb_number_parse",
+ "jillclimb_policy",
+ "jillclimb_primitive",
+ "jillclimb_value",
+]
+
+[[package]]
+name = "jillclimb_number_data"
+version = "0.0.0"
+dependencies = [
+ "jillclimb_number_locale",
+ "jillclimb_plural_rules",
+]
+
+[[package]]
+name = "jillclimb_number_format"
+version = "0.0.0"
+dependencies = [
+ "jillclimb_binary",
+ "jillclimb_decimal",
+ "jillclimb_number",
+]
+
+[[package]]
+name = "jillclimb_number_format_builtin"
+version = "0.0.0"
+dependencies = [
+ "jillclimb_bigint",
+ "jillclimb_bigint_format",
+ "jillclimb_bigint_store",
+ "jillclimb_call",
+ "jillclimb_coerce",
+ "jillclimb_heap",
+ "jillclimb_intl_record",
+ "jillclimb_intl_render",
+ "jillclimb_number_localize",
+ "jillclimb_number_options",
+ "jillclimb_number_parse",
+ "jillclimb_number_round",
+ "jillclimb_number_style",
+ "jillclimb_policy",
+ "jillclimb_value",
+]
+
+[[package]]
+name = "jillclimb_number_format_call"
+version = "0.0.0"
+dependencies = [
+ "jillclimb_bigint_store",
+ "jillclimb_call",
+ "jillclimb_constructor_prototype",
+ "jillclimb_format_object",
+ "jillclimb_heap",
+ "jillclimb_intl_legacy",
+ "jillclimb_intrinsic",
+ "jillclimb_locale_list",
+ "jillclimb_number_format_builtin",
+ "jillclimb_number_options",
+ "jillclimb_number_resolved",
+ "jillclimb_number_style",
+ "jillclimb_policy",
+ "jillclimb_primitive",
+ "jillclimb_value",
+]
+
+[[package]]
+name = "jillclimb_number_locale"
+version = "0.0.0"
+dependencies = [
+ "jillclimb_numbering_system",
+]
+
+[[package]]
+name = "jillclimb_number_localize"
+version = "0.0.0"
+dependencies = [
+ "jillclimb_intl_part",
+ "jillclimb_number",
+ "jillclimb_number_data",
+ "jillclimb_number_round",
+ "jillclimb_number_style",
+ "jillclimb_number_unit",
+ "jillclimb_numbering_system",
+ "jillclimb_policy",
+]
+
+[[package]]
+name = "jillclimb_number_options"
+version = "0.0.0"
+dependencies = [
+ "jillclimb_binary",
+ "jillclimb_call",
+ "jillclimb_coerce",
+ "jillclimb_heap",
+ "jillclimb_intl_available",
+ "jillclimb_intl_choice",
+ "jillclimb_intl_option",
+ "jillclimb_locale_list",
+ "jillclimb_locale_request",
+ "jillclimb_number_data",
+ "jillclimb_number_style",
+ "jillclimb_number_unit",
+ "jillclimb_numbering_system",
+ "jillclimb_policy",
+ "jillclimb_value",
+]
+
+[[package]]
+name = "jillclimb_number_parse"
+version = "0.0.0"
+dependencies = [
+ "jillclimb_binary_round",
+ "jillclimb_character",
+]
+
+[[package]]
+name = "jillclimb_number_record"
+version = "0.0.0"
+dependencies = [
+ "jillclimb_intl_available",
+ "jillclimb_number_style",
+ "jillclimb_number_unit",
+ "jillclimb_numbering_system",
+ "jillclimb_policy",
+ "jillclimb_snapshot",
+]
+
+[[package]]
+name = "jillclimb_number_resolved"
+version = "0.0.0"
+dependencies = [
+ "jillclimb_heap",
+ "jillclimb_intl_record",
+ "jillclimb_number_options",
+ "jillclimb_number_style",
+ "jillclimb_number_unit",
+ "jillclimb_policy",
+ "jillclimb_value",
+]
+
+[[package]]
+name = "jillclimb_number_round"
+version = "0.0.0"
+dependencies = [
+ "jillclimb_number_data",
+ "jillclimb_number_style",
+ "jillclimb_policy",
+]
+
+[[package]]
+name = "jillclimb_number_style"
+version = "0.0.0"
+dependencies = [
+ "jillclimb_number_locale",
+ "jillclimb_number_unit",
+ "jillclimb_numbering_system",
+ "jillclimb_plural_rules",
+ "jillclimb_rounding",
+ "jillclimb_snapshot",
+ "jillclimb_snapshot_derive",
+]
+
+[[package]]
+name = "jillclimb_number_unit"
+version = "0.0.0"
+
+[[package]]
+name = "jillclimb_numbering_system"
+version = "0.0.0"
+
+[[package]]
+name = "jillclimb_numeric_call"
+version = "0.0.0"
+dependencies = [
+ "jillclimb_bigint_builtin",
+ "jillclimb_bigint_store",
+ "jillclimb_call",
+ "jillclimb_heap",
+ "jillclimb_intrinsic",
+ "jillclimb_number_builtin",
+ "jillclimb_number_format_call",
+ "jillclimb_policy",
+ "jillclimb_value",
+]
+
+[[package]]
+name = "jillclimb_object_builtin"
+version = "0.0.0"
+dependencies = [
+ "jillclimb_call",
+ "jillclimb_copy_properties",
+ "jillclimb_heap",
+ "jillclimb_intrinsic",
+ "jillclimb_key_scope",
+ "jillclimb_object_definitions",
+ "jillclimb_object_integrity",
+ "jillclimb_object_iterable",
+ "jillclimb_object_property",
+ "jillclimb_object_prototype",
+ "jillclimb_object_tag",
+ "jillclimb_own_properties",
+ "jillclimb_policy",
+ "jillclimb_proxy_trap",
+ "jillclimb_to_object",
+ "jillclimb_value",
+]
+
+[[package]]
+name = "jillclimb_object_definitions"
+version = "0.0.0"
+dependencies = [
+ "jillclimb_call",
+ "jillclimb_descriptor_read",
+ "jillclimb_descriptor_value",
+ "jillclimb_heap",
+ "jillclimb_key_list",
+ "jillclimb_key_scope",
+ "jillclimb_policy",
+ "jillclimb_property",
+ "jillclimb_property_definition",
+ "jillclimb_proxy_trap",
+ "jillclimb_value",
+]
+
+[[package]]
+name = "jillclimb_object_integrity"
+version = "0.0.0"
+dependencies = [
+ "jillclimb_call",
+ "jillclimb_descriptor_value",
+ "jillclimb_error_object",
+ "jillclimb_heap",
+ "jillclimb_key_list",
+ "jillclimb_key_scope",
+ "jillclimb_policy",
+ "jillclimb_property",
+ "jillclimb_proxy_trap",
+ "jillclimb_value",
+]
+
+[[package]]
+name = "jillclimb_object_iterable"
+version = "0.0.0"
+dependencies = [
+ "jillclimb_array_like",
+ "jillclimb_call",
+ "jillclimb_coerce",
+ "jillclimb_heap",
+ "jillclimb_intrinsic",
+ "jillclimb_iterable_entries",
+ "jillclimb_policy",
+ "jillclimb_property",
+ "jillclimb_text_primitive",
+ "jillclimb_value",
+]
+
+[[package]]
+name = "jillclimb_object_kind"
+version = "0.0.0"
+dependencies = [
+ "climb_identity",
+ "jillclimb_buffers",
+ "jillclimb_collator_style",
+ "jillclimb_collection",
+ "jillclimb_date",
+ "jillclimb_date_style",
+ "jillclimb_display_style",
+ "jillclimb_disposal",
+ "jillclimb_duration_style",
+ "jillclimb_gc",
+ "jillclimb_intrinsic",
+ "jillclimb_iterator_state",
+ "jillclimb_jobs",
+ "jillclimb_list_style",
+ "jillclimb_number_style",
+ "jillclimb_policy",
+ "jillclimb_relative_style",
+ "jillclimb_temporal",
+ "jillclimb_typed_array",
+ "jillclimb_value",
+ "jillclimb_weak_cell",
+]
+
+[[package]]
+name = "jillclimb_object_property"
+version = "0.0.0"
+dependencies = [
+ "jillclimb_call",
+ "jillclimb_coerce",
+ "jillclimb_descriptor_value",
+ "jillclimb_error_object",
+ "jillclimb_heap",
+ "jillclimb_intrinsic",
+ "jillclimb_policy",
+ "jillclimb_property",
+ "jillclimb_property_definition",
+ "jillclimb_proxy_trap",
+ "jillclimb_text_primitive",
+ "jillclimb_to_object",
+ "jillclimb_value",
+]
+
+[[package]]
+name = "jillclimb_object_prototype"
+version = "0.0.0"
+dependencies = [
+ "jillclimb_call",
+ "jillclimb_constructor_prototype",
+ "jillclimb_error_object",
+ "jillclimb_heap",
+ "jillclimb_intrinsic",
+ "jillclimb_policy",
+ "jillclimb_proxy_trap",
+ "jillclimb_to_object",
+ "jillclimb_value",
+]
+
+[[package]]
+name = "jillclimb_object_receiver"
+version = "0.0.0"
+dependencies = [
+ "jillclimb_access",
+ "jillclimb_call",
+ "jillclimb_heap",
+ "jillclimb_policy",
+ "jillclimb_proxy_trap",
+ "jillclimb_to_object",
+ "jillclimb_value",
+]
+
+[[package]]
+name = "jillclimb_object_tag"
+version = "0.0.0"
+dependencies = [
+ "jillclimb_array_like",
+ "jillclimb_call",
+ "jillclimb_heap",
+ "jillclimb_intrinsic",
+ "jillclimb_policy",
+ "jillclimb_proxy_trap",
+ "jillclimb_to_object",
+ "jillclimb_value",
+]
+
+[[package]]
+name = "jillclimb_operand"
+version = "0.0.0"
+dependencies = [
+ "jillclimb_bigint_format",
+ "jillclimb_bigint_ops",
+ "jillclimb_bigint_store",
+ "jillclimb_bytecode",
+ "jillclimb_call",
+ "jillclimb_coerce",
+ "jillclimb_error_object",
+ "jillclimb_expressions",
+ "jillclimb_heap",
+ "jillclimb_instanceof",
+ "jillclimb_operators",
+ "jillclimb_policy",
+ "jillclimb_primitive",
+ "jillclimb_proxy_trap",
+ "jillclimb_value",
+]
+
+[[package]]
+name = "jillclimb_operators"
+version = "0.0.0"
+dependencies = [
+ "jillclimb_binary",
+ "jillclimb_bytecode",
+ "jillclimb_immediate",
+ "jillclimb_math",
+ "jillclimb_policy",
+ "jillclimb_value",
+]
+
+[[package]]
+name = "jillclimb_own_properties"
+version = "0.0.0"
+dependencies = [
+ "jillclimb_array_like",
+ "jillclimb_call",
+ "jillclimb_descriptor_value",
+ "jillclimb_heap",
+ "jillclimb_intrinsic",
+ "jillclimb_key_list",
+ "jillclimb_key_scope",
+ "jillclimb_policy",
+ "jillclimb_property",
+ "jillclimb_proxy_trap",
+ "jillclimb_to_object",
+ "jillclimb_value",
+]
+
+[[package]]
+name = "jillclimb_parked_owner"
+version = "0.0.0"
+dependencies = [
+ "jillclimb_activation_site",
+ "jillclimb_cursor",
+ "jillclimb_heap",
+ "jillclimb_jobs",
+ "jillclimb_policy",
+ "jillclimb_programs",
+ "jillclimb_value",
+ "jillclimb_vm_call",
+]
+
+[[package]]
+name = "jillclimb_parked_registers"
+version = "0.0.0"
+dependencies = [
+ "jillclimb_bytecode",
+ "jillclimb_environment",
+ "jillclimb_gc",
+ "jillclimb_heap",
+ "jillclimb_index_sort",
+ "jillclimb_policy",
+ "jillclimb_reference_slot",
+ "jillclimb_snapshot",
+ "jillclimb_suspension",
+ "jillclimb_value",
+]
+
+[[package]]
+name = "jillclimb_parse_class"
+version = "0.0.0"
+dependencies = [
+ "jillclimb_lexer",
+ "jillclimb_parse_core",
+ "jillclimb_parse_name",
+ "jillclimb_syntax",
+]
+
+[[package]]
+name = "jillclimb_parse_context"
+version = "0.0.0"
+dependencies = [
+ "jillclimb_lexer",
+ "jillclimb_parse_core",
+ "jillclimb_policy",
+ "jillclimb_syntax",
+]
+
+[[package]]
+name = "jillclimb_parse_core"
+version = "0.0.0"
+dependencies = [
+ "jillclimb_decimal",
+ "jillclimb_lexer",
+ "jillclimb_policy",
+ "jillclimb_regexp_text",
+ "jillclimb_syntax",
+]
+
+[[package]]
+name = "jillclimb_parse_expr"
+version = "0.0.0"
+dependencies = [
+ "jillclimb_lexer",
+ "jillclimb_parse_core",
+ "jillclimb_syntax",
+]
+
+[[package]]
+name = "jillclimb_parse_function"
+version = "0.0.0"
+dependencies = [
+ "jillclimb_lexer",
+ "jillclimb_parse_core",
+ "jillclimb_policy",
+ "jillclimb_syntax",
+]
+
+[[package]]
+name = "jillclimb_parse_literal"
+version = "0.0.0"
+dependencies = [
+ "jillclimb_lexer",
+ "jillclimb_parse_core",
+ "jillclimb_parse_name",
+ "jillclimb_policy",
+ "jillclimb_syntax",
+]
+
+[[package]]
+name = "jillclimb_parse_member"
+version = "0.0.0"
+dependencies = [
+ "jillclimb_lexer",
+ "jillclimb_parse_core",
+ "jillclimb_syntax",
+]
+
+[[package]]
+name = "jillclimb_parse_module"
+version = "0.0.0"
+dependencies = [
+ "jillclimb_lexer",
+ "jillclimb_parse_core",
+ "jillclimb_parse_name",
+ "jillclimb_policy",
+ "jillclimb_syntax",
+]
+
+[[package]]
+name = "jillclimb_parse_name"
+version = "0.0.0"
+dependencies = [
+ "jillclimb_lexer",
+ "jillclimb_literal",
+ "jillclimb_parse_core",
+ "jillclimb_syntax",
+]
+
+[[package]]
+name = "jillclimb_parse_regexp"
+version = "0.0.0"
+dependencies = [
+ "jillclimb_parse_core",
+ "jillclimb_policy",
+ "jillclimb_regexp",
+ "jillclimb_regexp_host",
+ "jillclimb_syntax",
+ "jillclimb_utf16",
+]
+
+[[package]]
+name = "jillclimb_parse_scope"
+version = "0.0.0"
+dependencies = [
+ "jillclimb_lexer",
+ "jillclimb_parse_core",
+ "jillclimb_policy",
+ "jillclimb_syntax",
+]
+
+[[package]]
+name = "jillclimb_parse_stmt"
+version = "0.0.0"
+dependencies = [
+ "jillclimb_lexer",
+ "jillclimb_parse_core",
+ "jillclimb_policy",
+ "jillclimb_syntax",
+]
+
+[[package]]
+name = "jillclimb_parsed"
+version = "0.0.0"
+dependencies = [
+ "jillclimb_bytecode",
+ "jillclimb_lower",
+ "jillclimb_parser",
+ "jillclimb_policy",
+ "jillclimb_utf16",
+]
+
+[[package]]
+name = "jillclimb_parser"
+version = "0.0.0"
+dependencies = [
+ "jillclimb_parse_class",
+ "jillclimb_parse_context",
+ "jillclimb_parse_core",
+ "jillclimb_parse_expr",
+ "jillclimb_parse_function",
+ "jillclimb_parse_literal",
+ "jillclimb_parse_member",
+ "jillclimb_parse_module",
+ "jillclimb_parse_regexp",
+ "jillclimb_parse_scope",
+ "jillclimb_parse_stmt",
+ "jillclimb_policy",
+ "jillclimb_syntax",
+ "jillclimb_utf16",
+]
+
+[[package]]
+name = "jillclimb_patches"
+version = "0.0.0"
+dependencies = [
+ "jillclimb_policy",
+ "jillclimb_records",
+]
+
+[[package]]
+name = "jillclimb_pattern_verify"
+version = "0.0.0"
+dependencies = [
+ "jillclimb_errors",
+ "jillclimb_policy",
+ "jillclimb_records",
+ "jillclimb_regexp",
+ "jillclimb_regexp_host",
+ "jillclimb_sections",
+]
+
+[[package]]
+name = "jillclimb_plural_rules"
+version = "0.0.0"
+
+[[package]]
+name = "jillclimb_policy"
+version = "0.0.0"
+dependencies = [
+ "climb_credit",
+ "jillclimb_errors",
+ "jillclimb_shared_binding",
+]
+
+[[package]]
+name = "jillclimb_primitive"
+version = "0.0.0"
+dependencies = [
+ "jillclimb_call",
+ "jillclimb_heap",
+ "jillclimb_intrinsic",
+ "jillclimb_policy",
+ "jillclimb_proxy_trap",
+ "jillclimb_value",
+]
+
+[[package]]
+name = "jillclimb_private_element"
+version = "0.0.0"
+dependencies = [
+ "jillclimb_policy",
+ "jillclimb_value",
+]
+
+[[package]]
+name = "jillclimb_programs"
+version = "0.0.0"
+dependencies = [
+ "climb_identity",
+ "jillclimb_bytecode",
+ "jillclimb_gc",
+ "jillclimb_heap",
+ "jillclimb_heap_storage",
+ "jillclimb_module_owner",
+ "jillclimb_policy",
+ "jillclimb_snapshot",
+ "jillclimb_value",
+]
+
+[[package]]
+name = "jillclimb_promise_aggregate"
+version = "0.0.0"
+dependencies = [
+ "jillclimb_heap",
+ "jillclimb_intrinsic",
+ "jillclimb_jobs",
+ "jillclimb_policy",
+ "jillclimb_promise_elements",
+ "jillclimb_property",
+ "jillclimb_value",
+]
+
+[[package]]
+name = "jillclimb_promise_builtin"
+version = "0.0.0"
+dependencies = [
+ "jillclimb_bootstrap",
+ "jillclimb_call",
+ "jillclimb_constructor_prototype",
+ "jillclimb_heap",
+ "jillclimb_intrinsic",
+ "jillclimb_jobs",
+ "jillclimb_policy",
+ "jillclimb_promise_aggregate",
+ "jillclimb_promise_elements",
+ "jillclimb_promise_iterate",
+ "jillclimb_promise_objects",
+ "jillclimb_proxy_trap",
+ "jillclimb_value",
+]
+
+[[package]]
+name = "jillclimb_promise_elements"
+version = "0.0.0"
+dependencies = [
+ "jillclimb_gc",
+ "jillclimb_policy",
+ "jillclimb_snapshot",
+ "jillclimb_value",
+]
+
+[[package]]
+name = "jillclimb_promise_iterate"
+version = "0.0.0"
+dependencies = [
+ "jillclimb_bootstrap",
+ "jillclimb_call",
+ "jillclimb_heap",
+ "jillclimb_iterator_record",
+ "jillclimb_jobs",
+ "jillclimb_policy",
+ "jillclimb_promise_aggregate",
+ "jillclimb_promise_elements",
+ "jillclimb_promise_objects",
+ "jillclimb_proxy_trap",
+ "jillclimb_value",
+]
+
+[[package]]
+name = "jillclimb_promise_objects"
+version = "0.0.0"
+dependencies = [
+ "jillclimb_environment",
+ "jillclimb_function_realm",
+ "jillclimb_gc",
+ "jillclimb_heap",
+ "jillclimb_intrinsic",
+ "jillclimb_jobs",
+ "jillclimb_policy",
+ "jillclimb_property",
+ "jillclimb_value",
+]
+
+[[package]]
+name = "jillclimb_property"
+version = "0.0.0"
+dependencies = [
+ "jillclimb_value",
+]
+
+[[package]]
+name = "jillclimb_property_definition"
+version = "0.0.0"
+dependencies = [
+ "jillclimb_access",
+ "jillclimb_binary",
+ "jillclimb_call",
+ "jillclimb_coerce",
+ "jillclimb_descriptor_read",
+ "jillclimb_descriptor_value",
+ "jillclimb_heap",
+ "jillclimb_policy",
+ "jillclimb_primitive",
+ "jillclimb_property",
+ "jillclimb_proxy_descriptor",
+ "jillclimb_proxy_trap",
+ "jillclimb_value",
+]
+
+[[package]]
+name = "jillclimb_property_index"
+version = "0.0.0"
+dependencies = [
+ "jillclimb_value",
+]
+
+[[package]]
+name = "jillclimb_prototype_setter"
+version = "0.0.0"
+dependencies = [
+ "jillclimb_call",
+ "jillclimb_coerce",
+ "jillclimb_descriptor_value",
+ "jillclimb_error_object",
+ "jillclimb_heap",
+ "jillclimb_intrinsic",
+ "jillclimb_policy",
+ "jillclimb_property",
+ "jillclimb_proxy_trap",
+ "jillclimb_value",
+]
+
+[[package]]
+name = "jillclimb_proxy_builtin"
+version = "0.0.0"
+dependencies = [
+ "jillclimb_call",
+ "jillclimb_constructors",
+ "jillclimb_error_object",
+ "jillclimb_heap",
+ "jillclimb_intrinsic",
+ "jillclimb_policy",
+ "jillclimb_programs",
+ "jillclimb_property",
+ "jillclimb_value",
+]
+
+[[package]]
+name = "jillclimb_proxy_call"
+version = "0.0.0"
+dependencies = [
+ "jillclimb_call",
+ "jillclimb_functions",
+ "jillclimb_heap",
+ "jillclimb_intrinsic",
+ "jillclimb_policy",
+ "jillclimb_proxy_trap",
+ "jillclimb_value",
+]
+
+[[package]]
+name = "jillclimb_proxy_descriptor"
+version = "0.0.0"
+dependencies = [
+ "jillclimb_call",
+ "jillclimb_coerce",
+ "jillclimb_descriptor_read",
+ "jillclimb_descriptor_value",
+ "jillclimb_error_object",
+ "jillclimb_heap",
+ "jillclimb_intrinsic",
+ "jillclimb_policy",
+ "jillclimb_property",
+ "jillclimb_proxy_trap",
+ "jillclimb_value",
+]
+
+[[package]]
+name = "jillclimb_proxy_keys"
+version = "0.0.0"
+dependencies = [
+ "jillclimb_array_length",
+ "jillclimb_array_like",
+ "jillclimb_call",
+ "jillclimb_error_object",
+ "jillclimb_heap",
+ "jillclimb_intrinsic",
+ "jillclimb_key_list",
+ "jillclimb_key_scope",
+ "jillclimb_policy",
+ "jillclimb_proxy_trap",
+ "jillclimb_value",
+]
+
+[[package]]
+name = "jillclimb_proxy_method"
+version = "0.0.0"
+dependencies = [
+ "jillclimb_call",
+ "jillclimb_coerce",
+ "jillclimb_descriptor_value",
+ "jillclimb_error_object",
+ "jillclimb_heap",
+ "jillclimb_policy",
+ "jillclimb_property",
+ "jillclimb_proxy_trap",
+ "jillclimb_value",
+]
+
+[[package]]
+name = "jillclimb_proxy_trap"
+version = "0.0.0"
+dependencies = [
+ "jillclimb_access",
+ "jillclimb_call",
+ "jillclimb_error_object",
+ "jillclimb_heap",
+ "jillclimb_intrinsic",
+ "jillclimb_length",
+ "jillclimb_policy",
+ "jillclimb_property",
+ "jillclimb_typed_index",
+ "jillclimb_value",
+]
+
+[[package]]
+name = "jillclimb_realm_lease"
+version = "0.0.0"
+dependencies = [
+ "jillclimb_policy",
+]
+
+[[package]]
+name = "jillclimb_realm_permission"
+version = "0.0.0"
+dependencies = [
+ "jillclimb_policy",
+]
+
+[[package]]
+name = "jillclimb_records"
+version = "0.0.0"
+
+[[package]]
+name = "jillclimb_reference_slot"
+version = "0.0.0"
+dependencies = [
+ "jillclimb_binary",
+ "jillclimb_bytecode",
+ "jillclimb_policy",
+ "jillclimb_value",
+]
+
+[[package]]
+name = "jillclimb_reflect_builtin"
+version = "0.0.0"
+dependencies = [
+ "jillclimb_access",
+ "jillclimb_call",
+ "jillclimb_coerce",
+ "jillclimb_descriptor_value",
+ "jillclimb_heap",
+ "jillclimb_intrinsic",
+ "jillclimb_key_scope",
+ "jillclimb_own_properties",
+ "jillclimb_policy",
+ "jillclimb_property",
+ "jillclimb_property_definition",
+ "jillclimb_proxy_descriptor",
+ "jillclimb_proxy_keys",
+ "jillclimb_proxy_method",
+ "jillclimb_proxy_trap",
+ "jillclimb_text_primitive",
+ "jillclimb_value",
+]
+
+[[package]]
+name = "jillclimb_regexp"
+version = "0.0.0"
+dependencies = [
+ "jillclimb_character",
+ "jillclimb_regexp_properties",
+ "jillclimb_regexp_text",
+ "jillclimb_utf16",
+]
+
+[[package]]
+name = "jillclimb_regexp_builtin"
+version = "0.0.0"
+dependencies = [
+ "jillclimb_call",
+ "jillclimb_heap",
+ "jillclimb_intrinsic",
+ "jillclimb_policy",
+ "jillclimb_regexp_exec",
+ "jillclimb_regexp_get",
+ "jillclimb_regexp_instance",
+ "jillclimb_regexp_legacy",
+ "jillclimb_regexp_replace",
+ "jillclimb_regexp_split",
+ "jillclimb_regexp_symbols",
+ "jillclimb_value",
+]
+
+[[package]]
+name = "jillclimb_regexp_character"
+version = "0.0.0"
+dependencies = [
+ "jillclimb_case_mapping",
+ "jillclimb_character",
+ "jillclimb_regexp",
+ "jillclimb_regexp_properties",
+]
+
+[[package]]
+name = "jillclimb_regexp_display"
+version = "0.0.0"
+dependencies = [
+ "jillclimb_call",
+ "jillclimb_coerce",
+ "jillclimb_error_object",
+ "jillclimb_heap",
+ "jillclimb_intrinsic",
+ "jillclimb_policy",
+ "jillclimb_regexp_escape",
+ "jillclimb_value",
+]
+
+[[package]]
+name = "jillclimb_regexp_escape"
+version = "0.0.0"
+dependencies = [
+ "jillclimb_character",
+ "jillclimb_utf16",
+]
+
+[[package]]
+name = "jillclimb_regexp_exec"
+version = "0.0.0"
+dependencies = [
+ "jillclimb_call",
+ "jillclimb_coerce",
+ "jillclimb_heap",
+ "jillclimb_intrinsic",
+ "jillclimb_policy",
+ "jillclimb_proxy_trap",
+ "jillclimb_regexp_get",
+ "jillclimb_regexp_history",
+ "jillclimb_regexp_instance",
+ "jillclimb_regexp_result",
+ "jillclimb_regexp_stack",
+ "jillclimb_regexp_steps",
+ "jillclimb_value",
+]
+
+[[package]]
+name = "jillclimb_regexp_get"
+version = "0.0.0"
+dependencies = [
+ "jillclimb_access",
+ "jillclimb_call",
+ "jillclimb_coerce",
+ "jillclimb_heap",
+ "jillclimb_intrinsic",
+ "jillclimb_policy",
+ "jillclimb_proxy_trap",
+ "jillclimb_regexp_display",
+ "jillclimb_text_primitive",
+ "jillclimb_value",
+]
+
+[[package]]
+name = "jillclimb_regexp_history"
+version = "0.0.0"
+dependencies = [
+ "jillclimb_coerce",
+ "jillclimb_heap",
+ "jillclimb_policy",
+ "jillclimb_regexp_match",
+ "jillclimb_regexp_record",
+ "jillclimb_value",
+]
+
+[[package]]
+name = "jillclimb_regexp_host"
+version = "0.0.0"
+dependencies = [
+ "jillclimb_policy",
+ "jillclimb_regexp",
+ "jillclimb_regexp_text",
+ "jillclimb_utf16",
+]
+
+[[package]]
+name = "jillclimb_regexp_index"
+version = "0.0.0"
+dependencies = [
+ "jillclimb_policy",
+ "jillclimb_utf16",
+]
+
+[[package]]
+name = "jillclimb_regexp_instance"
+version = "0.0.0"
+dependencies = [
+ "jillclimb_access",
+ "jillclimb_call",
+ "jillclimb_coerce",
+ "jillclimb_constructor_prototype",
+ "jillclimb_heap",
+ "jillclimb_intrinsic",
+ "jillclimb_policy",
+ "jillclimb_proxy_trap",
+ "jillclimb_regexp_get",
+ "jillclimb_regexp_host",
+ "jillclimb_regexp_slots",
+ "jillclimb_regexp_steps",
+ "jillclimb_to_object",
+ "jillclimb_value",
+]
+
+[[package]]
+name = "jillclimb_regexp_iterator"
+version = "0.0.0"
+dependencies = [
+ "jillclimb_binary",
+ "jillclimb_call",
+ "jillclimb_coerce",
+ "jillclimb_heap",
+ "jillclimb_iterator_result",
+ "jillclimb_policy",
+ "jillclimb_regexp_exec",
+ "jillclimb_regexp_history",
+ "jillclimb_regexp_index",
+ "jillclimb_regexp_instance",
+ "jillclimb_regexp_result",
+ "jillclimb_regexp_species",
+ "jillclimb_value",
+]
+
+[[package]]
+name = "jillclimb_regexp_legacy"
+version = "0.0.0"
+dependencies = [
+ "jillclimb_call",
+ "jillclimb_heap",
+ "jillclimb_intrinsic",
+ "jillclimb_policy",
+ "jillclimb_regexp_history",
+ "jillclimb_regexp_steps",
+ "jillclimb_value",
+]
+
+[[package]]
+name = "jillclimb_regexp_literal"
+version = "0.0.0"
+dependencies = [
+ "jillclimb_bytecode",
+ "jillclimb_call",
+ "jillclimb_heap",
+ "jillclimb_lexical",
+ "jillclimb_policy",
+ "jillclimb_regexp_host",
+ "jillclimb_regexp_instance",
+ "jillclimb_value",
+]
+
+[[package]]
+name = "jillclimb_regexp_match"
+version = "0.0.0"
+dependencies = [
+ "jillclimb_regexp",
+ "jillclimb_regexp_character",
+ "jillclimb_utf16",
+]
+
+[[package]]
+name = "jillclimb_regexp_match_call"
+version = "0.0.0"
+dependencies = [
+ "jillclimb_call",
+ "jillclimb_coerce",
+ "jillclimb_heap",
+ "jillclimb_policy",
+ "jillclimb_regexp_exec",
+ "jillclimb_regexp_get",
+ "jillclimb_regexp_index",
+ "jillclimb_regexp_result",
+ "jillclimb_regexp_steps",
+ "jillclimb_regexp_symbols",
+ "jillclimb_value",
+]
+
+[[package]]
+name = "jillclimb_regexp_properties"
+version = "0.0.0"
+
+[[package]]
+name = "jillclimb_regexp_protocol"
+version = "0.0.0"
+dependencies = [
+ "jillclimb_call",
+ "jillclimb_coerce",
+ "jillclimb_heap",
+ "jillclimb_intrinsic",
+ "jillclimb_iterator_result",
+ "jillclimb_policy",
+ "jillclimb_regexp_exec",
+ "jillclimb_regexp_index",
+ "jillclimb_regexp_iterator",
+ "jillclimb_regexp_species",
+ "jillclimb_regexp_steps",
+ "jillclimb_regexp_symbols",
+ "jillclimb_value",
+]
+
+[[package]]
+name = "jillclimb_regexp_record"
+version = "0.0.0"
+dependencies = [
+ "jillclimb_gc",
+ "jillclimb_policy",
+ "jillclimb_snapshot",
+ "jillclimb_snapshot_derive",
+ "jillclimb_value",
+]
+
+[[package]]
+name = "jillclimb_regexp_replace"
+version = "0.0.0"
+dependencies = [
+ "jillclimb_call",
+ "jillclimb_coerce",
+ "jillclimb_heap",
+ "jillclimb_policy",
+ "jillclimb_regexp",
+ "jillclimb_regexp_exec",
+ "jillclimb_regexp_get",
+ "jillclimb_regexp_history",
+ "jillclimb_regexp_index",
+ "jillclimb_regexp_instance",
+ "jillclimb_regexp_match",
+ "jillclimb_regexp_stack",
+ "jillclimb_substitution",
+ "jillclimb_value",
+]
+
+[[package]]
+name = "jillclimb_regexp_replace_call"
+version = "0.0.0"
+dependencies = [
+ "jillclimb_call",
+ "jillclimb_coerce",
+ "jillclimb_heap",
+ "jillclimb_policy",
+ "jillclimb_regexp_exec",
+ "jillclimb_regexp_get",
+ "jillclimb_regexp_index",
+ "jillclimb_regexp_replace",
+ "jillclimb_regexp_replace_native",
+ "jillclimb_regexp_replace_results",
+ "jillclimb_regexp_steps",
+ "jillclimb_regexp_substitute",
+ "jillclimb_value",
+]
+
+[[package]]
+name = "jillclimb_regexp_replace_names"
+version = "0.0.0"
+dependencies = [
+ "jillclimb_call",
+ "jillclimb_heap",
+ "jillclimb_policy",
+ "jillclimb_proxy_trap",
+ "jillclimb_regexp_substitute",
+ "jillclimb_substitution",
+ "jillclimb_to_object",
+ "jillclimb_value",
+]
+
+[[package]]
+name = "jillclimb_regexp_replace_native"
+version = "0.0.0"
+dependencies = [
+ "jillclimb_call",
+ "jillclimb_heap",
+ "jillclimb_policy",
+ "jillclimb_regexp_exec",
+ "jillclimb_regexp_history",
+ "jillclimb_regexp_index",
+ "jillclimb_regexp_instance",
+ "jillclimb_regexp_replace",
+ "jillclimb_regexp_result",
+ "jillclimb_regexp_steps",
+ "jillclimb_regexp_substitute",
+ "jillclimb_value",
+]
+
+[[package]]
+name = "jillclimb_regexp_replace_results"
+version = "0.0.0"
+dependencies = [
+ "jillclimb_call",
+ "jillclimb_heap",
+ "jillclimb_length",
+ "jillclimb_policy",
+ "jillclimb_regexp_replace_names",
+ "jillclimb_regexp_steps",
+ "jillclimb_regexp_substitute",
+ "jillclimb_value",
+]
+
+[[package]]
+name = "jillclimb_regexp_result"
+version = "0.0.0"
+dependencies = [
+ "jillclimb_coerce",
+ "jillclimb_heap",
+ "jillclimb_intrinsic",
+ "jillclimb_policy",
+ "jillclimb_property",
+ "jillclimb_regexp",
+ "jillclimb_regexp_history",
+ "jillclimb_regexp_instance",
+ "jillclimb_regexp_match",
+ "jillclimb_regexp_stack",
+ "jillclimb_utf16",
+ "jillclimb_value",
+]
+
+[[package]]
+name = "jillclimb_regexp_slots"
+version = "0.0.0"
+dependencies = [
+ "jillclimb_call",
+ "jillclimb_coerce",
+ "jillclimb_error_object",
+ "jillclimb_heap",
+ "jillclimb_intrinsic",
+ "jillclimb_length",
+ "jillclimb_policy",
+ "jillclimb_property",
+ "jillclimb_regexp",
+ "jillclimb_regexp_host",
+ "jillclimb_value",
+]
+
+[[package]]
+name = "jillclimb_regexp_snapshot"
+version = "0.0.0"
+dependencies = [
+ "jillclimb_policy",
+ "jillclimb_regexp",
+ "jillclimb_regexp_host",
+ "jillclimb_snapshot",
+]
+
+[[package]]
+name = "jillclimb_regexp_species"
+version = "0.0.0"
+dependencies = [
+ "jillclimb_access",
+ "jillclimb_call",
+ "jillclimb_coerce",
+ "jillclimb_heap",
+ "jillclimb_intrinsic",
+ "jillclimb_length",
+ "jillclimb_policy",
+ "jillclimb_proxy_trap",
+ "jillclimb_regexp_get",
+ "jillclimb_regexp_host",
+ "jillclimb_regexp_index",
+ "jillclimb_regexp_instance",
+ "jillclimb_regexp_steps",
+ "jillclimb_value",
+]
+
+[[package]]
+name = "jillclimb_regexp_split"
+version = "0.0.0"
+dependencies = [
+ "jillclimb_binary",
+ "jillclimb_call",
+ "jillclimb_coerce",
+ "jillclimb_heap",
+ "jillclimb_policy",
+ "jillclimb_regexp",
+ "jillclimb_regexp_exec",
+ "jillclimb_regexp_get",
+ "jillclimb_regexp_history",
+ "jillclimb_regexp_index",
+ "jillclimb_regexp_instance",
+ "jillclimb_regexp_result",
+ "jillclimb_regexp_species",
+ "jillclimb_value",
+]
+
+[[package]]
+name = "jillclimb_regexp_split_call"
+version = "0.0.0"
+dependencies = [
+ "jillclimb_binary",
+ "jillclimb_call",
+ "jillclimb_heap",
+ "jillclimb_length",
+ "jillclimb_policy",
+ "jillclimb_regexp_exec",
+ "jillclimb_regexp_index",
+ "jillclimb_regexp_result",
+ "jillclimb_regexp_species",
+ "jillclimb_regexp_split",
+ "jillclimb_regexp_steps",
+ "jillclimb_value",
+]
+
+[[package]]
+name = "jillclimb_regexp_stack"
+version = "0.0.0"
+dependencies = [
+ "jillclimb_heap_storage",
+ "jillclimb_policy",
+ "jillclimb_regexp",
+ "jillclimb_regexp_host",
+ "jillclimb_regexp_match",
+]
+
+[[package]]
+name = "jillclimb_regexp_steps"
+version = "0.0.0"
+dependencies = [
+ "jillclimb_access",
+ "jillclimb_binary",
+ "jillclimb_call",
+ "jillclimb_coerce",
+ "jillclimb_heap",
+ "jillclimb_length",
+ "jillclimb_policy",
+ "jillclimb_primitive",
+ "jillclimb_property",
+ "jillclimb_proxy_trap",
+ "jillclimb_regexp_get",
+ "jillclimb_regexp_index",
+ "jillclimb_text_primitive",
+ "jillclimb_value",
+]
+
+[[package]]
+name = "jillclimb_regexp_substitute"
+version = "0.0.0"
+dependencies = [
+ "jillclimb_coerce",
+ "jillclimb_heap",
+ "jillclimb_length",
+ "jillclimb_policy",
+ "jillclimb_substitution",
+ "jillclimb_value",
+]
+
+[[package]]
+name = "jillclimb_regexp_symbols"
+version = "0.0.0"
+dependencies = [
+ "jillclimb_call",
+ "jillclimb_error_object",
+ "jillclimb_heap",
+ "jillclimb_intrinsic",
+ "jillclimb_policy",
+ "jillclimb_property",
+ "jillclimb_regexp",
+ "jillclimb_regexp_exec",
+ "jillclimb_regexp_get",
+ "jillclimb_regexp_history",
+ "jillclimb_regexp_index",
+ "jillclimb_regexp_instance",
+ "jillclimb_regexp_iterator",
+ "jillclimb_regexp_result",
+ "jillclimb_value",
+]
+
+[[package]]
+name = "jillclimb_regexp_text"
+version = "0.0.0"
+dependencies = [
+ "jillclimb_utf16",
+]
+
+[[package]]
+name = "jillclimb_region"
+version = "0.0.0"
+dependencies = [
+ "jillclimb_errors",
+ "jillclimb_records",
+ "jillclimb_sections",
+]
+
+[[package]]
+name = "jillclimb_registers"
+version = "0.0.0"
+dependencies = [
+ "jillclimb_value",
+]
+
+[[package]]
+name = "jillclimb_relative_call"
+version = "0.0.0"
+dependencies = [
+ "jillclimb_call",
+ "jillclimb_coerce",
+ "jillclimb_constructor_prototype",
+ "jillclimb_heap",
+ "jillclimb_intl_option",
+ "jillclimb_intl_record",
+ "jillclimb_intl_render",
+ "jillclimb_intrinsic",
+ "jillclimb_locale_list",
+ "jillclimb_locale_request",
+ "jillclimb_number_localize",
+ "jillclimb_number_round",
+ "jillclimb_policy",
+ "jillclimb_relative_format",
+ "jillclimb_relative_style",
+ "jillclimb_value",
+]
+
+[[package]]
+name = "jillclimb_relative_format"
+version = "0.0.0"
+dependencies = [
+ "jillclimb_number_data",
+ "jillclimb_number_locale",
+ "jillclimb_number_localize",
+ "jillclimb_number_round",
+ "jillclimb_number_style",
+ "jillclimb_policy",
+ "jillclimb_relative_style",
+]
+
+[[package]]
+name = "jillclimb_relative_record"
+version = "0.0.0"
+dependencies = [
+ "jillclimb_number_record",
+ "jillclimb_policy",
+ "jillclimb_relative_style",
+ "jillclimb_snapshot",
+]
+
+[[package]]
+name = "jillclimb_relative_style"
+version = "0.0.0"
+dependencies = [
+ "jillclimb_list_style",
+ "jillclimb_number_locale",
+ "jillclimb_numbering_system",
+]
+
+[[package]]
+name = "jillclimb_requests"
+version = "0.0.0"
+dependencies = [
+ "jillclimb_bytecode",
+ "jillclimb_call",
+ "jillclimb_policy",
+ "jillclimb_programs",
+ "jillclimb_table",
+ "jillclimb_value",
+]
+
+[[package]]
+name = "jillclimb_rounding"
+version = "0.0.0"
+
+[[package]]
+name = "jillclimb_sections"
+version = "0.0.0"
+dependencies = [
+ "jillclimb_migration",
+ "jillclimb_records",
+ "jillclimb_utf16",
+]
+
+[[package]]
+name = "jillclimb_segment"
+version = "0.0.0"
+dependencies = [
+ "jillclimb_segment_locale",
+ "jillclimb_utf16",
+]
+
+[[package]]
+name = "jillclimb_segment_locale"
+version = "0.0.0"
+
+[[package]]
+name = "jillclimb_set_operation"
+version = "0.0.0"
+dependencies = [
+ "jillclimb_binary",
+ "jillclimb_call",
+ "jillclimb_coerce",
+ "jillclimb_collection",
+ "jillclimb_collection_constructor",
+ "jillclimb_heap",
+ "jillclimb_intrinsic",
+ "jillclimb_iterator_record",
+ "jillclimb_policy",
+ "jillclimb_primitive",
+ "jillclimb_proxy_trap",
+ "jillclimb_value",
+]
+
+[[package]]
+name = "jillclimb_shared_binding"
+version = "0.0.0"
+
+[[package]]
+name = "jillclimb_shared_lane"
+version = "0.0.0"
+dependencies = [
+ "jillclimb_policy",
+]
+
+[[package]]
+name = "jillclimb_shared_memory"
+version = "0.0.0"
+dependencies = [
+ "climb_identity",
+ "jillclimb_policy",
+ "jillclimb_shared_binding",
+ "jillclimb_shared_lane",
+ "jillclimb_shared_wait",
+ "jillclimb_typed_array",
+]
+
+[[package]]
+name = "jillclimb_shared_wait"
+version = "0.0.0"
+dependencies = [
+ "jillclimb_policy",
+ "jillclimb_shared_lane",
+]
+
+[[package]]
+name = "jillclimb_snapshot"
+version = "0.0.0"
+dependencies = [
+ "jillclimb_migration",
+ "jillclimb_policy",
+ "jillclimb_value",
+]
+
+[[package]]
+name = "jillclimb_snapshot_derive"
+version = "0.0.0"
+
+[[package]]
+name = "jillclimb_sort_window"
+version = "0.0.0"
+dependencies = [
+ "jillclimb_policy",
+ "jillclimb_value",
+]
+
+[[package]]
+name = "jillclimb_species_constructor"
+version = "0.0.0"
+dependencies = [
+ "jillclimb_call",
+ "jillclimb_heap",
+ "jillclimb_intrinsic",
+ "jillclimb_policy",
+ "jillclimb_proxy_trap",
+ "jillclimb_value",
+]
+
+[[package]]
+name = "jillclimb_stable_sort"
+version = "0.0.0"
+dependencies = [
+ "jillclimb_policy",
+ "jillclimb_sort_window",
+ "jillclimb_value",
+]
+
+[[package]]
+name = "jillclimb_string_arguments"
+version = "0.0.0"
+dependencies = [
+ "jillclimb_array_length",
+ "jillclimb_call",
+ "jillclimb_coerce",
+ "jillclimb_heap",
+ "jillclimb_intrinsic",
+ "jillclimb_object_receiver",
+ "jillclimb_policy",
+ "jillclimb_primitive",
+ "jillclimb_string_builtin",
+ "jillclimb_text_primitive",
+ "jillclimb_value",
+]
+
+[[package]]
+name = "jillclimb_string_builtin"
+version = "0.0.0"
+dependencies = [
+ "jillclimb_binary",
+ "jillclimb_call",
+ "jillclimb_coerce",
+ "jillclimb_heap",
+ "jillclimb_intrinsic",
+ "jillclimb_iterator_result",
+ "jillclimb_length",
+ "jillclimb_number_parse",
+ "jillclimb_policy",
+ "jillclimb_string_case",
+ "jillclimb_string_replace",
+ "jillclimb_string_split",
+ "jillclimb_strings",
+ "jillclimb_symbol_builtin",
+ "jillclimb_to_object",
+ "jillclimb_utf16",
+ "jillclimb_value",
+]
+
+[[package]]
+name = "jillclimb_string_call"
+version = "0.0.0"
+dependencies = [
+ "jillclimb_call",
+ "jillclimb_coerce",
+ "jillclimb_constructor_prototype",
+ "jillclimb_error_object",
+ "jillclimb_heap",
+ "jillclimb_intl_builtin",
+ "jillclimb_intrinsic",
+ "jillclimb_length",
+ "jillclimb_policy",
+ "jillclimb_primitive",
+ "jillclimb_string_builtin",
+ "jillclimb_string_case",
+ "jillclimb_string_regexp",
+ "jillclimb_string_replace",
+ "jillclimb_string_split",
+ "jillclimb_text_primitive",
+ "jillclimb_value",
+]
+
+[[package]]
+name = "jillclimb_string_case"
+version = "0.0.0"
+dependencies = [
+ "jillclimb_call",
+ "jillclimb_case_mapping",
+ "jillclimb_coerce",
+ "jillclimb_heap",
+ "jillclimb_intrinsic",
+ "jillclimb_locale_request",
+ "jillclimb_policy",
+ "jillclimb_text_primitive",
+ "jillclimb_value",
+]
+
+[[package]]
+name = "jillclimb_string_index"
+version = "0.0.0"
+dependencies = [
+ "jillclimb_policy",
+ "jillclimb_utf16",
+ "jillclimb_value",
+]
+
+[[package]]
+name = "jillclimb_string_regexp"
+version = "0.0.0"
+dependencies = [
+ "jillclimb_call",
+ "jillclimb_coerce",
+ "jillclimb_heap",
+ "jillclimb_intrinsic",
+ "jillclimb_policy",
+ "jillclimb_proxy_trap",
+ "jillclimb_regexp_index",
+ "jillclimb_text_primitive",
+ "jillclimb_value",
+]
+
+[[package]]
+name = "jillclimb_string_replace"
+version = "0.0.0"
+dependencies = [
+ "jillclimb_call",
+ "jillclimb_coerce",
+ "jillclimb_heap",
+ "jillclimb_intrinsic",
+ "jillclimb_policy",
+ "jillclimb_strings",
+ "jillclimb_substitution",
+ "jillclimb_text_primitive",
+ "jillclimb_value",
+]
+
+[[package]]
+name = "jillclimb_string_split"
+version = "0.0.0"
+dependencies = [
+ "jillclimb_binary",
+ "jillclimb_call",
+ "jillclimb_coerce",
+ "jillclimb_heap",
+ "jillclimb_intrinsic",
+ "jillclimb_policy",
+ "jillclimb_property",
+ "jillclimb_strings",
+ "jillclimb_value",
+]
+
+[[package]]
+name = "jillclimb_string_unit"
+version = "0.0.0"
+dependencies = [
+ "jillclimb_value",
+]
+
+[[package]]
+name = "jillclimb_strings"
+version = "0.0.0"
+dependencies = [
+ "jillclimb_character",
+ "jillclimb_length",
+ "jillclimb_policy",
+ "jillclimb_utf16",
+]
+
+[[package]]
+name = "jillclimb_substitution"
+version = "0.0.0"
+dependencies = [
+ "jillclimb_policy",
+]
+
+[[package]]
+name = "jillclimb_suspension"
+version = "0.0.0"
+dependencies = [
+ "jillclimb_frames",
+ "jillclimb_gc",
+ "jillclimb_generator_close",
+ "jillclimb_heap_storage",
+ "jillclimb_index_sort",
+ "jillclimb_policy",
+ "jillclimb_registers",
+ "jillclimb_snapshot",
+ "jillclimb_value",
+]
+
+[[package]]
+name = "jillclimb_symbol_builtin"
+version = "0.0.0"
+dependencies = [
+ "jillclimb_call",
+ "jillclimb_coerce",
+ "jillclimb_heap",
+ "jillclimb_intrinsic",
+ "jillclimb_policy",
+ "jillclimb_text_primitive",
+ "jillclimb_value",
+]
+
+[[package]]
+name = "jillclimb_syntax"
+version = "0.0.0"
+
+[[package]]
+name = "jillclimb_table"
+version = "0.0.0"
+dependencies = [
+ "jillclimb_bytecode",
+ "jillclimb_call",
+ "jillclimb_environment",
+ "jillclimb_heap",
+ "jillclimb_json",
+ "jillclimb_modules",
+ "jillclimb_policy",
+ "jillclimb_programs",
+ "jillclimb_utf16",
+ "jillclimb_value",
+]
+
+[[package]]
+name = "jillclimb_tail_call"
+version = "0.0.0"
+dependencies = [
+ "jillclimb_bytecode",
+ "jillclimb_cursor",
+ "jillclimb_handler",
+ "jillclimb_policy",
+]
+
+[[package]]
+name = "jillclimb_template"
+version = "0.0.0"
+dependencies = [
+ "jillclimb_bytecode",
+ "jillclimb_heap",
+ "jillclimb_policy",
+ "jillclimb_programs",
+ "jillclimb_snapshot",
+ "jillclimb_value",
+]
+
+[[package]]
+name = "jillclimb_temporal"
+version = "0.0.0"
+dependencies = [
+ "jillclimb_calendar",
+ "jillclimb_civil_time",
+ "jillclimb_date",
+ "jillclimb_date_style",
+ "jillclimb_gregorian",
+ "jillclimb_time_zone",
+ "jillclimb_zone_rules",
+]
+
+[[package]]
+name = "jillclimb_temporal_builtin"
+version = "0.0.0"
+dependencies = [
+ "jillclimb_bigint_store",
+ "jillclimb_binary",
+ "jillclimb_call",
+ "jillclimb_clock",
+ "jillclimb_duration",
+ "jillclimb_duration_format_builtin",
+ "jillclimb_heap",
+ "jillclimb_intrinsic",
+ "jillclimb_policy",
+ "jillclimb_temporal",
+ "jillclimb_temporal_construct",
+ "jillclimb_temporal_format",
+ "jillclimb_temporal_method",
+ "jillclimb_temporal_object",
+ "jillclimb_value",
+]
+
+[[package]]
+name = "jillclimb_temporal_compare"
+version = "0.0.0"
+dependencies = [
+ "jillclimb_bigint_store",
+ "jillclimb_call",
+ "jillclimb_duration",
+ "jillclimb_heap",
+ "jillclimb_policy",
+ "jillclimb_temporal",
+ "jillclimb_temporal_input",
+ "jillclimb_temporal_object",
+ "jillclimb_temporal_read",
+ "jillclimb_temporal_relative",
+ "jillclimb_value",
+]
+
+[[package]]
+name = "jillclimb_temporal_construct"
+version = "0.0.0"
+dependencies = [
+ "jillclimb_bigint_builtin",
+ "jillclimb_bigint_store",
+ "jillclimb_binary",
+ "jillclimb_call",
+ "jillclimb_constructor_prototype",
+ "jillclimb_duration",
+ "jillclimb_heap",
+ "jillclimb_intrinsic",
+ "jillclimb_policy",
+ "jillclimb_primitive",
+ "jillclimb_temporal",
+ "jillclimb_temporal_object",
+ "jillclimb_value",
+]
+
+[[package]]
+name = "jillclimb_temporal_display"
+version = "0.0.0"
+dependencies = [
+ "jillclimb_bigint_store",
+ "jillclimb_call",
+ "jillclimb_duration",
+ "jillclimb_duration_string",
+ "jillclimb_heap",
+ "jillclimb_policy",
+ "jillclimb_temporal",
+ "jillclimb_temporal_format",
+ "jillclimb_temporal_math",
+ "jillclimb_temporal_object",
+ "jillclimb_temporal_read",
+ "jillclimb_value",
+]
+
+[[package]]
+name = "jillclimb_temporal_fields"
+version = "0.0.0"
+dependencies = [
+ "jillclimb_bigint_store",
+ "jillclimb_binary",
+ "jillclimb_calendar_fields",
+ "jillclimb_call",
+ "jillclimb_heap",
+ "jillclimb_temporal",
+ "jillclimb_temporal_object",
+ "jillclimb_temporal_parse",
+ "jillclimb_temporal_source",
+ "jillclimb_value",
+]
+
+[[package]]
+name = "jillclimb_temporal_format"
+version = "0.0.0"
+dependencies = [
+ "jillclimb_temporal",
+ "jillclimb_utf16",
+]
+
+[[package]]
+name = "jillclimb_temporal_input"
+version = "0.0.0"
+dependencies = [
+ "jillclimb_bigint_store",
+ "jillclimb_call",
+ "jillclimb_duration",
+ "jillclimb_duration_string",
+ "jillclimb_heap",
+ "jillclimb_policy",
+ "jillclimb_temporal",
+ "jillclimb_temporal_fields",
+ "jillclimb_temporal_object",
+ "jillclimb_temporal_read",
+ "jillclimb_temporal_source",
+ "jillclimb_value",
+]
+
+[[package]]
+name = "jillclimb_temporal_math"
+version = "0.0.0"
+dependencies = [
+ "jillclimb_duration",
+ "jillclimb_rounding",
+ "jillclimb_temporal",
+]
+
+[[package]]
+name = "jillclimb_temporal_method"
+version = "0.0.0"
+dependencies = [
+ "jillclimb_bigint_store",
+ "jillclimb_call",
+ "jillclimb_duration",
+ "jillclimb_heap",
+ "jillclimb_intrinsic",
+ "jillclimb_policy",
+ "jillclimb_temporal",
+ "jillclimb_temporal_display",
+ "jillclimb_temporal_input",
+ "jillclimb_temporal_object",
+ "jillclimb_temporal_ops",
+ "jillclimb_temporal_options",
+ "jillclimb_temporal_read",
+ "jillclimb_value",
+]
+
+[[package]]
+name = "jillclimb_temporal_object"
+version = "0.0.0"
+dependencies = [
+ "jillclimb_bigint_store",
+ "jillclimb_call",
+ "jillclimb_coerce",
+ "jillclimb_duration",
+ "jillclimb_heap",
+ "jillclimb_intrinsic",
+ "jillclimb_math",
+ "jillclimb_policy",
+ "jillclimb_temporal",
+ "jillclimb_temporal_parse",
+ "jillclimb_utf16",
+ "jillclimb_value",
+]
+
+[[package]]
+name = "jillclimb_temporal_ops"
+version = "0.0.0"
+dependencies = [
+ "jillclimb_bigint_store",
+ "jillclimb_call",
+ "jillclimb_duration",
+ "jillclimb_heap",
+ "jillclimb_policy",
+ "jillclimb_temporal",
+ "jillclimb_temporal_math",
+ "jillclimb_temporal_object",
+ "jillclimb_temporal_relative",
+ "jillclimb_value",
+]
+
+[[package]]
+name = "jillclimb_temporal_options"
+version = "0.0.0"
+dependencies = [
+ "jillclimb_bigint_store",
+ "jillclimb_binary",
+ "jillclimb_call",
+ "jillclimb_duration",
+ "jillclimb_heap",
+ "jillclimb_policy",
+ "jillclimb_temporal",
+ "jillclimb_temporal_math",
+ "jillclimb_temporal_object",
+ "jillclimb_temporal_read",
+ "jillclimb_temporal_relative",
+ "jillclimb_value",
+]
+
+[[package]]
+name = "jillclimb_temporal_parse"
+version = "0.0.0"
+dependencies = [
+ "jillclimb_civil_time",
+ "jillclimb_gregorian",
+]
+
+[[package]]
+name = "jillclimb_temporal_read"
+version = "0.0.0"
+dependencies = [
+ "jillclimb_bigint_store",
+ "jillclimb_call",
+ "jillclimb_heap",
+ "jillclimb_operand",
+ "jillclimb_policy",
+ "jillclimb_primitive",
+ "jillclimb_proxy_trap",
+ "jillclimb_temporal_object",
+ "jillclimb_value",
+]
+
+[[package]]
+name = "jillclimb_temporal_record"
+version = "0.0.0"
+dependencies = [
+ "jillclimb_policy",
+ "jillclimb_snapshot",
+ "jillclimb_temporal",
+]
+
+[[package]]
+name = "jillclimb_temporal_relative"
+version = "0.0.0"
+dependencies = [
+ "jillclimb_calendar_math",
+ "jillclimb_duration",
+ "jillclimb_temporal",
+ "jillclimb_temporal_math",
+ "jillclimb_temporal_span",
+]
+
+[[package]]
+name = "jillclimb_temporal_source"
+version = "0.0.0"
+dependencies = [
+ "jillclimb_call",
+ "jillclimb_temporal",
+ "jillclimb_temporal_object",
+ "jillclimb_temporal_parse",
+]
+
+[[package]]
+name = "jillclimb_temporal_span"
+version = "0.0.0"
+dependencies = [
+ "jillclimb_binary",
+ "jillclimb_calendar_math",
+ "jillclimb_duration",
+ "jillclimb_temporal",
+ "jillclimb_temporal_math",
+]
+
+[[package]]
+name = "jillclimb_text_module"
+version = "0.0.0"
+dependencies = [
+ "jillclimb_bytecode",
+ "jillclimb_default_export",
+ "jillclimb_image_storage",
+ "jillclimb_patches",
+ "jillclimb_policy",
+]
+
+[[package]]
+name = "jillclimb_text_primitive"
+version = "0.0.0"
+dependencies = [
+ "jillclimb_call",
+ "jillclimb_heap",
+ "jillclimb_intrinsic",
+ "jillclimb_policy",
+ "jillclimb_primitive",
+ "jillclimb_value",
+]
+
+[[package]]
+name = "jillclimb_time_zone"
+version = "0.0.0"
+
+[[package]]
+name = "jillclimb_to_object"
+version = "0.0.0"
+dependencies = [
+ "jillclimb_heap",
+ "jillclimb_intrinsic",
+ "jillclimb_policy",
+ "jillclimb_property",
+ "jillclimb_value",
+]
+
+[[package]]
+name = "jillclimb_trace_display"
+version = "0.0.0"
+dependencies = [
+ "jillclimb_bytecode",
+ "jillclimb_decimal",
+ "jillclimb_parsed",
+ "jillclimb_parser",
+ "jillclimb_policy",
+ "jillclimb_vm",
+]
+
+[[package]]
+name = "jillclimb_typed_arguments"
+version = "0.0.0"
+dependencies = [
+ "jillclimb_bigint_store",
+ "jillclimb_buffers",
+ "jillclimb_call",
+ "jillclimb_heap",
+ "jillclimb_intrinsic",
+ "jillclimb_length",
+ "jillclimb_policy",
+ "jillclimb_primitive",
+ "jillclimb_typed_index",
+ "jillclimb_typed_methods",
+ "jillclimb_value",
+ "jillclimb_view_access",
+ "jillclimb_view_reference",
+]
+
+[[package]]
+name = "jillclimb_typed_array"
+version = "0.0.0"
+dependencies = [
+ "jillclimb_binary",
+ "jillclimb_policy",
+ "jillclimb_snapshot",
+]
+
+[[package]]
+name = "jillclimb_typed_constructor"
+version = "0.0.0"
+dependencies = [
+ "jillclimb_bigint_store",
+ "jillclimb_binary",
+ "jillclimb_buffer_builtin",
+ "jillclimb_buffers",
+ "jillclimb_call",
+ "jillclimb_constructor_prototype",
+ "jillclimb_heap",
+ "jillclimb_policy",
+ "jillclimb_primitive",
+ "jillclimb_typed_create",
+ "jillclimb_value",
+ "jillclimb_view_access",
+]
+
+[[package]]
+name = "jillclimb_typed_create"
+version = "0.0.0"
+dependencies = [
+ "jillclimb_access",
+ "jillclimb_bigint_store",
+ "jillclimb_binary",
+ "jillclimb_buffer_builtin",
+ "jillclimb_buffers",
+ "jillclimb_call",
+ "jillclimb_heap",
+ "jillclimb_intrinsic",
+ "jillclimb_length",
+ "jillclimb_policy",
+ "jillclimb_to_object",
+ "jillclimb_typed_array",
+ "jillclimb_uint8_codec",
+ "jillclimb_value",
+ "jillclimb_view_access",
+ "jillclimb_view_reference",
+]
+
+[[package]]
+name = "jillclimb_typed_factory"
+version = "0.0.0"
+dependencies = [
+ "jillclimb_array_length",
+ "jillclimb_bigint_store",
+ "jillclimb_binary",
+ "jillclimb_buffers",
+ "jillclimb_call",
+ "jillclimb_heap",
+ "jillclimb_intrinsic",
+ "jillclimb_iterator_list",
+ "jillclimb_length",
+ "jillclimb_object_receiver",
+ "jillclimb_policy",
+ "jillclimb_proxy_trap",
+ "jillclimb_typed_constructor",
+ "jillclimb_typed_create",
+ "jillclimb_typed_items",
+ "jillclimb_typed_species",
+ "jillclimb_value",
+ "jillclimb_view_access",
+ "jillclimb_view_reference",
+]
+
+[[package]]
+name = "jillclimb_typed_index"
+version = "0.0.0"
+dependencies = [
+ "jillclimb_length",
+ "jillclimb_number",
+ "jillclimb_number_parse",
+ "jillclimb_policy",
+ "jillclimb_property",
+]
+
+[[package]]
+name = "jillclimb_typed_items"
+version = "0.0.0"
+dependencies = [
+ "jillclimb_bigint_store",
+ "jillclimb_buffers",
+ "jillclimb_call",
+ "jillclimb_heap",
+ "jillclimb_length",
+ "jillclimb_object_receiver",
+ "jillclimb_policy",
+ "jillclimb_typed_index",
+ "jillclimb_value",
+ "jillclimb_view_access",
+ "jillclimb_view_reference",
+]
+
+[[package]]
+name = "jillclimb_typed_iterator"
+version = "0.0.0"
+dependencies = [
+ "jillclimb_array_iterator",
+ "jillclimb_bigint_result",
+ "jillclimb_bigint_store",
+ "jillclimb_binary",
+ "jillclimb_buffers",
+ "jillclimb_call",
+ "jillclimb_heap",
+ "jillclimb_intrinsic",
+ "jillclimb_policy",
+ "jillclimb_typed_index",
+ "jillclimb_value",
+ "jillclimb_view_access",
+]
+
+[[package]]
+name = "jillclimb_typed_methods"
+version = "0.0.0"
+dependencies = [
+ "jillclimb_bigint_store",
+ "jillclimb_binary",
+ "jillclimb_buffer_builtin",
+ "jillclimb_buffers",
+ "jillclimb_call",
+ "jillclimb_heap",
+ "jillclimb_intrinsic",
+ "jillclimb_length",
+ "jillclimb_policy",
+ "jillclimb_typed_create",
+ "jillclimb_typed_index",
+ "jillclimb_value",
+ "jillclimb_view_access",
+]
+
+[[package]]
+name = "jillclimb_typed_mutation"
+version = "0.0.0"
+dependencies = [
+ "jillclimb_array_length",
+ "jillclimb_bigint_store",
+ "jillclimb_buffer_builtin",
+ "jillclimb_buffers",
+ "jillclimb_call",
+ "jillclimb_heap",
+ "jillclimb_intrinsic",
+ "jillclimb_length",
+ "jillclimb_object_receiver",
+ "jillclimb_policy",
+ "jillclimb_primitive",
+ "jillclimb_typed_items",
+ "jillclimb_typed_write",
+ "jillclimb_value",
+ "jillclimb_view_access",
+]
+
+[[package]]
+name = "jillclimb_typed_slice"
+version = "0.0.0"
+dependencies = [
+ "jillclimb_bigint_store",
+ "jillclimb_buffer_span",
+ "jillclimb_buffers",
+ "jillclimb_call",
+ "jillclimb_heap",
+ "jillclimb_intrinsic",
+ "jillclimb_length",
+ "jillclimb_policy",
+ "jillclimb_primitive",
+ "jillclimb_typed_species",
+ "jillclimb_value",
+ "jillclimb_view_access",
+]
+
+[[package]]
+name = "jillclimb_typed_sort"
+version = "0.0.0"
+dependencies = [
+ "jillclimb_array_compare",
+ "jillclimb_bigint_ops",
+ "jillclimb_bigint_store",
+ "jillclimb_buffer_builtin",
+ "jillclimb_buffers",
+ "jillclimb_call",
+ "jillclimb_heap",
+ "jillclimb_intrinsic",
+ "jillclimb_policy",
+ "jillclimb_stable_sort",
+ "jillclimb_typed_create",
+ "jillclimb_typed_index",
+ "jillclimb_typed_write",
+ "jillclimb_value",
+ "jillclimb_view_access",
+]
+
+[[package]]
+name = "jillclimb_typed_species"
+version = "0.0.0"
+dependencies = [
+ "jillclimb_bigint_store",
+ "jillclimb_binary",
+ "jillclimb_buffers",
+ "jillclimb_call",
+ "jillclimb_heap",
+ "jillclimb_intrinsic",
+ "jillclimb_length",
+ "jillclimb_policy",
+ "jillclimb_species_constructor",
+ "jillclimb_typed_create",
+ "jillclimb_value",
+ "jillclimb_view_access",
+]
+
+[[package]]
+name = "jillclimb_typed_transform"
+version = "0.0.0"
+dependencies = [
+ "jillclimb_array_visit",
+ "jillclimb_bigint_store",
+ "jillclimb_buffers",
+ "jillclimb_call",
+ "jillclimb_coerce",
+ "jillclimb_heap",
+ "jillclimb_intrinsic",
+ "jillclimb_length",
+ "jillclimb_policy",
+ "jillclimb_typed_index",
+ "jillclimb_typed_items",
+ "jillclimb_typed_species",
+ "jillclimb_value",
+ "jillclimb_view_access",
+ "jillclimb_view_reference",
+]
+
+[[package]]
+name = "jillclimb_typed_visit"
+version = "0.0.0"
+dependencies = [
+ "jillclimb_array_visit",
+ "jillclimb_bigint_store",
+ "jillclimb_buffers",
+ "jillclimb_call",
+ "jillclimb_heap",
+ "jillclimb_intrinsic",
+ "jillclimb_length",
+ "jillclimb_policy",
+ "jillclimb_typed_index",
+ "jillclimb_value",
+ "jillclimb_view_access",
+ "jillclimb_view_reference",
+]
+
+[[package]]
+name = "jillclimb_typed_write"
+version = "0.0.0"
+dependencies = [
+ "jillclimb_bigint_store",
+ "jillclimb_binary",
+ "jillclimb_buffer_builtin",
+ "jillclimb_buffer_span",
+ "jillclimb_buffers",
+ "jillclimb_call",
+ "jillclimb_heap",
+ "jillclimb_length",
+ "jillclimb_policy",
+ "jillclimb_value",
+ "jillclimb_view_access",
+]
+
+[[package]]
+name = "jillclimb_uint8_builtin"
+version = "0.0.0"
+dependencies = [
+ "jillclimb_bigint_store",
+ "jillclimb_buffer_builtin",
+ "jillclimb_buffer_span",
+ "jillclimb_buffers",
+ "jillclimb_call",
+ "jillclimb_coerce",
+ "jillclimb_heap",
+ "jillclimb_intrinsic",
+ "jillclimb_length",
+ "jillclimb_policy",
+ "jillclimb_property",
+ "jillclimb_proxy_trap",
+ "jillclimb_typed_create",
+ "jillclimb_uint8_codec",
+ "jillclimb_value",
+ "jillclimb_view_access",
+]
+
+[[package]]
+name = "jillclimb_uint8_codec"
+version = "0.0.0"
+dependencies = [
+ "jillclimb_policy",
+ "jillclimb_utf16",
+]
+
+[[package]]
+name = "jillclimb_uri"
+version = "0.0.0"
+dependencies = [
+ "jillclimb_utf16",
+]
+
+[[package]]
+name = "jillclimb_uri_builtin"
+version = "0.0.0"
+dependencies = [
+ "jillclimb_call",
+ "jillclimb_coerce",
+ "jillclimb_heap",
+ "jillclimb_intrinsic",
+ "jillclimb_policy",
+ "jillclimb_text_primitive",
+ "jillclimb_uri",
+ "jillclimb_value",
+]
+
+[[package]]
+name = "jillclimb_utf16"
+version = "0.0.0"
+
+[[package]]
+name = "jillclimb_validation"
+version = "0.0.0"
+dependencies = [
+ "jillclimb_errors",
+ "jillclimb_flow",
+ "jillclimb_module_rows",
+ "jillclimb_policy",
+ "jillclimb_records",
+ "jillclimb_region",
+ "jillclimb_sections",
+]
+
+[[package]]
+name = "jillclimb_value"
+version = "0.0.0"
+dependencies = [
+ "jillclimb_integer_id",
+]
+
+[[package]]
+name = "jillclimb_verification_storage"
+version = "0.0.0"
+dependencies = [
+ "jillclimb_flow",
+ "jillclimb_policy",
+]
+
+[[package]]
+name = "jillclimb_view_access"
+version = "0.0.0"
+dependencies = [
+ "jillclimb_array_like",
+ "jillclimb_bigint_builtin",
+ "jillclimb_bigint_result",
+ "jillclimb_bigint_store",
+ "jillclimb_binary",
+ "jillclimb_buffer_builtin",
+ "jillclimb_buffers",
+ "jillclimb_call",
+ "jillclimb_coerce",
+ "jillclimb_descriptor_value",
+ "jillclimb_heap",
+ "jillclimb_length",
+ "jillclimb_policy",
+ "jillclimb_property",
+ "jillclimb_typed_array",
+ "jillclimb_typed_index",
+ "jillclimb_value",
+]
+
+[[package]]
+name = "jillclimb_view_builtin"
+version = "0.0.0"
+dependencies = [
+ "jillclimb_bigint_store",
+ "jillclimb_binary",
+ "jillclimb_buffer_builtin",
+ "jillclimb_buffers",
+ "jillclimb_call",
+ "jillclimb_coerce",
+ "jillclimb_data_builtin",
+ "jillclimb_heap",
+ "jillclimb_intrinsic",
+ "jillclimb_length",
+ "jillclimb_policy",
+ "jillclimb_typed_array",
+ "jillclimb_typed_create",
+ "jillclimb_typed_index",
+ "jillclimb_typed_iterator",
+ "jillclimb_typed_methods",
+ "jillclimb_typed_mutation",
+ "jillclimb_typed_slice",
+ "jillclimb_typed_write",
+ "jillclimb_uint8_builtin",
+ "jillclimb_value",
+ "jillclimb_view_access",
+]
+
+[[package]]
+name = "jillclimb_view_reference"
+version = "0.0.0"
+dependencies = [
+ "jillclimb_access_vm",
+ "jillclimb_bigint_convert",
+ "jillclimb_bigint_store",
+ "jillclimb_buffers",
+ "jillclimb_call",
+ "jillclimb_heap",
+ "jillclimb_policy",
+ "jillclimb_primitive",
+ "jillclimb_typed_index",
+ "jillclimb_value",
+ "jillclimb_view_access",
+]
+
+[[package]]
+name = "jillclimb_view_reflect"
+version = "0.0.0"
+dependencies = [
+ "jillclimb_access",
+ "jillclimb_bigint_store",
+ "jillclimb_buffers",
+ "jillclimb_call",
+ "jillclimb_descriptor_read",
+ "jillclimb_descriptor_value",
+ "jillclimb_heap",
+ "jillclimb_intrinsic",
+ "jillclimb_object_property",
+ "jillclimb_policy",
+ "jillclimb_primitive",
+ "jillclimb_property",
+ "jillclimb_property_definition",
+ "jillclimb_reflect_builtin",
+ "jillclimb_typed_index",
+ "jillclimb_value",
+ "jillclimb_view_access",
+ "jillclimb_view_reference",
+]
+
+[[package]]
+name = "jillclimb_view_vm"
+version = "0.0.0"
+dependencies = [
+ "jillclimb_atomics_builtin",
+ "jillclimb_bigint_store",
+ "jillclimb_buffer_builtin",
+ "jillclimb_buffers",
+ "jillclimb_call",
+ "jillclimb_clock",
+ "jillclimb_data_builtin",
+ "jillclimb_heap",
+ "jillclimb_intrinsic",
+ "jillclimb_policy",
+ "jillclimb_shared_wait",
+ "jillclimb_typed_arguments",
+ "jillclimb_typed_mutation",
+ "jillclimb_typed_slice",
+ "jillclimb_typed_visit",
+ "jillclimb_uint8_builtin",
+ "jillclimb_value",
+ "jillclimb_view_access",
+ "jillclimb_view_builtin",
+ "jillclimb_view_reflect",
+]
+
+[[package]]
+name = "jillclimb_vm"
+version = "0.0.0"
+dependencies = [
+ "jillclimb_activation_snapshot",
+ "jillclimb_arguments",
+ "jillclimb_atomics_wait",
+ "jillclimb_bigint_store",
+ "jillclimb_bootstrap",
+ "jillclimb_buffer_snapshot",
+ "jillclimb_buffers",
+ "jillclimb_builtin",
+ "jillclimb_bytecode",
+ "jillclimb_call",
+ "jillclimb_collection",
+ "jillclimb_constructors",
+ "jillclimb_cursor",
+ "jillclimb_environment",
+ "jillclimb_error_object",
+ "jillclimb_extension",
+ "jillclimb_frames",
+ "jillclimb_functions",
+ "jillclimb_gc",
+ "jillclimb_handler",
+ "jillclimb_heap",
+ "jillclimb_host_roots",
+ "jillclimb_host_value",
+ "jillclimb_import_permission",
+ "jillclimb_intrinsic",
+ "jillclimb_job_snapshot",
+ "jillclimb_jobs",
+ "jillclimb_json_builtin",
+ "jillclimb_lexical",
+ "jillclimb_module_graph",
+ "jillclimb_module_jobs",
+ "jillclimb_module_state",
+ "jillclimb_modules",
+ "jillclimb_policy",
+ "jillclimb_programs",
+ "jillclimb_realm_lease",
+ "jillclimb_realm_permission",
+ "jillclimb_reference_slot",
+ "jillclimb_regexp_snapshot",
+ "jillclimb_shared_wait",
+ "jillclimb_snapshot",
+ "jillclimb_suspension",
+ "jillclimb_tail_call",
+ "jillclimb_template",
+ "jillclimb_value",
+ "jillclimb_vm_async",
+ "jillclimb_vm_call",
+ "jillclimb_vm_dynamic",
+ "jillclimb_vm_flow",
+ "jillclimb_vm_function",
+ "jillclimb_vm_generator",
+ "jillclimb_vm_private",
+ "jillclimb_vm_step",
+]
+
+[[package]]
+name = "jillclimb_vm_async"
+version = "0.0.0"
+dependencies = [
+ "jillclimb_activation_site",
+ "jillclimb_bytecode",
+ "jillclimb_cursor",
+ "jillclimb_environment",
+ "jillclimb_frames",
+ "jillclimb_heap",
+ "jillclimb_jobs",
+ "jillclimb_policy",
+ "jillclimb_programs",
+ "jillclimb_promise_objects",
+ "jillclimb_suspension",
+ "jillclimb_value",
+ "jillclimb_vm_async_generator",
+ "jillclimb_vm_call",
+ "jillclimb_vm_flow",
+]
+
+[[package]]
+name = "jillclimb_vm_async_generator"
+version = "0.0.0"
+dependencies = [
+ "jillclimb_activation_site",
+ "jillclimb_bootstrap",
+ "jillclimb_call",
+ "jillclimb_cursor",
+ "jillclimb_frames",
+ "jillclimb_heap",
+ "jillclimb_iterator_result",
+ "jillclimb_jobs",
+ "jillclimb_policy",
+ "jillclimb_programs",
+ "jillclimb_promise_objects",
+ "jillclimb_suspension",
+ "jillclimb_value",
+ "jillclimb_vm_call",
+ "jillclimb_vm_flow",
+]
+
+[[package]]
+name = "jillclimb_vm_call"
+version = "0.0.0"
+dependencies = [
+ "jillclimb_arguments",
+ "jillclimb_array_from_async",
+ "jillclimb_async_dispose",
+ "jillclimb_async_iterator",
+ "jillclimb_async_iterator_dispose",
+ "jillclimb_async_step",
+ "jillclimb_bigint_store",
+ "jillclimb_buffers",
+ "jillclimb_builtin",
+ "jillclimb_builtin_work",
+ "jillclimb_bytecode",
+ "jillclimb_call",
+ "jillclimb_collection",
+ "jillclimb_collection_builtin",
+ "jillclimb_compile_permission",
+ "jillclimb_constructor_prototype",
+ "jillclimb_constructors",
+ "jillclimb_copy_properties",
+ "jillclimb_cursor",
+ "jillclimb_derived",
+ "jillclimb_enumerate",
+ "jillclimb_environment",
+ "jillclimb_extension",
+ "jillclimb_frames",
+ "jillclimb_function_source",
+ "jillclimb_functions",
+ "jillclimb_guest_realm",
+ "jillclimb_heap",
+ "jillclimb_host_roots",
+ "jillclimb_host_value",
+ "jillclimb_import_permission",
+ "jillclimb_intrinsic",
+ "jillclimb_jobs",
+ "jillclimb_json_builtin",
+ "jillclimb_lexical",
+ "jillclimb_module_import",
+ "jillclimb_module_state",
+ "jillclimb_numeric_call",
+ "jillclimb_operand",
+ "jillclimb_policy",
+ "jillclimb_programs",
+ "jillclimb_promise_builtin",
+ "jillclimb_promise_objects",
+ "jillclimb_proxy_builtin",
+ "jillclimb_proxy_call",
+ "jillclimb_realm_permission",
+ "jillclimb_reference_slot",
+ "jillclimb_shared_wait",
+ "jillclimb_tail_call",
+ "jillclimb_temporal_builtin",
+ "jillclimb_value",
+ "jillclimb_view_access",
+ "jillclimb_view_reference",
+ "jillclimb_view_vm",
+ "jillclimb_vm_dynamic",
+ "jillclimb_vm_forward",
+ "jillclimb_vm_name",
+]
+
+[[package]]
+name = "jillclimb_vm_dynamic"
+version = "0.0.0"
+dependencies = [
+ "jillclimb_bytecode",
+ "jillclimb_call",
+ "jillclimb_compile_permission",
+ "jillclimb_constructor_prototype",
+ "jillclimb_cursor",
+ "jillclimb_dynamic",
+ "jillclimb_environment",
+ "jillclimb_error_object",
+ "jillclimb_frames",
+ "jillclimb_functions",
+ "jillclimb_heap",
+ "jillclimb_intrinsic",
+ "jillclimb_lexer",
+ "jillclimb_lexical",
+ "jillclimb_policy",
+ "jillclimb_programs",
+ "jillclimb_text_primitive",
+ "jillclimb_value",
+]
+
+[[package]]
+name = "jillclimb_vm_flow"
+version = "0.0.0"
+dependencies = [
+ "jillclimb_bytecode",
+ "jillclimb_call",
+ "jillclimb_functions",
+ "jillclimb_policy",
+ "jillclimb_value",
+ "jillclimb_vm_call",
+]
+
+[[package]]
+name = "jillclimb_vm_forward"
+version = "0.0.0"
+dependencies = [
+ "jillclimb_array_length",
+ "jillclimb_call",
+ "jillclimb_forward",
+ "jillclimb_frames",
+ "jillclimb_function_builtin",
+ "jillclimb_functions",
+ "jillclimb_heap",
+ "jillclimb_policy",
+ "jillclimb_value",
+]
+
+[[package]]
+name = "jillclimb_vm_function"
+version = "0.0.0"
+dependencies = [
+ "jillclimb_arguments",
+ "jillclimb_bytecode",
+ "jillclimb_call",
+ "jillclimb_constructors",
+ "jillclimb_cursor",
+ "jillclimb_derived",
+ "jillclimb_environment",
+ "jillclimb_functions",
+ "jillclimb_heap",
+ "jillclimb_lexical",
+ "jillclimb_method",
+ "jillclimb_policy",
+ "jillclimb_programs",
+ "jillclimb_value",
+ "jillclimb_vm_flow",
+]
+
+[[package]]
+name = "jillclimb_vm_generator"
+version = "0.0.0"
+dependencies = [
+ "jillclimb_activation_site",
+ "jillclimb_bytecode",
+ "jillclimb_call",
+ "jillclimb_cursor",
+ "jillclimb_error_object",
+ "jillclimb_frames",
+ "jillclimb_functions",
+ "jillclimb_heap",
+ "jillclimb_intrinsic",
+ "jillclimb_iterator_result",
+ "jillclimb_jobs",
+ "jillclimb_policy",
+ "jillclimb_programs",
+ "jillclimb_suspension",
+ "jillclimb_to_object",
+ "jillclimb_value",
+ "jillclimb_vm_call",
+ "jillclimb_vm_flow",
+]
+
+[[package]]
+name = "jillclimb_vm_iteration"
+version = "0.0.0"
+dependencies = [
+ "jillclimb_async_iterator",
+ "jillclimb_bigint_store",
+ "jillclimb_enumerate",
+ "jillclimb_error_object",
+ "jillclimb_heap",
+ "jillclimb_policy",
+ "jillclimb_promise_objects",
+ "jillclimb_value",
+]
+
+[[package]]
+name = "jillclimb_vm_name"
+version = "0.0.0"
+dependencies = [
+ "jillclimb_access_vm",
+ "jillclimb_bytecode",
+ "jillclimb_call",
+ "jillclimb_coerce",
+ "jillclimb_environment",
+ "jillclimb_expressions",
+ "jillclimb_heap",
+ "jillclimb_intrinsic",
+ "jillclimb_lexical",
+ "jillclimb_policy",
+ "jillclimb_proxy_trap",
+ "jillclimb_value",
+]
+
+[[package]]
+name = "jillclimb_vm_private"
+version = "0.0.0"
+dependencies = [
+ "jillclimb_bytecode",
+ "jillclimb_call",
+ "jillclimb_cursor",
+ "jillclimb_environment",
+ "jillclimb_functions",
+ "jillclimb_heap",
+ "jillclimb_lexical",
+ "jillclimb_method",
+ "jillclimb_policy",
+ "jillclimb_programs",
+ "jillclimb_value",
+ "jillclimb_vm_flow",
+]
+
+[[package]]
+name = "jillclimb_vm_reference"
+version = "0.0.0"
+dependencies = [
+ "jillclimb_access_vm",
+ "jillclimb_bigint_store",
+ "jillclimb_buffers",
+ "jillclimb_bytecode",
+ "jillclimb_call",
+ "jillclimb_cursor",
+ "jillclimb_environment",
+ "jillclimb_heap",
+ "jillclimb_lexical",
+ "jillclimb_policy",
+ "jillclimb_programs",
+ "jillclimb_reference_slot",
+ "jillclimb_value",
+ "jillclimb_view_access",
+ "jillclimb_view_reference",
+ "jillclimb_vm_flow",
+ "jillclimb_vm_name",
+ "jillclimb_vm_private",
+]
+
+[[package]]
+name = "jillclimb_vm_step"
+version = "0.0.0"
+dependencies = [
+ "jillclimb_bigint_ops",
+ "jillclimb_bigint_store",
+ "jillclimb_buffers",
+ "jillclimb_bytecode",
+ "jillclimb_call",
+ "jillclimb_coerce",
+ "jillclimb_copy_properties",
+ "jillclimb_cursor",
+ "jillclimb_enumerate",
+ "jillclimb_environment",
+ "jillclimb_error_object",
+ "jillclimb_functions",
+ "jillclimb_heap",
+ "jillclimb_import_permission",
+ "jillclimb_intrinsic",
+ "jillclimb_jobs",
+ "jillclimb_lexical",
+ "jillclimb_method",
+ "jillclimb_module_import",
+ "jillclimb_operand",
+ "jillclimb_operators",
+ "jillclimb_policy",
+ "jillclimb_programs",
+ "jillclimb_regexp_host",
+ "jillclimb_regexp_literal",
+ "jillclimb_template",
+ "jillclimb_to_object",
+ "jillclimb_value",
+ "jillclimb_vm_flow",
+ "jillclimb_vm_function",
+ "jillclimb_vm_iteration",
+ "jillclimb_vm_private",
+ "jillclimb_vm_reference",
+]
+
+[[package]]
+name = "jillclimb_weak_builtin"
+version = "0.0.0"
+dependencies = [
+ "jillclimb_call",
+ "jillclimb_constructor_prototype",
+ "jillclimb_heap",
+ "jillclimb_intrinsic",
+ "jillclimb_policy",
+ "jillclimb_value",
+ "jillclimb_weak_cell",
+]
+
+[[package]]
+name = "jillclimb_weak_cell"
+version = "0.0.0"
+dependencies = [
+ "jillclimb_gc",
+ "jillclimb_policy",
+ "jillclimb_snapshot",
+ "jillclimb_value",
+]
+
+[[package]]
+name = "jillclimb_wide_primary"
+version = "0.0.0"
+
+[[package]]
+name = "jillclimb_zone_label"
+version = "0.0.0"
+dependencies = [
+ "jillclimb_date_style",
+ "jillclimb_time_zone",
+ "jillclimb_zone_rules",
+]
+
+[[package]]
+name = "jillclimb_zone_rules"
+version = "0.0.0"
+dependencies = [
+ "jillclimb_time_zone",
+]
+
+[[package]]
 name = "jni"
 version = "0.22.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1123,12 +7642,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "65cd87c9a6d60536580b316ad985726104730a5151c99845f2490428ef91240a"
 
 [[package]]
-name = "libm"
-version = "0.2.16"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b6d2cec3eae94f9f509c767b45932f1ada8350c4bdb85af2fcab4a3c14807981"
-
-[[package]]
 name = "libsqlite3-sys"
 version = "0.41.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1181,16 +7694,6 @@ name = "mime"
 version = "0.3.18"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d5848f5a9e8117cf94f2f90faac24a87ff81600ff8628c1e3deaab572e76bfa1"
-
-[[package]]
-name = "miniz_oxide"
-version = "0.9.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b63fbc4a50860e98e7b2aa7804ded1db5cbc3aff9193adaff57a6931bf7c4b4c"
-dependencies = [
- "adler2",
- "simd-adler32",
-]
 
 [[package]]
 name = "mio"
@@ -1649,7 +8152,7 @@ version = "1.0.157"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "debc07d7854b58dfc9e9b75c1ed833dbc8fa7e5a1458fc0c7e33d217567eb9cc"
 dependencies = [
- "foldhash 0.2.0",
+ "foldhash",
  "indexmap",
  "itoa",
  "memchr",
@@ -1697,12 +8200,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "simd-adler32"
-version = "0.3.10"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3a219298ac11a56ea9a6d2120044824d6f01aeb034955e7af7bc16858527deea"
-
-[[package]]
 name = "simd_cesu8"
 version = "1.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1741,12 +8238,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "spin"
-version = "0.9.9"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3763264f6b73151db08c50ff20d7d8a0b8796e021cdea7ceedad07b80155fa0e"
-
-[[package]]
 name = "sqlite-wasm-rs"
 version = "0.7.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1774,16 +8265,6 @@ name = "stable_deref_trait"
 version = "1.2.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "6ce2be8dc25455e1f91df71bfa12ad37d7af1092ae736f3a6cd0e37bc7810596"
-
-[[package]]
-name = "string-interner"
-version = "0.19.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "23de088478b31c349c9ba67816fa55d9355232d63c3afea8bf513e31f0f1d2c0"
-dependencies = [
- "hashbrown 0.15.5",
- "serde",
-]
 
 [[package]]
 name = "subtle"
@@ -1832,12 +8313,6 @@ dependencies = [
  "quote",
  "syn 3.0.10",
 ]
-
-[[package]]
-name = "tessera-quickjs-wasm"
-version = "0.1.1590004"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "afc23cd75021fc4a6178aa2aac4c30a3a8b0fff7ea3eaf8cdf26ab9f9d91113d"
 
 [[package]]
 name = "thiserror"
@@ -2193,56 +8668,6 @@ dependencies = [
  "wasm-bindgen",
  "wasm-bindgen-futures",
  "web-sys",
-]
-
-[[package]]
-name = "wasmi"
-version = "2.0.6"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f3f534336d3e3b8dbb46536709482591cfecfc1efa060424242c2a7b0ad1a5ce"
-dependencies = [
- "spin",
- "wasmi_collections",
- "wasmi_core",
- "wasmi_ir",
- "wasmparser",
-]
-
-[[package]]
-name = "wasmi_collections"
-version = "2.0.6"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "8b07dc3cdaeec8e0502b5fb00e92dbf1db10ee8c5324972b7045e68f896289f3"
-dependencies = [
- "string-interner",
-]
-
-[[package]]
-name = "wasmi_core"
-version = "2.0.6"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "330754f7444461731da70bfb6f675be079745f1489effa33050907dda71a0a4e"
-dependencies = [
- "libm",
-]
-
-[[package]]
-name = "wasmi_ir"
-version = "2.0.6"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1087dd09108e51ea829e584f80443c1c424b811898eda4a832c660294051a3b0"
-dependencies = [
- "wasmi_core",
-]
-
-[[package]]
-name = "wasmparser"
-version = "0.228.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "4abf1132c1fdf747d56bbc1bb52152400c70f336870f968b85e89ea422198ae3"
-dependencies = [
- "bitflags",
- "indexmap",
 ]
 
 [[package]]

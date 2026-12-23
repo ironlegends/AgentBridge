@@ -187,7 +187,20 @@ WEB_DISPATCH_SKILL_FILES = {
     "skills/agent-bridge-web-dispatch/gemini.mjs",
     "skills/agent-bridge-web-dispatch/portable.mjs",
 }
-EXACT = {*REVIEWED_RELEASE_INPUTS, "Cargo.toml", "Cargo.lock", "LICENSE", "NOTICE", "README.md", "CHANGELOG.md", "CONTRIBUTING.md", "SECURITY.md", "contracts/mission-tools-v1.json",
+JILL_SOURCE_INPUTS = {
+    "scripts/rust/prepare-jillclimb.py",
+    "third_party/jillclimb/README.md",
+    "third_party/jillclimb/source.tar.gz",
+    "third_party/jillclimb/integer_id.rs",
+    "third_party/jillclimb/storage/Cargo.toml",
+    "third_party/jillclimb/LICENSE",
+    "third_party/jillclimb/NOTICE",
+    "third_party/jillclimb/legal/CLDR-LICENSE",
+    "third_party/jillclimb/legal/lunar-LICENSE",
+    "third_party/jillclimb/legal/timezone-LICENSE",
+    "third_party/jillclimb/legal/ucd-LICENSE",
+}
+EXACT = {*REVIEWED_RELEASE_INPUTS, *JILL_SOURCE_INPUTS, "Cargo.toml", "Cargo.lock", "LICENSE", "NOTICE", "README.md", "CHANGELOG.md", "CONTRIBUTING.md", "SECURITY.md", "contracts/mission-tools-v1.json",
          "contracts/stdio-workspace-tool-docs.json", "contracts/workstation-tool-docs.json",
          "contracts/task-room-v1.json",
          "docs/architecture-overview.svg", "docs/images/desktop-guide.png", "docs/images/desktop-views.png",

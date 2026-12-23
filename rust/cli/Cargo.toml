@@ -20,10 +20,9 @@ agent-bridge-core = { path = "../core" }
 agent-bridge-gateway = { path = "../gateway" }
 serde_json = "1"
 regex = "1.12"
-# Capability-free QuickJS guest, no WASI or native JavaScript bindings.
-tessera-quickjs-wasm = "=0.1.1590004"
-wasmi = { version = "2.0.6", default-features = false, features = ["std", "stable", "validate", "portable-dispatch"] }
-flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
+# Pinned offline source; see third_party/jillclimb/README.md.
+jillclimb = { path = "../../third_party/jillclimb/generated/bazel-bin/cargo_workspace/crates/jillclimb" }
+jillclimb_local_storage = { path = "../../third_party/jillclimb/storage" }
 sha2 = "0.11"
 subtle = "2"
 ring = "0.17"
@@ -37,7 +36,7 @@ libc = "0.2"
 zeroize = "1"
 
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.101", features = ["Win32_Foundation", "Win32_Security", "Win32_Storage_FileSystem", "Win32_System_Threading", "Win32_System_JobObjects", "Win32_System_Pipes", "Win32_System_IO", "Win32_Security_Authorization", "Win32_Security_WinTrust", "Win32_Security_Cryptography_Catalog", "Win32_Security_Cryptography_Sip"] }
+windows-sys = { version = "0.101", features = ["Win32_Foundation", "Win32_Security", "Win32_Storage_FileSystem", "Win32_System_Threading", "Win32_System_JobObjects", "Win32_System_ProcessStatus", "Win32_System_Pipes", "Win32_System_IO", "Win32_Security_Authorization", "Win32_Security_WinTrust", "Win32_Security_Cryptography_Catalog", "Win32_Security_Cryptography_Sip"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 x11rb = { version = "0.14", features = ["res", "composite"] }
@@ -46,6 +45,10 @@ x11rb = { version = "0.14", features = ["res", "composite"] }
 # Compiles the release qualification tests, which need pinned resource bundles,
 # fixtures and desktop effects: cargo test --features qualification.
 qualification = []
+
+[[example]]
+name = "code_mode_resource_fixture"
+required-features = ["qualification"]
 
 [lints]
 workspace = true

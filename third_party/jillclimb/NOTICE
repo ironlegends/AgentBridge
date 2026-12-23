@@ -1,0 +1,259 @@
+jillclimb
+Copyright 2026 OpenAI
+
+Licensed under the Apache License, Version 2.0. See LICENSE.
+
+Vendored code and data
+----------------------
+
+The following files contain third-party material. Each directory contains
+the license text for that material. The test packages pin their sources
+in pins.MODULE.bazel, except for Test262 (tests/conformance/upstreams.MODULE.bazel)
+and wast (build/Cargo.lock).
+
+Unicode ICU4X 2.4.0 — Unicode License v3
+  jillclimb/runtime/builtins/lunar/vendor/icu4x/
+  years.txt contains calendar records from the Qing, Chinese, Korean and
+  Umm al-Qura tables. See its header for source hashes and LICENSE for
+  the Unicode and IBM notices.
+
+TC39 Test262 — BSD 3-Clause
+  tests/conformance/vendor/test262/
+  rejection_probes.tsv pairs excerpts from Promise rejection tests with
+  jillclimb checks. See LICENSE and NOTICE for the individual copyrights.
+
+Bytecode Alliance wasm-tools, wast 264.0.0 — Apache License 2.0
+  tests/conformance/wasm/vendor/wast/
+  hex-escape.patch includes context from src/lexer.rs around jillclimb's
+  change to reject consecutive underscores. See LICENSE-APACHE.
+
+TC39 Temporal polyfill — ISC
+  tests/conformance/additional/instant_addition/vendor/temporal/
+  arithmetic.js adapts instantaddition.mjs and support.mjs. inputs.tsv
+  maps source lines to snapshot labels. See LICENSE.
+
+JerryScript — Apache License 2.0
+  Copyright JS Foundation and other contributors, http://js.foundation
+  tests/conformance/additional/jerry/vendor/jerryscript/
+  match-assertions.js contains the last three assertions from
+  tests/jerry/regexp-prototype-match.js. See LICENSE.
+
+Ladybird LibJS — BSD 2-Clause
+  tests/conformance/additional/libjs/vendor/ladybird/
+  assertions.tsv pairs upstream test names with jillclimb's assertion
+  counts and checks. error_messages.bzl lists the subset of names
+  that check engine diagnostics. See LICENSE.
+
+Moment Timezone — MIT
+  tests/conformance/additional/moment/vendor/moment-timezone/
+  utc.js adapts tests/zones/utc.js for a parser test. See LICENSE.
+
+Berkeley TestFloat and SoftFloat Release 3e — BSD 3-Clause
+  tests/conformance/additional/testfloat/vendor/berkeley/
+  level1.txt.gz contains generated binary64 test vectors, not generator
+  source. NOTICE contains both licenses.
+
+Build-time data
+---------------
+
+Bazel downloads the Unicode and time-zone data used to generate other
+runtime tables. The data files are not vendored. Their notices are in:
+
+  build/generators/ucd/LICENSE
+  build/generators/ucd/CLDR_LICENSE
+  jillclimb/runtime/builtins/time_zone/LICENSE
+
+The browser demo downloads React 19.2.6, react-reconciler 0.33.0 and
+scheduler 0.27.0 (MIT), and Meriyah 7.4.5 (ISC) at build time. The
+archives are pinned in bin/web/pins.MODULE.bazel. The published site
+includes their licenses in NOTICES.txt.
+
+The browser tests use Playwright Core 1.66.0 (Apache License 2.0).
+Its pinned archive includes LICENSE, NOTICE and ThirdPartyNotices.txt.
+The test-only Node.js and Chrome Headless Shell archives include LICENSE
+and LICENSE.headless_shell, respectively.
+
+ECMAScript specifications
+-------------------------
+
+Some regular expression patterns and inputs appear in both jillclimb’s
+tests and ECMA-262 examples. The tests express expected results as Rust
+assertions. The regular expression generator encodes Unicode property names
+and aliases specified in ECMA-262. The runtime encodes measurement units and
+numbering system digit mappings specified in ECMA-402.
+
+ECMA-262, 17th edition, June 2026
+---------------------------------
+ECMAScript® 2026 Language Specification
+https://262.ecma-international.org/17.0/#sec-copyright-and-software-license
+
+Copyright Notice
+
+ALTERNATIVE COPYRIGHT NOTICE AND COPYRIGHT LICENSE
+
+© 2026 Ecma International
+
+By obtaining and/or copying this work, you (the licensee) agree that you have
+read, understood, and will comply with the following terms and conditions.
+
+Permission under Ecma’s copyright to copy, modify, prepare derivative works
+of, and distribute this work, with or without modification, for any purpose
+and without fee or royalty is hereby granted, provided that you include the
+following on ALL copies of the work or portions thereof, including
+modifications:
+
+(i) The full text of this COPYRIGHT NOTICE AND COPYRIGHT LICENSE in a location
+viewable to users of the redistributed or derivative work.
+
+(ii) Any pre-existing intellectual property disclaimers, notices, or terms and
+conditions. If none exist, the Ecma alternative copyright notice should be
+included.
+
+(iii) Notice of any changes or modifications, through a copyright statement on
+the document such as “This document includes material copied from or derived
+from ECMAScript® 2026 Language Specification https://tc39.es/ecma262/.
+Copyright © Ecma International.”
+
+Disclaimers
+
+THIS WORK IS PROVIDED “AS IS,” AND COPYRIGHT HOLDERS MAKE NO REPRESENTATIONS
+OR WARRANTIES, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO, WARRANTIES OF
+MERCHANTABILITY OR FITNESS FOR ANY PARTICULAR PURPOSE OR THAT THE USE OF THE
+DOCUMENT WILL NOT INFRINGE ANY THIRD PARTY PATENTS, COPYRIGHTS, TRADEMARKS OR
+OTHER RIGHTS.
+
+COPYRIGHT HOLDERS WILL NOT BE LIABLE FOR ANY DIRECT, INDIRECT, SPECIAL OR
+CONSEQUENTIAL DAMAGES ARISING OUT OF ANY USE OF THE DOCUMENT.
+
+The name and trademarks of copyright holders may NOT be used in advertising or
+publicity pertaining to the work without specific, written prior permission.
+Title to copyright in this work will at all times remain with copyright
+holders.
+
+Software License
+
+All Software contained in this document ("Software") is protected by copyright
+and is being made available under the "BSD License", included below. This
+Software may be subject to third party rights (rights from parties other than
+Ecma International), including patent rights, and no licenses under such third
+party rights are granted under this license even if the third party concerned
+is a member of Ecma International. SEE THE ECMA CODE OF CONDUCT IN PATENT
+MATTERS AVAILABLE AT https://ecma-international.org/memento/codeofconduct.htm
+FOR INFORMATION REGARDING THE LICENSING OF PATENT CLAIMS THAT ARE REQUIRED TO
+IMPLEMENT ECMA INTERNATIONAL STANDARDS.
+
+Redistribution and use in source and binary forms, with or without
+modification, are permitted provided that the following conditions are met:
+
+1. Redistributions of source code must retain the above copyright notice, this
+   list of conditions and the following disclaimer.
+
+2. Redistributions in binary form must reproduce the above copyright notice,
+   this list of conditions and the following disclaimer in the documentation
+   and/or other materials provided with the distribution.
+
+3. Neither the name of the authors nor Ecma International may be used to
+   endorse or promote products derived from this software without specific
+   prior written permission.
+
+THIS SOFTWARE IS PROVIDED BY THE ECMA INTERNATIONAL "AS IS" AND ANY EXPRESS OR
+IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED WARRANTIES OF
+MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO
+EVENT SHALL ECMA INTERNATIONAL BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL,
+SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO,
+PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR
+BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER
+IN CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE)
+ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE
+POSSIBILITY OF SUCH DAMAGE.
+
+ECMA-402, 13th edition, June 2026
+---------------------------------
+ECMAScript® 2026 Internationalization API Specification
+https://402.ecma-international.org/13.0/#sec-copyright-and-software-license
+
+Copyright Notice
+
+COPYRIGHT NOTICE
+
+© 2026 Ecma International
+
+By obtaining and/or copying this work, you (the licensee) agree that you have
+read, understood, and will comply with the following terms and conditions.
+
+This document may be copied, published and distributed to others, and certain
+derivative works of it may be prepared, copied, published, and distributed, in
+whole or in part, provided that the above copyright notice and this Copyright
+License and Disclaimer are included on all such copies and derivative works.
+The only derivative works that are permissible under this Copyright License
+and Disclaimer are:
+
+(i) works which incorporate all or portion of this document for the purpose of
+providing commentary or explanation (such as an annotated version of the
+document),
+
+(ii) works which incorporate all or portion of this document for the purpose
+of incorporating features that provide accessibility,
+
+(iii) translations of this document into languages other than English and into
+different formats and
+
+(iv) works by making use of this specification in standard conformant products
+by implementing (e.g. by copy and paste wholly or partly) the functionality
+therein.
+
+However, the content of this document itself may not be modified in any way,
+including by removing the copyright notice or references to Ecma
+International, except as required to translate it into languages other than
+English or into a different format.
+
+The official version of an Ecma International document is the English language
+version on the Ecma International website. In the event of discrepancies
+between a translated version and the official version, the official version
+shall govern.
+
+The limited permissions granted above are perpetual and will not be revoked by
+Ecma International or its successors or assigns.
+
+This document and the information contained herein is provided on an “AS IS”
+basis and ECMA INTERNATIONAL DISCLAIMS ALL WARRANTIES, EXPRESS OR IMPLIED,
+INCLUDING BUT NOT LIMITED TO ANY WARRANTY THAT THE USE OF THE INFORMATION
+HEREIN WILL NOT INFRINGE ANY OWNERSHIP RIGHTS OR ANY IMPLIED WARRANTIES OF
+MERCHANTABILITY OR FITNESS FOR A PARTICULAR PURPOSE.
+
+Software License
+
+All Software contained in this document ("Software") is protected by copyright
+and is being made available under the "BSD License", included below. This
+Software may be subject to third party rights (rights from parties other than
+Ecma International), including patent rights, and no licenses under such third
+party rights are granted under this license even if the third party concerned
+is a member of Ecma International. SEE THE ECMA CODE OF CONDUCT IN PATENT
+MATTERS AVAILABLE AT https://ecma-international.org/memento/codeofconduct.htm
+FOR INFORMATION REGARDING THE LICENSING OF PATENT CLAIMS THAT ARE REQUIRED TO
+IMPLEMENT ECMA INTERNATIONAL STANDARDS.
+
+Redistribution and use in source and binary forms, with or without
+modification, are permitted provided that the following conditions are met:
+
+1. Redistributions of source code must retain the above copyright notice, this
+   list of conditions and the following disclaimer.
+
+2. Redistributions in binary form must reproduce the above copyright notice,
+   this list of conditions and the following disclaimer in the documentation
+   and/or other materials provided with the distribution.
+
+3. Neither the name of the authors nor Ecma International may be used to
+   endorse or promote products derived from this software without specific
+   prior written permission.
+
+THIS SOFTWARE IS PROVIDED BY THE ECMA INTERNATIONAL "AS IS" AND ANY EXPRESS OR
+IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED WARRANTIES OF
+MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO
+EVENT SHALL ECMA INTERNATIONAL BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL,
+SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO,
+PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR
+BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER
+IN CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE)
+ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE
+POSSIBILITY OF SUCH DAMAGE.

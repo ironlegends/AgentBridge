@@ -1,0 +1,10 @@
+[package]
+name="jillclimb_local_storage"
+version="0.0.0"
+edition="2024"
+license="Apache-2.0"
+publish=false
+[lib]
+path="../generated/host/lib/local_storage/lib.rs"
+[dependencies]
+jillclimb={path="../generated/bazel-bin/cargo_workspace/crates/jillclimb"}

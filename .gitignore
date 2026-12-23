@@ -7,3 +7,5 @@ app/src-tauri/gen/schemas/
 
 /scripts/rust/__pycache__/
 /scripts/js/node_modules/
+
+/third_party/jillclimb/generated/

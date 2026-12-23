@@ -37,6 +37,9 @@ jobs:
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v7
+      - name: Prepare pinned Jillclimb source (offline)
+        run: python scripts/rust/prepare-jillclimb.py
+
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: clippy
@@ -113,6 +116,9 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7
+
+      - name: Prepare pinned Jillclimb source (offline)
+        run: python scripts/rust/prepare-jillclimb.py
 
       - uses: actions/setup-node@v7
         if: runner.os != 'Linux'
@@ -449,6 +455,7 @@ jobs:
           PY
           source_manifest="$(find "$source_check_dir/source" -mindepth 2 -maxdepth 2 -name Cargo.toml)"
           test -n "$source_manifest"
+          python3 "$(dirname "$source_manifest")/scripts/rust/prepare-jillclimb.py"
           CARGO_TARGET_DIR="$GITHUB_WORKSPACE/target" cargo test --no-run --locked --offline --workspace --manifest-path "$source_manifest"
 
       - name: Smoke-check CLI version & help
@@ -471,6 +478,9 @@ jobs:
         uses: actions/checkout@v7
         with:
           fetch-depth: 0
+
+      - name: Prepare pinned Jillclimb source (offline)
+        run: python scripts/rust/prepare-jillclimb.py
 
       - name: Select validation lane
         id: scope

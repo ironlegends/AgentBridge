@@ -147,3 +147,5 @@ Git checkpoints and confirmed workspace restore are available in the desktop **C
 ## License
 
 Open source under the [Apache 2.0 License](LICENSE). See [NOTICE](NOTICE) for third-party attributions. For the `v2.5.0` macOS archive, pinned provenance and operator-selected MIT attribution records for the twelve exact locked `objc2`-family crates that omit published license files are tracked in [licenses/rust-fallbacks](licenses/rust-fallbacks/pins.json).
+
+For source builds (CLI or desktop), run `python scripts/rust/prepare-jillclimb.py` before Cargo. This offline step verifies and materializes the pinned [Code Mode engine sources](third_party/jillclimb/README.md).

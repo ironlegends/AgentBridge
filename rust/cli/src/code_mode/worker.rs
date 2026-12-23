@@ -32,6 +32,7 @@ fn send(mut output: impl Write, value: &impl Serialize) -> Option<()> {
 }
 
 pub(crate) fn serve() -> Option<()> {
+    super::limits::enter().ok()?;
     let source: String = receive(io::stdin().lock(), MAX_SOURCE * 6 + 2)?;
     if source.len() > MAX_SOURCE { return None; }
     let value = guest::run(&source, |args| {
@@ -52,16 +53,7 @@ impl Drop for Worker {
 
 pub(super) fn run(
     code: &str, deadline: Instant, cancelled: &(dyn Fn() -> bool + Sync),
-    read: impl FnMut(Value) -> Result<Value, &'static str>,
-) -> Result<Value, &'static str> {
-    run_guarded(code, deadline, cancelled, read, |_| Ok(()), |_, _| true)
-}
-
-// The experimental engine supplies a process envelope. Existing callers retain their contract.
-pub(super) fn run_guarded<G: Send>(
-    code: &str, deadline: Instant, cancelled: &(dyn Fn() -> bool + Sync),
     mut read: impl FnMut(Value) -> Result<Value, &'static str>,
-    guard: impl FnOnce(&Child) -> io::Result<G>, within: fn(&G, &Child) -> bool,
 ) -> Result<Value, &'static str> {
     #[cfg(target_os = "linux")]
     let exe = std::path::PathBuf::from("/proc/self/exe");
@@ -77,7 +69,7 @@ pub(super) fn run_guarded<G: Send>(
     }
     let mut worker = Worker(command.spawn().map_err(|_| FAILED)?);
     // The new process is trusted startup blocked on stdin. No guest bytes before admission.
-    let guard = guard(&worker.0).map_err(|_| FAILED)?;
+    let guard = super::limits::attach(&worker.0).map_err(|_| FAILED)?;
     if cancelled() || Instant::now() >= deadline { return Err(FAILED); }
     let mut input = worker.0.stdin.take().ok_or(FAILED)?;
     let mut output = BufReader::new(worker.0.stdout.take().ok_or(FAILED)?);
@@ -89,7 +81,7 @@ pub(super) fn run_guarded<G: Send>(
             loop {
                 // Recheck even after exit: a short program may finish between watchdog ticks.
                 let status = worker.0.try_wait();
-                if !within(&guard, &worker.0) { return false; }
+                if !super::limits::within(&guard, &worker.0) { return false; }
                 match status {
                     Ok(Some(status)) => return status.success(),
                     Err(_) => return false,

@@ -1,5 +1,5 @@
 //! Four-second bounded native fixture; never linked into either engine or production.
-#[path = "../src/worker_limits.rs"]
+#[path = "../src/code_mode/limits.rs"]
 mod limits;
 use std::{hint::black_box, io::{BufRead, BufReader, Read, Write}, process::{Command, Stdio}, time::{Duration, Instant}};
 
@@ -30,7 +30,7 @@ fn main() {
     }
     // A direct Cargo filter targets the test harness, never a blocked fixture child.
     if first.is_some() {
-        eprintln!("Run the unfiltered --test resource_fixture target"); std::process::exit(2);
+        eprintln!("Run the resource fixture example without arguments"); std::process::exit(2);
     }
     #[cfg(windows)]
     {

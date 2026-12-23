@@ -1,89 +1,113 @@
-//! One QuickJS module in a fresh, fuel-metered Wasm store. No WASI, module
-//! loader, log sink or clock. The only import with effects brokers a typed read.
-use flate2::read::GzDecoder;
-use serde_json::{json, Value};
-use std::io::Read;
-use wasmi::{Caller, Config, Engine, Error, Linker, Module, Store, StoreLimits, StoreLimitsBuilder};
+//! Isolated ECMAScript engine with one synchronous brokered read service.
+use std::{collections::TryReserveError, future::Future, pin::pin, sync::Mutex, task::{Context, Poll, Waker}};
 
-struct Host<F> {
-    limits: StoreLimits,
-    read: F,
-    reply: Vec<u8>,
+use jillclimb::{
+    compile, Clock, ClockHost, CompileOptions, ExtensionHost, ExtensionId, Host, HostBinding,
+    HostDispatch, HostInput, HostResult, Limit, NativeResult, Policy, Realm, Resource,
+    StringCompilationHost, StringCompilationPermission, Value, ValueHandle,
+};
+use jillclimb_local_storage::implement_storage;
+use serde_json::Value as Json;
+
+const READ: ExtensionId = ExtensionId::new(1);
+type Read = Box<dyn FnMut(Json) -> Option<Json> + Send>;
+struct Broker(Mutex<Read>);
+
+impl Host for Broker {
+    type Error = TryReserveError;
+    fn cancelled(&self) -> bool { false } // The parent watchdog owns and may terminate this worker.
 }
 
-fn invalid() -> Error { Error::new("guest request refused") }
+// All other optional services, including imports, secondary realms and entropy, remain denied.
+implement_storage!(Broker; clock, scripts);
 
-fn request<F: FnMut(Value) -> Option<Value>>(
-    mut caller: Caller<'_, Host<F>>, np: u32, nl: u32, ap: u32, al: u32,
-) -> Result<u32, Error> {
-    if nl != 4 || al > 4096 { return Err(invalid()); }
-    let memory = caller.get_export("memory").and_then(|m| m.into_memory()).ok_or_else(invalid)?;
-    let mut name = [0; 4];
-    memory.read(&caller, np as usize, &mut name).map_err(|_| invalid())?;
-    if name != *b"read" { return Err(invalid()); }
-    let mut input = vec![0; al as usize];
-    memory.read(&caller, ap as usize, &mut input).map_err(|_| invalid())?;
-    let args = serde_json::from_slice(&input).map_err(|_| invalid())?;
-    let host = caller.data_mut();
-    let value = (host.read)(args).ok_or_else(invalid)?;
-    host.reply = serde_json::to_vec(&json!({"ok":value})).map_err(|_| invalid())?;
-    Ok(host.reply.len() as u32)
+struct GuestServices;
+impl Clock for GuestServices {
+    type Error = TryReserveError;
+    async fn utc_millis(&self) -> Result<Option<i64>, Self::Error> { Ok(Some(0)) }
+}
+impl ClockHost<TryReserveError> for Broker {
+    type Clock = GuestServices;
+    fn clock(&self) -> &Self::Clock { &GuestServices }
+}
+impl StringCompilationPermission for GuestServices {
+    // In-realm ECMAScript only: Jillclimb charges the running budget. No new host binding.
+    fn granted(&self) -> bool { true }
+}
+impl StringCompilationHost for Broker {
+    type Compilation = GuestServices;
+    fn string_compilation(&self) -> &Self::Compilation { &GuestServices }
 }
 
-fn reply<F>(mut caller: Caller<'_, Host<F>>, ptr: u32) -> Result<(), Error> {
-    let memory = caller.get_export("memory").and_then(|m| m.into_memory()).ok_or_else(invalid)?;
-    let data = std::mem::take(&mut caller.data_mut().reply);
-    memory.write(&mut caller, ptr as usize, &data).map_err(|_| invalid())
+impl ExtensionHost for Broker {
+    fn native_service(&self, id: ExtensionId) -> bool { id == READ }
+
+    async fn extension(request: HostDispatch<'_, Self>) -> Result<Option<HostResult<'_, Self>>, Self::Error> {
+        let (host, id, call) = request.into_parts();
+        if id != READ { return Ok(None) }
+        let Ok(units) = call.string(HostInput::Argument(0)) else { return Ok(None) };
+        if units.len() > 4096 { return Ok(None) }
+        let Ok(args) = String::from_utf16(units) else { return Ok(None) };
+        if args.len() > 4096 { return Ok(None) }
+        let Ok(args) = serde_json::from_str(&args) else { return Ok(None) };
+        let Some(value) = host.0.lock().ok().and_then(|mut read| read(args)) else { return Ok(None) };
+        let Some(mut native) = call.native() else { return Ok(None) };
+        let Ok(id) = native.intern_str(&value.to_string()).await else { return Ok(None) };
+        Ok(Some(native.finish(NativeResult::Return(Value::String(id)))))
+    }
 }
 
-pub(super) fn run<F: FnMut(Value) -> Option<Value> + 'static>(source: &str, read: F) -> Option<Value> {
-    let mut config = Config::default();
-    config.consume_fuel(true);
-    let engine = Engine::new(&config);
-    let mut wasm = Vec::with_capacity(tessera_quickjs_wasm::WASM_LEN);
-    GzDecoder::new(tessera_quickjs_wasm::WASM_GZ).take(tessera_quickjs_wasm::WASM_LEN as u64 + 1)
-        .read_to_end(&mut wasm).ok()?;
-    if wasm.len() != tessera_quickjs_wasm::WASM_LEN { return None; }
-    let module = Module::new(&engine, &wasm[..]).ok()?;
-    let limits = StoreLimitsBuilder::new().memory_size(32 << 20).build();
-    let mut store = Store::new(&engine, Host { limits, read, reply: vec![] });
-    store.limiter(|host| &mut host.limits);
-    // Account for QuickJS parsing and transforming eight bounded UTF-8
-    // documents as well as the program. The process has a separate deadline.
-    store.set_fuel(360_000_000).ok()?;
-    let mut linker = Linker::new(&engine);
-    linker.func_wrap("env","__rquickjs_host_now_us", || 0.0_f64).ok()?;
-    linker.func_wrap("env","tessera_log", |_: u32, _: u32| ()).ok()?;
-    linker.func_wrap("env","tessera_host",request::<F>).ok()?;
-    linker.func_wrap("env","tessera_reply",reply::<F>).ok()?;
-    let vm = linker.instantiate_and_start(&mut store, &module).ok()?;
-    let mem = vm.get_memory(&store, "memory")?;
-    let alloc = vm.get_typed_func::<u32,u32>(&store, "buf_alloc").ok()?;
-    let mut put = |s: &str| {
-        let len = s.len() as u32;
-        let ptr = alloc.call(&mut store, len).ok()?;
-        mem.write(&mut store, ptr as usize, s.as_bytes()).ok()?;
-        Some((ptr, len))
-    };
-    let (np, nl) = put("read.js")?;
-    let (sp, sl) = put(&format!(r#"
-        export function main() {{
-          const bridge = {{ {} }};
-          const result = (() => {{
-            {source}
-          }})();
-          if (result === undefined || typeof result?.then === "function") throw Error();
-          return result;
-        }}"#, super::sdk()))?;
-    let (fp, fl) = put("main")?;
-    let (cp, cl) = put("{}")?;
-    let load = vm.get_typed_func::<(u32,u32,u32,u32,u32),u32>(&store, "load").ok()?;
-    if load.call(&mut store, (np,nl,sp,sl,12 << 20)).ok()? != 0 { return None; }
-    let call = vm.get_typed_func::<(u32,u32,u32,u32,u32,u32),u32>(&store, "call").ok()?;
-    if call.call(&mut store, (fp,fl,cp,cl,4,0)).ok()? != 0 { return None; }
-    let mut property = |name| vm.get_typed_func::<(),u32>(&store,name).ok()?.call(&mut store,()).ok();
-    let len = property("out_len")? as usize;
-    if len > super::MAX_OUTPUT { return None; }
-    let ptr = property("out_ptr")? as usize;
-    serde_json::from_slice(mem.data(&store).get(ptr..ptr.checked_add(len)?)?).ok()
+// Code Mode has no asynchronous operations. A pending engine operation is not a valid result.
+fn immediate<F: Future>(future: F) -> Option<F::Output> {
+    match pin!(future).poll(&mut Context::from_waker(Waker::noop())) {
+        Poll::Ready(value) => Some(value),
+        Poll::Pending => None,
+    }
+}
+
+pub(super) fn run(
+    source: &str, read: impl FnMut(Json) -> Option<Json> + Send + 'static,
+) -> Option<Json> {
+    let host = Broker(Mutex::new(Box::new(read)));
+    let mut policy = Policy::bounded();
+    policy.set(Resource::MemoryBytes, Limit::Finite(12 << 20));
+    let realm = Realm::new(&host, &policy);
+    immediate(realm.install(None, "__abRead", HostBinding::Function { arity: 1, service: READ }))?.ok()?;
+    let script = format!(r#"
+        globalThis.performance = Object.defineProperties({{}}, {{
+            now: {{value: {{now(){{return 0}}}}.now, enumerable:true}},
+            timeOrigin: {{value:0, enumerable:true}}
+        }});
+        // Only Math.random: a fresh, explicit, non-cryptographic JS stream. No host entropy.
+        Object.defineProperty(Math, 'random', {{configurable:true, writable:true, value:(() => {{
+            let state = 1n;
+            const bits = BigInt.asUintN, number = Number;
+            return {{random() {{
+                state ^= state >> 12n;
+                state ^= bits(64, state << 25n);
+                state ^= state >> 27n;
+                return number(bits(64, state * 2685821657736338717n) >> 12n) / 4503599627370496;
+            }}}}.random;
+        }})()}});
+        JSON.stringify((function main() {{
+            'use strict';
+            const bridge = (() => {{
+                const read = globalThis.__abRead, parse = JSON.parse, stringify = JSON.stringify;
+                delete globalThis.__abRead;
+                const host = (_, args) => parse(read(stringify(args)));
+                return {{ {} }};
+            }})();
+            const result = (() => {{
+                {source}
+            }})();
+            if (result === undefined || typeof result?.then === 'function') throw Error();
+            return result;
+        }})({{}}))"#, super::sdk());
+    let program = immediate(compile(&host, &script, CompileOptions::default(), &policy))?.ok()?;
+    let ValueHandle::String(id) = immediate(realm.execute_value(&program))?.ok()? else { return None };
+    let json = realm.with_string(id, |units| {
+        (units.len() <= super::MAX_OUTPUT).then(|| String::from_utf16(units).ok()).flatten()
+    }).ok()??;
+    if json.len() > super::MAX_OUTPUT { return None }
+    serde_json::from_str(&json).ok()
 }

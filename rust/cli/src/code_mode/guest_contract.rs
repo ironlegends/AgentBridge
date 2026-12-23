@@ -1,4 +1,4 @@
-//! Contract shared by the shipping engine and its migration candidate.
+//! Behavior shared by Code Mode programs across fresh worker realms.
 use super::guest::run;
 use serde_json::json;
 
@@ -34,6 +34,11 @@ fn synchronous_reads_compose_in_a_fresh_guest() {
     assert_eq!(output, Some(json!(["DOCS/A","DOCS/B"])));
     let globals = run("return [typeof mark,typeof require,typeof process,typeof fetch,typeof Deno];", |_| None);
     assert_eq!(globals, Some(json!(vec!["undefined"; 5])));
+    let sample = || run("return [Math.random(),Math.random()]", |_| None).unwrap();
+    let pair = sample();
+    assert_eq!(pair, sample());
+    assert_ne!(pair[0], pair[1]);
+    assert!((0..2).all(|i| (0.0..1.0).contains(&pair[i].as_f64().unwrap())));
 }
 
 #[test]
