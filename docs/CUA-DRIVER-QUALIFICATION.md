@@ -1,15 +1,17 @@
 # Cua Driver qualification
 
-Cua is the only UI execution engine in the **candidate Windows Workstation
-bundle** and on its private Linux X11 route. The verified lease/HUD helper
-and VDA remain authority dependencies, not alternate input engines. Browser
-automation is unchanged. This does not describe an already installed version.
+The 0.85.0 candidate uses the same pinned Cua private worker for the
+Windows Workstation, X11 and new macOS exact-window paths. The verified
+lease/HUD helper and VDA remain authority dependencies, not alternate
+input engines. Browser automation is unchanged. This is not an installed
+Agent Bridge version. Windows/X11 results below are historical **0.81.1**
+proofs until the replacement runtime passes the same exercises.
 
 | Route | Verified locally | Not claimed |
 | --- | --- | --- |
 | Windows x64 Workstation | Approved app/owned dialog: bounded UIA click, ordinary text replacement with readback, verified ScrollPattern/RangeValue, exact window WGC PNG, app-opted same-window drag; invalid scope/replay and STOP refused. An isolated RSCode 1.151.0.5 opened Manage → Settings; that editor's SetValue did not change the file. | Global input, arbitrary drag, remote OAuth or generic text support. Observe an app effect even when a click/drag was accepted. |
 | Linux x64 **X11**, pinned private runtime | Exact Composite capture, scoped synthetic click/key/wheel and app-opted drag through MCP on isolated Xvfb. Capture, scroll and drag also passed using the runtime extracted beside the test CLI from a private staging archive. | Native Wayland, XWayland, ARM64, semantic text, generalized drag, Workstation STOP or an installed Desktop package. |
-| macOS | Existing direct local focused AX route remains. The Cua exact-window native work is a separate source draft, not an active binary. | Any Cua macOS action or screenshot shipped/verified here. Existing local AX consent explicitly excludes screenshots. |
+| macOS arm64 | Source candidate: exact-window AX tree, scoped invoke/value/scroll, capture only after distinct local consent and known TCC. | Native execution, generic drag/keys, packaging until an exact signed helper artifact is pinned. |
 
 The same one-use observation, approved process/window identity and supported
 action checks remain in force. Windows app-scoped UIA reads may include an
@@ -67,6 +69,19 @@ not the extension code. Do not enable the stock helper for this route.
 A portal's window-only stream is a separate local selection grant; it
 cannot inherit an Agent Bridge X11 authorization.
 
-See [pinned inputs and app opt-ins](../native/cua-patches/README.md). The
-separate Windows local-window inspection route is unchanged, as is macOS
-local accessibility. Neither is a fallback within a Cua request.
+### macOS installation boundary (source candidate)
+
+Native tests on a Mac are not available here. The helper's source must be
+compiled and its exact signed arm64 artifact pinned before packaging. The
+installation must place the executable and its parent chain on a local,
+ownership-enforcing volume, protected against replacement by untrusted
+principals (root ownership and no group/other write or permissive Darwin
+ACLs). Install only into a dedicated protected location; do not alter
+system-wide ACLs. A user-writable extracted archive is not evidence of
+safe Cua execution. Report refusal without the qualified installation.
+The ordinary local AX prompt does not authorize pixels. Generic drag
+and arbitrary shortcuts are not qualified by the source projection.
+
+See [pinned inputs and app opt-ins](../native/cua-patches/README.md).
+The historical separate Windows local-window inspection route must
+also be migrated before claiming one engine everywhere.

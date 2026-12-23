@@ -10,7 +10,7 @@ commit `e614f938db7f592566384c87a86af2f4ec74cca7`, Apache-2.0. The Apache licens
 included in `notices/DESKMCP-APACHE-2.0.txt`. Agent Bridge supplies the private
 bounded protocol, owner heartbeat, identity validation and lease authority.
 
-The Cua Driver executable is derived from the MIT-licensed tag `cua-driver-rs-v0.81.1`.
+The Cua Driver executable is derived from the MIT-licensed tag `cua-driver-rs-v0.85.0`.
 The source patch in `native/cua-patches/` documents its app-scoping changes.
 Its companion UIA executable is unchanged from the pinned upstream release.
 The two executable hashes are enforced by the packager and the Rust resource loader.

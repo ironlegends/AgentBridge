@@ -133,3 +133,20 @@ pointer/keyboard fallback. Only a fresh snapshot offering `window:edit`
 allows the existing `set_value` action. The receipt is app-attested, not a
 generic accessibility guarantee. Revocation closes the route for new sends,
 not an app operation already accepted. Do not retry an uncertain outcome.
+
+
+## macOS exact approved window
+
+Apply `0004-macos-exact-window.patch` to the same Cua 0.85.0 upstream
+source. The local host retains the exact consent and selection. The
+private driver projects the retained window's non-sensitive AX tree,
+limited semantic effects and optionally the exact window's capture.
+No broad menu, foreground or desktop fallback is admitted as an
+exact-window effect.
+
+The arm64 helper must already carry a verified signature and a real
+reviewed artifact pin. Its installed executable and parent chain must
+be protected against replacement, including Darwin ACLs and the volume's
+ownership policy. Do not modify global filesystem ACLs. A protected
+dedicated installation or equivalently verified launch mechanism is
+required. The source candidate does not prove native runtime support.
