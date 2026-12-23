@@ -368,7 +368,7 @@ impl QualifiedManifest {
         }
         if self.selection.code_mode {
             summary["components"]["code_mode"] = serde_json::json!({
-                "implementation":"quickjs-wasm", "availability":"authenticated-bounded-project-reads"
+                "implementation":"jillclimb", "availability":"authenticated-bounded-project-reads"
             });
         }
         if self.selection.read_batches {
@@ -1018,6 +1018,7 @@ mod tests {
             assert_eq!(tools.len(),count);
             let summary=manifest.summary().unwrap();
             assert_eq!(summary["total_tools"],count);
+            assert_eq!(summary["components"]["code_mode"]["implementation"],"jillclimb");
             assert!(summary["resources"].is_null());
             for component in ["windows_ui", "agent_desktop", "browser"] {
                 assert_eq!(summary["components"][component]["implementation"], "excluded");

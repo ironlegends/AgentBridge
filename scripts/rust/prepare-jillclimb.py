@@ -8,7 +8,7 @@ import tarfile
 
 ROOT = Path(__file__).resolve().parents[2] / "third_party/jillclimb"
 ARCHIVE = "53fa850dcc78c0767ab40449fc42a0111e789af16cebf0bbb483e667ebdb04f7"
-TREE = "c9e5ca78e1450db013a5ba599adbf79850d1f04318e0ff8c3b85e1081c30a674"
+TREE = "ecadba9896f4bfec4ab80a1f8672d1d70e86c07e0723bbfa4945e4492b4bf57e"
 ISSUER = "bazel-bin/cargo_workspace/crates/jillclimb_integer_id/lib.rs"
 
 def verify_tree(root):

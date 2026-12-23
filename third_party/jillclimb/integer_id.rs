@@ -1,3 +1,4 @@
+// Modified by Agent Bridge: portable integer issuer layout for Windows COFF.
 //! Integer identities and the compressed representation of host roots.
 #![no_std]
 #![forbid(unsafe_code)]
