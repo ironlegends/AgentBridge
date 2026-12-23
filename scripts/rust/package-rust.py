@@ -1087,6 +1087,8 @@ def main(argv: list[str]) -> int:
             *notice_entries,
         ]
         entries.extend(ArchiveEntry(f"{root_prefix}/{path}", data, 0o644) for path, data in usage.items())
+        if cua and cua_payload(workspace_root, args.cua_runtime_dir, args.target) != cua:
+            raise ValueError("Cua runtime or pins changed during CLI packaging")
         entries.extend(ArchiveEntry(f"{root_prefix}/{path}", data, mode) for path, (data, mode) in cua.items())
         roots = [Path.home(), workspace_root, out_dir, Path(tmp_root), sysroot,
                  Path(tool_env.get("CARGO_HOME", Path.home() / ".cargo"))]

@@ -59,16 +59,15 @@ def main():
         "DESKMCP-APACHE-2.0.txt":plain_file(ROOT / "native/agent-bridge-native/notices/DESKMCP-APACHE-2.0.txt"),
         "NATIVE-PROVENANCE.md":ROOT/"native/agent-bridge-native/THIRD-PARTY-NOTICES.md",
     }
-    for name, pin in CUA_NOTICE_PINS.items():
-        if digest(plain_file(args.cua_notices / name)) != pin:
-            raise ValueError("Cua notices differ from the pinned upstream source")
     output.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix=".native-bundle-", dir=output.parent) as tmp:
         stage=Path(tmp)/"resources"
         def write(source, relative, expected):
             return {"path":relative,**copy_verified(source, stage/relative, expected)}
         files={key:write(*entry) for key,entry in binaries.items()}
-        records={name:write(source,"notices/"+name,digest(plain_file(source))) for name,source in notices.items()}
+        records={name:write(source,"notices/"+name,
+                            CUA_NOTICE_PINS.get(source.name) or digest(plain_file(source)))
+                 for name,source in notices.items()}
         manifest={"schema":2,"platform":"windows-x64","protocol":1,"vda_commit":VDA_COMMIT,"files":files,"notices":records}
         marker=stage/"manifest.json"
         marker.write_text(json.dumps(manifest, sort_keys=True, indent=2)+"\n",encoding="utf-8",newline="\n")

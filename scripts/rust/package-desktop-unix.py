@@ -41,6 +41,7 @@ SMOKE_SECONDS = 60
 CLI_VERSION_SECONDS = 10
 REVIEW_MATRIX = "scripts/rust/desktop-unix-reviews.json"
 CUA_LINUX_PIN = "native/cua-patches/cua-driver-linux-x64.sha256"
+CUA_MAC_PIN = "native/cua-patches/cua-driver-macos-arm64.sha256"
 CUA_RUNTIME = Path("cua-runtime/cua-driver")
 CUA_NOTICES = COMMON.CUA_NOTICE_PINS
 
@@ -587,7 +588,10 @@ def main(argv: list[str]) -> int:
             env.pop("AGENT_BRIDGE_CUA_MAC_ARM64_SHA256", None)
             if cua_dir is not None:
                 cua = stage_unix_cua(repo, cua_dir, binaries, docs, target)
-                cua_sha = COMMON.sha256_file(cua)
+                cua_sha = COMMON.require_regular_file(repo / (CUA_MAC_PIN if mac else CUA_LINUX_PIN),
+                                                       "Cua pin", 66).decode("ascii").strip()
+                if COMMON.sha256_file(cua) != cua_sha:
+                    raise ValueError("staged Cua driver differs from its pin")
                 if mac:
                     env["AGENT_BRIDGE_CUA_MAC_ARM64_SHA256"] = cua_sha
             for filename, data in root_files.items():
@@ -671,11 +675,14 @@ def main(argv: list[str]) -> int:
             cua_entries = {}
             if cua is not None:
                 driver = unpack / cua.relative_to(stage)
-                if COMMON.sha256_file(driver) != cua_sha:
+                _, data = COMMON.verify_binary(driver, target, CUA_RUNTIME.name)
+                if COMMON.sha256_bytes(data) != cua_sha:
                     raise ValueError("Cua driver changed during packaging or signing")
                 cua_env = smoke_env(temp / "cua-smoke") | {"DO_NOT_TRACK": "1", "CUA_DRIVER_RS_TELEMETRY_ENABLED": "false"}
                 smoke["cua"] = companion_version(driver, "0.85.0", cua_env, CUA_RUNTIME.name)
-                cua_entries[CUA_RUNTIME.as_posix()] = (driver.read_bytes(), 0o755)
+                if smoke["cua"]["binary_sha256"] != cua_sha:
+                    raise ValueError("Cua version probe used different bytes")
+                cua_entries[CUA_RUNTIME.as_posix()] = (data, 0o755)
                 for notice, pin in CUA_NOTICES.items():
                     data = (unpack / docs.relative_to(stage) / "cua" / notice).read_bytes()
                     if COMMON.sha256_bytes(data) != pin:
