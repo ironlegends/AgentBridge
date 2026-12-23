@@ -5,6 +5,7 @@ User-visible changes are grouped by version and dated using the UTC publication 
 ## [Unreleased]
 
 - The CLI and native desktop use the same outbound MCP SDK pin, rmcp 3.15.0.
+- Code Mode now runs each program with Jillclimb and limits its CPU time and memory without changing its read permissions.
 
 ## [2.10.0] - 2026-12-15
 
