@@ -13,7 +13,7 @@ mod native;
 #[cfg(target_os="macos")]
 #[path="macos.rs"]
 mod native;
-#[cfg(any(target_os="linux", test))]
+#[cfg(any(target_os="linux",target_os="macos",test))]
 #[path="image.rs"]
 mod image;
 
@@ -96,10 +96,10 @@ enum Action {
         value:String,
     },
     Click {
-        #[cfg(target_os="linux")]
+        #[cfg(any(target_os="linux",target_os="macos"))]
         selector:String,
     },
-    #[cfg(target_os="linux")]
+    #[cfg(any(target_os="linux",target_os="macos"))]
     Scroll{selector:String,direction:String},
     #[cfg(target_os="linux")]
     Drag{from:(i16,i16),to:(i16,i16)},
@@ -114,7 +114,7 @@ impl Action {
     fn name(&self)->&'static str { match self {
         Self::Wait{..}=>"wait",Self::Invoke{..}=>"invoke",Self::SetValue{..}=>"set_value",
         Self::Click{..}=>"click",Self::SendKeys{..}=>"send_keys",
-        #[cfg(target_os="linux")]
+        #[cfg(any(target_os="linux",target_os="macos"))]
         Self::Scroll{..}=>"scroll",
         #[cfg(target_os="linux")]
         Self::Drag{..}=>"drag",
@@ -260,7 +260,7 @@ impl Session {
                     }
                 } else {
                     Action::Click {
-                        #[cfg(target_os="linux")]
+                        #[cfg(any(target_os="linux",target_os="macos"))]
                         selector:_selector.into(),
                     }
                 }
@@ -276,7 +276,7 @@ impl Session {
                     value:_value.into(),
                 }
             }
-            #[cfg(target_os="linux")]
+            #[cfg(any(target_os="linux",target_os="macos"))]
             "scroll"=>{
                 if args.contains_key("value")||args.contains_key("keys")||args.contains_key("wait_ms"){return Err(invalid());}
                 let direction=string(&args,"direction",4)?;
@@ -407,7 +407,7 @@ pub fn attach(approval:LocalApproval,catalog:&mut Vec<ToolDefinition>,handlers:&
             "computer_observation_id":{"type":"string","minLength":36,"maxLength":36},
             "selector":{"type":"string","minLength":1,"maxLength":128},"value":{"type":"string","maxLength":65536},
             "keys":{"type":"string","enum":["Enter","Escape","Tab","ArrowUp","ArrowDown","ArrowLeft","ArrowRight"]},
-            "direction":{"type":"string","enum":["up","down"],"description":"One wheel step for the selected X11 control; only when scroll is advertised."},
+            "direction":{"type":"string","enum":["up","down"],"description":"One scoped step for the selected control; only when scroll is advertised."},
             "from_x":{"type":"integer","minimum":0,"maximum":4095,"description":"Client pixels, not screenshot pixels; only when the snapshot offers drag_client_bounds."},
             "from_y":{"type":"integer","minimum":0,"maximum":4095},
             "to_x":{"type":"integer","minimum":0,"maximum":4095},

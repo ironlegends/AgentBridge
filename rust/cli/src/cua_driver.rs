@@ -44,9 +44,15 @@ impl Image {
         #[cfg(all(target_os="linux",target_arch="x86_64"))]
         const FILES:&[(&str,&str)]=&[("cua-driver",
             include_str!("../../../native/cua-patches/cua-driver-linux-x64.sha256").trim_ascii())];
-        #[cfg(not(all(target_arch="x86_64",any(target_os="windows",target_os="linux"))))]
+        #[cfg(all(target_os="macos",target_arch="aarch64"))]
+        const FILES:&[(&str,&str)]=match option_env!("AGENT_BRIDGE_CUA_MAC_ARM64_SHA256") {
+            Some(expected)=>&[("cua-driver",expected)], None=>&[],
+        };
+        #[cfg(not(any(all(target_arch="x86_64",any(target_os="windows",target_os="linux")),all(target_arch="aarch64",target_os="macos"))))]
         const FILES:&[(&str,&str)]=&[];
-        let Some((executable,_))=FILES.first() else{return Err(refused("CUA_UNSUPPORTED_ARCH"))};
+        let Some((executable,_))=FILES.first() else{
+            return Err(refused(if cfg!(target_os="macos") {"CUA_MACOS_ARTIFACT_UNQUALIFIED"} else {"CUA_UNSUPPORTED_ARCH"}));
+        };
         if !root.is_absolute() {return Err(refused("CUA_RESOURCE_PATH"));}
         let pin=|p:&Path,dir:bool|crate::windows_tools::bundle::pin(p,dir).map_err(|_|refused("CUA_RESOURCE_PIN_FAILED"));
         let mut pins=Vec::new();
@@ -82,47 +88,99 @@ impl Image {
                 executable_path=format!("/proc/self/fd/{fd}").into();pins.push(sealed);
             }
         }
+        #[cfg(target_os="macos")]
+        {
+            use std::os::unix::fs::MetadataExt;
+            if unsafe{libc::geteuid()}==0
+                || pins.iter().any(|f|f.metadata().map_or(true,|m|m.uid()!=0 || m.mode()&0o022!=0))
+            {
+                return Err(refused("CUA_IMMUTABLE_INSTALL_REQUIRED"));
+            }
+        }
         Ok(Self{executable:executable_path,_pins:pins})
     }
     pub(crate) fn observe(&self,state:&Path,target:Target,options:&Options,control:Control,allowed:&dyn Fn()->bool)->io::Result<(View,Worker)>{
-        let mut worker=Worker::open(&self.executable,state,target,control,None,allowed)?;
+        let mut worker=Worker::open(&self.executable,state,target,control,Binding::Workstation,allowed)?;
         Ok((worker.snapshot(options,allowed)?,worker))
     }
     #[cfg(target_os="linux")]
-    pub(crate) fn x11_worker(&self,scope:X11Binding<'_>,target:Target)->io::Result<X11Worker>{
+    pub(crate) fn x11_worker(&self,scope:X11Binding<'_>,target:Target)->io::Result<UnixWorker>{
+        self.local_worker(Binding::X11(scope),target)
+    }
+    // No caller can select Mac screenshots through the existing AX-only grant.
+    #[cfg(target_os="macos")]
+    pub(crate) fn mac_worker(&self,scope:MacBinding<'_>,target:Target)->io::Result<UnixWorker>{
+        self.local_worker(Binding::Mac(scope),target)
+    }
+    #[cfg(any(target_os="linux",target_os="macos"))]
+    fn local_worker(&self,scope:Binding<'_>,target:Target)->io::Result<UnixWorker>{
         use std::os::unix::fs::{DirBuilderExt,MetadataExt};
-        if !cfg!(target_arch="x86_64") {return Err(refused("CUA_X11_ARCH_UNQUALIFIED"));}
         let unique=crate::windows_tools::bundle::uuid().map_err(|_|refused("CUA_RANDOM_FAILURE"))?;
         let path=std::env::temp_dir().join(format!("agent-bridge-cua-{unique}"));
         std::fs::DirBuilder::new().mode(0o700).create(&path)?;
-        let state=X11State(path);
+        let state=LocalState(path);
         let metadata=std::fs::symlink_metadata(&state.0)?;
         if !metadata.is_dir() || metadata.uid()!=unsafe{libc::geteuid()} || metadata.mode()&0o077!=0 {
             return Err(refused("CUA_PRIVATE_STATE_REQUIRED"));
         }
-        let worker=Worker::open(&self.executable,&state.0,target,Control::default(),Some(scope),&||true)?;
-        Ok(X11Worker{worker,_state:state})
+        let worker=Worker::open(&self.executable,&state.0,target,Control::default(),scope,&||true)?;
+        Ok(UnixWorker{worker,_state:state})
     }
 }
+#[derive(Clone,Copy)]
 pub(crate) struct X11Binding<'a> {
     pub display:&'a str, pub server_pid:u32, pub birth:u64, pub title:&'a str, pub class:&'a str,
     pub image:&'a Path, pub image_stamp:&'a str,
 }
-#[cfg(target_os="linux")]
-struct X11State(std::path::PathBuf);
-#[cfg(target_os="linux")]
-impl Drop for X11State {
+#[cfg(target_os="macos")]
+#[derive(Clone,Copy)]
+pub(crate) struct MacBinding<'a> {
+    pub title:&'a str, pub image:&'a Path, pub birth:(u64,u64), pub image_stamp:&'a str, pub capture:bool, pub interactive:bool,
+}
+#[cfg(target_os="macos")]
+impl MacBinding<'_>{
+    fn environment(self,target:Target)->[(OsString,OsString);6]{
+        [
+            ("CUA_AGENT_BRIDGE_MAC_PID",target.pid.to_string().into()),
+            ("CUA_AGENT_BRIDGE_MAC_WINDOW",target.window.to_string().into()),
+            ("CUA_AGENT_BRIDGE_MAC_TITLE",self.title.into()),
+            ("CUA_AGENT_BRIDGE_MAC_START",format!("{}:{}",self.birth.0,self.birth.1).into()),
+            ("CUA_AGENT_BRIDGE_MAC_EXE",self.image.into()),
+            ("CUA_AGENT_BRIDGE_MAC_IMAGE",self.image_stamp.into()),
+        ].map(|(key,value)|(key.into(),value))
+    }
+}
+#[derive(Clone,Copy)]
+enum Binding<'a>{
+    Workstation,
+    #[cfg_attr(not(target_os="linux"),allow(dead_code))]
+    X11(X11Binding<'a>),
+    #[cfg(target_os="macos")]
+    Mac(MacBinding<'a>),
+}
+#[cfg(any(target_os="linux",target_os="macos"))]
+struct LocalState(std::path::PathBuf);
+#[cfg(any(target_os="linux",target_os="macos"))]
+impl Drop for LocalState {
     fn drop(&mut self){let _=std::fs::remove_dir_all(&self.0);}
 }
+#[cfg(any(target_os="linux",target_os="macos"))]
+pub(crate) struct UnixWorker {worker:Worker,_state:LocalState}
 #[cfg(target_os="linux")]
-pub(crate) struct X11Worker { worker:Worker, _state:X11State }
+pub(crate) type X11Worker=UnixWorker;
+#[cfg(any(target_os="linux",target_os="macos"))]
+impl UnixWorker {
+    pub(crate) fn keep(&mut self)->io::Result<()>{
+        self.worker.bound_idle(Duration::from_secs(30))
+    }
+}
 #[cfg(target_os="linux")]
 #[derive(Default)]
 pub(crate) struct X11Offers {pub drag:Option<(u16,u16)>,pub edit:bool}
 #[cfg(target_os="linux")]
 pub(crate) enum X11Effect<'a>{Click(usize),Key(usize,&'a str),Scroll(usize,&'a str),Drag((i16,i16),(i16,i16)),Edit(&'a str)}
 #[cfg(target_os="linux")]
-impl X11Worker {
+impl UnixWorker {
     pub(crate) fn capture(&mut self)->io::Result<Value>{
         let target=self.worker.target;
         let opts=Options{tree:false,screenshot:true,interactive:false,maximum:1};
@@ -156,9 +214,6 @@ impl X11Worker {
             Some((w,h))
         };
         Ok((controls.clone(),frame["truncated"]==true,X11Offers{drag:bounds,edit:frame["agent_bridge_edit"]==true}))
-    }
-    pub(crate) fn keep(&mut self)->io::Result<()>{
-        self.worker.bound_idle(Duration::from_secs(30))
     }
     fn effect_deadline()->io::Result<u64>{
         let mut ts:libc::timespec=unsafe{std::mem::zeroed()};
@@ -206,6 +261,53 @@ impl X11Worker {
         Ok(result)
     }
 }
+#[cfg(target_os="macos")]
+impl UnixWorker {
+    pub(crate) fn mac_tree(&mut self,max:usize)->io::Result<(Vec<Value>,bool)>{
+        let target=self.worker.target;
+        let reply=self.worker.exchange("call",Some("get_window_state"),json!({"pid":target.pid,"window_id":target.window,
+            "include_accessibility_tree":true,"include_screenshot":false,"max_elements":max}),&||true)?;
+        mac_rows(&reply,target,max,&mut self.worker.selectors)
+    }
+    pub(crate) fn mac_capture(&mut self)->io::Result<Value>{
+        let target=self.worker.target;
+        let reply=self.worker.exchange("call",Some("get_window_state"),json!({"pid":target.pid,"window_id":target.window,
+            "include_accessibility_tree":false,"include_screenshot":true,"max_image_dimension":360}),&||true)?;
+        if exact_frame(&reply,target)?["agent_bridge_capture"]!="macos-sck-exact"{return Err(refused("CUA_EXACT_CAPTURE_REQUIRED"));}
+        let opts=Options{tree:false,screenshot:true,interactive:false,maximum:1};
+        let(data,width,height)=read_view(&reply,target,&opts,&mut self.worker.selectors)?.png.ok_or_else(||refused("CUA_WINDOW_IMAGE_UNAVAILABLE"))?;
+        Ok(json!({"mime_type":"image/png","data_base64":data,"width":width,"height":height,"scope":"selected_window","source":"cua_macos_sck_exact"}))
+    }
+    pub(crate) fn mac_limit_refs(&mut self,visible:usize){
+        self.worker.selectors.retain(|token,_|token.strip_prefix("control:").and_then(|s|s.parse::<usize>().ok()).is_some_and(|n|n<=visible));
+    }
+    pub(crate) fn mac_effect(&mut self,selector:&str,effect:&Effect)->io::Result<bool>{
+        self.worker.effect(selector,effect,&||true).map_err(|_|refused("WINDOW_ACTION_OUTCOME_UNCERTAIN"))
+    }
+}
+
+#[cfg(any(target_os="macos",test))]
+fn mac_rows(reply:&Value,target:Target,maximum:usize,selectors:&mut Selectors)->io::Result<(Vec<Value>,bool)>{
+    let bad=||refused("CUA_EXACT_WINDOW_TREE_REQUIRED");
+    let frame=exact_frame(reply,target)?;
+    if frame["agent_bridge_mac_tree"]!=true || reply["content"].as_array().is_none_or(|r|r.iter().any(|p|p["type"]!="text")){return Err(bad());}
+    let cap=maximum.min(200);let truncated=frame["truncated"].as_bool().ok_or_else(bad)?;
+    let rows=frame["elements"].as_array().filter(|r|r.len()<=cap).ok_or_else(bad)?;
+    let mut verified=Selectors::new();let mut out=Vec::with_capacity(rows.len());
+    for(idx,row) in rows.iter().enumerate(){
+        let token=format!("control:{}",idx+1);
+        let text=|key:&str|->io::Result<String>{row[key].as_str().filter(|s|s.len()<=512&&!s.chars().any(char::is_control)).map(str::to_owned).ok_or_else(bad)};
+        let flag=|key:&str|row[key].as_bool().ok_or_else(bad);
+        let (role,name)=(text("role")?,text("name")?);
+        let (click,edit,up,down)=(flag("supports_invoke")?,flag("supports_set_value")?,flag("scroll_up")?,flag("scroll_down")?);
+        if row["element_token"].as_str()!=Some(token.as_str())||!role.starts_with("AX")||edit&&!matches!(role.as_str(),"AXTextField"|"AXTextArea"){return Err(bad());}
+        out.push(json!({"ref":token,"role":role,"name":name,"supports_invoke":click,"supports_click":click,
+            "supports_set_value":edit,"supports_scroll":up||down,"scroll_up":up,"scroll_down":down}));
+        verified.insert(token.clone(),Selector{token,click,edit,scroll:up||down});
+    }
+    *selectors=verified;Ok((out,truncated))
+}
+
 /// Shared with the provider before spawning. Revocation serializes only with a
 /// single nonblocking pipe operation, not an entire observation or action.
 // One private event lets revocation reach a worker busy inside drag.
@@ -277,13 +379,13 @@ impl Drop for Worker {
     }
 }
 impl Worker {
-    fn open(executable: &Path, state: &Path, target: Target, control:Control, x11_display:Option<X11Binding<'_>>, allowed:&dyn Fn()->bool) -> io::Result<Self> {
+    fn open(executable: &Path, state: &Path, target: Target, control:Control, binding:Binding<'_>, allowed:&dyn Fn()->bool) -> io::Result<Self> {
         let generation = crate::windows_tools::bundle::uuid().map_err(|_|refused("CUA_RANDOM_FAILURE"))?;
         let mut environment=BTreeMap::<OsString,OsString>::new();
         for key in ["SystemRoot","WINDIR","DISPLAY","WAYLAND_DISPLAY","XAUTHORITY","XDG_RUNTIME_DIR","DBUS_SESSION_BUS_ADDRESS","LANG"] {
             if let Some(value)=std::env::var_os(key) {environment.insert(key.into(),value);}
         }
-        if let Some(X11Binding{display,server_pid,birth,title,class,image,image_stamp})=x11_display {
+        if let Binding::X11(X11Binding{display,server_pid,birth,title,class,image,image_stamp})=binding {
             environment.insert("CUA_AGENT_BRIDGE_X11_TITLE".into(),title.into());
             environment.insert("CUA_AGENT_BRIDGE_X11_CLASS".into(),class.into());
             environment.insert("CUA_AGENT_BRIDGE_X11_BIRTH".into(),birth.to_string().into());
@@ -298,6 +400,12 @@ impl Worker {
                     environment.insert("XAUTHORITY".into(),std::path::PathBuf::from(home).join(".Xauthority").into_os_string());
                 }
             }
+        }
+        #[cfg(target_os="macos")]
+        if let Binding::Mac(scope)=binding {
+            environment.extend(scope.environment(target));
+            environment.insert("CUA_AGENT_BRIDGE_MAC_INTERACTIVE".into(),if scope.interactive{"1"}else{"0"}.into());
+            if scope.capture{environment.insert("CUA_AGENT_BRIDGE_MAC_CAPTURE_WINDOW".into(),format!("{}:{}",target.pid,target.window).into());}
         }
         for key in ["APPDATA","LOCALAPPDATA","HOME","XDG_CONFIG_HOME","XDG_STATE_HOME","TMP","TEMP","TMPDIR"] {environment.insert(key.into(),state.into());}
         for (key,val) in [("DO_NOT_TRACK","1"),("CUA_DRIVER_RS_DISABLE_A11Y_ADVERTISE","1"),("CUA_DRIVER_RS_TELEMETRY_ENABLED","false"),("CUA_TELEMETRY","0"),("CUA_DRIVER_DISABLE_RUN_SCRIPT","1"),("CUA_AGENT_BRIDGE_SEMANTIC_ONLY","1")] {
@@ -316,7 +424,7 @@ impl Worker {
             state_guard.1=Some(ContainedLauncher.launch(&StdioLaunch{executable,arguments:&arguments,cwd:state,environment:&environment})?);
         }
         let process=control;
-        let mut worker = Self { process,generation,next:0,target,selectors:BTreeMap::new(),drag_offer:None,strict_x11:x11_display.is_some(),idle:None };
+        let mut worker = Self { process,generation,next:0,target,selectors:BTreeMap::new(),drag_offer:None,strict_x11:matches!(binding,Binding::X11(_)),idle:None };
         let ready=worker.exchange("initialize", None, json!({"host_bundle_id":HOST,"configured_driver":{
             "claude_code_compatibility":false,"authorization":{"allowed_modes":["standard"],"compatibility_mode":"standard",
             "unrestricted_acknowledged":false,"max_session_ttl_seconds":60,"max_idle_ttl_seconds":30}}}),allowed)?;
@@ -403,10 +511,15 @@ impl Worker {
         };
         let reply=self.exchange("call",Some(tool),args,allowed)?;
         let receipt=&reply["structuredContent"];
-        if receipt["route"]!="accessibility" || receipt["summary"]!="Agent Bridge submitted one scoped semantic effect" || !matches!(receipt["effect"].as_str(),Some("confirmed"|"unverifiable")){
+        let summary="Agent Bridge submitted one scoped semantic effect";
+        if receipt["route"]!="accessibility" || receipt["summary"]!=summary || !matches!(receipt["effect"].as_str(),Some("confirmed"|"unverifiable")){
             return Err(refused("CUA_EFFECT_UNVERIFIED"));
         }
-        Ok(receipt["effect"]=="confirmed")
+        let verified=receipt["effect"]=="confirmed";
+        if cfg!(target_os="macos") &&
+            (receipt["delivery"]["mode"]!="background" || (verified && !matches!(effect,Effect::Edit(_))))
+        {return Err(refused("CUA_EFFECT_UNVERIFIED"));}
+        Ok(verified)
     }
 }
 
@@ -415,10 +528,14 @@ fn drag_offer(frame:&Value)->Option<DragOffer>{
     ((1..=0x3fff_ffff).contains(&offer.0) && offer.1.into_iter().all(|n|(1..=32768).contains(&n))).then_some(offer)
 }
 
-fn read_view(reply:&Value,target:Target,opts:&Options,selectors:&mut Selectors)->io::Result<View>{
+fn exact_frame(reply:&Value,target:Target)->io::Result<&Value>{
     let frame=&reply["structuredContent"];
     let id=frame["window_id"].as_u64().or_else(||frame["window_id"].as_str()?.parse().ok());
     if frame["pid"]!=target.pid.get() || id!=Some(target.window.get()) {return Err(refused("CUA_WINDOW_CHANGED"));}
+    Ok(frame)
+}
+fn read_view(reply:&Value,target:Target,opts:&Options,selectors:&mut Selectors)->io::Result<View>{
+    let frame=exact_frame(reply,target)?;
     let parts=reply["content"].as_array().ok_or_else(||refused("CUA_UNEXPECTED_CONTENT"))?;
     let mut png=None;
     for part in parts {
@@ -496,6 +613,17 @@ fn project_tree(frame:&Value,maximum:usize,interactive:bool,selectors:&mut Selec
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test] fn mac_tree_is_not_focus_only_and_never_accepts_a_foreign_window_or_stale_token(){
+        let target=Target{pid:3.try_into().unwrap(),window:4.try_into().unwrap()};
+        let row=|token:&str|json!({"role":"AXButton","name":"Save","element_token":token,"supports_invoke":true,"supports_set_value":false,"scroll_up":false,"scroll_down":false});
+        let mut reply=json!({"content":[{"type":"text"}],"structuredContent":{"pid":3,"window_id":4,
+            "agent_bridge_mac_tree":true,"truncated":false,"elements":[row("control:1"),row("control:2")]}});
+        let mut selectors=Selectors::new();
+        assert_eq!(mac_rows(&reply,target,2,&mut selectors).unwrap().0.len(),2);
+        reply["structuredContent"]["window_id"]=json!(5);assert!(mac_rows(&reply,target,2,&mut selectors).is_err());
+        reply["structuredContent"]["window_id"]=json!(4);reply["structuredContent"]["elements"][1]["element_token"]=json!("control:1");
+        assert!(mac_rows(&reply,target,2,&mut selectors).is_err());
+    }
     #[test] fn window_png_is_only_from_the_approved_non_composited_target(){
         let target=Target{pid:3.try_into().unwrap(),window:4.try_into().unwrap()};
         let opts=Options{tree:false,screenshot:true,interactive:false,maximum:1};

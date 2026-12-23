@@ -1,7 +1,7 @@
-//! macOS: retained Accessibility objects and native TCC; AppleScript is used
-//! only for the local consent dialog. Target text is argv, never script source.
+//! Draft: local macOS consent and retained native identity. Cua is the only
+//! UI execution path; the shared verifier has no qualified macOS image.
 use super::*;
-use std::collections::VecDeque;
+use crate::cua_driver::{Effect,Image,MacBinding,Target,UnixWorker};
 use std::ffi::{c_void,CStr};
 use std::fs;
 use std::mem::{size_of,MaybeUninit};
@@ -15,19 +15,15 @@ const UTF8:u32=0x08000100;
 
 #[link(name="CoreFoundation",kind="framework")]
 extern "C" {
-    fn CFRetain(value:CFRef)->CFRef;
     fn CFRelease(value:CFRef);
     fn CFEqual(a:CFRef,b:CFRef)->u8;
     fn CFGetTypeID(value:CFRef)->usize;
     fn CFStringGetTypeID()->usize;
-    fn CFArrayGetTypeID()->usize;
     fn CFDictionaryGetTypeID()->usize;
     fn CFBooleanGetTypeID()->usize;
     fn CFStringCreateWithBytes(allocator:CFRef,bytes:*const u8,length:CFIndex,encoding:u32,external:u8)->CFRef;
     fn CFStringGetLength(value:CFRef)->CFIndex;
     fn CFStringGetCString(value:CFRef,buffer:*mut i8,size:CFIndex,encoding:u32)->u8;
-    fn CFArrayGetCount(value:CFRef)->CFIndex;
-    fn CFArrayGetValueAtIndex(value:CFRef,index:CFIndex)->CFRef;
     fn CFBooleanGetValue(value:CFRef)->u8;
     fn CFDataCreate(allocator:CFRef,bytes:*const u8,length:CFIndex)->CFRef;
     fn CFPropertyListCreateWithData(allocator:CFRef,data:CFRef,options:usize,format:*mut isize,error:*mut CFRef)->CFRef;
@@ -39,14 +35,9 @@ extern "C" {
     fn AXUIElementCreateSystemWide()->CFRef;
     fn AXUIElementGetTypeID()->usize;
     fn AXUIElementCopyAttributeValue(element:CFRef,attribute:CFRef,value:*mut CFRef)->i32;
-    fn AXUIElementCopyAttributeValues(element:CFRef,attribute:CFRef,index:CFIndex,maximum:CFIndex,value:*mut CFRef)->i32;
-    fn AXUIElementGetAttributeValueCount(element:CFRef,attribute:CFRef,count:*mut CFIndex)->i32;
     fn AXUIElementGetPid(element:CFRef,pid:*mut i32)->i32;
+    fn _AXUIElementGetWindow(element:CFRef,window_id:*mut u32)->i32;
     fn AXUIElementSetMessagingTimeout(element:CFRef,timeout:f32)->i32;
-    fn AXUIElementCopyActionNames(element:CFRef,names:*mut CFRef)->i32;
-    fn AXUIElementIsAttributeSettable(element:CFRef,attribute:CFRef,settable:*mut u8)->i32;
-    fn AXUIElementPerformAction(element:CFRef,action:CFRef)->i32;
-    fn AXUIElementSetAttributeValue(element:CFRef,attribute:CFRef,value:CFRef)->i32;
     fn AXValueGetTypeID()->usize;
     fn AXValueGetType(value:CFRef)->i32;
     fn AXValueGetValue(value:CFRef,kind:i32,data:*mut c_void)->u8;
@@ -60,12 +51,7 @@ impl Owned {
     fn take(value:CFRef)->io::Result<Self>{
         if value.is_null(){Err(error("WINDOW_MACOS_OBJECT_UNAVAILABLE"))}else{Ok(Self(value))}
     }
-    fn retain(value:CFRef)->io::Result<Self>{
-        if value.is_null(){return Err(error("WINDOW_MACOS_OBJECT_UNAVAILABLE"));}
-        Self::take(unsafe{CFRetain(value)})
-    }
 }
-impl Clone for Owned {fn clone(&self)->Self{Self(unsafe{CFRetain(self.0)})}}
 impl Drop for Owned {fn drop(&mut self){unsafe{CFRelease(self.0)}}}
 fn text(value:&str)->io::Result<Owned>{
     Owned::take(unsafe{CFStringCreateWithBytes(ptr::null(),value.as_ptr(),value.len() as isize,UTF8,0)})
@@ -85,7 +71,7 @@ fn attr(element:&Owned,name:&str)->io::Result<Owned>{
     require_element(element)?;
     let name=text(name)?;let mut value=ptr::null();
     let status=unsafe{AXUIElementCopyAttributeValue(element.0,name.0,&mut value)};
-    if status!=0{return Err(ax_error(status,false));}
+    if status!=0{return Err(ax_error(status));}
     Owned::take(value)
 }
 fn label(element:&Owned,name:&str,limit:usize)->io::Result<String>{
@@ -96,11 +82,10 @@ fn enabled(element:&Owned)->bool{
         CFGetTypeID(value.0)==CFBooleanGetTypeID()&&CFBooleanGetValue(value.0)!=0
     })
 }
-fn ax_error(status:i32,action:bool)->io::Error{
+fn ax_error(status:i32)->io::Error{
     match status {
         -25211=>error("WINDOW_TCC_ACCESSIBILITY_REQUIRED"),
         -25202=>error("WINDOW_IDENTITY_CHANGED"),
-        -25204 if action=>error("WINDOW_ACTION_OUTCOME_UNCERTAIN"),
         -25205|-25206|-25208|-25213=>unsupported(),
         _=>error("WINDOW_MACOS_ACCESSIBILITY_UNAVAILABLE"),
     }
@@ -197,7 +182,7 @@ fn require_element(element:&Owned)->io::Result<()> {
 fn timeout(element:&Owned)->io::Result<()>{
     require_element(element)?;
     let status=unsafe{AXUIElementSetMessagingTimeout(element.0,2.0)};
-    if status!=0{Err(ax_error(status,false))}else{Ok(())}
+    if status!=0{Err(ax_error(status))}else{Ok(())}
 }
 
 const CONSENT_SCRIPT:&str=r#"on run argv
@@ -205,11 +190,12 @@ set targetPath to item 1 of argv
 set targetBundle to item 2 of argv
 set targetTitle to item 3 of argv
 set targetPid to item 4 of argv
-set messageText to "Allow Agent Bridge to inspect and use supported controls in this exact foreground window?" & return & return & targetBundle & return & targetPath & return & "Window: " & targetTitle & return & "Process: " & targetPid & return & return & "No other window, global input, or screenshot is authorized."
-set answer to display dialog messageText with title "Agent Bridge - Local window consent" buttons {"Deny", "Allow exact window"} default button "Deny" cancel button "Deny" giving up after 60 with icon caution
+set messageText to "Allow Agent Bridge to inspect and use supported controls in this exact foreground window?" & return & return & targetBundle & return & targetPath & return & "Window: " & targetTitle & return & "Process: " & targetPid & return & return & "Choose Controls only, or also allow captures of this window during this session. No other window or global input."
+set answer to display dialog messageText with title "Agent Bridge - Local window consent" buttons {"Deny", "Controls only", "Controls + captures"} default button "Deny" cancel button "Deny" giving up after 60 with icon caution
 if gave up of answer then error number -128
-if button returned of answer is not "Allow exact window" then error number -128
-return "APPROVED"
+if button returned of answer is "Controls + captures" then return "APPROVED_WITH_CAPTURE"
+if button returned of answer is "Controls only" then return "APPROVED"
+error number -128
 end run"#;
 fn consent_command(selection:&DedicatedWindow,pid:i32)->Command {
     let mut command=Command::new("/usr/bin/osascript");
@@ -219,7 +205,7 @@ fn consent_command(selection:&DedicatedWindow,pid:i32)->Command {
         .stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).current_dir("/");
     command
 }
-fn confirm_dialog(selection:&DedicatedWindow,pid:i32)->io::Result<()>{
+fn confirm_dialog(selection:&DedicatedWindow,pid:i32)->io::Result<bool>{
     use std::io::Read;
     let mut child=consent_command(selection,pid).spawn().map_err(|_|error("WINDOW_LOCAL_CONSENT_UNAVAILABLE"))?;
     let output=child.stdout.take().ok_or_else(||error("WINDOW_LOCAL_CONSENT_UNAVAILABLE"))?;
@@ -235,75 +221,39 @@ fn confirm_dialog(selection:&DedicatedWindow,pid:i32)->io::Result<()>{
         }
     };
     let output=reader.join().map_err(|_|error("WINDOW_LOCAL_CONSENT_UNAVAILABLE"))?;
-    if status.is_some_and(|status|status.success())&&output==b"APPROVED\n"{Ok(())}
-    else{Err(error("WINDOW_LOCAL_CONSENT_DENIED"))}
+    if status.is_some_and(|s|s.success()){match output.as_slice(){b"APPROVED\n"=>return Ok(false),b"APPROVED_WITH_CAPTURE\n"=>return Ok(true),_=>{}}} Err(error("WINDOW_LOCAL_CONSENT_DENIED"))
 }
 
-struct Control {selector:String,element:Owned,role:String,name:String,press:bool,writable:bool}
+fn native_id(window:&Owned)->io::Result<u32>{
+    require_element(window)?;
+    let mut id=0;
+    if label(window,"AXRole",64)?!="AXWindow" || unsafe{_AXUIElementGetWindow(window.0,&mut id)}!=0 || id==0 {
+        return Err(error("WINDOW_SELECTION_MISMATCH"));
+    }
+    Ok(id)
+}
+
 pub(super) struct Native {
-    selection:DedicatedWindow,system:Owned,window:Owned,process:ProcessIdentity,controls:Vec<Control>,
+    selection:DedicatedWindow,system:Owned,window:Owned,process:ProcessIdentity,target:Target,
+    image:Image,observed:Option<UnixWorker>,capture:bool,
 }
 impl Native {
     pub(super) fn connect(selection:&DedicatedWindow)->io::Result<Self>{
         if selection.desktop_name!="macos"{return Err(error("WINDOW_PLATFORM_SELECTION_MISMATCH: use macos"));}
+        // No prompt, downgrade or stock launch if these reviewed bytes are absent.
+        let cli=std::env::current_exe()?;
+        let image=Image::verify(&cli.parent().ok_or_else(invalid)?.join("cua-runtime"))?;
         trusted()?;
         let system=Owned::take(unsafe{AXUIElementCreateSystemWide()})?;timeout(&system)?;
         let app=attr(&system,"AXFocusedApplication")?;timeout(&app)?;
         let process=process_identity(pid(&app)?,selection)?;
         if bundle_id(&process.path)?!=selection.class_name{return Err(error("WINDOW_APPLICATION_ID_MISMATCH"));}
         let window=attr(&app,"AXFocusedWindow")?;timeout(&window)?;
-        if label(&window,"AXRole",64)?!="AXWindow"||label(&window,"AXTitle",256)?!=selection.title {
-            return Err(error("WINDOW_SELECTION_MISMATCH"));
-        }
-        let mut native=Self{selection:selection.clone(),system,window,process,controls:Vec::new()};
+        if label(&window,"AXTitle",256)?!=selection.title{return Err(error("WINDOW_SELECTION_MISMATCH"));}
+        let target=Target{pid:(process.pid as u32).try_into().map_err(|_|invalid())?,
+            window:u64::from(native_id(&window)?).try_into().map_err(|_|invalid())?};
+        let mut native=Self{selection:selection.clone(),system,window,process,target,image,observed:None,capture:false};
         native.inspect()?;Ok(native)
-    }
-    fn owns(&self,element:&Owned)->io::Result<()>{
-        if unsafe{CFGetTypeID(element.0)!=AXUIElementGetTypeID()}||pid(element)?!=self.process.pid {
-            return Err(error("WINDOW_CONTROL_OUT_OF_SCOPE"));
-        }
-        if same(element,&self.window){return Ok(());}
-        let owner=attr(element,"AXWindow")?;
-        if !same(&owner,&self.window){return Err(error("WINDOW_CONTROL_OUT_OF_SCOPE"));}
-        Ok(())
-    }
-    fn child_elements(&self,element:&Owned,maximum:usize)->io::Result<Vec<Owned>>{
-        let name=text("AXChildren")?;let mut count=0;
-        let status=unsafe{AXUIElementGetAttributeValueCount(element.0,name.0,&mut count)};
-        if matches!(status,-25205|-25212){return Ok(Vec::new());}
-        if status!=0{return Err(ax_error(status,false));}
-        if count<=0{return Ok(Vec::new());}
-        let mut children=ptr::null();
-        let status=unsafe{AXUIElementCopyAttributeValues(element.0,name.0,0,count.min(maximum as isize),&mut children)};
-        if status!=0{return Err(ax_error(status,false));}
-        let children=Owned::take(children)?;
-        if unsafe{CFGetTypeID(children.0)!=CFArrayGetTypeID()}{return Err(error("WINDOW_MACOS_ATTRIBUTE_UNAVAILABLE"));}
-        let count=unsafe{CFArrayGetCount(children.0)};
-        if count<0||count as usize>maximum{return Err(error("WINDOW_TREE_LIMIT"));}
-        (0..count).map(|index|Owned::retain(unsafe{CFArrayGetValueAtIndex(children.0,index)})).collect()
-    }
-    fn control(&self,element:Owned,index:usize)->io::Result<Option<Control>>{
-        self.owns(&element)?;
-        let role=label(&element,"AXRole",64)?;
-        let subrole=label(&element,"AXSubrole",128).unwrap_or_default();
-        let name=label(&element,"AXTitle",512).or_else(|_|label(&element,"AXDescription",512)).unwrap_or_default();
-        let sensitive=format!("{role} {subrole} {name}").to_ascii_lowercase();
-        if ["secure","password","secret","token","credit","payment","authentication"].iter().any(|word|sensitive.contains(word)){
-            return Ok(None);
-        }
-        let mut names=ptr::null();let mut press=false;
-        if unsafe{AXUIElementCopyActionNames(element.0,&mut names)}==0 {
-            let names=Owned::take(names)?;
-            if unsafe{CFGetTypeID(names.0)==CFArrayGetTypeID()} {
-                let count=unsafe{CFArrayGetCount(names.0)}.clamp(0,64);
-                press=(0..count).any(|index|string_value(unsafe{CFArrayGetValueAtIndex(names.0,index)},64).ok().as_deref()==Some("AXPress"));
-            }
-        }
-        let attribute=text("AXValue")?;let mut writable=0;
-        let can_set=matches!(role.as_str(),"AXTextField"|"AXTextArea")
-            &&unsafe{AXUIElementIsAttributeSettable(element.0,attribute.0,&mut writable)}==0&&writable!=0;
-        let available=enabled(&element);
-        Ok(Some(Control{selector:format!("control:{index}"),element,role,name,press:press&&available,writable:can_set&&available}))
     }
 }
 impl Backend for Native {
@@ -314,68 +264,44 @@ impl Backend for Native {
         let app=attr(&self.system,"AXFocusedApplication")?;
         if pid(&app)?!=self.process.pid{return Err(error("WINDOW_FOREGROUND_REQUIRED"));}
         let focused=attr(&app,"AXFocusedWindow")?;
-        if !same(&focused,&self.window)||label(&self.window,"AXTitle",256)?!=self.selection.title {
+        if !same(&focused,&self.window)||u64::from(native_id(&focused)?)!=self.target.window.get()
+            || label(&self.window,"AXTitle",256)?!=self.selection.title {
             return Err(error("WINDOW_IDENTITY_CHANGED"));
         }
         let (x,y,width,height)=geometry(&self.window)?;
-        Ok(NativeWindow{identity:format!("macos:{}:{}:{}",self.process.pid,self.process.started.0,self.process.started.1),
+        Ok(NativeWindow{identity:format!("macos:{}:{}:{}:{}",self.process.pid,self.process.started.0,self.process.started.1,self.target.window),
             x,y,width,height,enabled:enabled(&self.window)})
     }
-    fn confirm(&mut self,selection:&DedicatedWindow)->io::Result<()>{confirm_dialog(selection,self.process.pid)}
+    fn confirm(&mut self,selection:&DedicatedWindow)->io::Result<()>{self.capture=confirm_dialog(selection,self.process.pid)?;Ok(())}
     fn capabilities(&self)->Capabilities {
-        Capabilities{backend:"macos_accessibility",tree:"macos_accessibility_elements",
-            actions:&["wait","invoke","set_value"],screenshot:false}
+        Capabilities{backend:"cua_macos_exact_window",tree:"cua_macos_window_ax",
+            actions:&["wait","invoke","click","set_value","scroll"],screenshot:self.capture}
     }
     fn snapshot(&mut self,options:SnapshotOptions)->io::Result<NativeSnapshot>{
-        self.inspect()?;self.controls.clear();
-        let mut elements=Vec::new();let mut truncated=false;
-        if options.tree {
-            let mut queue=VecDeque::from([(self.window.clone(),0usize)]);
-            let deadline=Instant::now()+Duration::from_secs(3);let mut inspected=0;
-            while let Some((element,depth))=queue.pop_front() {
-                if Instant::now()>deadline||inspected>=400||elements.len()>=options.maximum {
-                    truncated=true;break;
-                }
-                inspected+=1;self.owns(&element)?;
-                // Sensitive elements exclude their entire subtree; inspecting
-                // a secure editor's children must not expose a hidden value.
-                let Some(control)=self.control(element.clone(),self.controls.len()+1)? else {continue;};
-                if depth<12 {
-                    for child in self.child_elements(&element,201)? {
-                        if queue.len()>=400{truncated=true;break;}
-                        queue.push_back((child,depth+1));
-                    }
-                }else{truncated=true;}
-                if options.interactive&&!control.press&&!control.writable{continue;}
-                elements.push(json!({"ref":control.selector,"role":control.role,"name":control.name,
-                    "supports_invoke":control.press,"supports_set_value":control.writable}));
-                self.controls.push(control);
-            }
-        }
+        self.observed=None;self.inspect()?;
+        if options.screenshot&&!self.capture{return Err(error("WINDOW_SCREENSHOT_NOT_APPROVED"));}
+        let p=&self.process;
+        let stamp=format!("{}:{}:{}:{}:{}",p.device,p.inode,p.size,p.modified.0,p.modified.1);
+        let mut worker=self.image.mac_worker(MacBinding{title:&self.selection.title,image:&p.path,
+            birth:p.started,image_stamp:&stamp,capture:self.capture&&options.screenshot,interactive:options.interactive},self.target)?;
+        let screenshot=if options.screenshot{Some(worker.mac_capture()?)}else{None};
+        let(mut elements,mut truncated)=if options.tree{worker.mac_tree(options.maximum)?}else{(Vec::new(),false)};
+        if options.screenshot{let count=elements.len();super::image::bound_screenshot_tree(&mut elements);truncated|=elements.len()<count;worker.mac_limit_refs(elements.len());}
         self.inspect()?;
-        Ok(NativeSnapshot{elements,truncated,screenshot:None,
-            screenshot_status:"unsupported_without_verified_native_window_capture"})
+        if options.tree{worker.keep()?;self.observed=Some(worker);}
+        Ok(NativeSnapshot{elements,truncated,screenshot,screenshot_status:"captured"})
     }
     fn action(&mut self,action:&Action)->io::Result<Value>{
+        let mut worker=self.observed.take().ok_or_else(||error("WINDOW_CONTROL_STALE"))?;
         self.inspect()?;
-        let selector=match action{Action::Invoke{selector}|Action::SetValue{selector,..}=>selector,_=>return Err(unsupported())};
-        let index=self.controls.iter().position(|control|control.selector==*selector).ok_or_else(||error("WINDOW_CONTROL_STALE"))?;
-        let observed=&self.controls[index];
-        let current=self.control(observed.element.clone(),index+1)?.ok_or_else(||error("WINDOW_CONTROL_STALE"))?;
-        if current.role!=observed.role||current.name!=observed.name{return Err(error("WINDOW_CONTROL_STALE"));}
-        let status=match action {
-            Action::Invoke{..} if observed.press&&current.press=>{
-                let action=text("AXPress")?;unsafe{AXUIElementPerformAction(current.element.0,action.0)}
-            }
-            Action::SetValue{value,..} if observed.writable&&current.writable=>{
-                let attribute=text("AXValue")?;let value=text(value)?;
-                unsafe{AXUIElementSetAttributeValue(current.element.0,attribute.0,value.0)}
-            }
+        let(selector,effect)=match action{
+            Action::Invoke{selector}|Action::Click{selector}=>(selector,Effect::Invoke),
+            Action::SetValue{selector,value}=>(selector,Effect::Edit(value.to_owned())),
+            Action::Scroll{selector,direction}=>(selector,Effect::Scroll(direction.to_owned())),
             _=>return Err(unsupported()),
         };
-        self.controls.clear();
-        if status!=0{return Err(ax_error(status,true));}
-        Ok(json!({"completed":true,"transport":"macos_accessibility","effect_verified":false}))
+        let verified=worker.mac_effect(selector,&effect)?;
+        Ok(json!({"dispatched":true,"transport":"cua_macos_window_ax","effect_verified":verified}))
     }
 }
 
