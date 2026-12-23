@@ -219,6 +219,8 @@ description change. A foreground grant adds
 `delivery_mode` to its distinct tool definition: use the exact reviewed
 foreground edition's catalogue SHA-256 and re-authorize only that
 selection. Do not reuse a passive catalogue seal for foreground.
+The custom foreground seal reports `partial` (`unverified-offline`) in
+`manifest check`; startup must verify the exact catalogue before opening the listener.
 
 #### Change the Windows desktop pool
 

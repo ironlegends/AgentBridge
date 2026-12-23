@@ -141,6 +141,7 @@ impl UnifiedSelection {
         self.catalogue.is_unified()
             && self.focused_mission_id.is_none()
             && !self.mission_handoff
+            && !self.cua_interactive_foreground
             && self.attempt_maintenance.is_none()
             && self.remote_attempts.is_none()
             && self.read_batches == code && self.code_mode == code
