@@ -17,6 +17,7 @@ pub(crate) struct WindowsToolsConfig {
     pub(crate) manifest_sha256: String,
     pub(crate) state_root: PathBuf,
     pub(crate) interactive_app: Option<PathBuf>,
+    pub(crate) interactive_foreground:bool,
 }
 pub(crate) fn definitions() -> Result<Vec<ToolDefinition>, RuntimeError> {
     Ok(serde_json::from_str(include_str!("../../../contracts/windows-tools-v1.json"))?)

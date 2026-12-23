@@ -27,11 +27,19 @@ pub(crate) struct View {
 }
 pub(crate) enum Effect { Invoke, Edit(String), Scroll(String), Drag((i16,i16),(i16,i16)) }
 pub(crate) enum WorkstationEffect{
-    Shared(Effect),ScrollTo(String),Insert(String)
+    Shared(Effect),ScrollTo(String),Insert(String),
+    ForegroundPointer{kind:String,to:Option<String>,button:String,count:u8,hold:u64,dwell:u64,wheel:i32},
+    ForegroundKeys{keys:String,verbatim:bool}
+}
+impl WorkstationEffect{
+    pub(crate) fn foreground(&self)->bool{
+        matches!(self,Self::ForegroundPointer{..}|Self::ForegroundKeys{..})
+    }
 }
 
+
 #[derive(Debug,PartialEq,Eq)]
-struct Selector {token:String, click:bool, edit:bool, scroll:bool, keys:bool}
+struct Selector {token:String, click:bool, edit:bool, scroll:bool, keys:bool,pointer:bool}
 type Selectors = BTreeMap<String,Selector>;
 type DragOffer = (u32,[i32;2]);
 fn refused(s: &'static str) -> io::Error { io::Error::other(s) }
@@ -102,8 +110,8 @@ impl Image {
         }
         Ok(Self{executable:executable_path,_pins:pins})
     }
-    pub(crate) fn observe(&self,state:&Path,target:Target,options:&Options,control:Control,allowed:&dyn Fn()->bool)->io::Result<(View,Worker)>{
-        let mut worker=Worker::open(&self.executable,state,target,control,Binding::Workstation,allowed)?;
+    pub(crate) fn observe(&self,state:&Path,target:Target,options:&Options,control:Control,foreground:bool,allowed:&dyn Fn()->bool)->io::Result<(View,Worker)>{
+        let mut worker=Worker::open(&self.executable,state,target,control,Binding::Workstation{foreground},allowed)?;
         Ok((worker.snapshot(options,allowed)?,worker))
     }
     #[cfg(target_os="linux")]
@@ -156,7 +164,7 @@ impl MacBinding<'_>{
 }
 #[derive(Clone,Copy)]
 enum Binding<'a>{
-    Workstation,
+    Workstation{foreground:bool},
     #[cfg(windows)]
     NamedDesktop(&'a str),
     #[cfg_attr(not(target_os="linux"),allow(dead_code))]
@@ -359,7 +367,7 @@ fn mac_rows(reply:&Value,target:Target,maximum:usize,selectors:&mut Selectors)->
         out.push(json!({"ref":token,"role":role,"name":name,"supports_invoke":click,"supports_click":click,
             "supports_set_value":edit,"supports_scroll":up||down,"scroll_up":up,"scroll_down":down,
             "supports_foreground_key":foreground_key}));
-        verified.insert(token.clone(),Selector{token,click,edit,scroll:up||down,keys:foreground_key});
+        verified.insert(token.clone(),Selector{token,click,edit,scroll:up||down,keys:foreground_key,pointer:false});
     }
     *selectors=verified;Ok((out,truncated))
 }
@@ -426,6 +434,7 @@ pub(crate) struct Worker {
     selectors: Selectors,
     drag_offer: Option<DragOffer>,
     strict_x11: bool,
+    foreground:bool,
     idle: Option<(std::sync::mpsc::Sender<()>,std::thread::JoinHandle<()>)>,
 }
 impl Drop for Worker {
@@ -442,6 +451,9 @@ impl Worker {
     fn open(executable: &Path, state: &Path, target: Target, control:Control, binding:Binding<'_>, allowed:&dyn Fn()->bool) -> io::Result<Self> {
         let generation = crate::windows_tools::bundle::uuid().map_err(|_|refused("CUA_RANDOM_FAILURE"))?;
         let mut environment=BTreeMap::<OsString,OsString>::new();
+        let foreground=cfg!(windows)&&matches!(binding,Binding::Workstation{foreground:true});
+        if foreground{environment.insert("CUA_AGENT_BRIDGE_FOREGROUND".into(),"1".into());}
+
         #[cfg(windows)]
         let named=if let Binding::NamedDesktop(name)=&binding{
             environment.insert("CUA_AGENT_BRIDGE_NAMED_DESKTOP".into(),(*name).into());Some(*name)
@@ -502,7 +514,7 @@ impl Worker {
             state_guard.1=Some(child);
         }
         let process=control;
-        let mut worker = Self { process,generation,next:0,target,selectors:BTreeMap::new(),drag_offer:None,strict_x11:matches!(binding,Binding::X11(_)),idle:None };
+        let mut worker = Self { process,generation,next:0,target,selectors:BTreeMap::new(),drag_offer:None,strict_x11:matches!(binding,Binding::X11(_)),foreground,idle:None };
         let ready=worker.exchange("initialize", None, json!({"host_bundle_id":HOST,"configured_driver":{
             "claude_code_compatibility":false,"authorization":{"allowed_modes":["standard"],"compatibility_mode":"standard",
             "unrestricted_acknowledged":false,"max_session_ttl_seconds":60,"max_idle_ttl_seconds":30}}}),allowed)?;
@@ -575,6 +587,46 @@ impl Worker {
     }
     pub(crate) fn workstation_effect(&mut self,selector:&str,effect:&WorkstationEffect,allowed:&dyn Fn()->bool)->io::Result<bool>{
         if let WorkstationEffect::Shared(effect)=effect{return self.effect(selector,effect,allowed);}
+        if effect.foreground(){
+            if !self.foreground{return Err(refused("CUA_FOREGROUND_APP_APPROVAL_REQUIRED"));}
+            let mut args=json!({"pid":self.target.pid,"window_id":self.target.window,"delivery_mode":"foreground"});
+            let point=|selector:&str,end:bool,args:&mut Value|->io::Result<()>{
+                if let Some(selected)=self.selectors.get(selector).filter(|s|s.pointer){
+                    args[if end{"agent_bridge_end_token"}else{"element_token"}]=json!(selected.token);
+                }else{
+                    let (x,y)=selector.split_once(',').ok_or_else(||refused("CUA_UNKNOWN_SELECTOR"))?;
+                    let x=x.trim().parse::<i32>().map_err(|_|refused("CUA_COORDINATES_INVALID"))?;
+                    let y=y.trim().parse::<i32>().map_err(|_|refused("CUA_COORDINATES_INVALID"))?;
+                    args[if end{"agent_bridge_end"}else{"agent_bridge_point"}]=json!([x,y]);
+                }
+                Ok(())
+            };
+            let tool=match effect{
+                WorkstationEffect::ForegroundPointer{kind,to,button,count,hold,dwell,wheel}=>{
+                    point(selector,false,&mut args)?;
+                    if let Some(to)=to{point(to,true,&mut args)?;}
+                    args["agent_bridge_gesture"]=json!(kind);
+                    args["button"]=json!(button);args["count"]=json!(count);
+                    args["agent_bridge_hold"]=json!(hold);args["agent_bridge_dwell"]=json!(dwell);
+                    if kind=="wheel"{args["agent_bridge_wheel"]=json!(wheel);}
+                    "click"
+                },
+                WorkstationEffect::ForegroundKeys{keys,verbatim}=>{
+                    let selected=self.selectors.get(selector).filter(|s|s.keys).ok_or_else(||refused("CUA_UNKNOWN_SELECTOR"))?;
+                    args["element_token"]=json!(selected.token);args["text"]=json!(keys);args["literal"]=json!(verbatim);
+                    "type_text"
+                },
+                _=>return Err(refused("CUA_SELECTOR_ACTION_UNSUPPORTED")),
+            };
+            self.selectors.clear();
+            let reply=self.exchange("call",Some(tool),args,allowed)?;
+            let receipt=&reply["structuredContent"];
+            if receipt["route"]!="global_input"||receipt["effect"]!="unverifiable"
+                ||receipt["summary"]!="Agent Bridge submitted approved foreground input"||receipt["delivery"]["mode"]!="foreground"{
+                return Err(refused("CUA_FOREGROUND_RECEIPT"));
+            }
+            return Ok(false);
+        }
         let selected=self.selectors.remove(selector).ok_or_else(||refused("CUA_UNKNOWN_SELECTOR"))?;
         let mut args=json!({"pid":self.target.pid,"window_id":self.target.window,"element_token":selected.token,"delivery_mode":"background"});
         let tool=match effect{
@@ -703,10 +755,13 @@ fn project_tree(frame:&Value,maximum:usize,interactive:bool,selectors:&mut Selec
             let named=frame["agent_bridge_named_desktop"]==true;
             let scroll=row["is_password"]!=true && (if named{offers("agent_bridge_named_scroll")}else{offers("scroll") || (role=="ScrollBar" && offers("set_value"))});
             let keys=if named{role=="Edit"&&row["is_password"]==false&&offers("agent_bridge_named_keys")}else{cfg!(windows)&&edit};
-            if let Some(token)=row["element_token"].as_str().filter(|token|(click||edit||scroll||keys)&&token.len()<=80){
+            let pointer=cfg!(windows)&&frame["agent_bridge_foreground_scope"]==true
+                &&row["is_password"]!=true&&offers("agent_bridge_foreground_point");
+            if let Some(token)=row["element_token"].as_str().filter(|token|(click||edit||scroll||keys||pointer)&&token.len()<=80){
                 let selector=format!("cua:{}",elements.len());
-                selectors.insert(selector.clone(),Selector{token:token.to_owned(),click,edit,scroll,keys});
+                selectors.insert(selector.clone(),Selector{token:token.to_owned(),click,edit,scroll,keys,pointer});
                 projected.insert("selector".into(),json!(selector));
+                if pointer{projected.insert("foreground_point".into(),json!(true));}
                 let actions=[("invoke",click),("click",click&&!named),("set_value",edit),("scroll",scroll),("send_keys",keys)];
                 projected.insert("actions".into(),json!(actions.into_iter().filter_map(|(name,yes)|yes.then_some(name)).collect::<Vec<_>>()));
             }
@@ -715,7 +770,7 @@ fn project_tree(frame:&Value,maximum:usize,interactive:bool,selectors:&mut Selec
         elements.push(Value::Object(projected));
     }
     Ok(json!({"elements":elements,"truncated":frame["truncated"].as_bool().unwrap_or(true),
-        "degraded":frame["degraded"]==true || frame["elements_complete"]==false}))
+        "degraded":frame["degraded"]==true || frame["elements_complete"]==false, "foreground_scope":frame["agent_bridge_foreground_scope"]==true}))
 }
 #[cfg(test)]
 mod tests {
@@ -804,8 +859,8 @@ mod tests {
         assert_eq!(read_view(&reply,t,&opts,&mut selectors).unwrap().tree.unwrap()["elements"],json!([
             {"type":"Edit","isEnabled":true},{"type":"MenuItem","isEnabled":true,"name":"command","selector":"cua:1","actions":["invoke","click"]},{"type":"MenuItem","isEnabled":true},
             {"type":"ScrollBar","isEnabled":true,"selector":"cua:3","actions":["scroll"]},{"type":"Slider","isEnabled":true}]));
-        assert_eq!(selectors,BTreeMap::from([("cua:1".into(),Selector{token:"menu".into(),click:true,edit:false,scroll:false,keys:false}),
-            ("cua:3".into(),Selector{token:"range".into(),click:false,edit:false,scroll:true,keys:false})]));
+        assert_eq!(selectors,BTreeMap::from([("cua:1".into(),Selector{token:"menu".into(),click:true,edit:false,scroll:false,keys:false,pointer:false}),
+            ("cua:3".into(),Selector{token:"range".into(),click:false,edit:false,scroll:true,keys:false,pointer:false})]));
         reply["structuredContent"]["window_id"]=json!(7);assert!(read_view(&reply,t,&opts,&mut BTreeMap::new()).is_err());
         reply["structuredContent"]["window_id"]=json!(4);reply["content"][0]["type"]=json!("image");
         assert!(read_view(&reply,t,&opts,&mut BTreeMap::new()).is_err());

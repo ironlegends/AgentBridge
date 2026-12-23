@@ -15,7 +15,7 @@ fn config() -> WindowsToolsConfig {
     use sha2::{Digest, Sha256};
     let seal:String=Sha256::digest(manifest).iter().map(|b|format!("{b:02x}")).collect();
     assert_eq!(seal,std::env::var("AGENT_BRIDGE_NATIVE_TEST_MANIFEST_SHA256").expect("externally pinned native manifest"));
-    WindowsToolsConfig { bundle_root: root, manifest_sha256: seal, interactive_app: None,
+    WindowsToolsConfig { bundle_root: root, manifest_sha256: seal, interactive_app: None,interactive_foreground:false,
         state_root: std::env::temp_dir().join(format!("ab-native-tests-{}-{}", std::process::id(), TEST_ID.fetch_add(1,Ordering::Relaxed))) }
 }
 fn native_config(config: &WindowsToolsConfig) -> AgentDesktopConfig {
@@ -99,7 +99,10 @@ impl Rig {
         Self::for_app(bindings, None)
     }
     fn for_app(bindings: Vec<crate::agent_desktop::DesktopBinding>,app:Option<PathBuf>) -> Self {
-        let mut config=config();config.interactive_app=app; eprintln!("native fixture state root={}",config.state_root.display()); let profile=ProfileControl::new(DesktopProfile::FullyUnlocked);
+        Self::for_app_mode(bindings,app,false)
+    }
+    fn for_app_mode(bindings:Vec<crate::agent_desktop::DesktopBinding>,app:Option<PathBuf>,foreground:bool)->Self{
+        let mut config=config();config.interactive_app=app;config.interactive_foreground=foreground; eprintln!("native fixture state root={}",config.state_root.display()); let profile=ProfileControl::new(DesktopProfile::FullyUnlocked);
         let mut catalog=Vec::new(); let mut handlers=ToolMapHandler::new(); let mut native=native_config(&config); native.desktops=bindings;
         let (desktops,desktop_owner)=agent_desktop::attach(native,profile.clone(),Arc::new(|task,context| {
             if task == "fixture-task" && context == "fixture-context" {Ok(())} else {Err("TEST_TASK_BINDING_INVALID".into())}
@@ -232,6 +235,51 @@ fn cua_semantic_snapshot_and_refusals_cross_real_gateway(){
     assert_eq!(rig.snapshot(&id,None,false)["result"]["content"][0]["text"],"CUA_REVOKED");
     drop(fixture);rig.close();
 }
+/// Physical qualification requires a local, explicitly active disposable fixture.
+#[test]
+#[ignore = "requires owner-approved foreground input on the visible fixture"]
+fn approved_foreground_gestures_cross_real_gateway(){
+    let fixture=Fixture::launch(false);
+    let rig=Rig::for_app_mode(vec![],Some(PathBuf::from(std::env::var_os("AGENT_BRIDGE_NATIVE_TEST_FIXTURE").unwrap())),true);
+    let hwnd=fixture.read()["hwnd"].as_u64().unwrap();
+    let until=Instant::now()+Duration::from_secs(12);
+    while !rig.desktops.window(hwnd).unwrap().foreground{
+        assert!(Instant::now()<until,"activate this disposable fixture locally before qualification");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let id=select_fixture(&rig,&fixture,None);
+    let act=|mut action:Value,field:&str,end:Option<&str>|{
+        let snap=text_value(&rig.snapshot(&id,None,false));
+        assert_eq!(snap["foreground_requires_explicit_delivery"],true);
+        let found=selectors(&snap);
+        action[if end.is_some(){"from"}else{"selector"}]=json!(found[field]);
+        if let Some(end)=end{action["drag_to"]=json!(found[end]);}
+        action["window_id"]=json!(id);action["computer_observation_id"]=snap["computer_observation_id"].clone();
+        action["delivery_mode"]=json!("foreground");action["observe_after"]=json!("none");
+        let reply=text_value(&rig.call("desktop_ui_action",action));
+        assert_eq!(reply["delivery_mode"],"foreground");
+        assert_eq!(reply["effect"],"unverifiable","{reply}");
+    };
+    let initial=fixture.read()["invoked"].as_u64().unwrap();
+    act(json!({"action":"click"}),"InvokeButton",None);
+    fixture.wait(|value|value["invoked"]==initial+1);
+    act(json!({"action":"hover","dwell_ms":150}),"HoverButton",None);
+    fixture.wait(|value|value["hovered"].as_u64().unwrap_or(0)>0);
+    act(json!({"action":"click"}),"KeysBox",None);
+    act(json!({"action":"send_keys","keys":"foreground-proof","verbatim":true}),"KeysBox",None);
+    fixture.wait(|value|value["keys"]=="foreground-proof");
+    act(json!({"action":"drag","hold_ms":150,"dwell_ms":150}),"DragSource",Some("DragTarget"));
+    fixture.wait(|value|value["dragged"].as_u64().unwrap_or(0)>0);
+    let before=fixture.read()["scroll_offset"].as_f64().unwrap();
+    act(json!({"action":"scroll","wheel":-3}),"ScrollHost",None);
+    fixture.wait(|value|value["scroll_offset"].as_f64().is_some_and(|n|n>before));
+    let snap=text_value(&rig.snapshot(&id,None,false));
+    rig.profile.review_authority().latch_emergency_shutdown();
+    assert!(rig.call("desktop_ui_action",json!({"window_id":id,"computer_observation_id":snap["computer_observation_id"],
+        "action":"click","delivery_mode":"foreground","selector":selectors(&snap)["InvokeButton"]}))["result"]["isError"]==true);
+    drop(fixture);rig.close();
+}
+
 struct DedicatedDesktop {handle:crate::agent_desktop::AgentDesktopHandle,binding:crate::agent_desktop::DesktopBinding}
 impl DedicatedDesktop {
     fn create(handle:&agent_desktop::AgentDesktopHandle)->Self {

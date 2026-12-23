@@ -17,11 +17,11 @@ const OBSERVATION_TTL: Duration = Duration::from_secs(30);
 #[derive(Clone)]
 struct WindowRecord { native: NativeWindow, app: String, observed: Instant, process: Arc<ProcessPin> }
 #[derive(Clone)]
-struct Observation { window_id: String, window: NativeWindow, epoch: u64, created: Instant, lease: Option<(String, DesktopLease)>,stamp:crate::session_profile::ReviewStamp, drag_bounds: Option<[i32;2]> }
+struct Observation { window_id: String, window: NativeWindow, epoch: u64, created: Instant, lease: Option<(String, DesktopLease)>,stamp:crate::session_profile::ReviewStamp, drag_bounds: Option<[i32;2]>, foreground:bool }
 struct State { epoch: u64, windows: BTreeMap<String, WindowRecord>, observations: BTreeMap<String, Observation> }
 struct Runtime { runner: Runner, desktops: AgentDesktopHandle, profile: ProfileControl, state: Mutex<State>, serial: Mutex<()>,
-    interactive_app: Option<std::path::PathBuf> }
-pub(super) struct InteractiveApp {pub(super) target: crate::cua_driver::Target, dialogs: Vec<u64>}
+    interactive_app: Option<std::path::PathBuf>, interactive_foreground:bool }
+pub(super) struct InteractiveApp {pub(super) target: crate::cua_driver::Target, dialogs: Vec<u64>,pub(super) foreground:bool}
 use crate::cua_driver::{Effect,WorkstationEffect,Options as Capture};
 struct Action { name: String, wait: Duration, effect: Option<(String,WorkstationEffect)> }
 
@@ -181,9 +181,14 @@ impl Runtime {
             self.target_safe(&dialog,lease)?;
             dialogs.push(hwnd);
         }
+        let foreground=lease.is_none()&&self.interactive_foreground&&root.foreground&&dialogs.is_empty()
+            &&*self.profile.read()?==DesktopProfile::FullyUnlocked
+            &&std::path::Path::new(&root.image).file_name().and_then(|v|v.to_str()).is_some_and(|name|
+                !["consent.exe","credentialuibroker.exe","logonui.exe","credentialdialoghost.exe","lockapp.exe","lsass.exe","winlogon.exe"]
+                    .iter().any(|blocked|name.eq_ignore_ascii_case(blocked)));
         Ok(InteractiveApp{target:crate::cua_driver::Target{
             pid:root.pid.try_into().map_err(|_|"CUA_TARGET_REQUIRED")?,window:root.hwnd.try_into().map_err(|_|"CUA_TARGET_REQUIRED")?,
-        },dialogs})
+        },dialogs,foreground})
     }
     fn capture(&self, id: &str, record: &WindowRecord, options: Capture, lease: Option<(String, DesktopLease)>, epoch: u64, allowed:&dyn Fn()->bool) -> Result<ToolCallResult, RuntimeError> {
         let result=self.capture_verified(id,record,options,lease,epoch,allowed);
@@ -219,6 +224,13 @@ impl Runtime {
         let drag_bounds=if lease.is_none()&&*self.profile.read()?==DesktopProfile::FullyUnlocked {
             view.as_ref().and_then(|v|v.drag_bounds)
         } else {None};
+        let foreground=view.as_ref().and_then(|view|view.tree.as_ref()).is_some_and(|tree|tree["foreground_scope"]==true)
+            &&observed_action_target(&record.native,&refreshed,true);
+        if foreground {
+            metadata["foreground_actions"]=json!(["click","hover","drag","send_keys","scroll"]);
+            metadata["foreground_requires_explicit_delivery"]=json!(true);
+            metadata["foreground_coordinates"]=json!({"space":"screen_pixels","left":refreshed.left,"top":refreshed.top,"width":refreshed.width,"height":refreshed.height});
+        }
         if let Some(tree) = view.as_ref().and_then(|view|view.tree.as_ref()) {
             metadata["semantic_tree_status"] = json!(if tree["degraded"] == true {"limited"} else {"available"});
             let actions=tree["elements"].as_array().into_iter().flatten().flat_map(|row|row["actions"].as_array().into_iter().flatten()).collect::<Vec<_>>();
@@ -228,7 +240,7 @@ impl Runtime {
                 metadata["drag_scope"]=json!({"mode":"app-opt-in-window","coordinates":"client_pixels","width":width,"height":height});
             }
             metadata["supported_actions"] = json!(supported);
-            metadata["action_capability"] = json!(supported.len()>1);
+            metadata["action_capability"] = json!(supported.len()>1||foreground);
             metadata["elements_truncated"] = tree["truncated"].clone();
             metadata["elements"] = tree["elements"].clone();
         }
@@ -237,7 +249,7 @@ impl Runtime {
             if state.observations.len() >= 1024 {
                 if let Some(oldest) = state.observations.iter().min_by_key(|(_, item)| item.created).map(|(id,_)| id.clone()) { state.observations.remove(&oldest); }
             }
-            state.observations.insert(observation, Observation { window_id:id.to_owned(), window:refreshed, epoch, created:Instant::now(), lease,stamp,drag_bounds });
+            state.observations.insert(observation, Observation { window_id:id.to_owned(), window:refreshed, epoch, created:Instant::now(), lease,stamp,drag_bounds,foreground });
             if let Some(window) = state.windows.get_mut(id) { window.observed = Instant::now(); }
         }
         if !allowed() {return Err("CUA_REVOKED".into());}
@@ -276,7 +288,10 @@ impl Runtime {
         }
         let lease = observation.lease;
         let record = self.resolve(id, lease.as_ref())?;
-        let action = parse_action(args,profile)?;
+        let action = parse_action(args,profile,&observation.window)?;
+        let physical=action.effect.as_ref().is_some_and(|(_,effect)|effect.foreground());
+        if physical&&(!observation.foreground||lease.is_some()||!self.interactive_foreground
+            ||profile!=DesktopProfile::FullyUnlocked){return Err("CUA_FOREGROUND_APP_APPROVAL_REQUIRED".into());}
         if let Some((_,WorkstationEffect::Shared(Effect::Drag((x,y),(end_x,end_y)))))=action.effect.as_ref() {
             let [width,height]=observation.drag_bounds.ok_or("CUA_WINDOW_DRAG_UNAVAILABLE")?;
             if [(*x,*y),(*end_x,*end_y)].into_iter().any(|(a,b)|a<0||b<0||i32::from(a)>=width||i32::from(b)>=height)
@@ -284,7 +299,7 @@ impl Runtime {
                 return Err("CUA_WINDOW_DRAG_BOUNDS".into());
             }
         }
-        if !observed_action_target(&observation.window,&record.native,false) {
+        if !observed_action_target(&observation.window,&record.native,physical) {
             self.invalidate_window(id)?;
             return Err("UI_OBSERVATION_TARGET_CHANGED".into());
         }
@@ -296,7 +311,7 @@ impl Runtime {
             Ok(window)=>window,
             Err(error)=>{self.invalidate_window(id)?;return Err(error);}
         };
-        if !observed_action_target(&observation.window,&before,false)
+        if !observed_action_target(&observation.window,&before,physical)
             || record.native.foreground!=before.foreground {
             self.invalidate_window(id)?;
             return Err("UI_WINDOW_IDENTITY_CHANGED".into());
@@ -306,9 +321,11 @@ impl Runtime {
         self.runner.admitted(epoch)?;
         let confirmed=if let Some((selector,effect))=&action.effect{
             let current=WindowRecord{native:before.clone(),..record.clone()};
-            self.interactive_scope(&current,lease.as_ref())?;
+            let scope=self.interactive_scope(&current,lease.as_ref())?;
+            if physical&&!scope.foreground{return Err("CUA_FOREGROUND_APP_APPROVAL_REQUIRED".into());}
             let desktop=self.desktops.current_desktop()?;
-            let scoped=||allowed()&&self.recheck_capture(&current,lease.as_ref(),epoch,&desktop).is_ok();
+            let scoped=||allowed()&&self.recheck_capture(&current,lease.as_ref(),epoch,&desktop).is_ok_and(|window|
+                observed_action_target(&observation.window,&window,physical));
             let result=self.runner.effect(observation_id,selector,effect,epoch,&scoped);
             match result {
                 Ok(confirmed)=>confirmed,
@@ -327,6 +344,7 @@ impl Runtime {
             record.process.verify(&window)?;
             self.target_safe(&window,lease.as_ref())?;
             self.runner.admitted(epoch)?;
+            if !allowed()||!observed_action_target(&observation.window,&window,physical){return Err("CUA_REVOKED_OR_TARGET_CHANGED".into());}
             Ok(window)
         })();
         let refreshed=match verified{
@@ -335,7 +353,7 @@ impl Runtime {
         };
         let mode = args.get("observe_after").and_then(Value::as_str).unwrap_or("tree");
         let receipt=|state:Option<Value>|json!({"action":action.name,"succeeded":confirmed,"attempted":true,
-            "effect":if confirmed{"confirmed"}else{"unverifiable"},"state":state,"observation_required_before_next_action":!confirmed || state.is_none()});
+            "effect":if confirmed{"confirmed"}else{"unverifiable"},"delivery_mode":if physical{"foreground"}else{"background"},"state":state,"observation_required_before_next_action":!confirmed || state.is_none()});
         if mode == "none" { return Ok(ToolCallResult::text(receipt(None).to_string())); }
         let refreshed = WindowRecord { native:refreshed, app:record.app, observed:Instant::now(), process:record.process };
         let mut result = match self.capture(id,&refreshed,Capture {tree:matches!(mode,"tree"|"both"),screenshot:matches!(mode,"screenshot"|"both"),interactive:true,maximum:80},lease,epoch,allowed) {
@@ -373,8 +391,52 @@ impl Runtime {
     }
 }
 
-fn parse_action(args:&Map<String,Value>,profile:DesktopProfile)->Result<Action,RuntimeError>{
+fn parse_action(args:&Map<String,Value>,profile:DesktopProfile,window:&NativeWindow)->Result<Action,RuntimeError>{
     let name=string(args,"action")?.to_owned();
+    if args.get("delivery_mode").and_then(Value::as_str)==Some("foreground"){
+        if profile!=DesktopProfile::FullyUnlocked||flag(args,"allow_system_keys",false)
+            ||args.get("transport").is_some_and(|v|v!="send-input"){return Err("CUA_FOREGROUND_APP_APPROVAL_REQUIRED".into());}
+        let point=|key:&str|->Result<String,RuntimeError>{
+            let value=string(args,key)?;
+            if value.strip_prefix("cua:").is_some_and(|n|n.parse::<usize>().is_ok_and(|i|i<200)){
+                return Ok(value.to_owned());
+            }
+            let (x,y)=value.split_once(',').ok_or("CUA_COORDINATES_INVALID")?;
+            let x=x.trim().parse::<i32>().map_err(|_|"CUA_COORDINATES_INVALID")?;
+            let y=y.trim().parse::<i32>().map_err(|_|"CUA_COORDINATES_INVALID")?;
+            if x<window.left||y<window.top||i64::from(x)>=i64::from(window.left)+i64::from(window.width)
+                ||i64::from(y)>=i64::from(window.top)+i64::from(window.height){return Err("CUA_COORDINATES_INVALID".into());}
+            Ok(format!("{x},{y}"))
+        };
+        let (selector,effect)=if name=="send_keys"{
+            if args.keys().any(|key|matches!(key.as_str(),"button"|"double"|"direction"|"to"|"wheel"|"from"|"drag_to"|"hold_ms"|"dwell_ms"|"value"|"wait_ms")){
+                return Err("CUA_ACTION_ROUTE_UNQUALIFIED".into());
+            }
+            let selector=string(args,"selector")?;
+            let keys=string(args,"keys")?;
+            if keys.is_empty()||keys.encode_utf16().count()>4096||!selector.starts_with("cua:"){return Err("CUA_EDIT_TEXT_INVALID".into());}
+            (selector.to_owned(),WorkstationEffect::ForegroundKeys{keys:keys.to_owned(),verbatim:flag(args,"verbatim",false)})
+        }else{
+            if !matches!(name.as_str(),"click"|"hover"|"drag"|"scroll")||args.keys().any(|key|matches!(key.as_str(),"direction"|"to"|"keys"|"verbatim"|"value"|"wait_ms"))
+                ||(name!="drag"&&(args.contains_key("from")||args.contains_key("drag_to")||args.contains_key("hold_ms")))
+                ||(name=="drag"&&args.contains_key("selector"))||(name!="click"&&args.contains_key("double"))
+                ||(name!="scroll"&&args.contains_key("wheel"))||(name!="hover"&&name!="drag"&&args.contains_key("dwell_ms"))
+                ||(name!="click"&&name!="drag"&&args.contains_key("button")){return Err("CUA_ACTION_ROUTE_UNQUALIFIED".into());}
+            let selector=point(if name=="drag"{"from"}else{"selector"})?;
+            let to=if name=="drag"{Some(point("drag_to")?)}else{None};
+            let button=args.get("button").and_then(Value::as_str).unwrap_or("left");
+            if !matches!(button,"left"|"right"){return Err("CUA_ACTION_ROUTE_UNQUALIFIED".into());}
+            let hold=number(args,"hold_ms",0);let dwell=number(args,"dwell_ms",0);
+            if hold>1000||dwell>1000{return Err("CUA_FOREGROUND_DURATION_INVALID".into());}
+            let wheel=if name=="scroll" {
+                args.get("wheel").and_then(Value::as_i64).and_then(|n|i32::try_from(n).ok())
+                    .filter(|n|(1..=100).contains(&n.unsigned_abs())).ok_or("CUA_SCROLL_DIRECTION_REQUIRED")?
+            }else{0};
+            let kind=if name=="scroll"{"wheel"}else{&name}.to_owned();
+            (selector,WorkstationEffect::ForegroundPointer{kind,to,button:button.to_owned(),count:if flag(args,"double",false){2}else{1},hold,dwell,wheel})
+        };
+        return Ok(Action{name,wait:Duration::ZERO,effect:Some((selector,effect))});
+    }
     if flag(args,"allow_system_keys",false) && profile!=DesktopProfile::FullyUnlocked {return Err("UI_SYSTEM_KEYS_REQUIRE_UNLOCK".into());}
     if args.get("transport").is_some() || flag(args,"allow_system_keys",false) {return Err("CUA_ACTION_ROUTE_UNQUALIFIED".into());}
     match name.as_str(){
@@ -407,7 +469,7 @@ fn parse_action(args:&Map<String,Value>,profile:DesktopProfile)->Result<Action,R
             Ok(Action{name,wait:Duration::ZERO,effect:Some((selector.to_owned(),effect))})
         }
         "drag" if profile==DesktopProfile::FullyUnlocked && args.keys().all(|key|matches!(key.as_str(),
-            "action"|"window_id"|"computer_observation_id"|"from"|"drag_to"|"observe_after"))=>{
+            "action"|"window_id"|"computer_observation_id"|"from"|"drag_to"|"observe_after"|"delivery_mode"))=>{
             let point=|key|->Option<(i16,i16)>{
                 let (x,y)=args.get(key)?.as_str()?.split_once(',')?;
                 Some((x.parse().ok()?,y.parse().ok()?))
@@ -436,7 +498,7 @@ pub(super) fn attach(config: WindowsToolsConfig, profile: ProfileControl, deskto
     catalog: &mut Vec<ToolDefinition>, handlers: &mut ToolMapHandler) -> Result<ProviderOwner,RuntimeError> {
     let resources = Arc::new(Resources::verify(&config.bundle_root,&config.manifest_sha256)?);
     let runner = Runner::new(resources,&config.state_root)?;
-    let runtime = Arc::new(Runtime { runner,desktops,profile,interactive_app:config.interactive_app,state:Mutex::new(State {epoch:1,windows:BTreeMap::new(),observations:BTreeMap::new()}),serial:Mutex::new(()) });
+    let runtime = Arc::new(Runtime { runner,desktops,profile,interactive_app:config.interactive_app,interactive_foreground:config.interactive_foreground,state:Mutex::new(State {epoch:1,windows:BTreeMap::new(),observations:BTreeMap::new()}),serial:Mutex::new(()) });
     let revoke = runtime.clone(); let shutdown = runtime.clone();
     let owner = ProviderOwner::new(Arc::new(move||revoke.runner.close(false)),Arc::new(move||shutdown.runner.close(true)));
     for definition in super::definitions()?.into_iter().filter(|definition| definition.name.starts_with("desktop_ui_")) {
@@ -455,7 +517,7 @@ mod tests {
     use super::*;
     fn target()->NativeWindow {NativeWindow{hwnd:1,pid:2,tid:3,birth:4,image:"fixture.exe".to_owned(),class_name:"Fixture".to_owned(),title:"fixture".to_owned(),
         left:100,top:100,width:400,height:300,foreground:true,desktop_id:"11111111-1111-4111-8111-111111111111".to_owned(),desktop_number:2,visible:true,is_hud:false}}
-    fn parse(value:Value,_background:bool,profile:DesktopProfile)->Result<Action,RuntimeError>{parse_action(value.as_object().unwrap(),profile)}
+    fn parse(value:Value,_background:bool,profile:DesktopProfile)->Result<Action,RuntimeError>{parse_action(value.as_object().unwrap(),profile,&target())}
     #[test]
     fn hud_flag_and_title_each_block_capture_and_input() {
         let mut window = target();
@@ -476,6 +538,18 @@ mod tests {
             assert!(parse(value,true,DesktopProfile::FullControl).is_ok());
         }
         assert!(parse(json!({"action":"invoke","selector":"42,99"}),false,DesktopProfile::FullyUnlocked).is_err());
+        for args in [
+            json!({"action":"click","selector":"101,101","button":"right","double":true}),
+            json!({"action":"hover","selector":"cua:1","dwell_ms":200}),
+            json!({"action":"drag","from":"101,101","drag_to":"202,202"}),
+            json!({"action":"scroll","selector":"cua:2","wheel":-1}),
+            json!({"action":"send_keys","selector":"cua:3","keys":"{ENTER}"}),
+        ]{
+            let mut args=args;args["delivery_mode"]=json!("foreground");
+            assert!(parse(args.clone(),false,DesktopProfile::FullControl).is_err());
+            assert!(parse(args,false,DesktopProfile::FullyUnlocked).unwrap().effect.unwrap().1.foreground());
+        }
+        assert!(parse(json!({"action":"click","selector":"99,101","delivery_mode":"foreground"}),false,DesktopProfile::FullyUnlocked).is_err());
     }
     #[test]fn physical_action_cannot_reuse_observation_after_geometry_or_focus_changes(){
         let native=target();

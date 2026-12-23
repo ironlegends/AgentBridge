@@ -295,6 +295,7 @@ fn generate(settings_dir: &Path, options: &[OsString]) -> Result<(), RuntimeErro
         browser,
         windows,
         cua_interactive_app: None,
+        cua_interactive_foreground:false,
         agent_desktop,
     };
 
@@ -497,6 +498,7 @@ mod tests {
             browser: Some(bundle("browser")),
             windows: Some(bundle("windows")),
             cua_interactive_app: None,
+            cua_interactive_foreground:false,
             agent_desktop: Some(DesktopSelection {
                 bundle_root: PathBuf::from("C:/qualified/bundle"),
                 manifest_sha256: "b".repeat(64),

@@ -34,7 +34,7 @@ impl Runner {
         }
         let target=scope.target;
         let id=bundle::uuid()?;self.record(json!({"id":id,"phase":"start","operation":"cua_view"}))?;
-        let result=self.cua.get().ok_or("CUA_RESOURCE_PATH")?.observe(&self.root,target,options,control,&||self.admitted(epoch).is_ok() && allowed());
+        let result=self.cua.get().ok_or("CUA_RESOURCE_PATH")?.observe(&self.root,target,options,control,scope.foreground,&||self.admitted(epoch).is_ok() && allowed());
         self.record(json!({"id":id,"phase":"end","operation":"cua_view","succeeded":result.is_ok()}))?;
         self.admitted(epoch)?;
         Ok(result?)
@@ -57,6 +57,7 @@ impl Runner {
             Shared(Effect::Edit(_))=>"cua_edit",Shared(Effect::Invoke)=>"cua_invoke",
             Shared(Effect::Scroll(_))|ScrollTo(_)=>"cua_scroll",
             Shared(Effect::Drag(..))=>"cua_window_drag",Insert(_)=>"cua_literal_insert",
+            ForegroundPointer{..}=>"cua_foreground_pointer",ForegroundKeys{..}=>"cua_foreground_keys",
         };
         let trace=bundle::uuid()?;
         self.record(json!({"id":trace,"phase":"start","operation":operation}))?;

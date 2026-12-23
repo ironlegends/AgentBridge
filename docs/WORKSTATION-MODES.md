@@ -196,6 +196,19 @@ prior settings and finish active leases before activation. Run `manifest check`
 and reauthorize each client against the changed authority. This does not extend a
 dedicated desktop lease or local exact-window grant to an entire application.
 
+For visible foreground input only, separately set `cua_interactive_foreground`
+to `true` locally for that application, check the manifest and reauthorize.
+Fully Unlocked, a fresh exact-window observation advertising `foreground_actions`,
+and explicit `delivery_mode: "foreground"` are required. The owner must already
+have activated the target; focus is never switched automatically. Keys require
+a visibly focused ordinary field; click the field first and observe again.
+Pointer destinations use observed selectors or screen pixels, not screenshot
+pixels. No secure desktop, owned dialog, sibling window, system key or
+automatic foreground fallback is admitted. Windows queues SendInput globally
+and cannot bind it atomically to an HWND; focus/target geometry and STOP are
+checked throughout, but the receipt is **unverifiable**, not proof that the
+application applied an action. Inspect the new state before proceeding.
+
 #### Change the Windows desktop pool
 
 End active leases first. Save the prior settings and private state for rollback. Edit the pool locally in `unified-v1.json`, run `manifest check` below and qualify the new selection. A pool change alters the authority seal even when the tool catalogue stays identical. Obtain fresh OAuth authorization for that selection. A client cannot edit the pool through MCP.

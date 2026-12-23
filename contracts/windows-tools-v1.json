@@ -122,7 +122,7 @@
   {
     "name": "desktop_ui_action",
     "title": "Act on Desktop UI",
-    "description": "Perform one serialized observed-window action. Background leases permit semantic/window-targeted actions; physical input needs normal foreground mode.",
+    "description": "Perform one serialized observed-window action. Background leases permit semantic/window-targeted actions; physical input requires an explicit local application foreground grant and delivery_mode foreground; no automatic fallback.",
     "inputSchema": {
       "type": "object",
       "additionalProperties": false,
@@ -138,6 +138,11 @@
           "format": "uuid",
           "minLength": 36,
           "maxLength": 36
+        },
+        "delivery_mode": {
+          "type": "string",
+          "enum": ["background", "foreground"],
+          "default": "background"
         },
         "action": {
           "type": "string",
@@ -212,13 +217,13 @@
           "default": false
         },
         "from": {
-          "description": "For an opt-in Cua window drag only: start as x,y in client pixels from the fresh window observation, not screenshot pixels.",
+          "description": "Background: opt-in Cua window drag start as x,y in client pixels. Foreground: observed selector or x,y in screen pixels.",
           "type": "string",
           "minLength": 1,
           "maxLength": 512
         },
         "drag_to": {
-          "description": "For an opt-in Cua window drag only: end as x,y in the same window client.",
+          "description": "Background: opt-in Cua drag end in client pixels. Foreground: observed selector or x,y in screen pixels.",
           "type": "string",
           "minLength": 1,
           "maxLength": 512
