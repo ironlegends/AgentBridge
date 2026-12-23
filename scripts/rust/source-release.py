@@ -167,6 +167,7 @@ REVIEWED_RELEASE_INPUTS = {
     "native/cua-patches/0001-app-scoped-effects.patch",
     "native/cua-patches/0002-linux-agent-bridge-x11-capture.patch",
     "native/cua-patches/0003-linux-agent-bridge-x11-controls.patch",
+    "native/cua-patches/0004-macos-exact-window.patch",
     "native/cua-patches/cua-driver-linux-x64.sha256",
     "native/cua-patches/cua-driver-windows-x64.sha256",
     "native/cua-patches/cua-driver-uia-windows-x64.sha256",
