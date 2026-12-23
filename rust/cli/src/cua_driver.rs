@@ -799,7 +799,7 @@ mod tests {
         control.0.lock().unwrap().1=Some(Box::new(Child{effects:effects.clone(),writes:writes.clone(),closed:closed.clone()}));
         let mut worker=Worker{process:control.clone(),generation:"fixture".into(),next:0,
             target:Target{pid:3.try_into().unwrap(),window:4.try_into().unwrap()},selectors:BTreeMap::new(),
-            drag_offer:None,strict_x11:false,idle:None};
+            drag_offer:None,strict_x11:false,foreground:false,idle:None};
         assert_eq!(worker.exchange("call",Some("click"),json!({}),&||effects.is_open()).unwrap_err().to_string(),"CUA_REVOKED");
         assert_eq!(writes.load(Ordering::SeqCst),1);
         assert_eq!(closed.load(Ordering::SeqCst),1);
