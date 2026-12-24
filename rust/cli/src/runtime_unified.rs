@@ -8,6 +8,7 @@ use agent_bridge_desktop::unified::UnifiedFiles;
 pub(crate) fn unified_router(
     manifest:&QualifiedManifest, database_path:&Path, shared_database:Option<SharedCoreDatabase>,
     settings:&Path, extension_authority:&Value, profile:ProfileControl,
+    effects:crate::operation_admission::OperationAdmission,
     supervisors:&mut Vec<crate::terminal::SessionSupervisor>,
     providers:&mut Vec<ProviderOwner>,
 )->Result<WorkstationRuntime,RuntimeError> {
@@ -111,7 +112,7 @@ pub(crate) fn unified_router(
     }
     if let Some(bundles) = native {
         let windows_owner=crate::windows_tools::attach(
-            bundles.windows_config(),profile.clone(),desktops.clone(),&mut catalogue,&mut handlers)?;
+            bundles.windows_config(),profile.clone(),desktops.clone(),effects.clone(),&mut catalogue,&mut handlers)?;
         profile.register_revoker(DesktopProfile::FullControl,windows_owner.revoker())?;
         providers.push(windows_owner);
 

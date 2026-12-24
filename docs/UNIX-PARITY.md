@@ -14,9 +14,9 @@ This guide covers the CLI's Unix browser transport, workspace handles and scoped
 | Chrome interactive DOM | Private inherited handles | Private CDP descriptors 3/4 | Private CDP descriptors 3/4 |
 | Chrome document reader | Bounded document renderer | Native --dump-dom with bounded stdout | Native --dump-dom with bounded stdout |
 | Chrome project upload/download | Locally approved fixture only | Same fixture, pinned Unix directories | Same fixture, pinned Unix directories |
-| Scoped desktop inspection | Existing Win32 backend | Accessibility (AX) backend | Local X11 backend |
-| Window-only screenshot | Existing WM_PRINT capture | Unavailable | Existing XComposite window pixmap, with supported TrueColor format |
-| Dedicated Agent Desktop for scoped automation | Existing Win32 desktop capability | Unavailable | Unavailable |
+| Scoped desktop inspection (Cua 0.85.0 candidate) | Locally approved application or named desktop | Exact-window AX, interactive TCC unqualified | Exact local X11 window |
+| Window-only screenshot | Cua exact-window capture; final package effects unqualified | Separate capture consent and OS permission; unqualified | Pinned Cua, existing XComposite pixmap and supported TrueColor |
+| Dedicated Agent Desktop for scoped automation | Virtual Desktop leases: observation/wait only | Unavailable | Unavailable |
 | [App-managed tunnel](UNIFIED-DESKTOP.md#optional-managed-tunnel) | Pinned executable and current-user DPAPI credential | Unavailable. Manage the tunnel separately. | Same as macOS |
 | Authenticated Workstation operator API | IPv4 loopback with cooperative Stop | Same API when enabled | Same API when enabled |
 | Mission attempts (opt-in) | Local Git HEAD check (`attempt_maintenance`) and worker conversations (`remote_attempts`) | [Local stdio HEAD checks](TOOLS.md#restricted-git-revision-on-macos-and-linux) for detached HEAD or a loose branch. Remote coordination is available in the Rust API. The portable Web catalogue excludes attempt maintenance and remote attempts. | Same as macOS, requires `openat2` for local checks |
@@ -89,9 +89,9 @@ Use the actual physical executable path, exact `CFBundleIdentifier` from the app
 
 After target verification, a fixed AppleScript asks for local consent with Deny as the default. Selection values are literal arguments, never interpolated script source. The adapter retains the AX element, validates Core Foundation types before calling AX APIs, and verifies process/bundle identity again at use. Bundle metadata is read once from a bounded regular file without following a final symlink or blocking on a FIFO.
 
-Supported operations are `wait`, `invoke` via AXPress, and `set_value` on writable, non-sensitive AXTextField/AXTextArea controls. Screenshots are unavailable because the candidate does not establish a proven AX-to-native-window capture identity. No screen-recording permission is requested for a nonexistent capture capability.
+The candidate uses the pinned private Cua worker for `wait`, scoped semantic invoke/click/value/scroll and optional exact-window capture with separate local consent and required OS permissions. The helper must be installed in a verified protected location. A distinct `--local-window-foreground` approval allows only offered bounded drag/navigation-key dispatch; no automatic activation or fallback. See the [qualification boundary](CUA-DRIVER-QUALIFICATION.md#macos-installation-boundary-source-candidate).
 
-Native CI covers the macOS build, Core Foundation type refusals, bounded bundle-file reads and AppleScript argument/compiler behavior. A real operator-consented TCC session and visible AX action must still be exercised before claiming interactive macOS qualification.
+Hosted macOS CI has built and packaged the pinned driver and verified its version and panel startup. Operator-consented TCC and interactive AX effects are not qualified.
 
 ### Linux X11
 
@@ -103,11 +103,15 @@ agent-bridge stdio /path/to/private/missions.sqlite \
   --local-window-read x11:0 /physical/path/to/app WMClassExact "Exact title"
 ```
 
-The backend display must match `DISPLAY`; `x11:0.1` selects screen 1 of display 0. Only a local Unix-domain X11 connection is accepted. A Wayland session, remote X server, missing graphical session or mismatched display is refused before consent. The adapter rejects Wayland session markers and checks the server for the `XWAYLAND` extension before reading focus. Older servers may omit that extension, so use a known native X11 session. There is no portal or compositor fallback. The adapter requires XRes 1.2 to obtain server-verified client PID ownership, then checks the process incarnation and executable through `/proc`. It does not trust a client-written `_NET_WM_PID` property.
+The backend display must match `DISPLAY`; `x11:0.1` selects screen 1 of display 0. Only a local Unix-domain X11 connection is accepted. Wayland display/socket or session markers, remote servers and mismatched displays are refused before consent. The adapter also checks for the `XWAYLAND` extension before focus. Use a known native X11 session; there is no portal or screen fallback. The adapter requires XRes 1.2 to obtain server-verified client PID ownership, then checks the process incarnation and executable through `/proc`. It does not trust a client-written `_NET_WM_PID` property.
 
 The snapshot is an X11 child-window hierarchy, not a general accessibility tree. A child belonging to another process is refused. Capture requires an already composited, window-owned XComposite pixmap with a supported TrueColor pixel format. Agent Bridge does not redirect the window or read root-window pixels; absent capture support is reported as absent.
 
-Supported actions are `wait`, a centered left `click` on the selected control window, and `send_keys` for Enter, Escape, Tab and the four arrows. These are targeted XSendEvent messages. Receipts state `dispatched: true` and `effect_verified: false`: applications may ignore synthetic events. XTest and global input are not used.
+The pinned x64 Cua runtime sits beside the CLI. Without it, only wait is
+available. With it, click, bounded special keys and one up/down wheel step
+target the exact window via XSendEvent; drag and plain-text edit are offered
+only by apps that opt in to their respective contracts. Dispatch is not effect
+verification. No XTest or global input.
 
 Critical X operations use a bounded server grab. An independent deadline watchdog closes the owned connection if the operation cannot finish, releasing the grab and permanently revoking that connection. CPU-heavy image conversion happens after the grab is released.
 
@@ -117,7 +121,7 @@ Common refusals include `WINDOW_WAYLAND_UNSUPPORTED`, `WINDOW_GRAPHICAL_SESSION_
 
 ## Native validation
 
-Linux tests use a disposable Xvfb server, not the operator's display. They exercise window-only capture while another window overlaps it, targeted input, XID replacement, foreign-PID children, missing composite capture, connection timeouts and independent server-grab expiration. Xvfb, XKB utilities and base fonts must be installed for the full Linux suite.
+Linux tests use a disposable Xvfb server, not the operator's display. The window fixture checks include overlap, targeted input, XID replacement, foreign-PID children, missing composite capture, connection timeouts and independent server-grab expiration. Exact Cua capture tests require the pinned runtime and explicit qualification; ignored tests do not count. Xvfb, XKB utilities and base fonts are required for the full Linux suite.
 
 On WSL, the user-session X11 socket mount may be unsuitable for a disposable Xvfb server. Development validation used a separate mount namespace with a private socket directory, then dropped back to the ordinary user for Cargo and Xvfb. It did not alter WSLg, the user's display or its sockets.
 

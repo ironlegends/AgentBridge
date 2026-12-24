@@ -224,7 +224,7 @@ class DesktopSourceArchiveTests(unittest.TestCase):
                 path = f"{root}/{label.replace('@', '-')}/{name}"
                 self.assertTrue(path in entries, path)
         self.assertNotIn(private, entries)
-        missing = "native/winapp-patches/0004-exact-passive-window.patch"
+        missing = "native/cua-patches/0001-app-scoped-effects.patch"
         self.git("rm", "--cached", missing)
         with self.assertRaisesRegex(ValueError, "missing required index files"):
             self.archive("missing-native-patch.zip")

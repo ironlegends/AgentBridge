@@ -55,7 +55,9 @@ is quick. Use the full lane sparingly, after economical checks are green:
 
 This runs the existing Windows, Linux and macOS native qualification, standard-user
 Windows tests, both Windows Cargo workspaces, real native browser fixture checks,
-release builds, archive compilation and CLI smoke checks. The Windows Tauri
+release builds, archive compilation and CLI smoke checks. The Windows opt-in
+native qualification fixtures are compiled here; compilation alone does not
+qualify Cua window effects. The Windows Tauri
 workspace is explicitly included in the dependency cache. Hygiene must pass
 before expensive runners start. One failing native platform does not cancel its
 siblings; any failed or canceled member still prevents full qualification.

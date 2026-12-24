@@ -1,14 +1,11 @@
-//! Minimal native Windows read-only backend for window_inspection.rs.
+//! Native authority, identity and HUD for the locally approved Cua window.
 //! Raw FFI keeps this isolated module independent of Cargo/feature changes.
 //! Never use a caller-supplied HWND or enumerate windows/child elements.
 
 use super::{denied, DedicatedWindow, DesktopAvailability, Identity, WindowObservation};
-#[path = "window_inspection_controls_win32.rs"]
-mod work_controls;
 #[path = "window_inspection_hud_win32.rs"]
 mod hud;
 use hud::SafetyHud;
-pub(super) use work_controls::{ControlRef, controls, act, scroll, send_keys, screenshot};
 use std::ffi::c_void;
 use std::io;
 use std::mem::size_of;

@@ -81,6 +81,16 @@ impl AgentDesktopHandle {
     pub(crate) fn verify_lease(&self, id: &str) -> Result<DesktopLease, RuntimeError> {
         self.runtime()?.verify(id)
     }
+    pub(crate) fn window_candidates(&self) -> Result<Vec<(u64, u32)>, RuntimeError> {
+        let value = self.runtime()?.client.call("window_candidates", json!({}), Duration::from_secs(2))?;
+        value["windows"].as_array().filter(|rows| rows.len() <= 2048).ok_or("NATIVE_WINDOW_CANDIDATES_INVALID")?
+            .iter().map(|row| {
+                let hwnd = row["hwnd"].as_u64().filter(|v| *v != 0).ok_or("NATIVE_WINDOW_CANDIDATES_INVALID")?;
+                let pid = row["pid"].as_u64().and_then(|v| u32::try_from(v).ok()).filter(|v| *v != 0)
+                    .ok_or("NATIVE_WINDOW_CANDIDATES_INVALID")?;
+                Ok((hwnd, pid))
+            }).collect()
+    }
     pub(crate) fn window(&self, hwnd: u64) -> Result<NativeWindow, RuntimeError> {
         self.runtime()?.client.window(hwnd)
     }
@@ -138,6 +148,13 @@ impl AgentDesktopHandle {
         let runtime = self.runtime()?; let profile = runtime.profile.read().map_err(|_| "PROFILE_STATE_UNAVAILABLE")?;
         if rank(*profile) < rank(DesktopProfile::FullControl) { return Err("PROFILE_FULL_CONTROL_REQUIRED".into()); }
         Ok(runtime.actual_desktops()?.0.into_iter().filter(|item| item.desktop_number != 1).collect())
+    }
+    #[cfg(all(test, windows, feature = "qualification"))]
+    pub(crate) fn local_cleanup_status(&self, owned_id:&str, initial_id:&str) -> Result<(bool,bool), RuntimeError> {
+        let runtime = self.runtime()?; let profile = runtime.profile.read().map_err(|_| "PROFILE_STATE_UNAVAILABLE")?;
+        if rank(*profile) < rank(DesktopProfile::FullControl) { return Err("PROFILE_FULL_CONTROL_REQUIRED".into()); }
+        let (all,current)=runtime.actual_desktops()?;
+        Ok((!all.iter().any(|desktop|desktop.desktop_id.eq_ignore_ascii_case(owned_id)),current.eq_ignore_ascii_case(initial_id)))
     }
     #[cfg(all(test, windows, feature = "qualification"))]
     pub(crate) fn local_create_desktop(&self) -> Result<DesktopBinding, RuntimeError> {
@@ -300,7 +317,7 @@ pub(crate) fn attach(mut config: AgentDesktopConfig, profile: ProfileControl, bi
     let revoke = runtime.clone(); let shutdown = runtime.clone();
     let owner = ProviderOwner::new(Arc::new(move || revoke.close(false)), Arc::new(move || shutdown.close(true)));
     client.start_monitor()?; client.qualify()?;
-    let definition = windows_tools::definitions()?.into_iter().find(|item| item.name == "desktop_agent_desktop").ok_or("NATIVE_CONTRACT_MISSING")?;
+    let definition = windows_tools::definitions(false)?.into_iter().find(|item| item.name == "desktop_agent_desktop").ok_or("NATIVE_CONTRACT_MISSING")?;
     let handler = runtime.clone(); let schema=definition.input_schema.clone();
     handlers.register(definition.name.clone(), move |args| {
         let args=windows_tools::validate_arguments(&schema,args)?;

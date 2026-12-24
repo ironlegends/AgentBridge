@@ -186,13 +186,41 @@ Field rules:
 - Bundle roots must not overlap the workspace or any protected root. Point them at the extracted, read-only release directory.
 - Leave `agent_desktop.desktops` empty to disable the experimental Windows pool. The local operator can select up to 16 existing desktops. Each entry pairs a unique nonzero Windows GUID with its current number from 2 through 128, for example `{"desktop_id":"<desktop GUID>","desktop_number":2}`. Desktop 1 is reserved.
 
-#### Opt in to exact window capture on Windows x64
+#### Opt in to Windows application control
 
-The release ZIP uses WinApp `0.5.0-agentbridge.2`. Keep it intact. Exact capture requires a separate, locally qualified `.3` bundle and a CLI that recognizes it.
+Locally set `cua_interactive_app` in the Workstation manifest to the absolute
+path of one explicitly selected application. Omission grants no Cua application
+control. The new native resources use manifest schema 2; both `windows` and
+`agent_desktop` must point to that same sealed resource directory. Preserve the
+prior settings and finish active leases before activation. Run `manifest check`
+and reauthorize each client against the changed authority. This does not extend a
+dedicated desktop lease or local exact-window grant to an entire application.
 
-1. Build the offline derivative with `scripts/rust/build-winapp-passive.py --profile exact-passive`. Supply the pinned source archive, SDK, toolchain and package caches listed by `--help`. Run the interactive contracts on an isolated test desktop.
-2. Package it in a new directory with `scripts/rust/package-native-tools.py --exact-passive`. Use the verified 2.8.0 Windows x64 native helper, VDA and their original licenses. Packaging rejects a different build, provenance or manifest. A local rebuild can produce different bytes. Keep the stable bundle if verification fails.
-3. Stop active leases. Back up the selection and private state. Set the same read-only `bundle_root` and printed `manifest_sha256` for `windows` and `agent_desktop`. Run `manifest check`, qualify the selection and obtain fresh OAuth authorization. Repeat this step with the original paths and hashes to revert.
+For visible foreground input only, separately set `cua_interactive_foreground`
+to `true` locally for that application, check the manifest and reauthorize.
+Fully Unlocked, a fresh exact-window observation advertising `foreground_actions`,
+and explicit `delivery_mode: "foreground"` are required. The owner must already
+have activated the target; focus is never switched automatically. Keys require
+a visibly focused ordinary field; click the field first and observe again.
+Pointer destinations use observed selectors or screen pixels, not screenshot
+pixels. No secure desktop, owned dialog, sibling window, system key or
+automatic foreground fallback is admitted. Windows queues SendInput globally
+and cannot bind it atomically to an HWND; focus/target geometry and STOP are
+checked throughout, but the receipt is **unverifiable**, not proof that the
+application applied an action. Inspect the new state before proceeding.
+
+Virtual Desktop (Task View) leases temporarily offer only window observation
+and `wait`. Mutating requests are refused before dispatch, even if the owner
+manually activates the leased desktop. The separately approved named Win32
+desktop mode and explicit application foreground grant remain distinct.
+
+Use the new reviewed catalogue seal and reauthorize clients after this
+description change. A foreground grant adds
+`delivery_mode` to its distinct tool definition: use the exact reviewed
+foreground edition's catalogue SHA-256 and re-authorize only that
+selection. Do not reuse a passive catalogue seal for foreground.
+The custom foreground seal reports `partial` (`unverified-offline`) in
+`manifest check`; startup must verify the exact catalogue before opening the listener.
 
 #### Change the Windows desktop pool
 
@@ -253,26 +281,26 @@ agent-bridge manifest generate /path/to/private/settings \
 Check `agent-bridge manifest --help` on the installed build. With version 2.10.0, the Windows bundle example generates `restricted-code-mode` (50 tools) for Windows. The generator does not detect the startup profile. Pin the edition in scripts that need consistent behavior across versions.
 
 - For `read-only`, `workspace-write` or `full-control`, omit `--edition` or specify `--edition restricted-code-mode`. To keep 46 tools, choose `restricted-original`, `restricted-documented` or `restricted-invitations`.
-- For `fully-unlocked`, pass `--edition code-mode` for 50 tools. Pass `--edition original` to retain the previous 46-tool default, compatible across 2.x releases. The `documented` edition adds parameter descriptions and MCP annotations from 2.3.0 onward.
+- For `fully-unlocked`, pass `--edition code-mode` for 50 tools. Pass `--edition original` for the 46-tool edition without the documentation overlay; use the seal matching the installed release. The `documented` edition adds parameter descriptions and MCP annotations from 2.3.0 onward.
 - For a dedicated read-only Web connection, [select `web-code`](#enable-code-mode) explicitly.
 
-On builds that list `invitations` in the manifest command's usage, `--edition invitations` selects the documented 46 tools plus the [invitation view](WEB-DISPATCH.md#find-an-invitation) on the existing mission-list tool using the `invitations` digest from the edition table below. Switching an existing workstation to this edition changes its OAuth catalogue binding and requires fresh consent. Keeping the existing edition preserves its binding.
+On builds that list `invitations` in the manifest command's usage, `--edition invitations` selects the documented 46 tools plus the [invitation view](WEB-DISPATCH.md#find-an-invitation) on the existing mission-list tool using the `invitations` digest from the edition table below. Switching an existing workstation to this edition changes its OAuth catalogue binding and requires fresh consent. Keeping the edition preserves its binding only while its exact seal remains unchanged.
 
 Restricted editions keep the restricted diagnostic schemas. Only `fully-unlocked` uses direct process schemas. Read Only and Workspace Write still disable process execution. Full Control still requires each local qualification check.
 
-Changing the live mode within the same startup ceiling keeps the selected schemas. A wrong edition fails at startup. Keep the intended permissions and choose the matching edition. Changing the seal requires fresh OAuth consent. Existing profiles and manifests are never rewritten.
+Changing the live mode within the same startup ceiling keeps the selected schemas. A wrong edition fails at startup. Keep the intended permissions and choose the matching edition. Changing the seal requires fresh OAuth consent. Existing profiles and manifests are never rewritten. The temporary Virtual Desktop observation/wait-only contract changes the bundled Windows seals below (including Code Mode); keep the previous manifest with its matching release for rollback. Portable and web-code seals remain unchanged.
 
 | Edition | Catalogue SHA-256 | Summary |
 | --- | --- | --- |
-| `original` | `7603bc547b696a3c45e4cd3f5b0b98bbf0f51c9cad66bc31f5a75ae5259c349c` | Initial 46-tool definitions without documented overlay parameters or annotations |
-| `documented` | `6e3900f3fc7d8bf58aa1cf207bbb9139978c3aa002a6aef2927d2835d54a4f81` | Adds documented parameters and MCP annotations |
-| `invitations` | `29006b360dc887521c61073e4612c7a76338181c44875b06d31d3dbbed57c4f1` | Documented 46 tools plus `view: "invitations"` and `cursor` on `agent_bridge_mission_list` |
-| `restricted-original` | `35388f7da4988dab264d255d0946192d0e2dd2ba088c60d07f6ad8fef323ee24` | Restricted process schemas without the documentation overlay |
-| `restricted-documented` | `4dcbb36c82654f713441b35eea2fe3cb7e595cc88e8f780f524283b61df421f8` | Restricted schemas with parameter descriptions and MCP annotations |
-| `restricted-invitations` | `77eb45100fb212236b7613fc27f21eb96445fb1b78062fad25c09fcc0acf02aa` | Restricted documented schemas with the mission invitation view |
+| `original` | `b4199b102aec12f613a341e527db321e4f432996ebaa0d97fea3a7dc4a2ba379` | Initial 46-tool definitions without documented overlay parameters or annotations |
+| `documented` | `c86f311d95ea2f99eb1f1cf265cbbbae7b3c26ff49c85f84c6d38c72703002a0` | Adds documented parameters and MCP annotations |
+| `invitations` | `8e9b03956d9eb0475bf51761413e7ee9ce88cdb24c32dc5aade4fcfba085ac94` | Documented 46 tools plus `view: "invitations"` and `cursor` on `agent_bridge_mission_list` |
+| `restricted-original` | `8038479bda745b21962c0fbc348969b45a31aab1d646a9b6541f9f7ec8bce815` | Restricted process schemas without the documentation overlay |
+| `restricted-documented` | `5c6a5eb3da3d428e39875a428d34eb1d834c99d6199c542ee9012411c43728d9` | Restricted schemas with parameter descriptions and MCP annotations |
+| `restricted-invitations` | `c78929b05e64f82531edb7af9710764c43a8fc079d0a2d12d605866aa325cd1b` | Restricted documented schemas with the mission invitation view |
 | `web-code` | `6ad2e8436abbabc56cd4c6558e4f42920f0332cd0aea60abd93c7907bab7d7fe` | 10 project-read and discovery tools, workspace only |
-| `restricted-code-mode` | `8b8cc1bf826109faf796681d4bcb51dbc601f427c6eb290a026bb89ab79e3c62` | 50 tools, restricted invitations plus batches and Code Mode |
-| `code-mode` | `8059148f764dce46afffaec638a1e83b0b3715269cfc15c70725e6a827c50f8d` | 50 tools, fully unlocked invitations plus batches and Code Mode |
+| `restricted-code-mode` | `9aa555e59f539d83031447b4559e728e71ee6fd77d3af9d35829625b17f60c79` | 50 tools, restricted invitations plus batches and Code Mode |
+| `code-mode` | `f7cb010733c8dd582bc33371318ba95be4e5fce00cb200a6637686fdcb16d391` | 50 tools, fully unlocked invitations plus batches and Code Mode |
 
 Validate an existing `<settings-dir>/unified-v1.json` without starting a workstation:
 
@@ -293,7 +321,7 @@ Use a build listing the new editions in `agent-bridge manifest --help`. Keep the
 - On a unified workstation that also needs the original tools, use `--edition restricted-code-mode` for `read-only`, `workspace-write` or `full-control`. Only an existing `fully-unlocked` startup uses `--edition code-mode`. The 43-tool portable editions and the 50-tool Windows bundle editions include the invitation view. The additional SDK has the same restricted project reads even when other tools have broader permissions.
 - Run `manifest check` with the same paths and verify the edition and digest. Start the Workstation with the checked settings, matching profile, `--unified-v1` and fresh private OAuth state. Authorize the new selection through the existing OAuth flow. Keep the HTTPS endpoint and client configuration separate from production during testing. Adding a new seal requires fresh consent only for that selection.
 - Refresh the client tool list. Confirm `agent_bridge_status` and `bridge_describe` before using `bridge_execute` with `{"code":"return 6 * 7"}`. Expect `42`. Try a short read of a known, non-sensitive project document, then compare its result to a direct read. See the [tool reference](TOOLS.md#code-mode) for limits and examples.
-- For rollback, disconnect the test connector, revoke its grant and stop the test instance. When changing a single existing instance, stop it first, restore its previous manifest and matching startup profile, check it, restart it and authorize that selection as needed. An older binary cannot use a new seal.
+- For rollback, disconnect the test connector, revoke its grant and stop the test instance. When changing a single existing instance, stop it first, restore its previous matching binary, manifest and startup profile, check it, restart it and authorize that selection as needed. An older binary cannot use a new seal.
 
 For a Web smoke test, follow the [ChatGPT and Gemini connection steps](QUICKSTART.md#5-connecting-chatgpt-web-and-gemini-web) with the separate test instance. Select only that connection in a new chat. Try this prompt in each client.
 

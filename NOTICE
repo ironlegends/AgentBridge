@@ -36,11 +36,10 @@ file and its SHA-256; their notices preserve upstream terms and attribution.
   workers/browser-playwright/NOTICE and the packaged Browser notices.
 - Native desktop/HUD routines likewise preserve their Apache-2.0 provenance
   in native/agent-bridge-native/THIRD-PARTY-NOTICES.md.
-- Microsoft WinApp CLI (MIT), VirtualDesktopAccessor (MIT), .NET,
-  Node.js, Playwright, Chromium and their dependencies retain their own
-  notices. The passive-screenshot and background post-message WinApp source
-  patches and their build provenance identify the Agent Bridge modifications;
-  the packaged executable is a derived build. Transitive notices accompany the qualified resources.
+- Cua Driver (MIT), VirtualDesktopAccessor (MIT), .NET, Node.js, Playwright,
+  Chromium and their dependencies retain their own notices. The Cua source
+  patch and the pinned inputs identify the derived build changes; upstream
+  notices accompany the qualified resources.
 - No user grant, token, cookie, browser profile or machine-specific operator
   capability is a redistributable release input.
 
