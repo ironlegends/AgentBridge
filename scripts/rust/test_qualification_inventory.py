@@ -5,6 +5,7 @@ import json
 from pathlib import Path
 import tempfile
 import unittest
+import zipfile
 
 import qualification_inventory as gate
 
@@ -131,6 +132,104 @@ class QualificationGateTests(unittest.TestCase):
         with self.assertRaises(gate.QualificationError):
             self.check()
 
+    def proof(self, name, value):
+        path = self.root / name
+        raw = value if isinstance(value, bytes) else json.dumps(value).encode()
+        path.write_bytes(raw)
+        return {"file": name, "sha256": hashlib.sha256(raw).hexdigest()}
+
+    def promotion_fixture(self, tree="c" * 40):
+        platforms, reviews = [], []
+        suites, results = self.plan["suites"], self.receipt["results"]
+        assert isinstance(suites, list) and isinstance(results, list)
+        original = results[0]
+        assert isinstance(original, dict)
+        for platform, target in (("windows", "x86_64-pc-windows-msvc"),
+                                 ("linux", "x86_64-unknown-linux-gnu"),
+                                 ("macos", "aarch64-apple-darwin")):
+            if platform != "windows":
+                suite = copy.deepcopy(suites[0])
+                suite.update(id=f"cli-{platform}", platform=platform)
+                suites.append(suite)
+                log = self.proof(platform + ".log", (self.root / "parent.log").read_bytes())
+                results.append({**original, "suite": suite["id"],
+                                                "log": log["file"], "log_sha256": log["sha256"]})
+            assert suites[-1]["platform"] == platform
+            build = {"source": {"commit": CANDIDATE, "tree": tree},
+                     "build": {"target": target, "release_channel": "stable", "profile": "release",
+                               "locked": True, "offline": True}}
+            if platform == "windows":
+                manifest = self.proof("windows-build.json", build)
+                archive_path = self.root / "windows.zip"
+                with zipfile.ZipFile(archive_path, "w") as archive:
+                    archive.writestr("release/release-manifest.json", (self.root / manifest["file"]).read_bytes())
+                artifact = {"file": archive_path.name, "sha256": hashlib.sha256(archive_path.read_bytes()).hexdigest()}
+            else:
+                artifact = self.proof(platform + ".tar.gz", b"fixture archive " + platform.encode())
+                build.update(status="packaged", archive=artifact["file"], sha256=artifact["sha256"])
+                manifest = self.proof(platform + "-build.json", build)
+            record = {"candidate": CANDIDATE, "tree": tree, "platform": platform,
+                      "target": target, "status": "native-tested", "suites": [f"cli-{platform}"],
+                      "archive": artifact, "build_receipt": manifest, "commands": ["fixture smoke"],
+                      "evidence": self.proof(platform + "-smoke.log", b"fixture-only test transcript")}
+            platforms.append(self.proof(platform + ".json", record))
+        for role in ("normal", "adversarial"):
+            reviews.append(self.proof(role + ".json", {"candidate": CANDIDATE, "tree": tree, "role": role,
+                "reviewer": role + "-reviewer", "verdict": "APPROVE", "summary": "fixture review"}))
+        return {"schema": 1, "candidate": CANDIDATE, "tree": tree,
+                "plan": self.proof("plan.json", self.plan), "receipt": self.proof("receipt.json", self.receipt),
+                "reviews": reviews, "platforms": platforms}
+
+    def test_promotion_binds_all_native_platforms_and_distinct_reviews(self):
+        promotion = self.promotion_fixture()
+        self.assertTrue(hasattr(gate, "verify_promotion"), "missing executable promotion gate")
+        result = gate.verify_promotion(promotion, self.root, CANDIDATE, "c" * 40)
+        self.assertEqual(result["passed"], 3)
+        self.assertEqual(result["platforms"], ["linux", "macos", "windows"])
+        self.assertEqual(result["reviews"], ["adversarial", "normal"])
+
+    def test_promotion_refuses_unqualified_platforms_stale_reviews_and_changed_bytes(self):
+        promotion = self.promotion_fixture()
+        for key, index, field, value in (("reviews", 0, "candidate", "d" * 40),
+                                          ("reviews", 1, "reviewer", "normal-reviewer"),
+                                          ("platforms", 0, "status", "cross-compiled"),
+                                          ("platforms", 0, "suites", ["cli-linux"]),
+                                          ("platforms", 0, "tree", "d" * 40)):
+            with self.subTest(key=key, field=field):
+                changed = copy.deepcopy(promotion)
+                path = self.root / promotion[key][index]["file"]
+                original = path.read_bytes()
+                data = json.loads(original)
+                data[field] = value
+                changed[key][index] = self.proof(path.name, data)
+                try:
+                    with self.assertRaises(gate.QualificationError):
+                        gate.verify_promotion(changed, self.root, CANDIDATE, "c" * 40)
+                finally:
+                    path.write_bytes(original)
+        for key in ("reviews", "platforms"):
+            with self.subTest(missing=key):
+                changed = copy.deepcopy(promotion)
+                changed[key].pop()
+                with self.assertRaises(gate.QualificationError):
+                    gate.verify_promotion(changed, self.root, CANDIDATE, "c" * 40)
+        for index, update in ((0, {"extra": "changed Windows manifest"}),
+                              (1, {"build": {"target": "x86_64-unknown-linux-gnu", "release_channel": "development",
+                                             "locked": True, "offline": True}})):
+            with self.subTest(build=index):
+                changed = copy.deepcopy(promotion)
+                native = json.loads((self.root / changed["platforms"][index]["file"]).read_bytes())
+                path = self.root / native["build_receipt"]["file"]
+                original = path.read_bytes()
+                build = json.loads(original)
+                build.update(update)
+                native["build_receipt"] = self.proof("invalid-build.json", build)
+                changed["platforms"][index] = self.proof("invalid-native.json", native)
+                with self.assertRaises(gate.QualificationError):
+                    gate.verify_promotion(changed, self.root, CANDIDATE, "c" * 40)
+        (self.root / "windows.zip").write_bytes(b"changed archive")
+        with self.assertRaises(gate.QualificationError):
+            gate.verify_promotion(promotion, self.root, CANDIDATE, "c" * 40)
     def test_unexpected_extra_result_is_not_accepted(self):
         extra = copy.deepcopy(self.receipt["results"][0])
         extra["test"] = FIXTURE

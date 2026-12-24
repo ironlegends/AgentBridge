@@ -61,6 +61,20 @@ The product version is set only in `rust/cli/Cargo.toml` and `app/src-tauri/Carg
 
 The exact candidate receipt must record source commit, binary and resource hashes, OS/architecture, commands and real outcomes. Never present an explicit refusal, filtered-out test, historical green result, or fixture-only result as evidence of an unsupported product feature.
 
+## Executable local promotion evidence check
+
+Build development and stable candidates before qualification; neither packaging nor a green CI job promotes a release. Before publishing a stable release, run this check from its clean, reviewed commit after collecting the real native results and package receipts. Keep all proof files in a private directory outside the checkout (flat, ordinary files, no links):
+
+```sh
+python3 scripts/rust/qualification_inventory.py --repo . --candidate <full-commit-sha> --proof-root <private-dir> --promotion <private-dir>/promotion.json
+```
+
+`promotion.json` has `schema: 1`, `candidate`, `tree`, `plan`, `receipt`, `reviews` and `platforms`. Each proof reference has `file` (a filename in the private directory) and `sha256` (SHA-256 of its actual bytes). `plan` and `receipt` reference the existing exact-test inventory and result formats checked by `qualification_inventory.py`; `--plan` and `--receipt` remain available for a partial qualification, but not for promotion.
+
+- `reviews` has two references to independent review objects: `candidate`, `tree`, `role` (`normal` or `adversarial`), distinct `reviewer`, `verdict: "APPROVE"`, and a nonempty `summary`. Store the actual reviewers' receipts, not checkboxes added to the PR. A new candidate needs new reviews.
+- `platforms` has a native receipt per supported OS. Each contains `candidate`, `tree`, `platform` (`windows`, `linux`, `macos`), `target` (Windows MSVC x64, Linux GNU x64, macOS ARM64), `status: "native-tested"`, `suites` (the exact inventory suite IDs for that OS), and `commands` (the native operations actually run). `evidence` references the actual native outcome transcript, `archive` the package, and `build_receipt` the official Windows `release-manifest.json` or Unix `receipt.json`. The check hashes the real archives, binds the Windows manifest inside its ZIP or the Unix archive digest to its build receipt, and refuses development builds, missing tests, stale reviews and non-native results. Use hosted native CI evidence where appropriate; a local Mac is not required.
+
+The output `promotion-evidence-verified` binds the exact commit, tree, promotion manifest and archive hashes. It verifies the consistency of the supplied receipts and the exact-test inventory, not the identities of human reviewers or the completeness of a manually reported native operation. The owner must still verify privacy, signing, installation, rollback, interactive and other promotion gates above, including any explicitly approved reduced scope. A supported OS that is not native-tested must not pass this default gate. The repository has no automated GitHub publication entry point: a manual GitHub release can bypass this command; do not publish without its verified result and the remaining release decisions.
 ## Publish the matching README on Glama
 
 1. Resolve the published tag with `git rev-parse <tag>^{commit}`. Open the root `README.md` at that SHA on GitHub and record its permalink.
