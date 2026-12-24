@@ -5,7 +5,7 @@ use reqwest::{blocking::{Client, Response}, redirect::Policy, StatusCode};
 use ring::{rand::{SecureRandom, SystemRandom}, signature::{UnparsedPublicKey, ECDSA_P256_SHA256_ASN1}};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use std::{collections::{BTreeMap, BTreeSet}, fs, io::{self, Read, Write}, path::{Component, Path, PathBuf}, sync::Arc, time::Duration};
+use std::{collections::{BTreeMap, BTreeSet}, fs, io::{self, Read, Write}, path::{Path, PathBuf}, sync::Arc, time::Duration};
 use url::Url;
 
 const INDEX: &str = "update-v1.json";
@@ -292,12 +292,8 @@ fn discover(client: &Client, root: &Path) -> Result<Option<VerifiedUpdate>, Stri
 }
 
 fn physical(path: &Path) -> Result<PathBuf, String> {
-    if !path.is_absolute() || path.components().any(|part| matches!(part, Component::ParentDir | Component::CurDir)) {
+    if !crate::operator_connection::local_absolute_path(path) {
         return Err(error("Update storage requires absolute local paths."));
-    }
-    #[cfg(windows)]
-    if path.to_string_lossy().starts_with(r"\\") || path.to_string_lossy().starts_with("//") {
-        return Err(error("Update storage requires local paths."));
     }
     let mut parent = path;
     let mut missing = Vec::new();
@@ -316,38 +312,43 @@ fn physical(path: &Path) -> Result<PathBuf, String> {
     { result = PathBuf::from(result.to_string_lossy().to_lowercase()); }
     Ok(result)
 }
-fn update_root(runtime: &AppRuntime, create: bool) -> Result<PathBuf, String> {
-    let root = runtime.config_root.join("updates");
-    let comparable = physical(&root)?;
+fn update_root(runtime: &AppRuntime) -> Result<PathBuf, String> {
     let mut protected = Vec::new();
-    if runtime.native_config.is_configured() {
+    let settings = if runtime.native_config.is_configured() {
         let config = runtime.native_config.require()?;
-        for index in [2, 3, 7, 11, 15, 17] { protected.push(PathBuf::from(config.arguments.get(index).ok_or("Invalid local Workstation configuration.")?)); }
+        // NativeConfig validates the fixed Workstation argument layout.
+        let path = |index: usize| config.arguments.get(index).map(PathBuf::from).ok_or("Invalid local Workstation configuration.");
+        for index in [2, 3, 7, 11, 17] { protected.push(path(index)?); }
         if let Some(tunnel) = &config.tunnel {
-            protected.extend([tunnel.profile_dir.clone(), tunnel.state_dir.clone(), tunnel.dpapi_key_path.clone()]);
+            protected.extend([tunnel.program.clone(), tunnel.profile_dir.clone(), tunnel.state_dir.clone(), tunnel.dpapi_key_path.clone()]);
         }
+        path(15)?
     } else {
+        if runtime.operator.is_configured() {
+            return Err(error("Updates require the local owning panel, not a legacy attached panel."));
+        }
         let s = runtime.settings.lock().map_err(|_| "Local settings unavailable.")?;
-        protected.extend([&s.workspace, &s.database_path, &s.settings_dir, &s.lifecycle_dir, &s.oauth_state_dir].into_iter()
+        protected.extend([&s.workspace, &s.database_path, &s.lifecycle_dir, &s.oauth_state_dir].into_iter()
             .filter(|value| !value.is_empty()).map(PathBuf::from));
-    }
+        PathBuf::from(&s.settings_dir)
+    };
+    // Workstation file capabilities protect the entire configured settings directory.
+    let root = verify_private_dir(&settings).map_err(|_| "Updates require a private operator settings directory.")?.join("updates");
+    let comparable = physical(&root)?;
     for p in protected {
         let p = physical(&p)?;
         if comparable.starts_with(&p) || p.starts_with(&comparable) { return Err(error("Update folder overlaps configured Workstation data.")); }
     }
-    if create && !runtime.config_root.exists() {
-        ensure_private_dir(&runtime.config_root).map_err(|_| "Cannot create local application folder.")?;
-    }
     Ok(root)
 }
 pub(crate) fn check(runtime: &AppRuntime) -> Result<Option<UpdateOffer>, String> {
-    Ok(discover(&client()?, &update_root(runtime, false)?)?.map(|update| update.offer))
+    Ok(discover(&client()?, &update_root(runtime)?)?.map(|update| update.offer))
 }
 pub(crate) fn download(runtime: &AppRuntime, expected: &UpdateOffer) -> Result<UpdateDownload, String> {
-    let root = update_root(runtime, false)?;
+    let root = update_root(runtime)?;
     let client = client()?;
     let update = discover(&client, &root)?.filter(|u| &u.offer == expected).ok_or("Release changed; check again before downloading.")?;
-    let root = update_root(runtime, true)?;
+    let root = update_root(runtime)?;
     let response = request(&client, &asset_url(&format!("v{}", update.offer.version), &update.offer.name), true, Duration::from_secs(300))?;
     if response.content_length().is_some_and(|bytes| bytes != update.offer.bytes) { return Err(error("Download length differs from signed package.")); }
     let directory = stage_verified(&root, &update, response)?;

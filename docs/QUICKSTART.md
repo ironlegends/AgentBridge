@@ -95,7 +95,7 @@ Quit before `-Action Uninstall`. It removes the verified packages and retains pr
 
 ### Application updates
 
-In stable desktop builds with **Settings → Application updates**, check for a newer signed release, then select **Download update** to stage the exact platform archive and its signed metadata. Nothing is downloaded automatically, installed, restarted or elevated. Older releases without the signed update index still require manual downloads.
+In stable desktop builds with **Settings → Application updates**, check for a newer signed release, then select **Download update** to stage the exact platform archive and its signed metadata under the owning panel’s verified private operator settings directory. Legacy attached panels cannot stage updates. Nothing is downloaded automatically, installed, restarted or elevated. Older releases without the signed update index still require manual downloads.
 
 Open the staged folder, quit Agent Bridge normally, and verify the detached signature and archive checksum again before installation. On Windows use the authenticated managed Update instructions above, or extract a new portable directory. On macOS extract the verified application and follow local Gatekeeper policy. On Ubuntu install the verified Debian package through the package manager. Keep existing private paths, selected provider directories and compatible OAuth grants. A changed Core schema needs offline migration; a changed authorized capability selection needs fresh consent. Neither rollback nor an update restores revoked OAuth grants or rearms STOP.
 

@@ -75,21 +75,30 @@ fn signed_index_binds_every_desktop_to_the_stable_release() {
     assert_eq!(hex::encode(sha2::Sha256::digest(release_key().unwrap())), "9acf8a338d3d91e9915971cfee297e1fb748050348c0da0b821844f32169693c");
 }
 
+struct PrivateFixture(PathBuf);
+impl Drop for PrivateFixture {
+    fn drop(&mut self) { let _ = fs::remove_dir_all(&self.0); }
+}
+impl PrivateFixture {
+    fn new() -> Self {
+        #[cfg(unix)]
+        let base = fs::canonicalize(std::env::var_os("HOME").unwrap()).unwrap();
+        #[cfg(windows)]
+        let base = fs::canonicalize(std::env::temp_dir()).unwrap();
+        #[cfg(windows)]
+        let base = PathBuf::from(base.to_str().unwrap().strip_prefix(r"\\?\").unwrap_or(base.to_str().unwrap()));
+        let mut nonce = [0; 16];
+        SystemRandom::new().fill(&mut nonce).unwrap();
+        let root = Self(base.join(format!("ab-release-update-{}", hex::encode(nonce))));
+        ensure_private_dir(&root.0).unwrap();
+        root
+    }
+}
+
 #[test]
 fn staged_update_retains_signed_bytes_and_refuses_bad_payload_or_replay() {
-    use agent_bridge_lifecycle::private_store::ensure_private_dir;
-    struct Fixture(std::path::PathBuf);
-    impl Drop for Fixture { fn drop(&mut self) { let _ = fs::remove_dir_all(&self.0); } }
-    #[cfg(unix)]
-    let base = fs::canonicalize(std::env::var_os("HOME").unwrap()).unwrap();
-    #[cfg(windows)]
-    let base = fs::canonicalize(std::env::temp_dir()).unwrap();
-    #[cfg(windows)]
-    let base = PathBuf::from(base.to_str().unwrap().strip_prefix(r"\\?\").unwrap_or(base.to_str().unwrap()));
-    let mut nonce = [0; 16];
-    SystemRandom::new().fill(&mut nonce).unwrap();
-    let root = Fixture(base.join(format!("ab-release-update-{}", hex::encode(nonce))));
-    let root_path = ensure_private_dir(&root.0).unwrap();
+    let root = PrivateFixture::new();
+    let root_path = root.0.clone();
     let key = signing_key();
     let update = verify_update(signed(&key, index(), ""), key.public_key().as_ref(), TAG, WINDOWS, CURRENT).unwrap().unwrap();
     let wrong = vec![b'x'; PAYLOAD.len()];
@@ -126,4 +135,44 @@ fn update_discovery_restricts_stable_tags_and_cdn_redirects() {
         "https://user@release-assets.githubusercontent.com/object", "https://release-assets.githubusercontent.com:8443/object", "https://127.0.0.1/object"] {
         assert!(!allowed_asset_redirect(&url::Url::parse(bad).unwrap()), "{bad}");
     }
+}
+
+#[test]
+fn update_storage_uses_only_private_owner_settings_and_refuses_overlap() {
+    use crate::state::{save_settings_to_disk, PanelSettings};
+    let fixture = PrivateFixture::new();
+    let app = fixture.0.join("app");
+    let settings = ensure_private_dir(&fixture.0.join("settings")).unwrap();
+    let stage = settings.join("updates");
+    let path = |name: &str| fixture.0.join(name).display().to_string();
+    let mut cached = PanelSettings { settings_dir: path("settings"), workspace: path("project"),
+        database_path: path("db/missions.sqlite"), lifecycle_dir: path("lifecycle"),
+        oauth_state_dir: path("oauth"), ..PanelSettings::default() };
+    save_settings_to_disk(&app, &cached).unwrap();
+    assert_eq!(update_root(&AppRuntime::new(app.clone())).unwrap(), stage);
+    assert!(!stage.exists());
+
+    cached.workspace = path("settings");
+    save_settings_to_disk(&app, &cached).unwrap();
+    assert!(update_root(&AppRuntime::new(app.clone())).is_err());
+    cached.workspace = path("project");
+    save_settings_to_disk(&app, &cached).unwrap();
+    fs::write(app.join("operator-connection.json"), "{}").unwrap();
+    assert!(update_root(&AppRuntime::new(app.clone())).is_err());
+
+    // The native owning panel uses its validated configuration, not the legacy cache.
+    let native = ensure_private_dir(&fixture.0.join("native-settings")).unwrap().join("updates");
+    let mut args = vec!["gemini".into(), "workstation".into(), path("db/missions.sqlite"), path("oauth"),
+        "https://workstation.example.invalid".into(), "18855".into(), "--project".into(), path("project"),
+        "--profile".into(), "read-only".into(), "--missions-state".into(), path("missions"),
+        "--missions-origin".into(), "https://missions.example.invalid".into(), "--settings-dir".into(),
+        path("native-settings"), "--lifecycle-dir".into(), path("lifecycle")];
+    let config = app.join("workstation-app.json");
+    fs::write(&config, json!({"version":1,"arguments":&args}).to_string()).unwrap();
+    assert_eq!(update_root(&AppRuntime::new(app.clone())).unwrap(), native);
+    args[7] = path("native-settings");
+    fs::write(&config, json!({"version":1,"arguments":args}).to_string()).unwrap();
+    assert!(update_root(&AppRuntime::new(app.clone())).is_err());
+    assert!(!native.exists());
+    assert!(!app.join("updates").exists());
 }
