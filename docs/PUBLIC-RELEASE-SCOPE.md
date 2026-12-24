@@ -4,7 +4,7 @@ This document defines the minimum supported release boundary, not a claim that t
 
 ## Target
 
-Agent Bridge 2.10.0 targets Windows 10/11 x64, macOS Apple Silicon and Ubuntu 24.04 x64. Qualify the desktop and standalone CLI on each native system. Windows ships ZIPs. The [Unix packager](../scripts/rust/package-desktop-unix.md) reuses the verified desktop companion for each standalone CLI tarball. The local Tauri app runs as a standard interactive user and can own the MCP listener. Only Windows manages a tunnel. See the [platform matrix](UNIX-PARITY.md#capability-matrix) for operation-level limits.
+The Agent Bridge 2.11.0 candidate targets Windows 10/11 x64, macOS Apple Silicon and Ubuntu 24.04 x64. Qualify the desktop and standalone CLI on each native system. Windows ships ZIPs. The [Unix packager](../scripts/rust/package-desktop-unix.md) reuses the verified desktop companion for each standalone CLI tarball. The local Tauri app runs as a standard interactive user and can own the MCP listener. Only Windows manages a tunnel. See the [platform matrix](UNIX-PARITY.md#capability-matrix) for operation-level limits.
 
 | Capability | Release boundary |
 | --- | --- |
@@ -37,6 +37,7 @@ Agent Bridge follows Semantic Versioning 2.0.0. The public API is the documented
 | `2.8.0` | Durable mission Tasks and confirmations, polling and opt-in webhooks, documentary Skills, read-only Apps, outbound `rmcp` 3.13.0, trace context and isolated ChatGPT CIMD. [Upgrade and rollback](RELEASE-v2.8.0.md#upgrade-and-rollback). |
 | `2.9.0` | Pinned CIMD clients with unified Windows profiles, Code Mode and usage history, signed Unix stdio mission actors and service controls. [Upgrade and rollback](RELEASE-v2.9.0.md#upgrade-and-rollback). |
 | `2.10.0` | [Portable Workstations](WORKSTATION-MODES.md#generate-and-check-unified-v1json-locally), standalone CLI downloads for all three targets, approval IDs, recovery and restricted launch fixes. [Upgrade and rollback](../CHANGELOG.md#upgrade-and-rollback). |
+| `2.11.0` | [Cua Driver 0.85.0 candidate](RELEASE-v2.11.0.md): pinned desktop worker, explicit foreground consent and Windows catalogue resealing. Pending native qualification and publication. |
 | `3.0.0` | Removals or changes that break the 2.x public API. |
 
 A 2.x minor release adds or deprecates; it does not remove. A deprecated option keeps working and prints a notice on stderr until the next major release. The browser Learn reader options are deprecated in 2.1.0 and reserved for removal in 3.0.0.
