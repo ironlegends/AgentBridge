@@ -6,6 +6,8 @@ mod native_tunnel;
 #[cfg(windows)]
 mod native_windows;
 mod operator_connection;
+#[cfg(test)]
+mod release_update;
 mod state;
 mod status_card;
 mod supervisor;
