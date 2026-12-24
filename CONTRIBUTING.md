@@ -8,7 +8,7 @@ Thank you for your interest in contributing to **Agent Bridge**!
 - Current stable Rust toolchain with Clippy, matching the CI configuration (Edition 2021)
 - Git
 - Python 3 for the release, packaging and repository-hygiene scripts and their tests in `scripts/rust`
-- Node.js for the dependency-free desktop frontend state tests (`node --test`); it is a development tool only, never a runtime dependency
+- System Node.js is a development-only tool for the dependency-free desktop frontend state tests (`node --test`); the optional pinned browser worker bundles its own runtime
 - Google Chrome at a qualified standard installation for native browser tests; Unix CI requires those tests to run.
 - Linux native window tests: Xvfb, XKB utilities and base fonts (the fixture uses a disposable display).
 
