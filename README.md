@@ -111,6 +111,7 @@ For [Windows UI automation](docs/TOOLS.md#9-scoped-desktop-ui-up-to-4-tools), ex
 
 | Track | Scope | Notes |
 |---|---|---|
+| `2.11.0` candidate | [Candidate notes](docs/RELEASE-v2.11.0.md) | Pinned Cua Driver 0.85.0, experimental desktop operations; pending qualification and publication. |
 | Release `v2.8.0` | [Release notes](docs/RELEASE-v2.8.0.md) · [Downloads](https://github.com/ironlegends/AgentBridge/releases/tag/v2.8.0) · [Changelog](CHANGELOG.md) | Durable Tasks and confirmations, Events, Skills, Apps, trace context and an isolated ChatGPT CIMD pilot. Back up audit history before downgrading. |
 | `v2.7.0` | [Release notes](docs/RELEASE-v2.7.0.md) · [Downloads](https://github.com/ironlegends/AgentBridge/releases/tag/v2.7.0) | Worker invitations, late Gemini pickup recovery and ChatGPT registration fix. |
 | `v2.6.0` | [Release notes](docs/RELEASE-v2.6.0.md) · [Downloads](https://github.com/ironlegends/AgentBridge/releases/tag/v2.6.0) | Manifest commands and opt-in read batches. |

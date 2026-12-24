@@ -2,8 +2,13 @@
 
 User-visible changes are grouped by version and dated using the UTC publication date. Prereleases are identified explicitly. See each tagged GitHub release for downloads, checksums, qualification, and limitations.
 
-## [Unreleased]
+## [2.11.0] - Pending publication
 
+[Candidate notes](docs/RELEASE-v2.11.0.md)
+
+- Migrate supported desktop window operations to the pinned Cua Driver 0.85.0 worker on Windows x64, Linux X11 x64 and macOS arm64. WinApp is no longer an input engine in these routes. [#194](https://github.com/ironlegends/AgentBridge/pull/194)
+- Windows Virtual Desktop leases offer observation and wait only. Scoped foreground actions require explicit local opt-in and a separate fresh observation. Linux Wayland/XWayland is refused; macOS interactive TCC and window effects remain unqualified. Desktop operation support remains experimental pending exact package qualification.
+- Windows catalogue seals change for the observation-only contract; preserve the previous manifest and reauthorize only the new reviewed selection. Portable and web-code seals are unchanged.
 - The CLI and native desktop use the same outbound MCP SDK pin, rmcp 3.15.0.
 
 ## [2.10.0] - 2026-12-15
