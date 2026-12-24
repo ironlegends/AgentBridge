@@ -112,7 +112,7 @@ python3 scripts/rust/check_gateway_boundary.py --repo .
 Pass `--fetch` to `scripts/rust/check_dependency_sync.py` when refreshing the Cargo cache (as `quick-rust` does in CI). `repository_hygiene.py` requires matching product versions in the CLI and desktop Cargo
 manifests and no `version` field in `app/src-tauri/tauri.conf.json`.
 
-When changing crate dependencies, also run `python3 scripts/rust/check_gateway_boundary.py --repo .` after `cargo fetch --locked`. It checks the direct gateway-to-missions boundary; it is not a general dependency-layer checker.
+The gateway-boundary check uses locked Cargo metadata offline and checks the direct gateway-to-missions dependency; it is not a general dependency-layer checker.
 
 Build the standalone release binary:
 
