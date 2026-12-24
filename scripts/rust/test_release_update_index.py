@@ -59,6 +59,7 @@ class UpdateIndex(unittest.TestCase):
         reject('Invalid promotion fields'); save_promotion()
         native,report,archive=records[0]; native['status']='cross-compiled'; rebind(0,native,report)
         reject('not native-tested'); native['status']='native-tested'; rebind(0,native,report)
+        assert manifest is not None
         original=archive.read_bytes()
         with zipfile.ZipFile(archive,'w') as z:
             z.writestr(archive.stem+'/release-manifest.json',manifest); z.writestr(archive.stem+'/agent-bridge-desktop-app.exe',b'swapped GUI')

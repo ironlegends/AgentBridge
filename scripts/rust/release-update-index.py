@@ -100,6 +100,8 @@ def build_index(promotion_path, repo):
         packages.append({"target": target, "name": name, "bytes": before[2], "sha256": sha})
     if any(fingerprint(path) != before for _, path, before in candidates.values()):
         raise ValueError("desktop archive changed during index generation")
+    if identity is None:
+        raise ValueError("Missing desktop release identity")
     return {"schema": 1, "channel": "stable", **identity, "packages": packages}
 
 
