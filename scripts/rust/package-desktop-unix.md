@@ -80,6 +80,16 @@ The script builds an unpublished archive, extracts it using the host-native arch
 
 It then launches the **extracted GUI executable**, without arguments, and requires two consecutive observations of the same visible window owned by the launched PID while that process remains alive. `smoke.proof` records the actual owner PID and both observed window IDs and metadata. On macOS the proof consists of CoreGraphics onscreen status, layer 0 and observed X/Y/Width/Height bounds in screen points within the panel size constraints; the title is not inspected or asserted. On Linux the proof consists of X11 window ID, owner PID, exact `Agent Bridge` title and matching title property, and `IsViewable` map state. The receipt's `smoke.method` distinguishes the two methods. It does not click, enroll, grant consent, call gateway controls, or run the CLI as a substitute for the GUI. On success it stops the owned smoke process group, rechecks the extracted payload, archive digest, frontend inventory/hashes, source identity and compiler, and binds both smoke executable hashes to the packaged identities before exclusively publishing the directory. On failure, no release directory is published. This is a graphical startup smoke, not an IPC, install/rollback, shutdown lifecycle or full operation-matrix qualification.
 
+## Signed desktop update index
+
+Before signing a future stable release, use the existing private native promotion manifest from the clean exact candidate checkout:
+
+```sh
+python3 -B scripts/rust/release-update-index.py --promotion /private/proof/promotion.json --output /private/proof/update-v1.json
+```
+
+The generator invokes the native promotion gate and binds the three verified desktop archive hashes, platform, version, full source identity and Core schema. Add only the resulting `update-v1.json` to the existing `sign-release.ps1 -ArchivePaths` list before signing the checksums; publish it alongside the signed archives. Never publish the private promotion evidence, and do not produce or sign an index if qualification is incomplete. This does not replace the existing installer or its local consent.
+
 ## Verify downloaded CLI archives
 
 The desktop and standalone CLI include the logo at `app/ui/agent-bridge.svg` relative to the README. The verifier requires that file when the README references it. Older archives without that reference keep their original inventory.
