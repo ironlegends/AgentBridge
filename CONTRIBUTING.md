@@ -106,6 +106,7 @@ From the repository root, run the repository-hygiene, documentary-fact, and depe
 python3 scripts/rust/repository_hygiene.py --repo .
 python3 scripts/rust/check_doc_facts.py --repo .
 python3 scripts/rust/check_dependency_sync.py --repo .
+python3 scripts/rust/check_gateway_boundary.py --repo .
 ```
 
 Pass `--fetch` to `scripts/rust/check_dependency_sync.py` when refreshing the Cargo cache (as `quick-rust` does in CI). `repository_hygiene.py` requires matching product versions in the CLI and desktop Cargo

@@ -52,6 +52,8 @@ jobs:
           node-version: "26"
       - name: Verify locked Rust lockfiles, dependency notices, and Unix review matrix
         run: python3 scripts/rust/check_dependency_sync.py --repo . --fetch
+      - name: Verify the stateless gateway boundary
+        run: python3 scripts/rust/check_gateway_boundary.py --repo .
       - name: Check workspace targets with Clippy (locked)
         run: cargo clippy --locked --workspace --all-targets
       - name: Deny warnings in the clean portable crates (locked)
