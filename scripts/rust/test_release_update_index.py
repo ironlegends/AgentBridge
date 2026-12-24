@@ -1,94 +1,77 @@
 from pathlib import Path
 import hashlib,json,subprocess,sys,tempfile,unittest,zipfile
+import test_qualification_inventory as existing
 
 SCRIPT=Path(__file__).with_name('release-update-index.py')
-SOURCE={'commit':'a'*40,'tree':'b'*40}
 VERSION='2.12.0'
-TARGETS=('x86_64-pc-windows-msvc','aarch64-apple-darwin','x86_64-unknown-linux-gnu')
-NAMES=('agent-bridge-2.12.0-windows-x64-aaaaaaaaaaaa.zip',
-       'agent-bridge-desktop-2.12.0-aarch64-apple-darwin-aaaaaaaaaaaa.zip',
-       'agent-bridge-desktop-2.12.0-x86_64-unknown-linux-gnu-aaaaaaaaaaaa.deb')
+TARGETS=('x86_64-pc-windows-msvc','x86_64-unknown-linux-gnu','aarch64-apple-darwin')
 
-def digest(path):
-    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+def digest(path): return hashlib.sha256(path.read_bytes()).hexdigest()
+
 
 class UpdateIndex(unittest.TestCase):
-    def test_only_exact_stable_desktop_packages_form_the_index(self):
-        with tempfile.TemporaryDirectory() as temp:
-            root=Path(temp); archives=[root/name for name in NAMES]
-            def metadata(target):
-                return {'schema':1,'source':SOURCE,'version':VERSION,'core_schema_version':8,
-                        'build':{'target':target,'release_channel':'stable','profile':'release','locked':True,'offline':True}}
-            windows_manifest=json.dumps({**metadata(TARGETS[0]),'application':'agent-bridge-desktop-app',
-                'binary':{'path':'agent-bridge-desktop-app.exe','sha256':hashlib.sha256(b'GUI').hexdigest()},
-                'core_inspector':{'path':'agent-bridge.exe','sha256':hashlib.sha256(b'CLI').hexdigest()}}).encode()
-            def write_windows(gui=b'GUI'):
-                prefix=archives[0].stem+'/'
-                with zipfile.ZipFile(archives[0],'w') as archive:
-                    archive.writestr(prefix+'release-manifest.json',windows_manifest)
-                    archive.writestr(prefix+'agent-bridge-desktop-app.exe',gui)
-                    archive.writestr(prefix+'agent-bridge.exe',b'CLI')
-            write_windows()
-            windows_build=root/'windows-build.json'
-            desktop={'archive':str(archives[0]),'sha256':digest(archives[0]),'manifest_sha256':hashlib.sha256(windows_manifest).hexdigest()}
-            windows_build.write_text(json.dumps({'status':'packaged','source':SOURCE,**desktop}),encoding='utf-8')
-            windows_qualification=root/'windows-package-receipt.json'
-            windows_qualification.write_text(json.dumps({'state':'packages-and-preflight-passed-not-promoted','head':SOURCE['commit'],
-                'tree':SOURCE['tree'],'channel':'stable','exit_code':0,'desktop':{**desktop,'build_receipt_sha256':digest(windows_build),
-                'gui_sha256':hashlib.sha256(b'GUI').hexdigest(),'cli_sha256':hashlib.sha256(b'CLI').hexdigest()}}),encoding='utf-8')
-            receipts=[]
-            for i in (1,2):
-                archives[i].write_bytes(f'exact {TARGETS[i]} fixture'.encode())
-                receipt=root/(str(i)+'-receipt.json'); receipts.append(receipt)
-                receipt.write_text(json.dumps({**metadata(TARGETS[i]),'status':'packaged','release_status':'candidate',
-                    'archive':NAMES[i],'sha256':digest(archives[i]),'smoke':{'result':'pass','companion':{'result':'pass','exit_code':0,'stdout':'agent-bridge 2.12.0\n'}}}),encoding='utf-8')
-            promotion=root/'staged-assets.json'
-            promotion.write_text(json.dumps({'candidate':SOURCE['commit'],'tree':SOURCE['tree'],
-                'status':'eight-archives-staged-and-rehashed-not-promoted','missing_windows':[],
-                'assets':[{'file':p.name,'sha256':digest(p),'size':p.stat().st_size} for p in archives]}),encoding='utf-8')
-            out=root/'update-v1.json'
-            args=[sys.executable,'-B',str(SCRIPT),'--windows',str(archives[0]),'--windows-receipt',str(windows_build),
-                '--windows-qualification',str(windows_qualification),'--promotion',str(promotion),
-                '--macos',str(archives[1]),'--macos-receipt',str(receipts[0]),'--linux',str(archives[2]),'--linux-receipt',str(receipts[1]),'--output',str(out)]
-            def run(): return subprocess.run(args,capture_output=True,text=True,timeout=15)
-            result=run()
-            self.assertEqual(result.returncode,0,result.stderr)
-            index=json.loads(out.read_bytes())
-            self.assertEqual(index,{'schema':1,'version':VERSION,'channel':'stable','source':SOURCE,'core_schema_version':8,
-                'packages':[{'target':target,'name':name,'bytes':p.stat().st_size,'sha256':digest(p)} for target,name,p in zip(TARGETS,NAMES,archives)]})
-            original=out.read_bytes(); self.assertNotEqual(run().returncode,0); self.assertEqual(out.read_bytes(),original)
-            out.unlink()
-            good=receipts[0].read_bytes(); data=json.loads(good)
-            for key,value in [('source',{'commit':'c'*40,'tree':'b'*40}),('build',{**data['build'],'release_channel':'development'}),('sha256','0'*64),('smoke',{'result':'failed'})]:
-                with self.subTest(key=key):
-                    receipts[0].write_text(json.dumps({**data,key:value}),encoding='utf-8')
-                    self.assertNotEqual(run().returncode,0)
-                    self.assertFalse(out.exists())
-            receipts[0].write_bytes(good)
-            good=promotion.read_bytes(); pending=json.loads(good); pending['missing_windows']=['missing proof']
-            promotion.write_text(json.dumps(pending),encoding='utf-8')
-            result=run(); self.assertIn('promotion qualification is incomplete',result.stderr)
-            self.assertNotEqual(result.returncode,0); self.assertFalse(out.exists())
-            promotion.write_bytes(good)
-            original_windows=archives[0].read_bytes(); write_windows(b'swapped GUI')
-            changed=json.loads(good); changed['assets'][0].update(sha256=digest(archives[0]),size=archives[0].stat().st_size)
-            promotion.write_text(json.dumps(changed),encoding='utf-8')
-            result=run(); self.assertIn('Windows archive differs from its exact build and qualification receipts',result.stderr)
-            self.assertNotEqual(result.returncode,0); self.assertFalse(out.exists())
-            archives[0].write_bytes(original_windows); promotion.write_bytes(good)
-            with zipfile.ZipFile(archives[0],'a') as archive: archive.writestr('release-manifest.json',windows_manifest)
-            result=run(); self.assertIn('Windows release manifest missing or ambiguous',result.stderr)
-            self.assertNotEqual(result.returncode,0); self.assertFalse(out.exists())
-            archives[0].write_bytes(original_windows)
-            good=windows_build.read_bytes(); wrong=json.loads(good); wrong['manifest_sha256']='0'*64
-            windows_build.write_text(json.dumps(wrong),encoding='utf-8')
-            qualification_before=windows_qualification.read_bytes(); qualification=json.loads(qualification_before)
-            qualification['desktop'].update(manifest_sha256='0'*64,build_receipt_sha256=digest(windows_build))
-            windows_qualification.write_text(json.dumps(qualification),encoding='utf-8')
-            result=run(); self.assertIn('Windows archive differs from its exact build and qualification receipts',result.stderr)
-            self.assertNotEqual(result.returncode,0); self.assertFalse(out.exists())
-            windows_build.write_bytes(good); windows_qualification.write_bytes(qualification_before)
-            archives[1].write_bytes(b'changed archive')
-            self.assertNotEqual(run().returncode,0); self.assertFalse(out.exists())
+    def test_index_requires_exact_native_promotion_and_archives(self):
+        source=tempfile.TemporaryDirectory(); self.addCleanup(source.cleanup)
+        repo=Path(source.name).resolve()
+        def git(*args): return subprocess.check_output(['git','-C',str(repo),*args],text=True).strip()
+        git('init','-q'); (repo/'README').write_text('fixture',encoding='utf-8'); git('add','README')
+        git('-c','user.name=fixture','-c','user.email=fixture@example.invalid','-c','commit.gpgsign=false','commit','-qm','fixture')
+        candidate,tree=git('rev-parse','HEAD'),git('rev-parse','HEAD^{tree}')
+        previous=existing.CANDIDATE; existing.CANDIDATE=candidate
+        fixture=existing.QualificationGateTests(); fixture.setUp(); self.addCleanup(fixture.doCleanups)
+        try: promotion=fixture.promotion_fixture(tree)
+        finally: existing.CANDIDATE=previous
+        root=fixture.root.resolve(); promotion_path=root/'promotion.json'; out=root/'update-v1.json'
+        names=(f'agent-bridge-{VERSION}-windows-x64-{candidate[:12]}.zip',
+               f'agent-bridge-desktop-{VERSION}-{TARGETS[1]}-{candidate[:12]}.deb',
+               f'agent-bridge-desktop-{VERSION}-{TARGETS[2]}-{candidate[:12]}.zip')
+        manifest=None; records=[]
+        def save_promotion(): promotion_path.write_text(json.dumps(promotion),encoding='utf-8')
+        def rebind(i,native,report):
+            native['build_receipt']=fixture.proof(native['build_receipt']['file'],report)
+            promotion['platforms'][i]=fixture.proof(promotion['platforms'][i]['file'],native)
+            save_promotion()
+        for i,ref in enumerate(promotion['platforms']):
+            native=json.loads((root/ref['file']).read_bytes()); report=json.loads((root/native['build_receipt']['file']).read_bytes())
+            archive=root/names[i]; metadata={'schema':1,'version':VERSION,'core_schema_version':8}
+            if i==0:
+                manifest=json.dumps({**metadata,'source':report['source'],'build':{'target':TARGETS[i],'release_channel':'stable','profile':'release','locked':True,'offline':True},'application':'agent-bridge-desktop-app'}).encode()
+                with zipfile.ZipFile(archive,'w') as z:
+                    z.writestr(archive.stem+'/release-manifest.json',manifest); z.writestr(archive.stem+'/agent-bridge-desktop-app.exe',b'GUI')
+                report.update(archive=str(archive),sha256=digest(archive),manifest_sha256=hashlib.sha256(manifest).hexdigest())
+            else:
+                archive.write_bytes(f'exact {TARGETS[i]} fixture'.encode())
+                report.update(**metadata,archive=archive.name,sha256=digest(archive),release_status='candidate',
+                              smoke={'result':'pass','companion':{'result':'pass','exit_code':0,'stdout':'agent-bridge 2.12.0\n'}})
+            native['archive']={'file':archive.name,'sha256':digest(archive)}; rebind(i,native,report)
+            records.append((native,report,archive))
+        args=[sys.executable,'-B',str(SCRIPT),'--repo',str(repo),'--promotion',str(promotion_path),'--output',str(out)]
+        def run(): return subprocess.run(args,capture_output=True,text=True,timeout=15)
+        def reject(message):
+            result=run(); self.assertNotEqual(result.returncode,0); self.assertIn(message,result.stderr); self.assertFalse(out.exists())
+        result=run(); self.assertEqual(result.returncode,0,result.stderr)
+        self.assertEqual(json.loads(out.read_bytes()),{'schema':1,'version':VERSION,'channel':'stable','source':{'commit':candidate,'tree':tree},'core_schema_version':8,
+            'packages':[{'target':target,'name':p.name,'bytes':p.stat().st_size,'sha256':digest(p)} for target,(_,_,p) in zip(TARGETS,records)]})
+        before=out.read_bytes(); self.assertNotEqual(run().returncode,0); self.assertEqual(out.read_bytes(),before); out.unlink()
+        # A mutable staging checklist is not a native qualification.
+        promotion_path.write_text(json.dumps({'candidate':candidate,'tree':tree,'missing_windows':[],'assets':[]}),encoding='utf-8')
+        reject('Invalid promotion fields'); save_promotion()
+        native,report,archive=records[0]; native['status']='cross-compiled'; rebind(0,native,report)
+        reject('not native-tested'); native['status']='native-tested'; rebind(0,native,report)
+        original=archive.read_bytes()
+        with zipfile.ZipFile(archive,'w') as z:
+            z.writestr(archive.stem+'/release-manifest.json',manifest); z.writestr(archive.stem+'/agent-bridge-desktop-app.exe',b'swapped GUI')
+        reject('Archive differs from official packaging receipt'); archive.write_bytes(original)
+        # Even if a new report and native receipt bind the ZIP, a root-level manifest alias is invalid.
+        with zipfile.ZipFile(archive,'a') as z: z.writestr('release-manifest.json',manifest)
+        archive_hash=digest(archive); native['archive']['sha256']=archive_hash; report['sha256']=archive_hash; rebind(0,native,report)
+        reject('Windows release manifest missing or ambiguous')
+        archive.write_bytes(original); native['archive']['sha256']=digest(archive); report['sha256']=digest(archive); rebind(0,native,report)
+        native,report,_=records[1]; report['core_schema_version']=9; rebind(1,native,report)
+        reject('desktop packages disagree on release identity')
+        report['core_schema_version']=8; rebind(1,native,report)
+        (repo/'README').write_text('changed',encoding='utf-8'); reject('Promotion requires the clean exact candidate checkout')
+
 
 if __name__=='__main__':unittest.main()
