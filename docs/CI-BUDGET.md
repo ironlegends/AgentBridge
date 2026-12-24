@@ -72,7 +72,7 @@ job is not release qualification. Recheck the exact candidate and full gate befo
 deployment; physical operator consent, interactive platform tests, signatures,
 installer/update/rollback evidence and final reboot gates remain separately
 required. Do not rerun the entire matrix to investigate a failing unit test.
-Use scoped tests and consolidate changes first. No self-hosted runner is required.
+Use scoped tests and consolidate changes first. The resolved gateway dependency check runs in the quick lane, not again in the full matrix: use the quick result for the exact candidate before full qualification. No self-hosted runner is required.
 
 ## Baseline (24 November 2026)
 

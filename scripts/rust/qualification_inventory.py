@@ -9,7 +9,7 @@ import argparse
 import hashlib
 import json
 import os
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 import re
 import stat
 import subprocess
@@ -121,9 +121,9 @@ def verify(plan, receipt, proof_root, expected_candidate):
         lines = content.splitlines()
         summaries = [line for line in lines if line.startswith("test result:")]
         names = [line for line in lines if line.startswith("test " + row["test"] + " ...")]
-        require(lines.count("running 1 test") == 1 and len(names) == 1
-                and len(summaries) == 1 and SUCCESS.fullmatch(summaries[0])
-                and not names[0].endswith("ignored"), f"Not an exact, nonignored passing test: {key}")
+        require(lines.count("running 1 test") == 1 and names == [f"test {row['test']} ... ok"]
+                and len(summaries) == 1 and SUCCESS.fullmatch(summaries[0]),
+                f"Not an exact, nonignored passing test: {key}")
         seen.add(key)
         log_names.add(row["log"])
     missing = sorted(set(required) - seen)
@@ -151,25 +151,30 @@ def bound_text(root, reference):
     return read_log(root, reference["file"], reference["sha256"])
 
 
-def archive_proof(root, artifact, build_receipt, build, platform):
+def archive_proof(root, artifact, report, platform):
     fields(artifact, ("file", "sha256"), "archive reference")
     digest_value(artifact["sha256"], SHA64, "archive digest")
     path, metadata = proof_path(root, artifact["file"])
     with path.open("rb") as handle:
         require(os.path.samestat(metadata, os.fstat(handle.fileno())), "Archive identity changed")
         actual = hashlib.file_digest(handle, "sha256").hexdigest()
-        require(actual == artifact["sha256"], "Archive digest mismatch")
+        require(actual == artifact["sha256"] == report.get("sha256") and report.get("status") == "packaged",
+                "Archive differs from official packaging receipt")
         if platform == "windows":
+            require(PureWindowsPath(report["archive"]).name == path.name, "Windows archive name differs")
             with zipfile.ZipFile(handle) as archive:
                 manifests = [i for i in archive.infolist() if i.filename.endswith("/release-manifest.json")]
                 require(len(manifests) == 1 and manifests[0].file_size <= LOG_LIMIT,
                         "Missing or ambiguous packaged release manifest")
-                require(hashlib.sha256(archive.read(manifests[0])).hexdigest() == build_receipt["sha256"],
-                        "Packaged release manifest differs from reviewed build")
+                raw = archive.read(manifests[0])
+                require(hashlib.sha256(raw).hexdigest() == report.get("manifest_sha256"),
+                        "Packaged release manifest differs from official report")
+                build = parse_json(raw)
+                require(build.get("source") == report.get("source"), "Windows build source differs from report")
         else:
-            require(build.get("status") == "packaged" and build.get("archive") == path.name
-                    and build.get("sha256") == actual, "Unix build receipt differs from archive")
-    return actual
+            require(report.get("archive") == path.name, "Unix archive name differs")
+            build = report
+    return actual, build
 
 
 def verify_promotion(promotion, proof_root, expected_candidate, expected_tree):
@@ -185,6 +190,10 @@ def verify_promotion(promotion, proof_root, expected_candidate, expected_tree):
     plan = parse_json(bound_text(root, promotion["plan"]))
     receipt = parse_json(bound_text(root, promotion["receipt"]))
     result = verify(plan, receipt, root, expected_candidate)
+    binary_platforms = {}
+    for suite in plan["suites"]:
+        require(binary_platforms.setdefault(suite["binary_sha256"], suite["platform"]) == suite["platform"],
+                "Test binary reused across platforms")
     reviews, reviewers = set(), set()
     require(isinstance(promotion["reviews"], list) and len(promotion["reviews"]) == 2, "Invalid reviews")
     for ref in promotion["reviews"]:
@@ -202,7 +211,7 @@ def verify_promotion(promotion, proof_root, expected_candidate, expected_tree):
     require(reviews == {"normal", "adversarial"}, "Missing independent review")
     targets = {"windows": "x86_64-pc-windows-msvc", "linux": "x86_64-unknown-linux-gnu",
                "macos": "aarch64-apple-darwin"}
-    artifacts, evidence_files = {}, set()
+    artifacts, evidence_digests = {}, set()
     require(isinstance(promotion["platforms"], list) and len(promotion["platforms"]) == len(targets),
             "Invalid native platform receipts")
     for ref in promotion["platforms"]:
@@ -221,15 +230,16 @@ def verify_promotion(promotion, proof_root, expected_candidate, expected_tree):
                 "Native inventory differs from tested suites")
         evidence = bound_text(root, native["evidence"])
         require(unique_names(native["commands"], "native commands") and evidence.strip()
-                and native["evidence"]["file"] not in evidence_files, "Missing or reused native operation evidence")
-        evidence_files.add(native["evidence"]["file"])
-        build = parse_json(bound_text(root, native["build_receipt"]))
+                and native["evidence"]["sha256"] not in evidence_digests, "Missing or reused native operation evidence")
+        evidence_digests.add(native["evidence"]["sha256"])
+        report = parse_json(bound_text(root, native["build_receipt"]))
+        actual, build = archive_proof(root, native["archive"], report, platform)
         require(build.get("source") == {"commit": expected_candidate, "tree": expected_tree}, "Build source differs")
         metadata = build.get("build", {})
         require(metadata.get("release_channel") == "stable" and metadata.get("target") == targets[platform]
                 and metadata.get("profile") == "release" and metadata.get("locked") is True and metadata.get("offline") is True,
                 "Development or mismatched build cannot be promoted")
-        artifacts[platform] = archive_proof(root, native["archive"], native["build_receipt"], build, platform)
+        artifacts[platform] = actual
     require(set(artifacts) == set(targets), "Missing native platform")
     return {**result, "tree": expected_tree, "platforms": sorted(artifacts), "archives": artifacts,
             "reviews": sorted(reviews), "status": "promotion-evidence-verified"}
@@ -250,12 +260,13 @@ def main():
             result = verify(load_json(args.plan), load_json(args.receipt), args.proof_root, args.candidate)
         else:
             require(args.plan is None and args.receipt is None, "Promotion binds its own plan and receipt")
-            repo, root = args.repo.resolve(), args.proof_root.resolve()
-            require(not root.is_relative_to(repo) and args.promotion.resolve().parent == root,
-                    "Promotion evidence must stay in the private proof directory outside the source checkout")
+            repo, root = args.repo.resolve(), args.proof_root.absolute()
             def git(*argv):
                 return subprocess.check_output(["git", "-C", str(repo), *argv], text=True).strip()
-            require(git("rev-parse", "HEAD") == args.candidate and not git("status", "--porcelain"),
+            require(Path(git("rev-parse", "--show-toplevel")).resolve() == repo, "Use the checkout root")
+            require(root.resolve() == root and not root.is_relative_to(repo) and args.promotion.absolute().parent == root,
+                    "Promotion evidence must stay in the private proof directory outside the source checkout")
+            require(git("rev-parse", "HEAD") == args.candidate and not git("status", "--porcelain", "--untracked-files=all"),
                     "Promotion requires the clean exact candidate checkout")
             path, metadata = proof_path(root, args.promotion.name)
             require(metadata.st_size <= LOG_LIMIT, "Promotion manifest exceeds size limit")
@@ -266,7 +277,7 @@ def main():
             tree = git("rev-parse", "HEAD^{tree}")
             result = verify_promotion(parse_json(raw), root, args.candidate, tree)
             require(git("rev-parse", "HEAD") == args.candidate and git("rev-parse", "HEAD^{tree}") == tree
-                    and not git("status", "--porcelain"), "Promotion source changed during verification")
+                    and not git("status", "--porcelain", "--untracked-files=all"), "Promotion source changed during verification")
             result["promotion_sha256"] = hashlib.sha256(raw).hexdigest()
     except (QualificationError, OSError, ValueError, TypeError, KeyError, AttributeError,
             subprocess.SubprocessError, zipfile.BadZipFile) as error:
