@@ -1,259 +1,210 @@
-name: Desktop Unix qualification
-run-name: Desktop Unix qualification — ${{ github.ref_name }}
-
-on:
-  pull_request:
-    branches: [main]
-    types: [opened, synchronize, reopened, ready_for_review, converted_to_draft]
-    paths:
-      - '.github/workflows/desktop-unix.yml'
-      - 'scripts/rust/**'
-      - 'app/**'
-      - 'rust/**'
-      - 'native/cua-patches/**'
-      - 'Cargo.toml'
-      - 'Cargo.lock'
-      - '.cargo/**'
-      - 'rust-toolchain*'
-      - '.gitattributes'
-      - 'README.md'
-      - 'LICENSE*'
-      - 'NOTICE*'
-      - 'licenses/**'
-      - 'docs/PUBLIC-RELEASE-SCOPE.md'
-  workflow_dispatch:
-    inputs:
-      release_channel:
-        description: Compiled channel (candidate only; no release publication)
-        type: choice
-        options: [development, stable]
-        default: development
-      prepare_cua:
-        description: Build the pinned Cua artifacts only (no Agent Bridge packaging or deployment)
-        type: boolean
-        default: false
-      cua_artifact_run_id:
-        description: Run ID of the reviewed prepare-cua artifacts to package (required for stable)
-        type: string
-        default: ''
-      cua_artifact_commit:
-        description: Exact Agent Bridge commit of the reviewed prepare-cua run
-        type: string
-        default: ''
-      expected_commit:
-        description: Optional exact 40-character SHA of the selected final tag or branch
-        type: string
-        default: ''
-
-concurrency:
-  group: ci-${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
-
+# QA-only ref; never merge this workflow or use its commit as the product source.
+name: Native proof QA (not release packaging)
+run-name: Native proof for frozen 2.11.0 source
+on: workflow_dispatch
 permissions:
   contents: read
   actions: read
-
+concurrency:
+  group: native-proof-${{ github.ref }}
+  cancel-in-progress: false
 env:
-  CARGO_TERM_COLOR: always
-
+  PRODUCT_SHA: f954f6930bf46957889db2762b1d4a49fd65af3d
+  PRODUCT_TREE: 2d7d9ee2f71855730c2ef6049b615e73c0ec1a41
+  CUA_RUN_ID: '51465452172'
+  CUA_BUILD_SHA: dda053421940c5253ed1badf4824a75ce78297b2
+  CARGO_BUILD_JOBS: '2'
+  CARGO_PROFILE_DEV_DEBUG: '0'
+  CARGO_PROFILE_TEST_DEBUG: '0'
+  CARGO_INCREMENTAL: '0'
+  CARGO_TERM_COLOR: never
 jobs:
-  desktop-unix:
-    name: Desktop qualification (${{ matrix.platform }})
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 75
+  native-proof:
     strategy:
       fail-fast: false
       matrix:
         include:
-          - os: macos-15
-            platform: macos-arm64
-            target: aarch64-apple-darwin
-            arch: arm64
           - os: ubuntu-24.04
-            platform: linux-x64
+            platform: linux
             target: x86_64-unknown-linux-gnu
-            arch: x86_64
-
+          - os: macos-15
+            platform: macos
+            target: aarch64-apple-darwin
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
     steps:
-      # Default checkout intentionally tests the PR merge SHA, not the PR head.
-      # Dispatch on the final tag/ref to qualify that exact source instead.
-      - name: Checkout repository
-        uses: actions/checkout@v7
+      - uses: actions/checkout@v7
         with:
+          ref: ${{ env.PRODUCT_SHA }}
           persist-credentials: false
-
-      - name: Verify checked-out source
+      - name: Verify product and native host identity
         shell: bash
-        env:
-          EXPECTED_COMMIT: ${{ inputs.expected_commit }}
         run: |
-          actual="$(git rev-parse HEAD)"
-          test "$actual" = "$GITHUB_SHA"
-          if [[ -n "$EXPECTED_COMMIT" ]]; then
-            [[ "$EXPECTED_COMMIT" =~ ^[0-9a-f]{40}$ ]]
-            test "$actual" = "$EXPECTED_COMMIT"
-          fi
-          printf 'Event: %s\nRef: %s\nChecked-out commit: %s\n' "$GITHUB_EVENT_NAME" "$GITHUB_REF" "$actual"
-
-      - name: Install Rust stable toolchain
-        uses: dtolnay/rust-toolchain@stable
-
-      - name: Install Tauri v2 and X11 dependencies (Linux)
+          test "$GITHUB_SHA" != "$PRODUCT_SHA"
+          test "$(git rev-parse HEAD)" = "$PRODUCT_SHA"
+          test "$(git rev-parse 'HEAD^{tree}')" = "$PRODUCT_TREE"
+          test -z "$(git status --porcelain --untracked-files=all)"
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Install native X11 fixture tools (Linux)
         if: runner.os == 'Linux'
         shell: bash
         run: |
-          # The hosted runner's Microsoft feed has returned 403. Preserve other entries.
-          sudo find /etc/apt/sources.list.d -maxdepth 1 -type f -name microsoft-prod.list \
-            -exec sed -Ei '\|^\s*deb(-src)?\s+(\[[^]]+\]\s+)?https?://packages\.microsoft\.com/|d' {} +
-          for attempt in 1 2 3; do
-            sudo apt-get update -qq && sudo apt-get install -y --no-install-recommends \
-              build-essential binutils dpkg-dev curl wget file pkg-config \
-              libgtk-3-dev libwebkit2gtk-4.1-dev libxdo-dev libssl-dev \
-              libx11-dev libxi-dev libxtst-dev libxext-dev libwayland-dev libxkbcommon-dev \
-              libayatana-appindicator3-dev librsvg2-dev \
-              libwebkit2gtk-4.1-0 libayatana-appindicator3-1 \
-              xvfb xauth x11-xkb-utils xfonts-base openbox x11-utils dbus-daemon dbus-x11 && break
-            [ "$attempt" -lt 3 ] || exit 1
-            sleep 30
-          done
-
-      - name: Prepare pinned Cua candidate only
-        if: inputs.prepare_cua == true
-        shell: bash
-        env:
-          CUA_TARGET: ${{ matrix.target }}
-        run: |
-          python3 scripts/rust/prepare-cua.py prepare --target "$CUA_TARGET" \
-            --run-id "$GITHUB_RUN_ID" --builder-commit "$GITHUB_SHA" --artifact-dir "$RUNNER_TEMP/cua-input"
-
-      - name: Upload Cua runtime and source receipt
-        if: inputs.prepare_cua == true
-        uses: actions/upload-artifact@v7
-        with:
-          name: cua-${{ matrix.platform }}-${{ github.run_id }}
-          path: ${{ runner.temp }}/cua-input
-          if-no-files-found: error
-
-      - name: Attest the exact Cua artifact workflow run
-        if: inputs.prepare_cua != true && inputs.cua_artifact_run_id != ''
+          if ! command -v Xvfb >/dev/null || ! command -v convert >/dev/null; then
+            sudo find /etc/apt/sources.list.d -maxdepth 1 -type f -name microsoft-prod.list \
+              -exec sed -Ei '\|^\s*deb(-src)?\s+(\[[^]]+\]\s+)?https://packages\.microsoft\.com/|d' {} +
+            sudo apt-get update -qq
+            sudo apt-get install -y --no-install-recommends xvfb x11-xkb-utils xfonts-base imagemagick
+          fi
+      - name: Attest reviewed Linux Cua producer
+        if: runner.os == 'Linux'
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
-          CUA_RUN_ID: ${{ inputs.cua_artifact_run_id }}
-          CUA_BUILD_SHA: ${{ inputs.cua_artifact_commit }}
         run: |
-          [[ "$CUA_RUN_ID" =~ ^[0-9]+$ && "$CUA_BUILD_SHA" =~ ^[0-9a-f]{40}$ ]]
           gh api "repos/$GITHUB_REPOSITORY/actions/runs/$CUA_RUN_ID" | python3 -c '
           import json, os, sys
           r = json.load(sys.stdin)
           assert r["head_repository"]["full_name"] == os.environ["GITHUB_REPOSITORY"]
-          assert str(r["id"]) == os.environ["CUA_RUN_ID"]
-          assert r["head_sha"] == os.environ["CUA_BUILD_SHA"]
+          assert str(r["id"]) == os.environ["CUA_RUN_ID"] and r["head_sha"] == os.environ["CUA_BUILD_SHA"]
           assert r["event"] == "workflow_dispatch" and r["conclusion"] == "success"
           assert r["path"].removesuffix("@" + r.get("head_branch", "")) == ".github/workflows/desktop-unix.yml"
           '
-          # Retrieve the authenticated producer commit, not a moving branch or artifact
-          # receipt claim; prepare-cua.py verifies every build input against its Git blob.
           git fetch --no-tags --depth=1 origin "$CUA_BUILD_SHA"
           test "$(git rev-parse FETCH_HEAD)" = "$CUA_BUILD_SHA"
-
-      - name: Retrieve the reviewed Cua build
-        if: inputs.prepare_cua != true && inputs.cua_artifact_run_id != ''
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        if: runner.os == 'Linux'
         with:
-          name: cua-${{ matrix.platform }}-${{ inputs.cua_artifact_run_id }}
+          name: cua-linux-x64-${{ env.CUA_RUN_ID }}
           path: ${{ runner.temp }}/cua-input
-          run-id: ${{ inputs.cua_artifact_run_id }}
+          run-id: ${{ env.CUA_RUN_ID }}
           github-token: ${{ github.token }}
-
-      - name: Prepare locked Cargo inputs and Rust attribution
-        if: inputs.prepare_cua != true
-        shell: bash
-        run: |
-          rustup component add rust-docs
-          test -s "$(rustc --print sysroot)/share/doc/rust/COPYRIGHT-library.html"
-          cargo fetch --locked --manifest-path Cargo.toml
-          cargo fetch --locked --manifest-path app/src-tauri/Cargo.toml
-
-      - name: Test packaging contracts
-        if: inputs.prepare_cua != true
-        shell: bash
-        run: python3 scripts/rust/test_package_desktop_unix.py -v
-
-      - name: Package and qualify native desktop
-        if: inputs.prepare_cua != true
-        id: package
-        shell: bash
-        env:
-          EXPECTED_ARCH: ${{ matrix.arch }}
-          RELEASE_CHANNEL: ${{ inputs.release_channel || 'development' }}
-          CUA_TARGET: ${{ matrix.target }}
-          CUA_RUN_ID: ${{ inputs.cua_artifact_run_id }}
-          CUA_BUILD_SHA: ${{ inputs.cua_artifact_commit }}
-        run: |
-          test "$(uname -m)" = "$EXPECTED_ARCH"
-          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
-          out_dir="$(mktemp -d "$RUNNER_TEMP/agent-bridge-desktop-unix.XXXXXX")"
-          printf 'out_dir=%s\n' "$out_dir" >> "$GITHUB_OUTPUT"
-          if [[ "$RUNNER_OS" == macOS ]]; then
-            # Require a native GUI login domain; do not substitute a headless display.
-            launchctl print "gui/$(id -u)" >/dev/null
-          fi
-          # Both PR and dispatch use the tracked exact-record notice review matrix.
-          # The packager owns the sole private Xvfb/D-Bus/Openbox layer on Linux.
-          # Both channels write the standalone CLI candidate beside the desktop archive.
-          cua=()
-          if [[ -n "$CUA_RUN_ID" ]]; then
-            python3 scripts/rust/prepare-cua.py verify --target "$CUA_TARGET" \
-              --run-id "$CUA_RUN_ID" --builder-commit "$CUA_BUILD_SHA" --artifact-dir "$RUNNER_TEMP/cua-input"
-            flag=--linux-cua-dir
-            if [[ "$RUNNER_OS" == macOS ]]; then flag=--mac-cua-dir; fi
-            cua=("$flag" "$RUNNER_TEMP/cua-input/runtime")
-          fi
-          python3 scripts/rust/package-desktop-unix.py --repo . --out-dir "$out_dir" \
-            --release-channel "$RELEASE_CHANNEL" --standalone-cli "${cua[@]}"
-
-      - name: Run desktop tests and exercise the native panel
-        if: inputs.prepare_cua != true
-        shell: bash
-        env:
-          CARGO_TARGET_DIR: ${{ runner.temp }}/panel-target
-          CARGO_PROFILE_DEV_DEBUG: 0
-          CARGO_PROFILE_TEST_DEBUG: 0
-          CARGO_INCREMENTAL: 0
-          CHECK_PORTABLE: ${{ github.event_name == 'workflow_dispatch' || github.event.pull_request.draft == false }}
-          ARCHIVES: ${{ steps.package.outputs.out_dir }}
-        run: |
-          umask 077
-          export TMPDIR="$(mktemp -d "$HOME/.agent-bridge-tests.XXXXXX")"
-          trap 'rmdir "$TMPDIR" 2>/dev/null || true' EXIT
-          features=()
-          if [[ "$RUNNER_OS" == Linux ]]; then
-            # Lingering gives this ordinary account a live `systemd --user` manager for the supervisor fixture.
-            sudo loginctl enable-linger "$(id -un)"
-            export XDG_RUNTIME_DIR="/run/user/$(id -u)"
-            for _ in $(seq 100); do systemctl --user show-environment >/dev/null 2>&1 && break; sleep 0.1; done
-            systemctl --user show-environment >/dev/null
-            features=(--features systemd-user-fixture)
-          fi
-          cargo test --locked --manifest-path app/src-tauri/Cargo.toml "${features[@]}"
-          cargo test --locked -p agent-bridge-core
-          if [[ "$RUNNER_OS" == macOS && "$CHECK_PORTABLE" == true ]]; then
-            cargo test --locked -p agent-bridge --lib --test cli_and_gaps_regression -- runtime::catalogue_metadata_tests catalogue_selection::tests manifest_cli::tests capability_manifest::tests backend::tests::portable_unified_bearers client_sessions::tests session_profile::tests runtime::stdio_output::tests actor_proof:: unix_stdio_actor_requires_a_separate_inherited_key_on_restart terminal::unix_local_revision:: unix_stdio_local_attempt_verifies_one_preapproved_revision_without_a_process
-          fi
-          if [[ "$RUNNER_OS" == Linux ]]; then
-            xvfb-run -a dbus-run-session -- python3 scripts/rust/qualify-unix-panel.py "$ARCHIVES"
-          else
-            python3 scripts/rust/qualify-unix-panel.py "$ARCHIVES"
-          fi
-
-      # Both the extracted companion version and native GUI observation must pass.
-      # Development archive names have a development-candidate suffix; stable
-      # archives have canonical names but remain unpublished candidates.
-      - name: Upload desktop archives and qualification evidence
-        if: inputs.prepare_cua != true
-        uses: actions/upload-artifact@v7
+      - uses: Swatinem/rust-cache@v2
         with:
-          name: agent-bridge-desktop-${{ matrix.platform }}-${{ inputs.release_channel || 'development' }}-candidate-${{ github.sha }}
-          path: ${{ steps.package.outputs.out_dir }}
+          save-if: false
+      - name: Build once and collect exact native test proofs
+        shell: bash
+        env:
+          NATIVE_PLATFORM: ${{ matrix.platform }}
+          NATIVE_TARGET: ${{ matrix.target }}
+        run: |
+          cargo fetch --locked --manifest-path Cargo.toml
+          if [[ "$RUNNER_OS" == Linux ]]; then
+            python3 scripts/rust/prepare-cua.py verify --target "$NATIVE_TARGET" \
+              --run-id "$CUA_RUN_ID" --builder-commit "$CUA_BUILD_SHA" --artifact-dir "$RUNNER_TEMP/cua-input"
+          fi
+          python3 - <<'PY'
+          import hashlib, json, os, platform, re, signal, struct, subprocess, tempfile
+          from pathlib import Path
+
+          def require(ok, message):
+              if not ok:
+                  raise SystemExit(message)
+
+          def run(argv, timeout, env=None):
+              with subprocess.Popen(argv, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                    start_new_session=True) as child:
+                  try:
+                      out, err = child.communicate(timeout=timeout)
+                  except subprocess.TimeoutExpired:
+                      os.killpg(child.pid, signal.SIGKILL)
+                      child.communicate()
+                      raise SystemExit("Owned command exceeded its deadline") from None
+              return child.returncode, out, err
+
+          def digest(data):
+              return hashlib.sha256(data).hexdigest()
+
+          def file_digest(path):
+              with path.open("rb") as stream:
+                  return hashlib.file_digest(stream, "sha256").hexdigest()
+
+          def write_json(name, data):
+              (proof / name).write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+
+          e = os.environ
+          candidate, tree, system, target = (e[k] for k in ("PRODUCT_SHA", "PRODUCT_TREE", "NATIVE_PLATFORM", "NATIVE_TARGET"))
+          linux = system == "linux"
+          require((platform.system(), platform.machine()) == (("Linux", "x86_64") if linux else ("Darwin", "arm64")), "Not the native target")
+          require(f"host: {target}" in subprocess.check_output(["rustc", "-vV"], text=True).splitlines(), "Compiler host differs")
+          proof = Path(e["RUNNER_TEMP"]) / "ab-proof"
+          proof.mkdir(mode=0o700)
+          status, build, _ = run(["cargo", "test", "--locked", "--offline", "-p", "agent-bridge", "--lib", "--no-run", "--message-format=json"], 1800)
+          require(status == 0, f"Native test compilation exited {status}")
+          rows = [json.loads(line) for line in build.splitlines() if line]
+          binaries = [Path(r["executable"]).resolve() for r in rows if r.get("reason") == "compiler-artifact" and r.get("executable")
+                      and r["target"]["name"] == "agent_bridge" and r["target"]["kind"] == ["lib"] and r["profile"]["test"]]
+          require(len(binaries) == 1 and binaries[0].is_relative_to(Path.cwd() / "target"), "Expected one native CLI libtest binary")
+          binary = binaries[0]
+          binary_sha = file_digest(binary)
+          prefix = "window_inspection::portable::native::tests::"
+          required = [prefix + n for n in (["scoped_x11_cua_capture_crosses_real_gateway", "display_and_process_identity_reject_aliases_and_parse_hostile_comm"] if linux else
+                      ["native_non_element_values_are_refused_before_accessibility_messages", "native_bundle_identity_rejects_fifo_symlink_and_oversized_plist", "native_applescript_argv_is_literal_and_consent_script_compiles_without_execution"])]
+          fixtures = {prefix + "x11_foreign_child_fixture": [required[0]]} if linux else {}
+          suite = {"id": f"{system}-native-cua", "platform": system, "binary_sha256": binary_sha,
+                   "discovered": [], "required": required, "fixtures": fixtures}
+          status, listing, _ = run([str(binary), "--list"], 30)
+          require(status == 0, "Native test discovery failed")
+          listed = set(listing.decode().splitlines())
+          for name in required + list(fixtures):
+              rc, found, _ = run([str(binary), "--list", "--exact", name], 30)
+              require(rc == 0 and name + ": test" in listed and [line for line in found.decode().splitlines() if line.endswith(": test")] == [name + ": test"], "Missing selected native test: " + name)
+              suite["discovered"].append(name)
+          results, evidence = [], {"candidate": candidate, "tree": tree, "platform": system, "target": target,
+                                   "workflow_commit": e["GITHUB_SHA"], "run_id": e["GITHUB_RUN_ID"], "run_attempt": e["GITHUB_RUN_ATTEMPT"],
+                                   "os_version": platform.mac_ver()[0] if not linux else platform.release(),
+                                   "binary_sha256": binary_sha, "discovery_sha256": digest(listing), "commands": [], "stderr": {}}
+          with tempfile.TemporaryDirectory(prefix="ab-native-fixture-", dir=e["RUNNER_TEMP"]) as temp:
+              root = Path(temp)
+              testenv = {k: e[k] for k in ("PATH", "LANG", "LC_ALL", "TZ") if k in e}
+              testenv.update({k: temp for k in ("HOME", "TMPDIR", "XDG_CONFIG_HOME", "XDG_CACHE_HOME", "XDG_DATA_HOME", "CUA_HOME")})
+              testenv["CUA_DRIVER_RS_TELEMETRY_ENABLED"] = "false"
+              if linux:
+                  cua = Path(e["RUNNER_TEMP"]) / "cua-input"
+                  testenv["AGENT_BRIDGE_CUA_RUNTIME"] = str(cua / "runtime")
+                  evidence["producer"] = {"run_id": e["CUA_RUN_ID"], "commit": e["CUA_BUILD_SHA"], "receipt_sha256": file_digest(cua / "receipt.json")}
+                  for name in ("TEST", "SCROLL", "DRAG"):
+                      testenv[f"AB_CUA_X11_{name}_PNG"] = str(root / (name + ".png"))
+              for index, name in enumerate(required):
+                  args = ["--exact", name, "--test-threads=1", "--color", "never"]
+                  if linux and index == 0:
+                      args.append("--ignored")  # Requires actual pinned Cua + isolated Xvfb.
+                  elif linux:
+                      testenv["WAYLAND_SOCKET"] = ""  # Test refusal, not native Wayland support.
+                  status, out, err = run([str(binary), *args], 120, testenv)
+                  lines = [line for line in out.decode().splitlines() if line]
+                  require(status == 0 and len(lines) == 3 and lines[:2] == ["running 1 test", f"test {name} ... ok"]
+                          and re.fullmatch(r"test result: ok\. 1 passed; 0 failed; 0 ignored; 0 measured;(?: .*)?", lines[2]),
+                          f"Required native test was not an exact pass: {name} (exit {status})")
+                  log = f"{system}-{index}.log"
+                  (proof / log).write_bytes(out)  # Original stdout only, never manufactured or filtered.
+                  results.append({"suite": suite["id"], "test": name, "binary_sha256": binary_sha, "exit_code": status,
+                                  "log": log, "log_sha256": digest(out)})
+                  evidence["commands"].append("libtest " + " ".join(args))
+                  evidence["stderr"][log] = {"sha256": digest(err), "bytes": len(err)}
+                  print("PASS", name)
+              if linux:
+                  # These PNGs contain only test-owned solid-color windows. Publish hashes and verified pixel facts, not images.
+                  evidence["images"] = {}
+                  for name, x, y, rgb in [("TEST", 10, 10, (255, 0, 0)), ("SCROLL", 10, 8, (0, 0, 255)), ("DRAG", 132, 82, (0, 255, 255))]:
+                      path = root / (name + ".png")
+                      raw = path.read_bytes()
+                      require(raw[:8] == b"\x89PNG\r\n\x1a\n" and struct.unpack(">II", raw[16:24]) == (220, 140), "Fixture image size differs")
+                      rc, data, _ = run(["convert", str(path), "-alpha", "off", "-depth", "8", "rgb:-"], 10, testenv)
+                      offset = (y * 220 + x) * 3
+                      require(rc == 0 and len(data) == 220 * 140 * 3 and data[offset:offset+3] == bytes(rgb)
+                              and all(data[i:i+3] != b"\x00\xff\x00" for i in range(0, len(data), 3)), "Fixture pixels differ or excluded green pixels leaked")
+                      evidence["images"][name] = {"sha256": digest(raw), "dimensions": [220, 140], "sample": [x, y, *rgb], "excluded_green": False}
+          require(file_digest(binary) == binary_sha, "Native test binary changed")
+          require(subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip() == candidate and
+                  subprocess.check_output(["git", "rev-parse", "HEAD^{tree}"], text=True).strip() == tree and
+                  not subprocess.check_output(["git", "status", "--porcelain", "--untracked-files=all"]), "Product checkout changed")
+          write_json("plan-fragment.json", {"schema": 1, "candidate": candidate, "suites": [suite]})
+          write_json("receipt-fragment.json", {"schema": 1, "candidate": candidate, "results": results})
+          write_json("native-outcomes.json", evidence)
+          PY
+      - uses: actions/upload-artifact@v7
+        with:
+          name: native-proof-${{ matrix.platform }}-${{ env.PRODUCT_SHA }}-${{ github.run_id }}
+          path: ${{ runner.temp }}/ab-proof
           if-no-files-found: error
+          retention-days: 3
