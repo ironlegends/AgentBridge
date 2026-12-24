@@ -112,6 +112,8 @@ python3 scripts/rust/check_gateway_boundary.py --repo .
 Pass `--fetch` to `scripts/rust/check_dependency_sync.py` when refreshing the Cargo cache (as `quick-rust` does in CI). `repository_hygiene.py` requires matching product versions in the CLI and desktop Cargo
 manifests and no `version` field in `app/src-tauri/tauri.conf.json`.
 
+When changing crate dependencies, also run `python3 scripts/rust/check_gateway_boundary.py --repo .` after `cargo fetch --locked`. It checks the direct gateway-to-missions boundary; it is not a general dependency-layer checker.
+
 Build the standalone release binary:
 
 ```sh
@@ -120,9 +122,9 @@ cargo build --locked --release -p agent-bridge
 
 ## Non-Negotiable Architecture & Security Rules
 
-Before opening a pull request, please verify your changes preserve these core invariants:
+Before opening a pull request, verify that your change preserves these core invariants. Reproduce the problem, treat its cause rather than adding an unbounded retry, arbitrary delay, hidden fallback or permission bypass, and keep unrelated code and tests unchanged. Bounded protocol waits, explicit refusals and safety comments are legitimate when justified.
 
-1. **Zero extra runtimes:** Do not introduce Node.js, Python, Playwright, or external runtime dependencies into the `agent-bridge` runtime path.
+1. **No new core runtimes:** Keep the Rust core, gateway and operator policy independent of external scripting runtimes. The existing optional pinned browser worker is a scoped distribution exception, not permission to add unrelated runtime dependencies. Justify and review any change to that boundary.
 2. **Fail-closed by default:** New capabilities must be opt-in on the local CLI or private operator settings - never widen permissions from MCP requests.
 3. **Minimal dependencies:** Keep `Cargo.lock` lean and deterministic; justify any new crate dependency clearly in your PR description.
 4. **Cross-platform code:** Deliver the same behavior on Windows, macOS and Linux. Share policy and isolate native adapters with `#[cfg]`. Test the equivalent paths on all three platforms, including for OS-specific fixes. The Ubuntu fast lane checks compilation and selected tests. Record native results and pending checks for each OS. Run the [full native matrix](docs/CI-BUDGET.md#full-native-qualification) on the merged candidate, including `cargo test --locked --workspace`. Document any platform gap and obtain maintainer agreement before shipping a reduced scope.
@@ -145,13 +147,21 @@ CI compares with the complete pull request's base Git tree, or the previous main
 
 The current inventory, scope and retained-comment decisions are documented in [docs/COMMENT-AUDIT.md](docs/COMMENT-AUDIT.md).
 
-## Pull Request Process
+## Issue and pull request conventions
 
-1. Create a topic branch from `main` (e.g., `feat/short-name` or `fix/short-name`).
-2. Add or update native Rust regression tests in the affected crate's `tests/` directory covering both the happy path and fail-closed error cases.
-3. Update `README.md` and the relevant documentation under `docs/` in every pull request (and `CHANGELOG.md` when user-visible behavior changes) so the public overview and technical guides stay in sync.
-4. Run `cargo test --locked --workspace`, plus the desktop and script tests above when your change touches `app/` or `scripts/`, and confirm all tests pass.
-5. Open a pull request against `main` using the PR template.
+**Triage.** Search open and closed issues and pull requests before starting. Use English titles of the form `[Area] user-visible symptom or goal` (for example, `[MCP] Reconnect fails after authorization`). Report one problem per issue, with reproducible steps and expected versus actual behavior. For a feature, describe the need and what counts as done. Use the [issue forms](.github/ISSUE_TEMPLATE); report vulnerabilities [privately](SECURITY.md). Existing issues need not be renamed.
+
+**Labels.** Use `bug`, `enhancement` or `question` for the issue type; add existing `area:` and `platform:` labels only where relevant. Use `documentation`, `accessibility` or `security` for appropriate public work, and dependency/tooling labels for their existing uses. Maintain one priority where useful: `priority: P0` for immediate safety or data-loss risk, `priority: P1` for blocked core behavior, `priority: P2` for other planned work. Use `needs-repro` when the reproduction is missing. `good first issue` and `help wanted` invite contributions; `duplicate`, `invalid` and `wontfix` explain closure. Priority and triage labels are assigned by maintainers once available; never expose a private vulnerability by labeling or describing it publicly.
+
+**Implement and verify.** Create one focused topic branch from `main`, such as `fix/42-command-validation`, or omit the ticket when there is none. Add only the meaningful regression coverage in the affected area, showing how a fix distinguishes old and new behavior. Run the relevant checks above; state which native checks remain pending. Keep relevant documentation and `CHANGELOG.md` in sync for contract or user-visible changes, without changing the public overview for unrelated work. Follow the [CI budget policy](docs/CI-BUDGET.md) rather than running a full native matrix for every documentation change. Never test against the running installation or real private data without the owner's approval.
+
+**Open a PR.** Use `type(scope): user-visible change` in English, at most 72 characters (for example, `fix(mcp): reject a stale observation`). Common types are `fix`, `feat`, `perf`, `refactor`, `test`, `docs`, `ci`, `build` and `chore`; `build(deps)` remains valid for dependency updates. Use the [PR template](.github/PULL_REQUEST_TEMPLATE.md), `Fixes #` only for a fully resolved issue, and `Related to #` for partial coverage. Report actual commands and results, not checklist promises. An independent reviewer checks the exact diff and evidence, including likely regressions and security boundaries; resolve actionable threads or explain why a suggestion does not apply. Once the exact head is approved, do not churn it without concrete new evidence.
+
+## Merge and release
+
+- Merge reviewed PRs into `main` only when its required checks are satisfied: **Open-Source Hygiene & Deterministic Source Archive**, **Quick Rust checks (Ubuntu, not release qualification)**, and the configured CodeQL rule. A skipped lane is acceptable only where the CI policy deliberately does not select it; a missing, failed or cancelled expected check is not success. Verify the new test merge commit after retargeting or changing the base. Keep the branch up to date under the existing strict required-check policy.
+- Prefer squash merging a focused PR with a clear title; retain other permitted methods for a justified integration or provenance need. Required independent review is a maintainer practice, not an extra GitHub approval count that would prevent a solo maintainer from merging. The maintainer decides the merge after reviewing the evidence; merging is not permission to install, deploy, operate a real application or widen access.
+- Full native qualification and release promotion are separate. Follow [the promotion gates](docs/PUBLIC-RELEASE-SCOPE.md#promotion-gates) on the exact merged candidate. A green quick lane, source archive, cross-compilation, or previous artifact is not platform qualification. Report native Windows, macOS and Linux results independently and get owner agreement before shipping a reduced scope.
 
 ## License
 
