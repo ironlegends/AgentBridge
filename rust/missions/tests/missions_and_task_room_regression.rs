@@ -1222,3 +1222,34 @@ fn mission_events_poll_from_a_cursor_for_attached_members_only() {
         assert_eq!(poll(conn, handle, extra.clone()).unwrap_err().code, code, "{extra}");
     }
 }
+
+#[test]
+fn task_room_context_create_reports_write_contention_without_writing() {
+    use rusqlite::{Connection, OpenFlags, TransactionBehavior};
+    let tmp = std::env::temp_dir();
+    let tmp = if cfg!(unix) { tmp.canonicalize().unwrap() } else { tmp };
+    let dir = tmp.join(format!("ab-taskroom-busy-{:016x}", rand::random::<u64>()));
+    fs::create_dir(&dir).unwrap();
+    let path = dir.join("state.sqlite");
+    let mut fixture = CoreDatabase::initialize_new(&path).unwrap();
+    task_room::init_schema(fixture.connection_mut()).unwrap();
+    let mut caller = Connection::open_with_flags(&path, OpenFlags::SQLITE_OPEN_READ_WRITE).unwrap();
+    caller.busy_timeout(std::time::Duration::ZERO).unwrap();
+    let held = fixture.connection_mut().transaction_with_behavior(TransactionBehavior::Immediate).unwrap();
+    let sqlite = caller.transaction_with_behavior(TransactionBehavior::Immediate).err().expect("writer holds the lock");
+    assert_eq!(sqlite.sqlite_error_code(), Some(rusqlite::ErrorCode::DatabaseBusy));
+    let expected = agent_bridge_missions::BridgeError::from(sqlite);
+    let scope = "task-room-test-project";
+    let busy = task_room::dispatch_scoped(&mut caller, &json!({"action":"context_create"}), scope).unwrap_err();
+    held.rollback().unwrap();
+    let bad = task_room::dispatch_scoped(&mut caller, &json!({"action":"context_create","context_label":7}), scope).unwrap_err();
+    let count: i64 = caller.query_row("SELECT (SELECT count(*) FROM task_room_contexts) + (SELECT count(*) FROM task_room_context_access)", [], |r| r.get(0)).unwrap();
+    drop(caller);
+    drop(fixture);
+    fs::remove_file(path).unwrap();
+    fs::remove_dir(dir).unwrap();
+    assert_eq!(count, 0);
+    assert_eq!((bad.code, bad.retryable), ("INVALID_PAYLOAD", false));
+    assert_eq!((busy.code, busy.retryable), ("DATABASE_BUSY", true), "write admission must preserve SQLite contention");
+    assert_eq!(busy.message, expected.message);
+}
