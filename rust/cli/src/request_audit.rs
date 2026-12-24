@@ -652,6 +652,12 @@ impl RequestDetails {
         }
     }
 
+    /// Outil réel d'un appel passé par la vue à la demande.
+    pub(crate) fn observe_unwrapped(&self, frame: &str) {
+        let tool = audit_tool_name(requested_tool(frame).as_deref());
+        self.update(|record| record.tool_name = Some(tool));
+    }
+
     pub(crate) fn observe_oauth_client(&self, identity: &VerifiedOAuthClient) {
         let provider = match identity.provider() {
             ConnectorClient::Gemini => "gemini",

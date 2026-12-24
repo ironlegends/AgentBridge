@@ -1158,6 +1158,7 @@ pub fn serve_stdio(
     native_chrome_pages: Vec<String>,
     native_chrome_origins: Vec<String>,
     ui: Option<crate::ui::LocalView<'_>>,
+    on_demand: bool,
 ) -> Result<(), RuntimeError> {
     if let Some(view) = ui { check_port(view.port)?; }
     #[cfg(not(any(windows, unix)))]
@@ -1270,6 +1271,7 @@ pub fn serve_stdio(
         #[cfg(any(windows, unix))] native_chrome_approval,
         selected,transport,&mut supervisors,
     )?;
+    let gateway = if on_demand { gateway.with_on_demand(crate::catalogue_selection::ON_DEMAND) } else { gateway };
     let history_dir = settings.map(crate::audit_history::default_history_dir);
     let audit = Arc::new(crate::request_audit::RequestAudit::open_with_optional_history_dir(
         history_dir.as_deref(),
@@ -1336,6 +1338,9 @@ fn serve_stdio_mcp(
         let observation = RequestObservation::new(Some(Arc::clone(audit)));
         let client = observation.details().observe_stdio();
         observation.details().observe_frame(frame.as_bytes());
+        let unwrapped = router.unwrap_call(frame);
+        if let Some(call) = &unwrapped { observation.details().observe_unwrapped(call); }
+        let frame = unwrapped.as_deref().unwrap_or(frame);
         let (response, admission) = sessions.prepare_dispatch(
             client, router, frame, stdio::MAX_FRAME_BYTES, || {
                 era.dispatch(router, frame)

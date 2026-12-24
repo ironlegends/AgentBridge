@@ -165,6 +165,37 @@ fn audit_recent_reads_a_completed_local_call_after_the_stdio_process_exits() {
     assert!(rows[0].get("result").is_none());
 }
 
+#[test]
+fn stdio_on_demand_lists_few_tools_and_audits_the_one_called() {
+    const CALL: &str = "agent_bridge_tool_call";
+    let sandbox = TempSandbox::new("on-demand");
+    let (workspace, database, settings) = init_env(&sandbox);
+    std::fs::write(workspace.join("note.txt"), "synthetic").unwrap();
+    let mut bridge = StdioMcp::spawn(&[
+        "stdio", database.to_str().unwrap(), "--on-demand", "--workspace", workspace.to_str().unwrap(),
+        "--settings", settings.to_str().unwrap(),
+    ], &workspace, "full-control");
+    let mut names = bridge.tools_list();
+    names.sort();
+    assert_eq!(names, ["agent_bridge_status", CALL, "agent_bridge_tool_search",
+        "desktop_list_directory", "desktop_read_file", "desktop_search"]);
+    let (failed, found) = bridge.call_tool("agent_bridge_tool_search", json!({"query":"file size and date"}));
+    assert!(!failed && found["tools"][0]["name"] == "desktop_get_file_info", "{found}");
+    assert!(found["tools"][0]["inputSchema"]["properties"]["path"].is_object());
+    let (failed, info) = bridge.call_tool(CALL, json!({"tool":"desktop_get_file_info","arguments":{"path":"note.txt"}}));
+    assert!(!failed, "{info}");
+    // Cette vue en lecture seule ne publie pas l'écriture, même par la recherche.
+    let write = json!({"path":"new.txt","mode":"rewrite","content":"x"});
+    assert!(bridge.call_tool(CALL, json!({"tool":"desktop_write_file","arguments":write})).0);
+    assert!(!workspace.join("new.txt").exists());
+    assert_eq!(bridge.close(), 0);
+
+    let result = Command::new(bin()).args(["audit", "recent"]).arg(&settings)
+        .args(["--method", "tools/call", "--outcome", "success"]).output().unwrap();
+    let history: Value = serde_json::from_slice(&result.stdout).unwrap();
+    assert!(history["records"].as_array().unwrap().iter().any(|row| row["tool_name"] == "desktop_get_file_info"), "{history}");
+}
+
 impl TempSandbox {
     fn new(label: &str) -> Self {
         let n = SEQ.fetch_add(1, Ordering::Relaxed);

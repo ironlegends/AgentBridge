@@ -167,6 +167,7 @@ pub(crate) fn unified_router(
     let status_scope = unified_scope.clone();
     let status_settings = settings.to_path_buf();
     let (channel,production)=release_channel();
+    let on_demand=manifest.selection.on_demand;
     handlers.register("agent_bridge_status",move |arguments| {
         if !arguments.is_empty() {return Err(ToolDispatchError::invalid_params("status takes no arguments"));}
         let active=*live.read().map_err(|_|ToolDispatchError::internal("PROFILE_STATE_UNAVAILABLE"))?;
@@ -189,6 +190,7 @@ pub(crate) fn unified_router(
             "components":summary["components"],"channel":channel,"production":production,
         });
         if !selected.is_unified() {result["catalogue"]=json!(selected.name());}
+        if on_demand {result["on_demand"]=json!(true);}
         if selected.allows("desktop_mcp_tool_search") {
             result["extensions"] = status_scope.status_snapshot(&status_settings);
         }
@@ -237,11 +239,12 @@ pub(crate) fn unified_router(
             });
         }
     }
+    let router = with_tasks(McpGateway::new(selected.configure(
+        workstation_config(&catalogue, &handlers).with_skills(SKILL_SOURCE).with_app(MISSIONS_VIEW),&partition),
+        catalogue,handlers),
+        &database, Some(profile));
     Ok(WorkstationRuntime {
-        router: with_tasks(McpGateway::new(selected.configure(
-            workstation_config(&catalogue, &handlers).with_skills(SKILL_SOURCE).with_app(MISSIONS_VIEW),&partition),
-            catalogue,handlers),
-            &database, Some(profile)),
+        router: if on_demand { router.with_on_demand(crate::catalogue_selection::ON_DEMAND) } else { router },
         database:Some(database),
         extension_scope: Some(unified_scope),
     })

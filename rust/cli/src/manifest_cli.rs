@@ -35,9 +35,9 @@ const EDITIONS: &[(&str, &str)] = &[
 ];
 
 pub(crate) const USAGE: &str = "\
-agent-bridge manifest generate <private-settings-directory> (--portable | --release <extracted-release-directory>) --private-root <private-automation-directory> --file-scope <workspace|allowed-roots|os-user> [--allowed-root <directory>]... [--project <absolute-project-directory>] [--protected-root <directory>]... [--edition <original|documented|invitations|restricted-original|restricted-documented|restricted-invitations|web-code|code-mode|restricted-code-mode>]
+agent-bridge manifest generate <private-settings-directory> (--portable | --release <extracted-release-directory>) --private-root <private-automation-directory> --file-scope <workspace|allowed-roots|os-user> [--allowed-root <directory>]... [--project <absolute-project-directory>] [--protected-root <directory>]... [--edition <original|documented|invitations|restricted-original|restricted-documented|restricted-invitations|web-code|code-mode|restricted-code-mode>] [--on-demand]
 agent-bridge manifest check <private-settings-directory> [--project <absolute-project-directory>] [--protected-root <directory>]... [--release <extracted-release-directory>]
-Use --portable on Windows, macOS or Linux with restricted-code-mode, code-mode or web-code. Generation defaults to restricted-code-mode. For Code Mode with fully-unlocked startup, specify --edition code-mode.";
+Use --portable on Windows, macOS or Linux with restricted-code-mode, code-mode or web-code. Generation defaults to restricted-code-mode. For Code Mode with fully-unlocked startup, specify --edition code-mode. --on-demand lists a few tools and makes the others searchable.";
 
 #[derive(Deserialize)]
 struct ReleaseManifest {
@@ -154,12 +154,14 @@ fn generate(settings_dir: &Path, options: &[OsString]) -> Result<(), RuntimeErro
     let mut protected_roots: Vec<PathBuf> = Vec::new();
     let mut edition = None;
     let mut portable = false;
+    let mut on_demand = false;
 
     let mut iter = options.iter();
     while let Some(flag_os) = iter.next() {
         let flag = flag_os.to_str().ok_or(USAGE)?;
         match flag {
             "--portable" if !portable => portable = true,
+            "--on-demand" if !on_demand => on_demand = true,
             "--release" if release_dir.is_none() => {
                 release_dir = Some(PathBuf::from(next_flag_value(&mut iter, flag)?));
             }
@@ -290,6 +292,7 @@ fn generate(settings_dir: &Path, options: &[OsString]) -> Result<(), RuntimeErro
         mission_handoff: false,
         attempt_maintenance: None,
         remote_attempts: None,
+        on_demand,
         read_batches: code,
         code_mode: code,
         browser,
@@ -325,6 +328,7 @@ fn generate(settings_dir: &Path, options: &[OsString]) -> Result<(), RuntimeErro
             "catalogue_edition": edition_name,
             "file_scope": selection.file_scope,
             "catalogue": selection.catalogue.name(),
+            "on_demand": selection.on_demand,
             "browser_manifest_sha256": release.as_ref().map(|r| &r.browser_sha256),
             "native_manifest_sha256": release.as_ref().map(|r| &r.native_sha256),
             "workspace_checked": project.is_some(),
@@ -452,6 +456,7 @@ fn check(settings_dir: &Path, options: &[OsString]) -> Result<(), RuntimeError> 
             "status": status,
             "manifest": settings_dir.join("unified-v1.json"),
             "catalogue": selection.catalogue.name(),
+            "on_demand": selection.on_demand,
             "catalogue_sha256": selection.catalogue_sha256,
             "catalogue_edition": catalogue_edition,
             "catalogue_verification": catalogue_verification,
@@ -491,6 +496,7 @@ mod tests {
             mission_handoff: false,
             attempt_maintenance: None,
             remote_attempts: None,
+            on_demand: false,
             read_batches: false,
             code_mode: false,
             browser: Some(bundle("browser")),

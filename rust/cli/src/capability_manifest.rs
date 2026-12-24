@@ -56,6 +56,9 @@ pub(crate) struct UnifiedSelection {
     pub remote_attempts: Option<RemoteAttemptSelection>,
     #[serde(default, skip_serializing_if = "is_false")]
     pub read_batches: bool,
+    /// Présentation seule : le catalogue scellé reste complet et appelable.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub on_demand: bool,
     #[serde(default, skip_serializing_if = "is_false")]
     pub code_mode: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -178,6 +181,9 @@ pub(crate) fn decode_selection(bytes: &[u8]) -> Result<UnifiedSelection, Runtime
     }
     if selected.read_batches && !selected.catalogue.allows(crate::read_batches::TOOL_NAME) {
         return Err("Read batches require the unified, code or web-code catalogue".into());
+    }
+    if selected.on_demand && !matches!(selected.catalogue, CatalogueSelection::Unified | CatalogueSelection::Portable) {
+        return Err("On-demand discovery requires the unified or portable catalogue".into());
     }
     if selected.code_mode && !selected.catalogue.allows(crate::code_mode::EXECUTE) {
         return Err("Code Mode requires the unified, code or web-code catalogue".into());
@@ -378,6 +384,7 @@ impl QualifiedManifest {
                 "availability": "authenticated-bounded-project-reads"
             });
         }
+        if self.selection.on_demand { summary["on_demand"] = serde_json::json!(true); }
         let selected=self.selection.catalogue;
         if !selected.is_unified() || self.selection.code_mode {
             summary["families"] = family_counts(self.expected_tool_names());
@@ -473,6 +480,8 @@ pub(crate) fn audit_tool_name(name: Option<&str>) -> &'static str {
         crate::read_batches::TOOL_NAME,
         crate::mission_focus::SEARCH,
         crate::mission_focus::CALL,
+        agent_bridge_gateway::on_demand::SEARCH,
+        agent_bridge_gateway::on_demand::CALL,
     ]).chain(crate::code_mode::TOOLS)
         .find(|known| Some(*known) == name).unwrap_or("other")
 }
@@ -654,7 +663,7 @@ fn physical_authority(context:&ManifestContext,selection:&UnifiedSelection,
     let workspace_id = physical.workspace.ok_or("Missing physical workspace identity")?;
     let origins=std::env::var("AGENT_BRIDGE_SKILL_ALLOWED_HTTPS_ORIGINS").unwrap_or_default()
         .split(',').map(str::trim).filter(|part|!part.is_empty()).map(str::to_owned).collect::<Vec<_>>();
-    Ok(serde_json::json!({
+    let mut authority=serde_json::json!({
         "purpose":"agent-bridge.unified-v1.exact-authority","policy_version":1,
         "catalogue_sha256":selection.catalogue_sha256,
         "selection":selection,"legacy_physical_authority":context.legacy_authority,
@@ -663,7 +672,13 @@ fn physical_authority(context:&ManifestContext,selection:&UnifiedSelection,
         "physical_provider_states":physical.provider_states,"physical_allowed_roots":physical.allowed_roots,
         "physical_database":database.authority(),
         "fixed_commands_sha256":commands.digest(),"skill_allowed_https_origins":origins,
-    }))
+    });
+    if selection.on_demand {
+        // Le sceau du catalogue couvre les outils ; celui-ci, leur présentation.
+        authority["on_demand_sha256"]=serde_json::json!(canonical_digest(&serde_json::json!([
+            crate::catalogue_selection::ON_DEMAND,agent_bridge_gateway::on_demand::definitions(&[])]))?);
+    }
+    Ok(authority)
 }
 
 #[cfg(test)]
@@ -979,12 +994,15 @@ mod tests {
     #[test]
     fn portable_workstation_seals_real_handlers_and_enforces_live_file_scope() {
         use agent_bridge_desktop::DesktopProfile::*;
-        for (startup, edition, scope, count) in [
-            (ReadOnly,"restricted-code-mode","workspace",43),
-            (WorkspaceWrite,"restricted-code-mode","workspace",43),
-            (FullControl,"restricted-code-mode","workspace",43),
-            (FullyUnlocked,"code-mode","os-user",43),
-            (ReadOnly,"web-code","workspace",10),
+        use agent_bridge_gateway::on_demand::CALL;
+        for (startup, edition, scope, count, on_demand) in [
+            (ReadOnly,"restricted-code-mode","workspace",43,false),
+            (WorkspaceWrite,"restricted-code-mode","workspace",43,false),
+            (FullControl,"restricted-code-mode","workspace",43,false),
+            (FullyUnlocked,"code-mode","os-user",43,false),
+            (ReadOnly,"web-code","workspace",10,false),
+            (WorkspaceWrite,"restricted-code-mode","workspace",43,true),
+            (FullyUnlocked,"code-mode","os-user",43,true),
         ] {
             let fix=PhysicalFixture::new();
             let settings=fix.root.join("portable-settings");
@@ -997,7 +1015,12 @@ mod tests {
             args.extend(["--release".into(),fix.root.clone().into_os_string()]);
             assert!(crate::manifest_cli::run(&args).is_err());
             args.truncate(args.len()-2);
+            args.push("--on-demand".into());
+            if count==10 { assert!(crate::manifest_cli::run(&args).is_err()); }
+            if !on_demand { args.pop(); }
             crate::manifest_cli::run(&args).unwrap();
+            let written=std::fs::read_to_string(settings.join("unified-v1.json")).unwrap();
+            assert_eq!(written.contains("on_demand"),on_demand,"existing manifests keep their exact bytes");
             assert!(crate::manifest_cli::run(&args).is_err(), "must not overwrite an existing selection");
             crate::manifest_cli::run(&["check".into(),settings.clone().into_os_string(),
                 "--project".into(),project.clone().into_os_string()]).unwrap();
@@ -1016,6 +1039,10 @@ mod tests {
             let tools:Vec<_>=runtime.router.published_tools().into_iter().cloned().collect();
             manifest.verify_catalogue(&tools).unwrap();
             assert_eq!(tools.len(),count);
+            let listed:Value=serde_json::from_str(&runtime.router.handle_str(
+                r#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#).unwrap()).unwrap();
+            assert_eq!(listed["result"]["tools"].as_array().unwrap().len(),
+                if on_demand {crate::catalogue_selection::ON_DEMAND.len()+2} else {count});
             let summary=manifest.summary().unwrap();
             assert_eq!(summary["total_tools"],count);
             assert!(summary["resources"].is_null());
@@ -1030,9 +1057,11 @@ mod tests {
                 std::fs::write(&marker,"synthetic-outside").unwrap();
                 std::fs::write(project.join("marker.txt"),"synthetic-project").unwrap();
                 let call=|name:&str,args:Value| {
-                    let frame=json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{
-                        "name":name,"arguments":args}});
-                    let reply:Value=serde_json::from_str(&runtime.router.handle_str(&frame.to_string()).unwrap()).unwrap();
+                    let params=if on_demand {json!({"name":CALL,"arguments":{"tool":name,"arguments":args}})}
+                        else {json!({"name":name,"arguments":args})};
+                    let frame=json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":params}).to_string();
+                    let frame=runtime.router.unwrap_call(&frame).unwrap_or(frame);
+                    let reply:Value=serde_json::from_str(&runtime.router.handle_str(&frame).unwrap()).unwrap();
                     assert!(reply.get("error").is_none(),"{name}: {reply}");
                     reply["result"].clone()
                 };
@@ -1133,6 +1162,16 @@ mod tests {
         assert_eq!(narrow.expected_tool_names().count(),19);
         assert_eq!(narrow.summary().unwrap()["catalogue"],"core");
         assert_eq!(narrow.summary().unwrap()["components"]["extensions"]["implementation"],"excluded");
+        // La présentation à la demande demande un nouvel accord, pour les mêmes outils.
+        selected["catalogue"]=json!("unified");
+        selected["on_demand"]=json!(true);
+        std::fs::write(&path,selected.to_string()).unwrap();
+        assert!(fixture.manifest.verify().is_err());
+        let shown=QualifiedManifest::load(&fixture.root.join("settings"),fixture.manifest.context.clone()).unwrap();
+        assert_ne!(shown.identity().unwrap(),fixture.manifest.identity().unwrap());
+        assert!(shown.expected_tool_names().eq(fixture.manifest.expected_tool_names()));
+        selected["catalogue"]=json!("core");
+        assert!(decode_selection(selected.to_string().as_bytes()).is_err());
         std::fs::write(&path,&original).unwrap();
         assert!(narrow.verify().is_err());
         fixture.manifest.verify().unwrap();

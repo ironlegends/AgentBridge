@@ -340,6 +340,12 @@ async fn handle_request(app: Gateway, request: Request, is_mcp: bool, audit: &Re
                     else { return refuse(audit, StatusCode::UNAUTHORIZED, "capability_unavailable", "capability unavailable"); };
                     Some(Arc::clone(selected))
                 };
+                // La vue à la demande cède ici la place à l'appel qu'elle désigne :
+                // preuve d'acteur, quotas, sessions et audit voient le véritable outil.
+                let wire = frame;
+                let unwrapped = unified.as_ref().and_then(|route| route.router.unwrap_call(wire));
+                if let Some(call) = &unwrapped { audit.observe_unwrapped(call); }
+                let frame = unwrapped.as_deref().unwrap_or(wire);
                 // Capture only the hash of the exact authenticated bearer,
                 // not the shared OAuth client id. Capture the profile/epoch
                 // while this authorization is still serialized with revoke.
@@ -397,7 +403,7 @@ async fn handle_request(app: Gateway, request: Request, is_mcp: bool, audit: &Re
                 }
                 // Modern routing headers must agree with the authorized body
                 // before dispatch. Legacy requests keep their behavior.
-                let modern = match agent_bridge_http::modern::preflight(&parts.headers, frame) {
+                let modern = match agent_bridge_http::modern::preflight(&parts.headers, wire) {
                     agent_bridge_http::modern::Preflight::Legacy => false,
                     agent_bridge_http::modern::Preflight::Modern => true,
                     agent_bridge_http::modern::Preflight::Reject(status, body) => {
