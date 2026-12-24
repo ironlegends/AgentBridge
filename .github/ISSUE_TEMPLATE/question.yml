@@ -1,0 +1,12 @@
+name: Question
+description: Ask about Agent Bridge usage or supported behavior.
+title: "[Area] "
+labels: [question]
+body:
+  - type: textarea
+    id: question
+    attributes:
+      label: Question
+      description: Search existing issues first. Include mode, version and platform if relevant. No secrets or private logs.
+    validations:
+      required: true
