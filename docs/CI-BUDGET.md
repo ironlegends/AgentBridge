@@ -1,11 +1,12 @@
 # CI budget policy
 
 Every push to main and every PR revision runs `hygiene-and-source-archive`, which checks frontend transitions (`live-profile.test.cjs`), web-dispatch unit tests (`web-dispatch.test.mjs`), browser worker unit tests (`workers/browser-playwright` `test:unit`), JSDoc `checkJs` types for the UI, browser worker and web dispatch (`npm --prefix scripts/js ci` and `npm --prefix scripts/js run typecheck`), repository hygiene (`repository_hygiene.py`), documentary facts and contract metadata (`check_doc_facts.py`), the comment ratchet (`comment_ratchet.py`), Python lint and type checks (Ruff/Ty), Python script tests, and deterministic source archives.
-Draft PRs and documentation or CI-policy-only changes stop there. Ready code
+Draft PRs and documentation, contribution guides, PR/issue templates, or CI-policy-only changes stop there. Ready code
 PRs and code changes pushed to main also run `quick-rust` on Ubuntu (still selected
 by `ci_scope.py` for non-doc changes including `app/` and JS files):
 
 - Run the locked dependency/notice/Unix-review pre-check (`check_dependency_sync.py --repo . --fetch`).
+- Verify the gateway does not directly depend on missions using the resolved, locked graph (`check_gateway_boundary.py --repo .`).
 - Enforce targeted deny lints in `cargo clippy --locked --workspace --all-targets`
   and `cargo clippy --locked --manifest-path app/src-tauri/Cargo.toml --all-targets`.
   Install Linux development packages for the desktop check if needed. The lane
@@ -71,7 +72,7 @@ job is not release qualification. Recheck the exact candidate and full gate befo
 deployment; physical operator consent, interactive platform tests, signatures,
 installer/update/rollback evidence and final reboot gates remain separately
 required. Do not rerun the entire matrix to investigate a failing unit test.
-Use scoped tests and consolidate changes first. No self-hosted runner is required.
+Use scoped tests and consolidate changes first. The resolved gateway dependency check runs in the quick lane, not again in the full matrix: use the quick result for the exact candidate before full qualification. No self-hosted runner is required.
 
 ## Baseline (24 November 2026)
 

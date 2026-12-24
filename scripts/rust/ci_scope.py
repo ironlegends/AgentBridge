@@ -6,6 +6,9 @@ import subprocess
 
 LIGHTWEIGHT = frozenset({
     "README.md",
+    "AGENTS.md",
+    "CONTRIBUTING.md",
+    ".github/PULL_REQUEST_TEMPLATE.md",
     ".github/workflows/ci.yml",
     "scripts/rust/ci_scope.py",
     "scripts/rust/test_ci_scope.py",
@@ -19,8 +22,10 @@ def is_lightweight(path):
         return False
     if path in LIGHTWEIGHT:
         return True
-    return (len(parts) > 1 and parts[0] == "docs"
-            and PurePosixPath(path).suffix == ".md")
+    suffix = PurePosixPath(path).suffix
+    return (len(parts) > 1 and parts[0] == "docs" and suffix == ".md"
+            or len(parts) == 3 and parts[:2] == [".github", "ISSUE_TEMPLATE"]
+            and suffix in {".md", ".yml", ".yaml"})
 
 
 def choose_lane(event, draft, requested, paths):

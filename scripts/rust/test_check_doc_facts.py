@@ -488,6 +488,7 @@ class CheckDocFactsTests(unittest.TestCase):
 
     def test_quick_rust_prerequisites_are_active(self) -> None:
         for command in (
+            "python3 scripts/rust/check_gateway_boundary.py --repo .",
             "cargo test --no-run --locked --workspace",
             "cargo test --locked --workspace --exclude agent-bridge",
             "cargo build --locked -p agent-bridge --bin agent-bridge",
