@@ -6,18 +6,24 @@ commit `202c54051f97dd5f1533a4377aa9bb3860662232`. The source archive from
 has SHA-256 `c8f9a679260d078ffa719c7cff5d6452e16294344280383fb86848e7397a81c8`.
 Keep the original lockfile and local monorepo dependencies in `libs/cua`.
 From `libs/cua-driver/rust`, apply the platform patches with `git apply`.
-The Windows strict capture uses the upstream raw-frame path without desktop
-fallback. Apply `0001-app-scoped-effects.patch`, `0001b-windows-named-desktop.patch`,
+The Windows strict capture uses the upstream WGC raw-frame path without desktop
+fallback. For the active approved named desktop only, two typed zero-size WGC
+items permit one exact-HWND PrintWindow into a private initialized DIB; other
+errors, unknown protection, changed scope and unusable pixels still refuse. Apply `0001-app-scoped-effects.patch`, `0001b-windows-named-desktop.patch`,
 `0001c-windows-workstation-semantic.patch`, and `0001d-windows-approved-foreground.patch`
 in order for Windows.
-All three 0.85.0 driver pins identify the reviewed native producer artifacts.
+The Unix 0.85.0 driver pins identify the reviewed native producer artifacts.
+The revised Windows driver pin is unqualified until the replacement artifact
+and exact named-desktop fixture pass.
 The historical 0.81.1 results and newer scoped evidence are distinguished in
 [qualification](../../docs/CUA-DRIVER-QUALIFICATION.md). Do not reuse old
 0.81.1 binaries or promote development evidence as a stable release.
 
 Build the Windows driver with Rust 1.100.0 MSVC x64, MSVC 14.52.37025,
 the reviewed official x64 Spectre CRT and Windows SDK 10.0.26100.0. The
-qualification used the original lockfile, the four patches above, and:
+previous Windows qualification used the original lockfile, the earlier
+four-patch revision, and the following recipe. Repeat it for the revised
+Windows patch:
 
 ```powershell
 $env:CARGO_PROFILE_RELEASE_LTO = "thin"

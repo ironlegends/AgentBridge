@@ -36,6 +36,14 @@ Linux/macOS producer run `51465452172`).
   package is not notarized. These checks do not qualify Cua window effects
   or native operator-consented TCC. No physical Mac session was exercised.
 
+A later exact 2.11.0 frozen-source Windows fixture passed current-desktop
+semantic/STOP and opt-in drag, but named-desktop capture returned unsupported.
+The active named fixture diagnostic established successful `WDA_NONE`, visible
+nonlayered 500×350 bounds and two 0×0 WGC items (private receipt SHA-256
+`ab42929ff5c8ef5ef9fd7947a7f8a3f416b1e68d71e8cf500ed3c9dad060d15e`).
+The proposed exact-HWND PrintWindow path requires a new Windows driver pin
+and the full named fixture on the rebuilt artifact; no gate is waived.
+
 These are separate exact-candidate receipts, not promotion evidence for a
 later commit. Windows and X11 results in the following table remain
 historical **0.81.1** proofs where not explicitly repeated above.
