@@ -175,6 +175,7 @@ REVIEWED_RELEASE_INPUTS = {
     "native/cua-patches/0004-macos-exact-window.patch",
     "native/cua-patches/0004b-macos-voluntary-foreground.patch",
     "native/cua-patches/cua-driver-linux-x64.sha256",
+    "native/cua-patches/cua-driver-macos-arm64.sha256",
     "native/cua-patches/cua-driver-windows-x64.sha256",
     "native/cua-patches/cua-driver-uia-windows-x64.sha256",
     "native/cua-patches/qa/windows-window-drag-fixture.c",
