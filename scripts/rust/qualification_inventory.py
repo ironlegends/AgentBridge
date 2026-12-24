@@ -202,23 +202,27 @@ def verify_promotion(promotion, proof_root, expected_candidate, expected_tree):
     require(reviews == {"normal", "adversarial"}, "Missing independent review")
     targets = {"windows": "x86_64-pc-windows-msvc", "linux": "x86_64-unknown-linux-gnu",
                "macos": "aarch64-apple-darwin"}
-    artifacts = {}
+    artifacts, evidence_files = {}, set()
     require(isinstance(promotion["platforms"], list) and len(promotion["platforms"]) == len(targets),
             "Invalid native platform receipts")
     for ref in promotion["platforms"]:
         native = parse_json(bound_text(root, ref))
         fields(native, ("candidate", "tree", "platform", "target", "status", "suites", "archive",
-                        "build_receipt", "commands", "evidence"), "native receipt")
+                        "build_receipt", "commands", "evidence", "plan_sha256", "receipt_sha256"), "native receipt")
         platform = native["platform"]
         require(platform in targets and platform not in artifacts and native["target"] == targets[platform]
                 and native["candidate"] == expected_candidate and native["tree"] == expected_tree,
                 "Native source or target mismatch")
+        require(native["plan_sha256"] == promotion["plan"]["sha256"]
+                and native["receipt_sha256"] == promotion["receipt"]["sha256"], "Native inventory receipts differ")
         require(native["status"] == "native-tested", f"{platform} is not native-tested: {native['status']}")
         suites = unique_names(native["suites"], "native suites")
         require(suites and suites == {s["id"] for s in plan["suites"] if s["platform"] == platform},
                 "Native inventory differs from tested suites")
-        require(unique_names(native["commands"], "native commands") and bound_text(root, native["evidence"]).strip(),
-                "Missing native operation evidence")
+        evidence = bound_text(root, native["evidence"])
+        require(unique_names(native["commands"], "native commands") and evidence.strip()
+                and native["evidence"]["file"] not in evidence_files, "Missing or reused native operation evidence")
+        evidence_files.add(native["evidence"]["file"])
         build = parse_json(bound_text(root, native["build_receipt"]))
         require(build.get("source") == {"commit": expected_candidate, "tree": expected_tree}, "Build source differs")
         metadata = build.get("build", {})

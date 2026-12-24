@@ -172,13 +172,15 @@ class QualificationGateTests(unittest.TestCase):
                       "target": target, "status": "native-tested", "suites": [f"cli-{platform}"],
                       "archive": artifact, "build_receipt": manifest, "commands": ["fixture smoke"],
                       "evidence": self.proof(platform + "-smoke.log", b"fixture-only test transcript")}
-            platforms.append(self.proof(platform + ".json", record))
+            platforms.append(record)
         for role in ("normal", "adversarial"):
             reviews.append(self.proof(role + ".json", {"candidate": CANDIDATE, "tree": tree, "role": role,
                 "reviewer": role + "-reviewer", "verdict": "APPROVE", "summary": "fixture review"}))
-        return {"schema": 1, "candidate": CANDIDATE, "tree": tree,
-                "plan": self.proof("plan.json", self.plan), "receipt": self.proof("receipt.json", self.receipt),
-                "reviews": reviews, "platforms": platforms}
+        plan, receipt = self.proof("plan.json", self.plan), self.proof("receipt.json", self.receipt)
+        native_refs = [self.proof(f"{p['platform']}.json", {**p, "plan_sha256": plan["sha256"],
+                        "receipt_sha256": receipt["sha256"]}) for p in platforms]
+        return {"schema": 1, "candidate": CANDIDATE, "tree": tree, "plan": plan, "receipt": receipt,
+                "reviews": reviews, "platforms": native_refs}
 
     def test_promotion_binds_all_native_platforms_and_distinct_reviews(self):
         promotion = self.promotion_fixture()
@@ -190,11 +192,15 @@ class QualificationGateTests(unittest.TestCase):
 
     def test_promotion_refuses_unqualified_platforms_stale_reviews_and_changed_bytes(self):
         promotion = self.promotion_fixture()
+        first_native = json.loads((self.root / promotion["platforms"][0]["file"]).read_bytes())
         for key, index, field, value in (("reviews", 0, "candidate", "d" * 40),
                                           ("reviews", 1, "reviewer", "normal-reviewer"),
                                           ("platforms", 0, "status", "cross-compiled"),
                                           ("platforms", 0, "suites", ["cli-linux"]),
-                                          ("platforms", 0, "tree", "d" * 40)):
+                                          ("platforms", 0, "tree", "d" * 40),
+                                          ("platforms", 0, "plan_sha256", "d" * 64),
+                                          ("platforms", 0, "receipt_sha256", "d" * 64),
+                                          ("platforms", 1, "evidence", first_native["evidence"])):
             with self.subTest(key=key, field=field):
                 changed = copy.deepcopy(promotion)
                 path = self.root / promotion[key][index]["file"]
