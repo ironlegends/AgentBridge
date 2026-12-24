@@ -314,7 +314,7 @@ index aeebd1f0a313e3f37f1dc51a74c162e385251eef..9ef4e97cfd6166e73ca7ee5ba14e709a
 +    Ok(())
 +}
 diff --git a/crates/platform-windows/src/tools/agent_bridge_semantic.rs b/crates/platform-windows/src/tools/agent_bridge_semantic.rs
-index 1f1c569878f02c0a823a27d82df03a1d63f6eb4f..b9886258704acf5222764ded7061a01848184390 100644
+index 1f1c569878f02c0a823a27d82df03a1d63f6eb4f..13aaca21a2c2863a34df0a12671ef3cea2bcb489 100644
 --- a/crates/platform-windows/src/tools/agent_bridge_semantic.rs
 +++ b/crates/platform-windows/src/tools/agent_bridge_semantic.rs
 @@ -1,6 +1,7 @@
@@ -326,7 +326,17 @@ index 1f1c569878f02c0a823a27d82df03a1d63f6eb4f..b9886258704acf5222764ded7061a018
  use super::impl_::ToolState;
  use cua_driver_core::{action_record::{ActionEffect,ActionEvidence,ActionExecutionRecord,ActionTransport,ActualDelivery,EvidenceKind,RequestedDelivery},protocol::ToolResult};
  use serde_json::{json, Value};
-@@ -371,6 +372,10 @@ fn edit_ops(text:&str,verbatim:bool)->Option<Vec<String>> {
+@@ -317,6 +318,9 @@ pub(super) fn named_scope(pid:u32,window:u64)->bool{
+         && desktop.foreground_hwnd==Some(window as usize)
+         && crate::win32::windows::window_owner_pid(window)==Some(pid)
+ }
++pub(crate) fn named_capture_admitted(pid:u32,window:u64)->bool{
++    named_desktop() && named_scope(pid,window) && effect_admitted()
++}
+ fn named_target_live(pid:u32,window:u64,handle:u64)->bool{
+     named_scope(pid,window)&&same_native_window(pid,window,handle)
+ }
+@@ -371,6 +375,10 @@ fn edit_ops(text:&str,verbatim:bool)->Option<Vec<String>> {
      Some(ops)
  }
  pub(super) async fn type_text(state:&ToolState,args:&Value)->ToolResult{
@@ -337,7 +347,7 @@ index 1f1c569878f02c0a823a27d82df03a1d63f6eb4f..b9886258704acf5222764ded7061a018
      if named_desktop(){return named_keys(state,args).await;}
      if args["literal"]!=true||args.as_object().is_none_or(|obj|obj.keys().any(|k|
          !k.starts_with('_')&&!matches!(k.as_str(),"pid"|"window_id"|"element_token"|"delivery_mode"|"text"|"literal"))){
-@@ -386,13 +391,15 @@ pub(super) async fn named_keys(state:&ToolState,args:&Value)->ToolResult{
+@@ -386,13 +394,15 @@ pub(super) async fn named_keys(state:&ToolState,args:&Value)->ToolResult{
      let Some((pid,root,child))=native_target(state,args,false)else{return refuse()};
      let parent=native_parent(child);
      let result=cua_driver_core::desktop_state::spawn_blocking(move||->anyhow::Result<()>{
@@ -357,7 +367,7 @@ index 1f1c569878f02c0a823a27d82df03a1d63f6eb4f..b9886258704acf5222764ded7061a018
              }
          }
          Ok(())
-@@ -421,7 +428,10 @@ async fn named_scroll(state:&ToolState,args:&Value)->ToolResult{
+@@ -421,7 +431,10 @@ async fn named_scroll(state:&ToolState,args:&Value)->ToolResult{
          anyhow::ensure!(native_class(handle)!="Edit"||ordinary_edit(handle),"password edit refused");
          anyhow::ensure!(style & (if msg==WM_HSCROLL{0x00100000}else{0x00200000})!=0
              || matches!(native_class(handle).as_str(),"ScrollBar"|"SysListView32"|"SysTreeView32"|"ListBox"),"control is not scrollable");
@@ -369,7 +379,7 @@ index 1f1c569878f02c0a823a27d82df03a1d63f6eb4f..b9886258704acf5222764ded7061a018
          Ok(())
      }).await;
      if !matches!(result,Ok(Ok(()))){return refuse()}
-@@ -472,3 +482,156 @@ pub(super) fn restrict_named_tree(pid:u32,root:u64,nodes:&mut [crate::uia::UiaNo
+@@ -472,3 +485,156 @@ pub(super) fn restrict_named_tree(pid:u32,root:u64,nodes:&mut [crate::uia::UiaNo
      }
      if let Ok(mut observed)=NAMED_OBSERVATION.lock(){*observed=witnesses;}
  }
@@ -565,7 +575,7 @@ index 734d03ded804c3847dd3b11daab2bfb1e74c478a..33701adbf40b2ffe00eaa36fc649c97d
          }
          use crate::input::delivery::{DeliveryMode, EventKind};
 diff --git a/crates/platform-windows/src/tools/get_window_state.rs b/crates/platform-windows/src/tools/get_window_state.rs
-index c7fe2991643e24e3201d21cadd4cda168fd8e5f1..cbd3509c6d703ba5820346877aa075e37f2259ec 100644
+index c7fe2991643e24e3201d21cadd4cda168fd8e5f1..8f70d7da7f1e80821d9b39f1ef8d5bb72c819b72 100644
 --- a/crates/platform-windows/src/tools/get_window_state.rs
 +++ b/crates/platform-windows/src/tools/get_window_state.rs
 @@ -367,6 +367,7 @@ impl Tool for GetWindowStateTool {
@@ -576,7 +586,38 @@ index c7fe2991643e24e3201d21cadd4cda168fd8e5f1..cbd3509c6d703ba5820346877aa075e3
          // Validate window belongs to pid — Swift's hard error. The exact HWND is
          // probed through Win32 first; the desktop-wide UIA union (2 s deadline)
          // is consulted only on a miss (#4416).
-@@ -618,6 +619,8 @@ impl Tool for GetWindowStateTool {
+@@ -542,6 +543,7 @@ impl Tool for GetWindowStateTool {
+                 }
+             }
+         };
++        let named_capture = super::agent_bridge_semantic::named_desktop();
+         let read_pixels = move || -> anyhow::Result<_> {
+             // Capture screenshot AND any error message so the response can
+             // surface *why* there's no image (the iconic-window guard from
+@@ -552,7 +554,10 @@ impl Tool for GetWindowStateTool {
+             // upstream agents saw an empty response with no signal.
+             let mut frame = None;
+             let (screenshot, screenshot_err, composited) = if do_shot {
+-                match crate::capture::screenshot_window_image_with_source(hwnd) {
++                let captured = if named_capture {
++                    crate::capture::screenshot_named_window_image(pid,hwnd)
++                } else { crate::capture::screenshot_window_image_with_source(hwnd) };
++                match captured {
+                     Ok((raw, source, geometry)) => {
+                         let (native_w, native_h) = raw.dimensions()?;
+                         // Preserve the exact source crop. DWM can inset both
+@@ -597,6 +602,10 @@ impl Tool for GetWindowStateTool {
+             match bounded_read(UIA_SCREENSHOT_TIMEOUT, read_pixels).await {
+                 Ok(Some(result)) => result,
+                 Err(e) => Err(anyhow::anyhow!("task panic: {e}")),
++                // A blocked named PrintWindow must not leave a retained worker
++                // behind an optional-screenshot response. The host drops its
++                // owned worker on a tool error and terminates the process.
++                Ok(None) if named_capture => Err(anyhow::anyhow!("named capture deadline exceeded")),
+                 Ok(None) => Ok((
+                     None,
+                     Some(format!(
+@@ -618,6 +627,8 @@ impl Tool for GetWindowStateTool {
              Ok((screenshot_opt, screenshot_err, composited, frame)) => {
                  let mut content = Vec::new();
                  let mut structured = json!({ "window_id": hwnd, "pid": pid });
@@ -601,3 +642,187 @@ index 0b27b441ad88acba14635c3c27c2f908de7320b2..93b276c6730f944796316db99fc6b9e4
      let is_actionable = !actions.is_empty();
      let anonymous_wrapper = is_anonymous_wrapper(
          &control_type,
+diff --git a/crates/platform-windows/src/capture.rs b/crates/platform-windows/src/capture.rs
+index 3e8df2a4ee6e27aef2158d9551f1e576b59cedc0..34a8e905d9bdecb748600d2c6a8fe9f83d8fc334 100644
+--- a/crates/platform-windows/src/capture.rs
++++ b/crates/platform-windows/src/capture.rs
+@@ -282,6 +282,18 @@ fn normalize_wgc_frame(
+     Ok((cropped, frame.width as u32, frame.height as u32, frame))
+ }
+ 
++#[derive(Debug, thiserror::Error)]
++#[error("hardware WGC failed: {0}; software WGC failed: {1}")]
++struct WgcBothItemsZero(anyhow::Error, anyhow::Error);
++
++fn combine_wgc_errors(hardware: anyhow::Error, software: anyhow::Error) -> anyhow::Error {
++    if hardware.is::<crate::wgc::ZeroItemSize>() && software.is::<crate::wgc::ZeroItemSize>() {
++        WgcBothItemsZero(hardware, software).into()
++    } else {
++        anyhow::anyhow!("hardware WGC failed: {hardware}; software WGC failed: {software}")
++    }
++}
++
+ fn screenshot_window_via_wgc_checked(hwnd: u64) -> Result<(Vec<u8>, u32, u32, FrameGeometry)> {
+     let validate = |frame: (Vec<u8>, u32, u32)| {
+         let (geometry, dwm) = unsafe { window_geometry(HWND(hwnd as *mut _)) }?;
+@@ -294,9 +306,7 @@ fn screenshot_window_via_wgc_checked(hwnd: u64) -> Result<(Vec<u8>, u32, u32, Fr
+             tracing::warn!(target: "cua-driver", "screenshot: hardware WGC unusable for hwnd 0x{hwnd:x}: {error}; retrying with software WARP.");
+             crate::wgc::screenshot_window_via_wgc_software(hwnd)
+                 .and_then(validate)
+-                .map_err(|software| {
+-                    anyhow::anyhow!("hardware WGC failed: {error}; software WGC failed: {software}")
+-                })
++                .map_err(|software| combine_wgc_errors(error, software))
+         }
+     }
+ }
+@@ -596,6 +606,18 @@ pub(crate) fn screenshot_window_image_with_source(
+     Ok((image, source, geometry))
+ }
+ 
++/// On an active named desktop WGC can expose a 0×0 item for an ordinary
++/// visible window. Keep its two typed failures distinct from access denial,
++/// black frames and all other errors; never enter the generic capture ladder.
++pub(crate) fn screenshot_named_window_image(pid: u32, hwnd: u64) -> Result<(CapturedImage, CaptureSource, Option<FrameGeometry>)> {
++    let scope = unsafe { NamedPrintScope::open(pid, hwnd) };
++    match screenshot_window_via_wgc_checked(hwnd) {
++        Ok((pixels, width, height, geometry)) => Ok((bgra_to_captured(pixels,width,height)?, CaptureSource::Window, Some(geometry))),
++        Err(error) if error.is::<WgcBothItemsZero>() => unsafe { print_named_window(scope?) },
++        Err(error) => Err(error),
++    }
++}
++
+ /// Capture the final input point against the exact source frame. WGC frame
+ /// dimensions must agree with the window geometry before accepting an origin.
+ pub(crate) fn screenshot_window_click_target(
+@@ -975,7 +997,7 @@ impl Drop for WindowCaptureDc {
+         unsafe {
+             self.release_bitmap();
+             let _ = DeleteDC(self.mem_dc);
+-            ReleaseDC(Some(self.hwnd), self.screen_dc);
++            if !self.screen_dc.is_invalid() { ReleaseDC(Some(self.hwnd), self.screen_dc); }
+         }
+     }
+ }
+@@ -1085,6 +1107,76 @@ unsafe fn window_is_shown(window: HWND) -> bool {
+         && cloaked == 0
+ }
+ 
++// Retain the exact process and thread handles for the synchronous PrintWindow
++// call. Recheck affinity, geometry, active desktop, foreground and STOP before
++// and after reading pixels, independently of the host's approved incarnation.
++struct NamedPrintScope {
++    pid: u32,
++    hwnd: u64,
++    tid: u32,
++    process: windows::core::Owned<windows::Win32::Foundation::HANDLE>,
++    thread: windows::core::Owned<windows::Win32::Foundation::HANDLE>,
++    birth: (u64,u64),
++    geometry: (FrameGeometry, Option<Bounds>),
++}
++impl NamedPrintScope {
++    unsafe fn surface(pid:u32, hwnd:u64) -> Result<(u32,(FrameGeometry, Option<Bounds>))> {
++        use windows::Win32::{Foundation::{GetLastError, SetLastError, ERROR_SUCCESS}, Graphics::Dwm::DwmIsCompositionEnabled, UI::WindowsAndMessaging::{GetWindowDisplayAffinity, GetWindowLongPtrW, GetWindowThreadProcessId, GetAncestor, GA_ROOT, GWL_EXSTYLE, WDA_NONE, WS_EX_LAYERED}};
++        let target=HWND(hwnd as *mut _); let mut actual=0; let tid=GetWindowThreadProcessId(target,Some(&mut actual));
++        anyhow::ensure!(tid!=0 && actual==pid && GetAncestor(target,GA_ROOT)==target && crate::tools::agent_bridge_semantic::named_capture_admitted(pid,hwnd), "named capture scope changed");
++        anyhow::ensure!(window_is_shown(target) && DwmIsCompositionEnabled()?.as_bool() && !crate::input::is_xaml_host_hwnd(hwnd), "named capture surface unsupported");
++        SetLastError(ERROR_SUCCESS);let style=GetWindowLongPtrW(target,GWL_EXSTYLE);
++        anyhow::ensure!((style!=0 || GetLastError()==ERROR_SUCCESS) && (style as u32 & WS_EX_LAYERED.0)==0, "named capture style unsupported");
++        let mut affinity=u32::MAX;GetWindowDisplayAffinity(target,&mut affinity)?;
++        anyhow::ensure!(affinity==WDA_NONE.0,"named capture protection refused");
++        Ok((tid,window_geometry(target)?))
++    }
++    unsafe fn births(&self)->Result<(u64,u64)> {
++        use windows::Win32::{Foundation::{FILETIME, WAIT_TIMEOUT},System::Threading::{GetProcessIdOfThread,GetProcessTimes,GetThreadTimes,WaitForSingleObject}};
++        anyhow::ensure!(WaitForSingleObject(*self.process,0)==WAIT_TIMEOUT && WaitForSingleObject(*self.thread,0)==WAIT_TIMEOUT && GetProcessIdOfThread(*self.thread)==self.pid,"named capture incarnation exited");
++        let (mut born,mut exit,mut kernel,mut user)=(FILETIME::default(),FILETIME::default(),FILETIME::default(),FILETIME::default());
++        let time=|t:FILETIME| (u64::from(t.dwHighDateTime)<<32)|u64::from(t.dwLowDateTime);
++        GetProcessTimes(*self.process,&mut born,&mut exit,&mut kernel,&mut user)?;let process=time(born);
++        GetThreadTimes(*self.thread,&mut born,&mut exit,&mut kernel,&mut user)?;let thread=time(born);
++        anyhow::ensure!(process!=0 && thread!=0,"named capture incarnation unavailable");Ok((process,thread))
++    }
++    unsafe fn open(pid:u32,hwnd:u64)->Result<Self>{
++        use windows::{core::Owned,Win32::System::Threading::{OpenProcess,OpenThread,PROCESS_QUERY_LIMITED_INFORMATION,PROCESS_SYNCHRONIZE,THREAD_QUERY_LIMITED_INFORMATION,THREAD_SYNCHRONIZE}};
++        let (tid,geometry)=Self::surface(pid,hwnd)?;
++        let process=Owned::new(OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION|PROCESS_SYNCHRONIZE,false,pid)?);
++        let thread=Owned::new(OpenThread(THREAD_QUERY_LIMITED_INFORMATION|THREAD_SYNCHRONIZE,false,tid)?);
++        let mut scope=Self{pid,hwnd,tid,process,thread,birth:(0,0),geometry};scope.birth=scope.births()?;scope.check()?;Ok(scope)
++    }
++    unsafe fn check(&self)->Result<()> {
++        anyhow::ensure!(Self::surface(self.pid,self.hwnd)?==(self.tid,self.geometry) && self.births()?==self.birth && crate::tools::agent_bridge_semantic::named_capture_admitted(self.pid,self.hwnd),"named capture scope or incarnation changed");Ok(())
++    }
++}
++
++// A private, zeroed DIB is the only destination. PrintWindow asks the exact
++// selected app to render itself; there is no screen/source DC or BitBlt route.
++unsafe fn print_named_window(scope:NamedPrintScope)->Result<(CapturedImage,CaptureSource,Option<FrameGeometry>)>{
++    use windows::Win32::Graphics::Gdi::{CreateDIBSection,GdiFlush};
++    scope.check()?;
++    let hwnd=HWND(scope.hwnd as *mut _);let (geometry,dwm)=scope.geometry;
++    let bytes=checked_bgra_byte_len(geometry.width,geometry.height).ok_or_else(||anyhow::anyhow!("named capture dimensions exceed budget"))?;
++    let (w,h,len)=print_window_logical_size(hwnd,geometry.width,geometry.height).and_then(|(w,h)|checked_bgra_byte_len(w,h).map(|n|(w,h,n))).unwrap_or((geometry.width,geometry.height,bytes));
++    let bmi=BITMAPINFO{bmiHeader:BITMAPINFOHEADER{biSize:std::mem::size_of::<BITMAPINFOHEADER>() as u32,biWidth:w,biHeight:-h,biPlanes:1,biBitCount:32,biCompression:BI_RGB.0,biSizeImage:len,..Default::default()},bmiColors:[RGBQUAD::default();1]};
++    let mem_dc=CreateCompatibleDC(None);anyhow::ensure!(!mem_dc.is_invalid(),"named capture memory DC unavailable");
++    let mut gdi=WindowCaptureDc{hwnd,screen_dc:HDC::default(),mem_dc,bitmap:None,old_bitmap:None};
++    let mut bits=std::ptr::null_mut();let bitmap=CreateDIBSection(Some(mem_dc),&bmi,DIB_RGB_COLORS,&mut bits,None,0)?;gdi.bitmap=Some(bitmap);
++    anyhow::ensure!(!bits.is_null(),"named capture DIB unavailable");std::ptr::write_bytes(bits.cast::<u8>(),0,len as usize);
++    let old=SelectObject(mem_dc,bitmap.into());anyhow::ensure!(!old.is_invalid(),"named capture DIB selection failed");gdi.old_bitmap=Some(old);
++    scope.check()?;
++    anyhow::ensure!(PrintWindow(hwnd,mem_dc,PW_RENDERFULLCONTENT).as_bool() && GdiFlush().as_bool(),"named PrintWindow failed");
++    scope.check()?;
++    let pixels=std::slice::from_raw_parts(bits.cast::<u8>(),len as usize).to_vec();drop(gdi);
++    let cropped=geometry.cropped(dwm);let (mut pixels,w,h)=rescale_and_crop_print_window_bgra(pixels,w,h,geometry,cropped)?;
++    anyhow::ensure!(!is_mostly_black_bgra(&pixels) && pixels.chunks_exact(4).any(|p|p[..3]!=pixels[..3]),"named PrintWindow produced blank or unusable pixels");
++    // BI_RGB GDI does not define the fourth byte; this non-layered window is opaque.
++    for p in pixels.chunks_exact_mut(4){p[3]=255;}
++    scope.check()?;Ok((bgra_to_captured(pixels,w as u32,h as u32)?,CaptureSource::Window,Some(cropped)))
++}
++
+ unsafe fn screenshot_window_image_with_occlusion_unsafe(
+     hwnd: u64,
+ ) -> Result<(CapturedImage, CaptureSource, Option<FrameGeometry>)> {
+@@ -1530,6 +1622,20 @@ pub fn png_dimensions_pub(data: &[u8]) -> Result<(u32, u32)> {
+     cua_driver_core::image_utils::png_dimensions(data)
+ }
+ 
++#[cfg(test)]
++mod named_print_tests {
++    use super::*;
++
++    #[test]
++    fn print_fallback_requires_two_typed_zero_item_failures() {
++        let zero = || anyhow::Error::new(crate::wgc::ZeroItemSize);
++        let other = || anyhow::anyhow!("WGC item size is 0x0");
++        assert!(combine_wgc_errors(zero(), zero()).is::<WgcBothItemsZero>());
++        assert!(!combine_wgc_errors(zero(), other()).is::<WgcBothItemsZero>());
++        assert!(!combine_wgc_errors(other(), zero()).is::<WgcBothItemsZero>());
++    }
++}
++
+ #[cfg(test)]
+ mod duplication_crop_tests {
+     use super::{crop_bgra, FrameGeometry};
+diff --git a/crates/platform-windows/src/wgc.rs b/crates/platform-windows/src/wgc.rs
+index e853c8f0556fc219cc11efe60727812958c46ce5..f86d80add9beaa01efdc15fab7e6d9eb779d1193 100644
+--- a/crates/platform-windows/src/wgc.rs
++++ b/crates/platform-windows/src/wgc.rs
+@@ -103,12 +103,19 @@ unsafe fn capture_item(hwnd: HWND) -> Result<GraphicsCaptureItem> {
+     )
+ }
+ 
++#[derive(Debug, thiserror::Error)]
++#[error("WGC item size is 0x0 — target may be hidden/cloaked. Try restoring the window or use UIA.")]
++pub(crate) struct ZeroItemSize;
++
+ unsafe fn create_capture(
+     item: &GraphicsCaptureItem,
+     driver_type: D3D_DRIVER_TYPE,
+     continuous: bool,
+ ) -> Result<WindowCapture> {
+     let item_size = item.Size().context("GraphicsCaptureItem::Size")?;
++    if item_size.Width == 0 && item_size.Height == 0 {
++        return Err(ZeroItemSize.into());
++    }
+     if item_size.Width <= 0 || item_size.Height <= 0 {
+         bail!(
+             "WGC item size is {}x{} — target may be hidden/cloaked. \
