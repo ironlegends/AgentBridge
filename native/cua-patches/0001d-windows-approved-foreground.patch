@@ -643,7 +643,7 @@ index 0b27b441ad88acba14635c3c27c2f908de7320b2..93b276c6730f944796316db99fc6b9e4
      let anonymous_wrapper = is_anonymous_wrapper(
          &control_type,
 diff --git a/crates/platform-windows/src/capture.rs b/crates/platform-windows/src/capture.rs
-index 3e8df2a4ee6e27aef2158d9551f1e576b59cedc0..352355d57cd4e5773dfc1f5f72a4bce308865f22 100644
+index 3e8df2a4ee6e27aef2158d9551f1e576b59cedc0..34a8e905d9bdecb748600d2c6a8fe9f83d8fc334 100644
 --- a/crates/platform-windows/src/capture.rs
 +++ b/crates/platform-windows/src/capture.rs
 @@ -282,6 +282,18 @@ fn normalize_wgc_frame(
@@ -704,7 +704,7 @@ index 3e8df2a4ee6e27aef2158d9551f1e576b59cedc0..352355d57cd4e5773dfc1f5f72a4bce3
          }
      }
  }
-@@ -1085,6 +1107,74 @@ unsafe fn window_is_shown(window: HWND) -> bool {
+@@ -1085,6 +1107,76 @@ unsafe fn window_is_shown(window: HWND) -> bool {
          && cloaked == 0
  }
  
@@ -771,15 +771,17 @@ index 3e8df2a4ee6e27aef2158d9551f1e576b59cedc0..352355d57cd4e5773dfc1f5f72a4bce3
 +    anyhow::ensure!(PrintWindow(hwnd,mem_dc,PW_RENDERFULLCONTENT).as_bool() && GdiFlush().as_bool(),"named PrintWindow failed");
 +    scope.check()?;
 +    let pixels=std::slice::from_raw_parts(bits.cast::<u8>(),len as usize).to_vec();drop(gdi);
-+    let cropped=geometry.cropped(dwm);let (pixels,w,h)=rescale_and_crop_print_window_bgra(pixels,w,h,geometry,cropped)?;
-+    anyhow::ensure!(!is_mostly_black_bgra(&pixels),"named PrintWindow produced no usable pixels");
++    let cropped=geometry.cropped(dwm);let (mut pixels,w,h)=rescale_and_crop_print_window_bgra(pixels,w,h,geometry,cropped)?;
++    anyhow::ensure!(!is_mostly_black_bgra(&pixels) && pixels.chunks_exact(4).any(|p|p[..3]!=pixels[..3]),"named PrintWindow produced blank or unusable pixels");
++    // BI_RGB GDI does not define the fourth byte; this non-layered window is opaque.
++    for p in pixels.chunks_exact_mut(4){p[3]=255;}
 +    scope.check()?;Ok((bgra_to_captured(pixels,w as u32,h as u32)?,CaptureSource::Window,Some(cropped)))
 +}
 +
  unsafe fn screenshot_window_image_with_occlusion_unsafe(
      hwnd: u64,
  ) -> Result<(CapturedImage, CaptureSource, Option<FrameGeometry>)> {
-@@ -1530,6 +1620,20 @@ pub fn png_dimensions_pub(data: &[u8]) -> Result<(u32, u32)> {
+@@ -1530,6 +1622,20 @@ pub fn png_dimensions_pub(data: &[u8]) -> Result<(u32, u32)> {
      cua_driver_core::image_utils::png_dimensions(data)
  }
  

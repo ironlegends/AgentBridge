@@ -874,6 +874,34 @@ fn named_desktop_cua_fixture_preserves_controls_and_scope(){
     let read=||serde_json::from_slice::<Value>(&std::fs::read(&state_path).unwrap()).unwrap();
     let snap=captured(&mut session,&lease,true);
     assert_eq!(snap["screenshot_status"],"captured_selected_window_only");
+    // Decode this fixture's actual PNG in memory, not merely its success label.
+    {
+        use base64::{engine::general_purpose::STANDARD, Engine as _};
+        use std::io::Read;
+        let image=&snap["screenshot"];let encoded=image["data_base64"].as_str().unwrap();
+        assert!(encoded.len()<=4*1024*1024);let png=STANDARD.decode(encoded).unwrap();
+        assert!(png.len()>=33 && &png[..16]==b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR" && png[24]==8 && png[26..29]==[0,0,0]);
+        let number=|p:usize|u32::from_be_bytes(png[p..p+4].try_into().unwrap()) as usize;
+        let (w,h)=(number(16),number(20));assert!((1..=768).contains(&w) && (1..=768).contains(&h));
+        assert_eq!((image["width"].as_u64(),image["height"].as_u64()),(Some(w as u64),Some(h as u64)));
+        let channels=match png[25]{2=>3,6=>4,_=>panic!("unexpected fixture PNG color type")};
+        let mut idat=Vec::new();let mut pos=8;let mut ended=false;
+        while pos+12<=png.len(){let len=number(pos);assert!(len<=png.len()-pos-12);let end=pos+12+len;
+            match &png[pos+4..pos+8]{b"IDAT"=>idat.extend_from_slice(&png[pos+8..end-4]),b"IEND"=>{assert_eq!(len,0);ended=true;assert_eq!(end,png.len());break},_=>{}}pos=end;
+        }
+        assert!(ended && !idat.is_empty());let stride=w*channels;let expected=(stride+1)*h;let mut raw=Vec::new();
+        flate2::read::ZlibDecoder::new(idat.as_slice()).take((expected+1) as u64).read_to_end(&mut raw).unwrap();assert_eq!(raw.len(),expected);
+        let mut previous=vec![0u8;stride];let (mut orange,mut green)=(0usize,0usize);
+        for line in raw.chunks_exact_mut(stride+1){let (filter,row)=line.split_first_mut().unwrap();
+            for x in 0..stride{let (a,b,c)=(if x>=channels{row[x-channels]}else{0},previous[x],if x>=channels{previous[x-channels]}else{0});
+                let delta=match *filter{0=>0,1=>a,2=>b,3=>((u16::from(a)+u16::from(b))/2) as u8,4=>{
+                    let (a0,b0,c0)=(i32::from(a),i32::from(b),i32::from(c));let p=a0+b0-c0;let (pa,pb,pc)=((p-a0).abs(),(p-b0).abs(),(p-c0).abs());
+                    if pa<=pb && pa<=pc{a}else if pb<=pc{b}else{c}},_=>panic!("unexpected fixture PNG filter")};row[x]=row[x].wrapping_add(delta);
+            }
+            for pixel in row.chunks_exact(channels){orange+=usize::from(pixel[..3]==[235,145,30] && (channels==3 || pixel[3]==255));green+=usize::from(pixel[..3]==[37,187,105]);}previous.copy_from_slice(row);
+        }
+        assert!(orange>100 && green==0,"fixture marker pixels: selected={orange}, sibling={green}");
+    }
     assert!(snap["elements"].as_array().unwrap().iter().all(|r|r["automationId"]!="1201"));
     assert!(snap["elements"].as_array().unwrap().iter().filter(|r|r["automationId"]=="1103").all(|r|r.get("selector").is_none()));
     action(&mut session,&lease,&snap,"1101",json!({"action":"set_value","value":"hello"}));
