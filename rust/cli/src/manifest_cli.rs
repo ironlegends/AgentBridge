@@ -294,6 +294,8 @@ fn generate(settings_dir: &Path, options: &[OsString]) -> Result<(), RuntimeErro
         code_mode: code,
         browser,
         windows,
+        cua_interactive_app: None,
+        cua_interactive_foreground:false,
         agent_desktop,
     };
 
@@ -495,6 +497,8 @@ mod tests {
             code_mode: false,
             browser: Some(bundle("browser")),
             windows: Some(bundle("windows")),
+            cua_interactive_app: None,
+            cua_interactive_foreground:false,
             agent_desktop: Some(DesktopSelection {
                 bundle_root: PathBuf::from("C:/qualified/bundle"),
                 manifest_sha256: "b".repeat(64),
@@ -521,6 +525,17 @@ mod tests {
         for &(name, seal) in EDITIONS {
             let mut selection = sample_selection();
             selection.catalogue_sha256 = seal.to_owned();
+            if name != "web-code" {
+                let mut foreground = selection.clone();
+                let code = matches!(name, "code-mode" | "restricted-code-mode");
+                foreground.cua_interactive_app = Some(PathBuf::from("C:/qualified/fixture.exe"));
+                foreground.cua_interactive_foreground = true;
+                foreground.read_batches = code;
+                foreground.code_mode = code;
+                assert!(check_catalogue_seal(&foreground).is_err(), "{name}: passive seal");
+                foreground.catalogue_sha256 = "c".repeat(64);
+                assert_eq!(check_catalogue_seal(&foreground), Ok(CatalogueCheck::PartialCustom), "{name}");
+            }
             if matches!(name, "web-code" | "code-mode" | "restricted-code-mode") {
                 assert!(check_catalogue_seal(&selection).is_err());
                 if name == "web-code" { selection.catalogue = CatalogueSelection::WebCode; }

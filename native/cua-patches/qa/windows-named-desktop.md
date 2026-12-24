@@ -1,0 +1,31 @@
+# Windows named desktop Cua candidate
+
+Unqualified until the exact Agent Bridge and private driver binaries are built
+together. This replaces the local Win32 screenshot/PNG/control engine; the
+native host still owns the local consent, foreground identity, exclusive
+named desktop lease, HUD and owned-child Job. No desktop changing API was
+added. The new source patch is applied to Cua 0.85 after 0001.
+
+Use a disposable named desktop prepared and activated by the local operator.
+Build only the QA fixture (`cl /Fe:named-qa.exe windows-named-desktop-fixture.c user32.lib`)
+and run it with a dedicated JSON state-file argument, not on the owner's
+normal desktop. Select its approved window and leave mouse/keyboard alone.
+Stage the verified Cua runtime beside the test executable. Set
+AGENT_BRIDGE_NATIVE_TEST_FIXTURE, AGENT_BRIDGE_NATIVE_TEST_FIXTURE_SHA256,
+AB_NAMED_CUA_QA_DESKTOP and AB_NAMED_CUA_QA_STATE to this fixture and run only
+the ignored qualification test named_desktop_cua_fixture_preserves_controls_and_scope.
+It exercises the selected window's capture, ordinary field SetValue, bounded
+keys and literal braces, scroll direction/endpoints and button invoke; verifies
+the untouched password and same-PID sibling; and refuses replay and a stopped
+lease. Confirm the visible HUD and the operator's consent separately. No
+script creates or switches desktops; restore the operator's original desktop
+after the fixture closes. Remove the disposable state and binary afterwards.
+
+Qualification gaps: these are candidate checks, not results. UIA reports
+only the controls the pinned Cua walker actually attests. Cua's exact WGC
+capture may fail on a restricted/nondisplayed desktop where the old WM_PRINT
+implementation succeeded; the new path must refuse, not crop the desktop.
+Keys reuse Cua's exact-child posting and pacing; native CR/LF and Tab
+handling must be tested against the previous behavior. Do not release if
+the fixture fails or the real scope cannot be attested. No older pin is
+valid for this source revision.

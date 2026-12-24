@@ -24,6 +24,7 @@ dependencies = [
  "agent-bridge-oauth-server",
  "agent-bridge-web-launch",
  "axum",
+ "base64",
  "flate2",
  "getrandom 0.4.4",
  "hex",

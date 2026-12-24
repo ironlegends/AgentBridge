@@ -1,0 +1,464 @@
+diff --git a/crates/cua-driver-core/src/action_record.rs b/crates/cua-driver-core/src/action_record.rs
+index 886f10bea67cc697a595462d4f1886fe657c7a02..6c91430284f987b4dc39a40619b41940f42faf56 100644
+--- a/crates/cua-driver-core/src/action_record.rs
++++ b/crates/cua-driver-core/src/action_record.rs
+@@ -86,6 +86,7 @@ pub enum ActionTransport {
+     WindowsSetWindowPos,
+     LinuxAtSpiAction,
+     LinuxAtSpiValue,
++    LinuxAppWindowEdit,
+     LinuxPty,
+     LinuxXSendEvent,
+     LinuxXTest,
+@@ -127,6 +128,7 @@ impl ActionTransport {
+         Self::WindowsSetWindowPos,
+         Self::LinuxAtSpiAction,
+         Self::LinuxAtSpiValue,
++        Self::LinuxAppWindowEdit,
+         Self::LinuxPty,
+         Self::LinuxXSendEvent,
+         Self::LinuxXTest,
+@@ -172,7 +174,7 @@ impl ActionTransport {
+             | Self::LinuxWaylandVirtualPointer
+             | Self::LinuxHyprlandForegroundInput
+             | Self::LinuxCuaCompositorInject => ActionRoute::GlobalInput,
+-            Self::WindowsSetWindowPos | Self::LinuxX11ConfigureWindow | Self::MacosAppleEvent => {
++            Self::WindowsSetWindowPos | Self::LinuxX11ConfigureWindow | Self::MacosAppleEvent | Self::LinuxAppWindowEdit => {
+                 ActionRoute::SystemApi
+             }
+             Self::BrowserCdpInputMouse => ActionRoute::TrustedInput,
+@@ -1070,6 +1072,7 @@ fn transport_name(transport: ActionTransport) -> &'static str {
+         ActionTransport::WindowsSetWindowPos => "windows_set_window_pos",
+         ActionTransport::LinuxAtSpiAction => "linux_at_spi_action",
+         ActionTransport::LinuxAtSpiValue => "linux_at_spi_value",
++        ActionTransport::LinuxAppWindowEdit => "linux_app_window_edit",
+         ActionTransport::LinuxPty => "linux_pty",
+         ActionTransport::LinuxXSendEvent => "linux_x_send_event",
+         ActionTransport::LinuxXTest => "linux_x_test",
+diff --git a/crates/platform-linux/src/tools/agent_bridge_x11.rs b/crates/platform-linux/src/tools/agent_bridge_x11.rs
+index 5a538026f4e377136aea56f853083306d410a6f5..f5d7da804d1dc733f0bc27b520149c683cbffee0 100644
+--- a/crates/platform-linux/src/tools/agent_bridge_x11.rs
++++ b/crates/platform-linux/src/tools/agent_bridge_x11.rs
+@@ -1,35 +1,59 @@
+ // SPDX-License-Identifier: MIT
+ //! Private Agent Bridge X11 route. No global input or fallback.
+-use crate::x11::{agent_bridge_process,agent_bridge_window,get_window_class,get_window_title};
++use crate::{capture::{AgentBridgeGrab,agent_bridge_clock_ms},x11::{agent_bridge_process,agent_bridge_window,get_window_class,get_window_title}};
+ use anyhow::{anyhow,bail,Result};
+ use cua_driver_core::{
+-    action_record::{ActionEffect,ActionExecutionRecord,ActionTransport,ActualDelivery,RequestedDelivery},
++    action_record::{ActionEffect,ActionEvidence,ActionExecutionRecord,ActionTransport,ActualDelivery,EvidenceKind,RequestedDelivery},
+     desktop_state::{spawn_blocking,Dispatch},protocol::{Content,ToolResult},
+ };
+ use serde_json::{json,Value};
+-use std::sync::Mutex;
++use std::{io::Read,os::fd::{AsRawFd,FromRawFd},os::unix::net::UnixStream,sync::Mutex,time::Duration};
+ use x11rb::{connection::Connection,protocol::{xproto::*,Event},rust_connection::RustConnection};
+ 
+ struct Observation {
+     conn:RustConnection,
+-    pid:u32, window:Window, root:Window, controls:Vec<(Window,Value)>, drag:Option<DragOffer>,
++    pid:u32, window:Window, root:Window, controls:Vec<(Window,Value)>, drag:Option<DragOffer>, edit:Option<u32>,
+ }
+ static OBSERVATION:Mutex<Option<Observation>>=Mutex::new(None);
+ const MARK:&str="x11-window-owned-controls";
+ const ACK:&str="Agent Bridge dispatched one scoped X11 effect";
+ type DragOffer=(Atom,u32,(u16,u16));
++const EDIT_PROP:&[u8]=b"_AGENT_BRIDGE_CUA_WINDOW_EDIT_V1";
+ 
+-fn drag_offer(c:&RustConnection,window:Window)->Result<Option<DragOffer>>{
+-    let atom=c.intern_atom(true,b"_AGENT_BRIDGE_CUA_WINDOW_DRAG_V1")?.reply()?.atom;
++fn opt_in(c:&RustConnection,window:Window,name:&[u8])->Result<Option<(Atom,u32)>>{
++    let atom=c.intern_atom(true,name)?.reply()?.atom;
+     if atom==0{return Ok(None)}
+     let p=c.get_property(false,window,atom,AtomEnum::CARDINAL,0,1)?.reply()?;
+     let Some(cookie)=p.value32().filter(|_|p.type_==u32::from(AtomEnum::CARDINAL)&&p.value_len==1&&p.bytes_after==0)
+         .and_then(|mut items|items.next()).filter(|n|*n>0) else{return Ok(None)};
++    Ok(Some((atom,cookie)))
++}
++fn drag_offer(c:&RustConnection,window:Window)->Result<Option<DragOffer>>{
++    let Some((atom,cookie))=opt_in(c,window,b"_AGENT_BRIDGE_CUA_WINDOW_DRAG_V1")? else{return Ok(None)};
+     let geometry=c.get_geometry(window)?.reply()?;
+     Ok(Some((atom,cookie,(geometry.width,geometry.height))))
+ }
+ 
+ impl Observation {
++    fn take(pid:u32,window:Window)->Result<Self>{
++        let observed=OBSERVATION.lock().map_err(|_|anyhow!("observation unavailable"))?.take()
++            .ok_or_else(||anyhow!("observation expired"))?;
++        if (observed.pid,observed.window)!=(pid,window){bail!("observation changed")}
++        Ok(observed)
++    }
++    fn scope<T>(&self,until:Option<u64>,act:impl FnOnce(&AgentBridgeGrab,&[Window])->Result<T>)->Result<T>{
++        let c=&self.conn;
++        let deadline=AgentBridgeGrab::new(c,until)?;
++        c.grab_server()?.check()?;
++        let outcome=(|| {
++            self.unchanged()?;
++            let owned=agent_bridge_window(c,self.window,self.pid)?;
++            act(&deadline,&owned)
++        })();
++        c.ungrab_server()?.check()?;
++        drop(deadline);
++        outcome
++    }
+     fn unchanged(&self)->Result<()>{
+         let mut events=0;
+         while let Some(event)=self.conn.poll_for_event()? {
+@@ -69,7 +93,7 @@ pub(super) async fn tree(args:&Value)->ToolResult{
+         crate::capture::agent_bridge_x11_server(&conn)?;
+         let deadline=crate::capture::AgentBridgeGrab::new(&conn,None)?;
+         conn.grab_server()?.check()?;
+-        let observed=(||->Result<(Window,Vec<(Window,Value)>,Vec<Value>,bool,Option<DragOffer>)>{
++        let observed=(||->Result<(Window,Vec<(Window,Value)>,Vec<Value>,bool,Option<DragOffer>,Option<u32>)>{
+             let root=conn.get_geometry(window)?.reply()?.root;
+             let windows=agent_bridge_window(&conn,window,pid)?;
+             let mut controls=Vec::new();let mut rows=Vec::new();let mut truncated=false;
+@@ -93,14 +117,14 @@ pub(super) async fn tree(args:&Value)->ToolResult{
+                 rows.push(row);controls.push((child,raw));
+             }
+             agent_bridge_process(pid)?;
+-            Ok((root,controls,rows,truncated,drag_offer(&conn,window)?))
++            Ok((root,controls,rows,truncated,drag_offer(&conn,window)?,opt_in(&conn,window,EDIT_PROP)?.map(|(_,cookie)|cookie)))
+         })();
+         conn.ungrab_server()?.check()?;
+         drop(deadline);
+-        let (root,controls,rows,truncated,drag)=observed?;
+-        *slot=Some(Observation{conn,pid,window,root,controls,drag});
++        let (root,controls,rows,truncated,drag,edit)=observed?;
++        *slot=Some(Observation{conn,pid,window,root,controls,drag,edit});
+         Ok(json!({"pid":pid,"window_id":window,"elements":rows,"truncated":truncated,"agent_bridge_tree":MARK,
+-            "agent_bridge_drag":drag.map(|(_,_,bounds)|bounds)}))
++            "agent_bridge_drag":drag.map(|(_,_,bounds)|bounds),"agent_bridge_edit":edit.is_some()}))
+     }).await;
+     match outcome {
+         Ok(Ok(view))=>ToolResult{content:vec![Content::text("Scoped X11 controls")],structured_content:Some(view),..ToolResult::default()},
+@@ -108,36 +132,50 @@ pub(super) async fn tree(args:&Value)->ToolResult{
+     }
+ }
+ 
++pub(super) fn private_route()->bool{
++    std::env::var_os("CUA_AGENT_BRIDGE_SEMANTIC_ONLY").is_some_and(|v|v=="1")
++}
++#[derive(Clone,Copy)]
+ pub(super) enum Effect {Click,Key,Scroll}
+ 
+-pub(super) async fn effect(args:&Value,kind:Effect)->ToolResult{
++// Pure argument parsing shared by the upstream prompt guard and the final action.
++// Private selectors come from this worker's observation, never the AT-SPI token cache.
++fn effect_args(args:&Value,kind:Effect)->Result<(u32,Window,usize,u64,u8,KeyButMask,Option<u32>),ToolResult>{
+     let refuse=||ToolResult::error("Agent Bridge could not attest or complete the scoped X11 effect");
+-    let Some((pid,window))=target(args) else{return refuse()};
++    let Some((pid,window))=target(args) else{return Err(refuse())};
+     let Some(token)=args["element_token"].as_str().and_then(|s|s.strip_prefix("control:"))
+-        .and_then(|s|s.parse::<usize>().ok()).and_then(|index|index.checked_sub(1)) else{return refuse()};
++        .and_then(|s|s.parse::<usize>().ok()).and_then(|index|index.checked_sub(1)) else{return Err(refuse())};
++    if args["element_token"]!=format!("control:{}",token+1){return Err(refuse());}
+     if args["delivery_mode"]!="background" || args.as_object().is_none_or(|obj|obj.keys().any(|k|
+-        !k.starts_with('_') && !matches!(k.as_str(),"pid"|"window_id"|"delivery_mode"|"element_token"|"key"|"direction"|"agent_bridge_deadline_ms"))) {return refuse();}
+-    let Some(absolute_deadline)=args["agent_bridge_deadline_ms"].as_u64() else{return refuse()};
++        !k.starts_with('_') && !matches!(k.as_str(),"pid"|"window_id"|"delivery_mode"|"element_token"|"key"|"direction"|"agent_bridge_deadline_ms"))) {return Err(refuse());}
++    let Some(absolute_deadline)=args["agent_bridge_deadline_ms"].as_u64() else{return Err(refuse())};
+     let (button, mask, symbol)=match (kind,args["key"].as_str(),args["direction"].as_str()){
+         (Effect::Click,None,None)=>(1,KeyButMask::BUTTON1,None),
+         (Effect::Scroll,None,Some("up"))=>(4,KeyButMask::BUTTON4,None),
+         (Effect::Scroll,None,Some("down"))=>(5,KeyButMask::BUTTON5,None),
+         (Effect::Key,Some(key),None)=>(0,0u16.into(),Some(match key{
+             "Enter"=>0xff0d,"Escape"=>0xff1b,"Tab"=>0xff09,"ArrowLeft"=>0xff51,
+-            "ArrowUp"=>0xff52,"ArrowRight"=>0xff53,"ArrowDown"=>0xff54,_=>return refuse(),
++            "ArrowUp"=>0xff52,"ArrowRight"=>0xff53,"ArrowDown"=>0xff54,_=>return Err(refuse()),
+         })),
+-        _=>return refuse(),
++        _=>return Err(refuse()),
+     };
++    Ok((pid,window,token,absolute_deadline,button,mask,symbol))
++}
++pub(super) fn validate_effect(args:&Value,kind:Effect)->Result<(),ToolResult>{
++    let (pid,window,token,..)=effect_args(args,kind)?;
++    let observed=OBSERVATION.lock().map_err(|_|ToolResult::error("X11 observation unavailable"))?;
++    observed.as_ref().filter(|o|(o.pid,o.window)==(pid,window)&&o.controls.get(token).is_some())
++        .map(|_|()).ok_or_else(||ToolResult::error("X11 control not observed"))
++}
++pub(super) async fn effect(args:&Value,kind:Effect)->ToolResult{
++    let refuse=||ToolResult::error("Agent Bridge could not attest or complete the scoped X11 effect");
++    let (pid,window,token,absolute_deadline,button,mask,symbol)=match effect_args(args,kind){Ok(parsed)=>parsed,Err(err)=>return err};
+     let outcome=spawn_blocking(move||->Result<()>{
+-        let observed=OBSERVATION.lock().map_err(|_|anyhow!("observation unavailable"))?.take().ok_or_else(||anyhow!("observation expired"))?;
+-        if (observed.pid,observed.window)!=(pid,window){bail!("observation changed");}
++        let observed=Observation::take(pid,window)?;
+         let (child,prior)=observed.controls.get(token).ok_or_else(||anyhow!("control not observed"))?;
+         let c=&observed.conn;
+-        let deadline=crate::capture::AgentBridgeGrab::new(c,Some(absolute_deadline))?;
+-        c.grab_server()?.check()?;
+-        let dispatched=(||->Result<()>{
+-            observed.unchanged()?;
+-            if !agent_bridge_window(c,window,pid)?.contains(child) || describe(c,*child)?.as_ref()!=Some(prior) {
++        observed.scope(Some(absolute_deadline),|deadline,owned|{
++            if !owned.contains(child) || describe(c,*child)?.as_ref()!=Some(prior) {
+                 bail!("control changed");
+             }
+             let g=c.get_geometry(*child)?.reply()?;
+@@ -154,8 +192,7 @@ pub(super) async fn effect(args:&Value,kind:Effect)->ToolResult{
+                     .and_then(|i|setup.min_keycode.checked_add(i as u8)).ok_or_else(||anyhow!("key unavailable"))?)
+             }else{None};
+             agent_bridge_process(pid)?;
+-            deadline.enough_for_pair()?;
+-            Dispatch::current().admit().map_err(|_|anyhow!("control revoked"))?;
++            admit(deadline)?;
+             let no_child_propagation=EventMask::NO_EVENT;
+             if let Some(detail)=keycode{
+                 let mut event=KeyPressEvent{response_type:KEY_PRESS_EVENT,detail,sequence:0,time:x11rb::CURRENT_TIME,
+@@ -173,15 +210,22 @@ pub(super) async fn effect(args:&Value,kind:Effect)->ToolResult{
+                 press.check()?;release.check()?;
+             }
+             Ok(())
+-        })();
+-        c.ungrab_server()?.check()?;
+-        drop(deadline);
+-        dispatched
++        })
+     }).await;
+     if !matches!(outcome,Ok(Ok(()))){return refuse();}
+     dispatched(ACK)
+ }
+ 
++fn private_input_open()->bool{
++    let mut pipe=libc::pollfd{fd:libc::STDIN_FILENO,events:0,revents:0};
++    unsafe{libc::poll(&mut pipe,1,0)==0}
++}
++fn admit(deadline:&AgentBridgeGrab)->Result<()>{
++    deadline.enough_for_pair()?;
++    if !private_input_open(){bail!("control revoked")}
++    Dispatch::current().admit().map_err(|_|anyhow!("control revoked"))
++}
++
+ fn dispatched(summary:&str)->ToolResult{
+     let record=ActionExecutionRecord::builder(ActionEffect::Unverifiable,ActionTransport::LinuxXSendEvent,RequestedDelivery::Background)
+         .actual_delivery(ActualDelivery::Background).build().expect("bounded scoped X11 record");
+@@ -197,9 +241,7 @@ pub(super) async fn drag(args:&Value)->ToolResult{
+     if (x,y)==(end_x,end_y) || args["delivery_mode"]!="background" || args.as_object().is_none_or(|obj|obj.keys().any(|key|
+         !key.starts_with('_')&&!matches!(key.as_str(),"pid"|"window_id"|"from_x"|"from_y"|"to_x"|"to_y"|"agent_bridge_deadline_ms"|"delivery_mode"))) {return refuse()}
+     let result=spawn_blocking(move||->Result<()>{
+-        let observed=OBSERVATION.lock().map_err(|_|anyhow!("observation unavailable"))?.take()
+-            .ok_or_else(||anyhow!("observation expired"))?;
+-        if (observed.pid,observed.window)!=(pid,window){bail!("observation changed")}
++        let observed=Observation::take(pid,window)?;
+         let Some((atom,cookie,(width,height)))=observed.drag else{bail!("window did not opt in")};
+         if [x,end_x].iter().any(|v|*v>=i32::from(width))||[y,end_y].iter().any(|v|*v>=i32::from(height)){
+             bail!("endpoint outside the opted-in window");
+@@ -209,29 +251,14 @@ pub(super) async fn drag(args:&Value)->ToolResult{
+         let gesture_id=u32::from_ne_bytes(random);
+         if gesture_id==0{bail!("gesture id unavailable")}
+         let c=&observed.conn;
+-        let emit=|phase,u:i32,v:i32|->Result<()>{
+-            let deadline=crate::capture::AgentBridgeGrab::new(c,(phase!=3).then_some(until))?;
+-            c.grab_server()?.check()?;
+-            let send=(||->Result<()>{
+-                observed.unchanged()?;
+-                agent_bridge_window(c,window,pid)?;
+-                if drag_offer(c,window)?!=observed.drag{bail!("drag offer changed")}
+-                agent_bridge_process(pid)?;
+-                deadline.enough_for_pair()?;
+-                if phase!=3{
+-                    // A closed private input means Bridge stopped accepting effects.
+-                    let mut pipe=libc::pollfd{fd:libc::STDIN_FILENO,events:0,revents:0};
+-                    if unsafe{libc::poll(&mut pipe,1,0)}!=0{bail!("gesture interrupted")}
+-                    Dispatch::current().admit().map_err(|_|anyhow!("control revoked"))?;
+-                }
+-                let event=ClientMessageEvent::new(32,window,atom,[cookie,phase,u as u32,v as u32,gesture_id]);
+-                c.send_event(false,window,EventMask::NO_EVENT,event)?.check()?;
+-                Ok(())
+-            })();
+-            c.ungrab_server()?.check()?;
+-            drop(deadline);
+-            send
+-        };
++        let emit=|phase,u:i32,v:i32| observed.scope((phase!=3).then_some(until),|deadline,_|{
++            if drag_offer(c,window)?!=observed.drag{bail!("drag offer changed")}
++            agent_bridge_process(pid)?;
++            if phase==3{deadline.enough_for_pair()?;}else{admit(deadline)?;}
++            let event=ClientMessageEvent::new(32,window,atom,[cookie,phase,u as u32,v as u32,gesture_id]);
++            c.send_event(false,window,EventMask::NO_EVENT,event)?.check()?;
++            Ok(())
++        });
+         let gesture=(||->Result<()>{
+             emit(0,x,y)?;
+             for step in 1..=4{
+@@ -247,3 +274,100 @@ pub(super) async fn drag(args:&Value)->ToolResult{
+     if !matches!(result,Ok(Ok(()))){return refuse()}
+     dispatched("Agent Bridge queued one app-opted X11 window gesture")
+ }
++
++// Private app-local text replacement. The offer is not authority, and no text
++// is transmitted over X11. Peer credentials bind the socket before payload.
++fn edit_peer(pid:u32,window:Window,cookie:u32)->Result<UnixStream>{
++    let server=std::env::var("CUA_AGENT_BRIDGE_X11_SERVER")?.parse::<u32>()?;
++    let name=format!("agent-bridge.cua.x11.edit.1.{server}.{window}.{cookie}");
++    let mut address:libc::sockaddr_un=unsafe{std::mem::zeroed()};
++    address.sun_family=libc::AF_UNIX as _;
++    for (dst,src) in address.sun_path[1..].iter_mut().zip(name.bytes()){*dst=src as _;}
++    let len=(std::mem::offset_of!(libc::sockaddr_un,sun_path)+1+name.len()) as libc::socklen_t;
++    let fd=unsafe{libc::socket(libc::AF_UNIX,libc::SOCK_STREAM|libc::SOCK_NONBLOCK|libc::SOCK_CLOEXEC,0)};
++    if fd<0{return Err(std::io::Error::last_os_error().into())}
++    let stream=unsafe{UnixStream::from_raw_fd(fd)};
++    if unsafe{libc::connect(fd,(&address as *const libc::sockaddr_un).cast(),len)}!=0{bail!("edit endpoint unavailable")}
++    let mut peer:libc::ucred=unsafe{std::mem::zeroed()};
++    let mut len=std::mem::size_of_val(&peer) as libc::socklen_t;
++    if unsafe{libc::getsockopt(fd,libc::SOL_SOCKET,libc::SO_PEERCRED,(&mut peer as *mut libc::ucred).cast(),&mut len)}!=0
++        || len as usize!=std::mem::size_of_val(&peer)||peer.pid!=pid as i32||peer.uid!=unsafe{libc::getuid()}{
++        bail!("edit endpoint identity changed");
++    }
++    Ok(stream)
++}
++
++fn edit_args(args:&Value)->Result<(u32,Window,&str,u64),ToolResult>{
++    let refuse=||ToolResult::error("The app-opted X11 text edit was refused or not attested; observe before repeating");
++    let Some((pid,window))=target(args) else{return Err(refuse())};
++    let Some(value)=args["value"].as_str().filter(|v|v.len()<=1024&&!v.chars().any(char::is_control)) else{return Err(refuse())};
++    let Some(until)=args["agent_bridge_deadline_ms"].as_u64() else{return Err(refuse())};
++    if args["delivery_mode"]!="background" || args.as_object().is_none_or(|obj|obj.keys().any(|key|
++        !key.starts_with('_')&&!matches!(key.as_str(),"pid"|"window_id"|"value"|"agent_bridge_deadline_ms"|"delivery_mode"))) {return Err(refuse())}
++    Ok((pid,window,value,until))
++}
++pub(super) fn validate_edit(args:&Value)->Result<(),ToolResult>{
++    let (pid,window,..)=edit_args(args)?;
++    let observed=OBSERVATION.lock().map_err(|_|ToolResult::error("X11 observation unavailable"))?;
++    observed.as_ref().filter(|o|(o.pid,o.window)==(pid,window)&&o.edit.is_some())
++        .map(|_|()).ok_or_else(||ToolResult::error("X11 edit not observed"))
++}
++pub(super) async fn edit(args:&Value)->ToolResult{
++    let refuse=||ToolResult::error("The app-opted X11 text edit was refused or not attested; observe before repeating");
++    let (pid,window,value,until)=match edit_args(args){Ok(parsed)=>parsed,Err(err)=>return err};
++    let value=value.as_bytes().to_vec();
++    let result=spawn_blocking(move||->Result<bool>{
++        let observed=Observation::take(pid,window)?;
++        let cookie=observed.edit.ok_or_else(||anyhow!("window did not opt in"))?;
++        let mut peer=observed.scope(Some(until),|deadline,_|{
++            if opt_in(&observed.conn,window,EDIT_PROP)?.map(|(_,cookie)|cookie)!=Some(cookie){bail!("edit offer changed")}
++            let peer=edit_peer(pid,window,cookie)?;
++            let mut packet=Vec::with_capacity(10+value.len());
++            packet.extend(window.to_le_bytes());packet.extend(cookie.to_le_bytes());
++            packet.extend((value.len() as u16).to_le_bytes());packet.extend(&value);
++            agent_bridge_process(pid)?;
++            admit(deadline)?;
++            let sent=unsafe{libc::send(peer.as_raw_fd(),packet.as_ptr().cast(),packet.len(),libc::MSG_NOSIGNAL)};
++            if sent!=packet.len() as isize{bail!("edit outcome unavailable")}
++            peer.shutdown(std::net::Shutdown::Write)?;
++            Ok(peer)
++        })?;
++        // The app may need X11 to update; never wait while the server is grabbed.
++        let limit=until.min(agent_bridge_clock_ms()?+150);
++        let mut receipt=[0u8;2];
++        while private_input_open()&&agent_bridge_clock_ms()?<limit{
++            match peer.read(&mut receipt){
++                Ok(1)=>return Ok(receipt[0]==1),
++                Err(err) if err.kind()==std::io::ErrorKind::WouldBlock=>std::thread::sleep(Duration::from_millis(4)),
++                _=>break,
++            }
++        }
++        Ok(false)
++    }).await;
++    let Ok(Ok(verified))=result else{return refuse()};
++    let effect=if verified{ActionEffect::Confirmed}else{ActionEffect::Unverifiable};
++    let mut record=ActionExecutionRecord::builder(effect,ActionTransport::LinuxAppWindowEdit,RequestedDelivery::Background)
++        .actual_delivery(ActualDelivery::Background);
++    if verified{record=record.evidence(ActionEvidence{kind:EvidenceKind::ValueReadback,detail:"The exact app endpoint attested the live field value.".into()});}
++    ToolResult::text("Agent Bridge submitted one app-opted X11 text edit")
++        .with_action_record(record.build().expect("bounded app text edit receipt"))
++}
++
++#[cfg(test)]
++mod agent_bridge_request_tests {
++    use super::*;
++
++    #[test]
++    fn strict_requests_match_only_local_observed_selectors() {
++        let mut args=json!({"pid":27,"window_id":42,"delivery_mode":"background","element_token":"control:1","agent_bridge_deadline_ms":5});
++        assert!(effect_args(&args,Effect::Click).is_ok());
++        args["element_token"]=json!("control:01");
++        assert!(effect_args(&args,Effect::Click).is_err());
++        let mut edit=json!({"pid":27,"window_id":42,"delivery_mode":"background","value":"été","agent_bridge_deadline_ms":5});
++        assert!(edit_args(&edit).is_ok());
++        edit["value"]=json!("line\nbreak");
++        assert!(edit_args(&edit).is_err());
++        edit["value"]=json!("ok");edit["delivery_mode"]=json!("foreground");
++        assert!(edit_args(&edit).is_err());
++    }
++}
+diff --git a/crates/platform-linux/src/tools/click.rs b/crates/platform-linux/src/tools/click.rs
+index d78e0141610a5b7e3eeb21f14f66b51b4569f52f..f9efb1277deb7b5a3a25fdc08a9c029708a32890 100644
+--- a/crates/platform-linux/src/tools/click.rs
++++ b/crates/platform-linux/src/tools/click.rs
+@@ -780,6 +780,7 @@ fn parse_window_click_button(args: &Value) -> Result<u8, ToolResult> {
+ 
+ impl ClickTool {
+     pub(super) fn validate_args(&self, args: &Value) -> Result<(), ToolResult> {
++        if super::agent_bridge_x11::private_route(){return super::agent_bridge_x11::validate_effect(args,super::agent_bridge_x11::Effect::Click);}
+         let has_pid = args.get("pid").is_some_and(|v| !v.is_null());
+         let has_window_id = args.get("window_id").is_some_and(|v| !v.is_null());
+         let has_xy = args.get("x").is_some_and(Value::is_number)
+diff --git a/crates/platform-linux/src/tools/press_key.rs b/crates/platform-linux/src/tools/press_key.rs
+index 9ae062f0b06ff359c9255c4da002cfe52669af76..ee476e90bf6ac4b625ac5e7343235d0fbc0950e3 100644
+--- a/crates/platform-linux/src/tools/press_key.rs
++++ b/crates/platform-linux/src/tools/press_key.rs
+@@ -43,6 +43,7 @@ static PRESS_DEF: std::sync::OnceLock<ToolDef> = std::sync::OnceLock::new();
+ 
+ impl PressKeyTool {
+     pub(super) fn validate_args(&self, args: &Value) -> Result<(), ToolResult> {
++        if super::agent_bridge_x11::private_route(){return super::agent_bridge_x11::validate_effect(args,super::agent_bridge_x11::Effect::Key);}
+         use cua_driver_core::tool_args::ArgsExt as _;
+         if (args.opt_str("scope").as_deref() == Some("desktop")
+             || coordinate_frame_is_desktop(args))
+diff --git a/crates/platform-linux/src/tools/scroll.rs b/crates/platform-linux/src/tools/scroll.rs
+index ee8e368062317e1fb45d618b318c22d15b53fb61..6a4d93876d482a9f6670c95ff76278e87e437e1f 100644
+--- a/crates/platform-linux/src/tools/scroll.rs
++++ b/crates/platform-linux/src/tools/scroll.rs
+@@ -167,6 +167,7 @@ fn parse_scroll_by(args: &Value) -> Result<cua_driver_contract::ScrollBy, ToolRe
+ 
+ impl ScrollTool {
+     pub(super) fn validate_args(&self, args: &Value) -> Result<(), ToolResult> {
++        if super::agent_bridge_x11::private_route(){return super::agent_bridge_x11::validate_effect(args,super::agent_bridge_x11::Effect::Scroll);}
+         if args.opt_str("scope").as_deref() == Some("desktop")
+             && args.get("pid").is_none()
+             && args.get("window_id").is_none()
+diff --git a/crates/platform-linux/src/tools/set_value.rs b/crates/platform-linux/src/tools/set_value.rs
+index 660a713fa5eb72f565e5d21bb1aae5bd6f1bfc80..a9775f937981d0cef1f69b0ed6c72458de0395aa 100644
+--- a/crates/platform-linux/src/tools/set_value.rs
++++ b/crates/platform-linux/src/tools/set_value.rs
+@@ -69,6 +69,7 @@ impl SetValueTool {
+     }
+ 
+     pub(super) fn validate_args(&self, args: &Value) -> Result<(), ToolResult> {
++        if super::agent_bridge_x11::private_route(){return super::agent_bridge_x11::validate_edit(args);}
+         self.parse_args(args).map(|_| ())
+     }
+ }
+@@ -76,7 +77,8 @@ impl SetValueTool {
+ #[async_trait]
+ impl Tool for SetValueTool {
+     fn def(&self) -> &ToolDef {
+-        SV_DEF.get_or_init(|| ToolDef {
++        SV_DEF.get_or_init(|| {
++            let mut def=ToolDef {
+             name: "set_value".into(),
+             description: "Set value of an AT-SPI element via SetValue action.".into(),
+             input_schema: json!({
+@@ -90,10 +92,18 @@ impl Tool for SetValueTool {
+                 },"additionalProperties":false
+             }),
+             read_only: false, destructive: true, idempotent: false, open_world: true,
++            };
++            if super::agent_bridge_x11::private_route() {
++                def.input_schema["properties"]["agent_bridge_deadline_ms"]=json!({"type":"integer"});
++            }
++            def
+         })
+     }
+ 
+     async fn invoke(&self, args: Value) -> ToolResult {
++        if super::agent_bridge_x11::private_route() {
++            return super::agent_bridge_x11::edit(&args).await;
++        }
+         let ParsedSetValue {
+             pid,
+             value,

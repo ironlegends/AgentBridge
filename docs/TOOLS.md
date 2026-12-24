@@ -6,18 +6,18 @@ The Windows OAuth workstation with bundled automation supports nine named editio
 
 | Edition | Catalogue SHA-256 | Summary |
 | --- | --- | --- |
-| `original` | `7603bc547b696a3c45e4cd3f5b0b98bbf0f51c9cad66bc31f5a75ae5259c349c` | Initial 46-tool definitions without documented overlay parameters or annotations |
-| `documented` | `6e3900f3fc7d8bf58aa1cf207bbb9139978c3aa002a6aef2927d2835d54a4f81` | Adds documented parameters and MCP annotations |
-| `invitations` | `29006b360dc887521c61073e4612c7a76338181c44875b06d31d3dbbed57c4f1` | Documented 46 tools plus `view: "invitations"` and `cursor` on `agent_bridge_mission_list` |
-| `restricted-original` | `35388f7da4988dab264d255d0946192d0e2dd2ba088c60d07f6ad8fef323ee24` | Restricted process schemas without the documentation overlay |
-| `restricted-documented` | `4dcbb36c82654f713441b35eea2fe3cb7e595cc88e8f780f524283b61df421f8` | Restricted schemas with parameter descriptions and MCP annotations |
-| `restricted-invitations` | `77eb45100fb212236b7613fc27f21eb96445fb1b78062fad25c09fcc0acf02aa` | Restricted documented schemas with the mission invitation view |
+| `original` | `b4199b102aec12f613a341e527db321e4f432996ebaa0d97fea3a7dc4a2ba379` | Initial 46-tool definitions without documented overlay parameters or annotations |
+| `documented` | `c86f311d95ea2f99eb1f1cf265cbbbae7b3c26ff49c85f84c6d38c72703002a0` | Adds documented parameters and MCP annotations |
+| `invitations` | `8e9b03956d9eb0475bf51761413e7ee9ce88cdb24c32dc5aade4fcfba085ac94` | Documented 46 tools plus `view: "invitations"` and `cursor` on `agent_bridge_mission_list` |
+| `restricted-original` | `8038479bda745b21962c0fbc348969b45a31aab1d646a9b6541f9f7ec8bce815` | Restricted process schemas without the documentation overlay |
+| `restricted-documented` | `5c6a5eb3da3d428e39875a428d34eb1d834c99d6199c542ee9012411c43728d9` | Restricted schemas with parameter descriptions and MCP annotations |
+| `restricted-invitations` | `c78929b05e64f82531edb7af9710764c43a8fc079d0a2d12d605866aa325cd1b` | Restricted documented schemas with the mission invitation view |
 | `web-code` | `6ad2e8436abbabc56cd4c6558e4f42920f0332cd0aea60abd93c7907bab7d7fe` | 10 project-read and discovery tools, workspace only |
-| `restricted-code-mode` | `8b8cc1bf826109faf796681d4bcb51dbc601f427c6eb290a026bb89ab79e3c62` | 50 tools, restricted invitations plus batches and Code Mode |
-| `code-mode` | `8059148f764dce46afffaec638a1e83b0b3715269cfc15c70725e6a827c50f8d` | 50 tools, fully unlocked invitations plus batches and Code Mode |
+| `restricted-code-mode` | `9aa555e59f539d83031447b4559e728e71ee6fd77d3af9d35829625b17f60c79` | 50 tools, restricted invitations plus batches and Code Mode |
+| `code-mode` | `f7cb010733c8dd582bc33371318ba95be4e5fce00cb200a6637686fdcb16d391` | 50 tools, fully unlocked invitations plus batches and Code Mode |
 
 Pass `--edition` to `agent-bridge manifest generate` to select the matching options and digest.
-Existing manifests continue to serve their original definitions. The [operator guide](WORKSTATION-MODES.md#enable-code-mode) covers opt-in, consent and rollback.
+The bundled Windows seals now include the temporary Virtual Desktop observation/wait-only contract. Previous Windows seals are not interchangeable with these seals. Existing manifests are not rewritten; select the matching new seal and obtain fresh OAuth consent. Portable and web-code seals are unchanged. The [operator guide](WORKSTATION-MODES.md#enable-code-mode) covers opt-in, consent and rollback.
 
 The foreground workspace `stdio` catalogue declares object output schemas for all 22 tools (16 mission and status tools, plus six workspace and artifact tools in the default read-only view). Read-only limits project files, not authorized mission state changes.
 Responses retain their original text and complete structured content when both fit
@@ -266,13 +266,21 @@ This provider does not turn into the restricted provider during a live downgrade
 
 ### Windows
 
-The unified Workstation uses the pinned WinApp bundle at Full Control or higher. Call `desktop_ui_windows` with an app filter, select a `window_id`, then call `desktop_ui_snapshot` with `include_tree: true`. Pass its single-use `computer_observation_id` to the action within 30 seconds. Re-observe after any attempt.
-
-On the stable `0.5.0-agentbridge.2` bundle, leave `include_screenshot` off and choose `tree` or `none` for `observe_after`. A request for an image fails with `UI_EXACT_PASSIVE_UNQUALIFIED`. A post-action capture failure can follow a successful action. Check the result before retrying.
-
-[Opt in locally](WORKSTATION-MODES.md#opt-in-to-exact-window-capture-on-windows-x64) to the separately pinned Windows x64 `0.5.0-agentbridge.3` bundle for images. It checks the observed window handle, process and thread before and after capture. It never restores or activates the target and has no screen capture fallback. A hidden, blank or changed window can fail. Request a fresh observation before each action.
-
-Background windows and leased desktops allow semantic `invoke`, `set_value`, `scroll`, targeted post-message `send_keys` and `wait` where supported. Physical `click`, `hover`, `drag`, wheel input and keyboard injection require the observed foreground target. A safety HUD cannot be a target.
+At Full Control or higher, the unified Workstation uses a pinned Cua
+worker for one [locally selected application](WORKSTATION-MODES.md#opt-in-to-windows-application-control).
+Observe a window, use one returned selector with a fresh single-use observation,
+then re-observe. Cua's app-bound click and invoke are semantic actions; confirmed
+value replacement requires successful readback of a non-password text input.
+An unconfirmed action may have executed and must not be automatically replayed.
+The app grant does not imply a desktop-wide screenshot, pointer or keyboard
+grant. Exact-window capture requires backend support; physical input requires
+separate explicit foreground approval. Agent Desktop lease and safety HUD
+controls are separate.
+Virtual Desktop (Task View) leases temporarily permit window observation and
+`wait` only. UIA actions can activate a window on another desktop, so mutations
+are refused before dispatch with `CUA_VIRTUAL_DESKTOP_PASSIVE_ROUTE_UNAVAILABLE`.
+The bridge does not deliberately switch desktops or fall back to foreground input.
+This is not a restriction on the separately approved named Win32 desktop mode.
 
 The separate [dedicated work-window mode](QUICKSTART.md#dedicated-work-window-inspection-windows) uses `--local-window-read` and a native confirmation dialog that defaults to **No**. The last three rows describe this narrower mode.
 
@@ -280,8 +288,8 @@ The separate [dedicated work-window mode](QUICKSTART.md#dedicated-work-window-in
 | --- | --- | --- |
 | `desktop_agent_desktop` | **Experimental.** `status`, `start` (by `desktop_number`, optionally bound to a Task Room) and `stop` (by `lease_id`) on a pool of up to 16 dedicated Windows virtual desktops selected locally in the private `unified-v1.json`. Requires active `full-control` or higher. Each lease is revocable, shows a visible blue safety HUD heartbeat and is revoked when the heartbeat or connection is lost. | Never uses or switches to the user's `Desktop 1`, never lets the client change the pool, and never spawns privileged processes. |
 | `desktop_ui_windows` | Lists only the single operator-approved foreground window (opaque `window_id`). | Never enumerates unrelated user windows. |
-| `desktop_ui_snapshot` | Bounded Win32 native control tree + optional window-only `WM_PRINT` PNG capture; mints single-use `computer_observation_id`. | No full-desktop screen capture. |
-| `desktop_ui_action` | **5 background-safe actions:** `wait`, `invoke` (`Button`), `set_value` (non-password `Edit`), semantic `scroll` (`WM_VSCROLL`/`WM_HSCROLL`), and bounded post-message `send_keys` (non-password `Edit`, `allow_system_keys` refused). | `click`, `hover`, `drag` return `REQUIRES_FOREGROUND_INPUT` instead of stealing the user's cursor or keyboard. |
+| `desktop_ui_snapshot` | Bounded Cua tree and optional exact-window PNG; mints single-use `computer_observation_id`. | No full-desktop screen capture. |
+| `desktop_ui_action` | Cua named-desktop `wait`, scoped `invoke`, non-password `set_value`, semantic `scroll` and bounded `send_keys` as offered. | Physical click, hover and drag are refused in this mode. |
 
 ### macOS and Linux X11
 
@@ -289,10 +297,10 @@ Both adapters expose `desktop_ui_windows`, `desktop_ui_snapshot` and `desktop_ui
 
 | Backend | Inspection | Actions | Capture |
 | --- | --- | --- | --- |
-| macOS | Bounded AX tree, retained AX identity, process incarnation, physical executable and bundle identity | `wait`, `invoke` through AXPress, `set_value` on writable non-sensitive AX text controls | Unavailable; no unproven AX-to-window capture mapping |
-| Linux X11 | Bounded child-window tree, XRes PID ownership and process incarnation | `wait`, centered left `click`, `send_keys` for Enter/Escape/Tab/arrows | Window-owned XComposite pixmap only when already composited and in a supported TrueColor format |
+| macOS | Cua exact-window AX tree, retained process/window identity | `wait`, scoped invoke/click/value/scroll; separate opt-in foreground drag/navigation keys | Exact window with additional consent and OS permission; interactive TCC unqualified |
+| Linux X11 | Bounded child-window tree, XRes PID ownership and process incarnation | `wait`; pinned Cua click, bounded special keys and scroll; app-opted drag/edit | Window-owned XComposite pixmap only when already composited and in a supported TrueColor format |
 
-Linux input receipts confirm dispatch (`dispatched: true`, `effect_verified: false`); applications may ignore synthetic events. Neither Unix adapter injects global input, accepts scripts from MCP, changes the selected target, or falls back to a whole-desktop screenshot. Snapshot/action identity changes and expired observations are refused. See [UNIX-PARITY.md](UNIX-PARITY.md).
+Linux input receipts confirm dispatch (`dispatched: true`, `effect_verified: false`); applications may ignore synthetic events. Neither Unix adapter accepts scripts from MCP, changes the selected target, or falls back to global input or a whole-desktop screenshot. macOS physical input requires the separate exact-window foreground approval. Snapshot/action identity changes and expired observations are refused. See [UNIX-PARITY.md](UNIX-PARITY.md).
 
 ---
 

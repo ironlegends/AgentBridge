@@ -968,12 +968,15 @@ pub(crate) fn parse_cli(args: &[OsString]) -> Result<WorkstationConfig, BackendE
                         local_chrome_origins.push(rest.next().and_then(|v|v.to_str())
                             .ok_or(USAGE)?.to_owned());
                     }
-                    Some("--local-window-read") if local_window.is_none()=>{
+                    Some("--local-window-read" | "--local-window-foreground")
+                        if local_window.is_none() && (flag=="--local-window-read" || cfg!(unix))=>{
                         let desktop=rest.next().and_then(|s|s.to_str()).ok_or(USAGE)?;
                         let executable=rest.next().ok_or(USAGE)?;
                         let class=rest.next().and_then(|s|s.to_str()).ok_or(USAGE)?;
                         let title=rest.next().and_then(|s|s.to_str()).ok_or(USAGE)?;
                         local_window=Some(window_inspection::DedicatedWindow{
+                            #[cfg(not(windows))]
+                            foreground:flag=="--local-window-foreground",
                             desktop_name:desktop.to_owned(),
                             executable:Path::new(executable).to_path_buf(),
                             class_name:class.to_owned(),

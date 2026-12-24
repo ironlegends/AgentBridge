@@ -14,7 +14,7 @@ Agent Bridge 2.10.0 targets Windows 10/11 x64, macOS Apple Silicon and Ubuntu 24
 | Explicit os-user file scope | Required for the selected Fully Unlocked configuration. Confirm read, create, rewrite, append, edit, move, revocation and protected boundaries using real fixtures. |
 | Browser | Qualify each supported action with isolated fixtures; persistent-profile reopen and resource cleanup are release-relevant. Any remaining experimental operation must be clearly marked and fail safely. |
 | Restricted process execution | Required on Windows for a pinned project command under the Low-IL restricted token. On a standard account, confirm the child starts and is denied writes outside the project and to the registry. A failed check must refuse explicitly, never fall back to current-user execution. |
-| Native capture, Agent Desktop and visible input | Experimental until exact packaged resources, consent and observable effects are qualified. Unsupported operations must explicitly refuse. |
+| Native capture, Agent Desktop and visible input | Experimental until exact packaged resources, consent and observable effects are qualified. The Cua candidate restricts Windows Virtual Desktop leases to observation/wait; foreground input requires separate explicit consent. Unsupported operations must explicitly refuse. |
 | Scheduled missions and operator-approved code reviews | Qualify approval, durable emergency stop, restart recovery and unresolved review intent handling; the selected Codex review path requires a pinned, signed Windows executable and compatible read-only handshake. |
 | Desktop Git checkpoints | Qualify current physical repository binding, profile restrictions, redacted diffs, confirmed restore and publication confirmation. |
 | Desktop and CLI distribution | Test all three targets on the final commit. Verify graphical startup and cleanup, the CLI and the selected portable manifest. Check independent OS signing and updater status for each package. |
@@ -49,7 +49,6 @@ The product version is set only in `rust/cli/Cargo.toml` and `app/src-tauri/Carg
 - The scanned roots also include the Rust sysroot, and each spelling is matched in JSON-escaped form.
 - Zip (stored or deflated, also after a preamble) and gzip (all members, as one stream) content is opened and scanned up to three levels deep, within 2 GiB of decompressed bytes for the whole release. A deeper, larger, truncated, encrypted, otherwise compressed or CRC-mismatched member is refused.
 - Tauri compresses the frontend into the executable, so the `frontendDist` sources are scanned as well. `TAURI_CONFIG` (also from Cargo's `[env]`, refused by `build.rs` in release builds) and platform Tauri configuration files are refused, so the scanned frontend is the embedded one.
-- `scripts/rust/build-winapp-passive.py` is stored with the CRLF bytes pinned by `WINAPP-BUILD-PROVENANCE.json` (`-text`), so a checkout on any platform and the source archive reproduce the recorded hash. A test compares the build script, patches and contract sources with the committed provenance; changing one requires a rebuild of the WinApp derivative.
 
 ## Promotion gates
 

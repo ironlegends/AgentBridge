@@ -1,8 +1,6 @@
-//! Local X11 only: server-attested process ownership, one exact window, no
-//! XTest/global input and no root/screen capture. XSendEvent reports dispatch.
+//! Local X11 consent and identity. Cua observes and acts on the exact window.
 use super::*;
 use std::cell::Cell;
-use std::collections::{HashSet, VecDeque};
 use std::fs;
 use std::io::Read;
 use std::os::fd::{AsRawFd, FromRawFd};
@@ -17,8 +15,6 @@ use x11rb::utils::RawFdContainer;
 use x11rb::wrapper::ConnectionExt as _;
 
 const REQUEST_BUDGET: Duration = Duration::from_secs(2);
-const GRAB_BUDGET: Duration = Duration::from_millis(750);
-const MAX_NODES: usize = 256;
 fn unavailable<E>(_: E) -> io::Error { error("WINDOW_X11_UNAVAILABLE") }
 
 /// A broken or stalled X server permanently revokes this connection. Closing
@@ -88,11 +84,13 @@ fn require_native_x11(connection: &impl Connection) -> io::Result<()> {
     }
     Ok(())
 }
+fn has_wayland_session(get: impl Fn(&str) -> Option<std::ffi::OsString>) -> bool {
+    get("WAYLAND_SOCKET").is_some()
+        || get("WAYLAND_DISPLAY").is_some_and(|value| !value.is_empty())
+        || get("XDG_SESSION_TYPE").is_some_and(|value| value.eq_ignore_ascii_case("wayland"))
+}
 fn session_display(selection: &DedicatedWindow) -> io::Result<Display> {
-    if std::env::var_os("WAYLAND_DISPLAY").is_some_and(|value|!value.is_empty())
-        || std::env::var("XDG_SESSION_TYPE").ok().is_some_and(|value|value.eq_ignore_ascii_case("wayland")) {
-        return Err(wayland());
-    }
+    if has_wayland_session(|key| std::env::var_os(key)) { return Err(wayland()); }
     let wanted = display(&selection.desktop_name)?;
     let current = std::env::var("DISPLAY").map_err(|_|error("WINDOW_GRAPHICAL_SESSION_REQUIRED"))?;
     let current = current.strip_prefix(':').ok_or_else(||error("WINDOW_LOCAL_X11_REQUIRED"))?;
@@ -188,9 +186,6 @@ fn read_limited(path: impl AsRef<std::path::Path>, limit: usize) -> io::Result<V
     Ok(bytes)
 }
 fn process_identity(pid: u32, selection: &DedicatedWindow) -> io::Result<ProcessIdentity> {
-    process_identity_with_path_check(pid,selection,true)
-}
-fn process_identity_with_path_check(pid: u32, selection: &DedicatedWindow, check_selected_path: bool) -> io::Result<ProcessIdentity> {
     if pid == 0 { return Err(error("WINDOW_PROCESS_UNAVAILABLE")); }
     let directory = PathBuf::from(format!("/proc/{pid}"));
     let stat = read_limited(directory.join("stat"), 8192)?;
@@ -202,15 +197,13 @@ fn process_identity_with_path_check(pid: u32, selection: &DedicatedWindow, check
         .split_whitespace().map(str::parse::<u32>).collect::<Result<Vec<_>, _>>().map_err(|_|invalid())?;
     if uids.len() != 4 || uids.iter().any(|value|*value != uid) { return Err(error("WINDOW_PROCESS_OWNER_MISMATCH")); }
     let path = fs::read_link(directory.join("exe")).map_err(|_|error("WINDOW_PROCESS_UNAVAILABLE"))?;
-    if path != selection.executable || (check_selected_path && fs::canonicalize(&selection.executable).ok().as_ref() != Some(&selection.executable)) {
+    if path != selection.executable || fs::canonicalize(&selection.executable).ok().as_ref() != Some(&selection.executable) {
         return Err(error("WINDOW_EXECUTABLE_MISMATCH"));
     }
     let actual = fs::metadata(directory.join("exe")).map_err(|_|error("WINDOW_PROCESS_UNAVAILABLE"))?;
     if !actual.is_file() { return Err(error("WINDOW_PROCESS_CHANGED")); }
-    if check_selected_path {
-        let expected = fs::metadata(&selection.executable).map_err(|_|error("WINDOW_PROCESS_UNAVAILABLE"))?;
-        if (actual.dev(), actual.ino()) != (expected.dev(), expected.ino()) { return Err(error("WINDOW_PROCESS_CHANGED")); }
-    }
+    let expected = fs::metadata(&selection.executable).map_err(|_|error("WINDOW_PROCESS_UNAVAILABLE"))?;
+    if (actual.dev(), actual.ino()) != (expected.dev(), expected.ino()) { return Err(error("WINDOW_PROCESS_CHANGED")); }
     let after = read_limited(directory.join("stat"), 8192)?;
     if start_time(std::str::from_utf8(&after).map_err(|_|invalid())?)? != started { return Err(error("WINDOW_PROCESS_CHANGED")); }
     Ok(ProcessIdentity { pid, started, device: actual.dev(), inode: actual.ino(), size: actual.len(), modified: (actual.mtime(), actual.mtime_nsec()) })
@@ -260,65 +253,10 @@ fn owner(connection: &XConnection, window: Window) -> io::Result<u32> {
 fn parent(connection: &XConnection, window: Window) -> io::Result<Window> {
     Ok(connection.query_tree(window).map_err(unavailable)?.reply().map_err(unavailable)?.parent)
 }
-#[derive(Clone)]
-struct Control { window: Window, parent: Window, width: u16, height: u16, x: i16, y: i16, title: String, class: String }
-struct ServerGrab<'a> {
-    connection: &'a XConnection,
-    finished: Option<std::sync::mpsc::Sender<()>>,
-    watchdog: Option<std::thread::JoinHandle<()>>,
-}
-impl Drop for ServerGrab<'_> {
-    fn drop(&mut self) {
-        // A flush alone does not prove that the server processed UngrabServer.
-        // Cancel the independent watchdog only after the checked round trip.
-        let released=self.connection.ungrab_server().map_err(unavailable)
-            .and_then(|cookie|cookie.check().map_err(unavailable)).is_ok();
-        if released { if let Some(done)=self.finished.take(){let _=done.send(());} }
-        drop(self.finished.take()); // an abandoned release revokes immediately
-        if let Some(watchdog)=self.watchdog.take(){let _=watchdog.join();}
-    }
-}
-fn grab(connection: &XConnection) -> io::Result<ServerGrab<'_>> {
-    let deadline=Instant::now()+GRAB_BUDGET;
-    connection.stream().budget(GRAB_BUDGET)?;
-    // A deadline checked only during X I/O cannot bound a filesystem stall or
-    // CPU work while the server is grabbed. This thread owns a duplicate of
-    // this exact socket (no borrowed/reusable FD number) and can revoke it
-    // independently even while the calling thread is blocked elsewhere.
-    let descriptor=unsafe{libc::fcntl(connection.stream().inner.as_raw_fd(),libc::F_DUPFD_CLOEXEC,3)};
-    if descriptor<0{return Err(error("WINDOW_X11_WATCHDOG_UNAVAILABLE"));}
-    let socket=unsafe{UnixStream::from_raw_fd(descriptor)};
-    let dead=Arc::clone(&connection.stream().dead);
-    let (finished,completion)=std::sync::mpsc::channel();
-    let watchdog=std::thread::Builder::new().name("agent-bridge-x11-grab".into()).spawn(move||{
-        if completion.recv_timeout(deadline.saturating_duration_since(Instant::now())).is_err(){
-            dead.store(true,Ordering::SeqCst);
-            let _=socket.shutdown(std::net::Shutdown::Both);
-        }
-    }).map_err(|_|error("WINDOW_X11_WATCHDOG_UNAVAILABLE"))?;
-    let guard=ServerGrab{connection,finished:Some(finished),watchdog:Some(watchdog)};
-    connection.grab_server().map_err(unavailable)?.check().map_err(unavailable)?;
-    Ok(guard)
-}
-
-struct CapturedPixels { data:Vec<u8>, width:usize, height:usize, stride:usize, bytes_per_pixel:usize, lsb:bool }
-impl CapturedPixels {
-    fn rgb(self)->(Vec<u8>,usize,usize){
-        let mut rgb=Vec::with_capacity(self.width*self.height*3);
-        for row in self.data.chunks_exact(self.stride){
-            for pixel in row[..self.width*self.bytes_per_pixel].chunks_exact(self.bytes_per_pixel){
-                if self.lsb{rgb.extend_from_slice(&[pixel[2],pixel[1],pixel[0]]);}
-                else{let shift=self.bytes_per_pixel-3;rgb.extend_from_slice(&pixel[shift..shift+3]);}
-            }
-        }
-        (rgb,self.width,self.height)
-    }
-}
-
 pub(super) struct Native {
     selection: DedicatedWindow, connection: XConnection, root: Window, window: Window,
-    process: ProcessIdentity, atoms: Atoms, watched: HashSet<Window>, revoked: Cell<bool>,
-    controls: Vec<Control>, composite: bool,
+    process: ProcessIdentity, atoms: Atoms, revoked: Cell<bool>, composite: bool,
+    cua: Option<crate::cua_driver::Image>, observation: Option<(crate::cua_driver::X11Worker,usize,crate::cua_driver::X11Offers)>,
 }
 impl Native {
     pub(super) fn connect(selection: &DedicatedWindow) -> io::Result<Self> {
@@ -349,8 +287,14 @@ impl Native {
         let process = process_identity(owner(&connection, window)?, selection)?;
         connection.change_window_attributes(window, &ChangeWindowAttributesAux::new().event_mask(EventMask::STRUCTURE_NOTIFY))
             .map_err(unavailable)?.check().map_err(unavailable)?;
+        let cua=if cfg!(target_arch="x86_64") {
+            let root=std::env::current_exe().ok().and_then(|cli|Some(cli.parent()?.join("cua-runtime")));
+            #[cfg(test)]
+            let root=std::env::var_os("AGENT_BRIDGE_CUA_RUNTIME").map(PathBuf::from).or(root);
+            root.and_then(|root|crate::cua_driver::Image::verify(&root).ok())
+        } else {None};
         let mut native = Self { selection: selection.clone(), connection, root, window, process, atoms,
-            watched: HashSet::from([window]), revoked: Cell::new(false), controls: Vec::new(), composite };
+            revoked: Cell::new(false), composite, cua, observation:None };
         native.inspect()?;
         Ok(native)
     }
@@ -360,13 +304,13 @@ impl Native {
             count += 1;
             if count > 1024 { self.revoked.set(true); break; }
             let changed = match event { Event::DestroyNotify(event) => Some(event.window), Event::ReparentNotify(event) => Some(event.window), _ => None };
-            if changed.is_some_and(|window|self.watched.contains(&window)) { self.revoked.set(true); }
+            if changed==Some(self.window) { self.revoked.set(true); }
         }
         if self.revoked.get() { Err(error("WINDOW_IDENTITY_CHANGED")) } else { Ok(()) }
     }
-    fn verify_x(&self, check_selected_path: bool) -> io::Result<NativeWindow> {
+    fn verify_x(&self) -> io::Result<NativeWindow> {
         if self.revoked.get() || owner(&self.connection, self.window)? != self.process.pid
-            || process_identity_with_path_check(self.process.pid, &self.selection,check_selected_path)? != self.process
+            || process_identity(self.process.pid, &self.selection)? != self.process
             || class(&self.connection, self.window)? != self.selection.class_name
             || title(&self.connection, &self.atoms, self.window)? != self.selection.title { return Err(error("WINDOW_IDENTITY_CHANGED")); }
         let attributes = self.connection.get_window_attributes(self.window).map_err(unavailable)?.reply().map_err(unavailable)?;
@@ -389,187 +333,105 @@ impl Native {
         Ok(NativeWindow { identity: format!("x11:{}:{}:{}", self.window, self.process.pid, self.process.started),
             x: position.dst_x.into(), y: position.dst_y.into(), width: geometry.width.into(), height: geometry.height.into(), enabled: true })
     }
-    fn control(&self, window: Window) -> io::Result<Control> {
-        if owner(&self.connection, window)? != self.process.pid { return Err(error("WINDOW_FOREIGN_CHILD_REFUSED")); }
-        let attributes = self.connection.get_window_attributes(window).map_err(unavailable)?.reply().map_err(unavailable)?;
-        if attributes.class != WindowClass::INPUT_OUTPUT || attributes.map_state != MapState::VIEWABLE { return Err(error("WINDOW_CONTROL_UNAVAILABLE")); }
-        let geometry = self.connection.get_geometry(window).map_err(unavailable)?.reply().map_err(unavailable)?;
-        if geometry.width == 0 || geometry.height == 0 { return Err(error("WINDOW_CONTROL_UNAVAILABLE")); }
-        Ok(Control { window, parent: parent(&self.connection, window)?, width: geometry.width, height: geometry.height,
-            x: geometry.x, y: geometry.y, title: title(&self.connection, &self.atoms, window)?, class: class(&self.connection, window)? })
-    }
-    fn walk(&self) -> io::Result<Vec<Control>> {
-        let mut queue = VecDeque::from([(self.window, 0usize)]);
-        let mut seen = HashSet::new(); let mut controls = Vec::new();
-        while let Some((window, depth)) = queue.pop_front() {
-            if !seen.insert(window) || seen.len() > MAX_NODES || depth > 12 { return Err(error("WINDOW_TREE_LIMIT")); }
-            // All descendants must have the same server-attested owner, even
-            // invisible children: an embedded foreign drawable is never read.
-            if owner(&self.connection, window)? != self.process.pid { return Err(error("WINDOW_FOREIGN_CHILD_REFUSED")); }
-            let attributes = self.connection.get_window_attributes(window).map_err(unavailable)?.reply().map_err(unavailable)?;
-            if attributes.class == WindowClass::INPUT_OUTPUT && attributes.map_state == MapState::VIEWABLE { controls.push(self.control(window)?); }
-            let tree = self.connection.query_tree(window).map_err(unavailable)?.reply().map_err(unavailable)?;
-            if tree.children.len() + queue.len() + seen.len() > MAX_NODES { return Err(error("WINDOW_TREE_LIMIT")); }
-            queue.extend(tree.children.into_iter().map(|child|(child, depth + 1)));
+    fn worker(&self) -> io::Result<crate::cua_driver::X11Worker> {
+        let native_display=display(&self.selection.desktop_name)?;
+        let display=format!(":{}.{}",native_display.number,native_display.screen);
+        let target=crate::cua_driver::Target{
+            pid:self.process.pid.try_into().map_err(|_|invalid())?,
+            window:u64::from(self.window).try_into().map_err(|_|invalid())?,
+        };
+        // Bind the worker to the same server process as this retained socket,
+        // even if X11's generic connector tries the abstract socket first.
+        let mut peer:libc::ucred=unsafe{std::mem::zeroed()};
+        let mut len=std::mem::size_of_val(&peer) as libc::socklen_t;
+        let ok=unsafe{libc::getsockopt(self.connection.stream().inner.as_raw_fd(),libc::SOL_SOCKET,libc::SO_PEERCRED,
+            (&mut peer as *mut libc::ucred).cast(),&mut len)};
+        if ok!=0 || len as usize!=std::mem::size_of_val(&peer) || peer.pid<=0 {
+            return Err(error("CUA_X11_SERVER_UNVERIFIED"));
         }
-        Ok(controls)
-    }
-    fn capture(&self) -> io::Result<CapturedPixels> {
-        if !self.composite { return Err(error("WINDOW_XCOMPOSITE_UNAVAILABLE")); }
-        let geometry = self.connection.get_geometry(self.window).map_err(unavailable)?.reply().map_err(unavailable)?;
-        if geometry.width > 4096 || geometry.height > 4096 { return Err(error("WINDOW_CAPTURE_LIMIT")); }
-        let attributes = self.connection.get_window_attributes(self.window).map_err(unavailable)?.reply().map_err(unavailable)?;
-        let visual = self.connection.setup().roots.iter().flat_map(|root|root.allowed_depths.iter())
-            .flat_map(|depth|depth.visuals.iter()).find(|visual|visual.visual_id == attributes.visual)
-            .ok_or_else(||error("WINDOW_CAPTURE_FORMAT_UNSUPPORTED"))?;
-        if visual.class != VisualClass::TRUE_COLOR { return Err(error("WINDOW_CAPTURE_FORMAT_UNSUPPORTED")); }
-        let format = self.connection.setup().pixmap_formats.iter().find(|format|format.depth == geometry.depth)
-            .ok_or_else(||error("WINDOW_CAPTURE_FORMAT_UNSUPPORTED"))?;
-        if ![24,32].contains(&format.bits_per_pixel) || ![8,16,32].contains(&format.scanline_pad)
-            || visual.red_mask != 0xff0000 || visual.green_mask != 0x00ff00 || visual.blue_mask != 0x0000ff {
-            return Err(error("WINDOW_CAPTURE_FORMAT_UNSUPPORTED"));
-        }
-        let pixmap = self.connection.generate_id().map_err(unavailable)?;
-        // Naming succeeds only for an already redirected window. We do not
-        // redirect/repaint user windows or fall back to GetImage(window/root).
-        self.connection.composite_name_window_pixmap(self.window, pixmap).map_err(unavailable)?.check()
-            .map_err(|_|error("WINDOW_CAPTURE_REQUIRES_COMPOSITED_WINDOW"))?;
-        let captured = (|| {
-            let backing = self.connection.get_geometry(pixmap).map_err(unavailable)?.reply().map_err(unavailable)?;
-            let border = geometry.border_width;
-            if backing.depth != geometry.depth || backing.width != geometry.width.saturating_add(border.saturating_mul(2))
-                || backing.height != geometry.height.saturating_add(border.saturating_mul(2)) || border > i16::MAX as u16 {
-                return Err(error("WINDOW_CAPTURE_FORMAT_UNSUPPORTED"));
-            }
-            self.connection.get_image(ImageFormat::Z_PIXMAP, pixmap, border as i16, border as i16, geometry.width, geometry.height, u32::MAX)
-                .map_err(unavailable)?.reply().map_err(unavailable)
-        })();
-        let _ = self.connection.free_pixmap(pixmap);
-        let captured = captured?;
-        let bytes_per_pixel = usize::from(format.bits_per_pixel) / 8;
-        let width = usize::from(geometry.width); let height = usize::from(geometry.height);
-        let stride = (width * usize::from(format.bits_per_pixel)).div_ceil(usize::from(format.scanline_pad)) * usize::from(format.scanline_pad) / 8;
-        if captured.depth != geometry.depth || captured.data.len() != stride * height { return Err(error("WINDOW_CAPTURE_FORMAT_UNSUPPORTED")); }
-        let lsb = self.connection.setup().image_byte_order == ImageOrder::LSB_FIRST;
-        Ok(CapturedPixels{data:captured.data,width,height,stride,bytes_per_pixel,lsb})
-    }
-    fn keycode(&self, key: &str) -> io::Result<u8> {
-        let symbol: u32 = match key { "Enter"=>0xff0d, "Escape"=>0xff1b, "Tab"=>0xff09, "ArrowLeft"=>0xff51,
-            "ArrowUp"=>0xff52, "ArrowRight"=>0xff53, "ArrowDown"=>0xff54, _=>return Err(unsupported()) };
-        let setup = self.connection.setup();
-        let count = setup.max_keycode.checked_sub(setup.min_keycode).and_then(|value|value.checked_add(1)).ok_or_else(unsupported)?;
-        let mapping = self.connection.get_keyboard_mapping(setup.min_keycode, count).map_err(unavailable)?.reply().map_err(unavailable)?;
-        if mapping.keysyms_per_keycode == 0 { return Err(unsupported()); }
-        mapping.keysyms.chunks(usize::from(mapping.keysyms_per_keycode)).position(|symbols|symbols.first() == Some(&symbol))
-            .and_then(|index|setup.min_keycode.checked_add(index as u8)).ok_or_else(unsupported)
+        let image_stamp=format!("{}:{}:{}:{}:{}",self.process.device,self.process.inode,
+            self.process.size,self.process.modified.0,self.process.modified.1);
+        self.cua.as_ref().ok_or_else(||error("CUA_RUNTIME_UNAVAILABLE"))?
+            .x11_worker(crate::cua_driver::X11Binding{display:&display,server_pid:peer.pid as u32,
+                birth:self.process.started,title:&self.selection.title,class:&self.selection.class_name,
+                image:&self.selection.executable,image_stamp:&image_stamp},target)
     }
 }
 
 impl Backend for Native {
     fn inspect(&mut self) -> io::Result<NativeWindow> {
         self.connection.stream().budget(REQUEST_BUDGET)?;
-        let current = self.verify_x(true)?;
+        let current = self.verify_x()?;
         self.drain()?;
         Ok(current)
     }
     fn confirm(&mut self, selection: &DedicatedWindow) -> io::Result<()> { self.consent(selection) }
     fn capabilities(&self) -> Capabilities {
-        Capabilities { backend: "x11_scoped_events", tree: "x11_window_tree_not_accessibility", actions: &["wait","click","send_keys"], screenshot: self.composite }
+        let available=self.cua.is_some();
+        Capabilities {backend:if available{"cua_x11_exact_window"}else{"x11_local_consent"},
+            tree:if available{"x11_window_tree_not_accessibility"}else{"unsupported_cua_runtime_unavailable"},
+            actions:if available{&["wait","click","send_keys","scroll"]}else{&["wait"]},
+            screenshot:self.composite&&available}
     }
+    fn can_offer_window_actions(&self)->bool{self.cua.is_some()}
+    fn drag_client_bounds(&self)->Option<(u16,u16)>{self.observation.as_ref()?.2.drag}
+    fn window_offers_edit(&self)->bool{self.observation.as_ref().is_some_and(|observation|observation.2.edit)}
     fn snapshot(&mut self, options: SnapshotOptions) -> io::Result<NativeSnapshot> {
-        self.inspect()?; self.controls.clear();
-        let (controls, pixels) = {
-            let _guard = grab(&self.connection)?;
-            // Full pathname qualification ran immediately before the grab.
-            // Keep only the live /proc incarnation checks inside it; even a
-            // stalled procfs handle is covered by the independent watchdog.
-            self.verify_x(false)?;
-            self.drain()?;
-            let controls = self.walk()?;
-            for control in &controls {
-                if self.watched.len() >= 1024 && !self.watched.contains(&control.window) { return Err(error("WINDOW_OBSERVATION_LIMIT_RESELECT_REQUIRED")); }
-                self.connection.change_window_attributes(control.window, &ChangeWindowAttributesAux::new().event_mask(EventMask::STRUCTURE_NOTIFY))
-                    .map_err(unavailable)?.check().map_err(unavailable)?;
-                self.watched.insert(control.window);
-            }
-            let pixels = if options.screenshot { Some(self.capture()) } else { None };
-            self.verify_x(false)?;
-            (controls, pixels)
+        self.observation=None;
+        let before=self.inspect()?;
+        let mut worker=if self.cua.is_some() && (options.tree || options.screenshot&&self.composite) {Some(self.worker()?)} else {None};
+        let (mut elements,mut truncated,offers)=match worker.as_mut(){
+            Some(worker) if options.tree=>worker.tree(options.maximum)?,
+            _=>(Vec::new(),false,Default::default()),
         };
-        self.connection.stream().budget(REQUEST_BUDGET)?;
-        self.inspect()?;
-        let mut truncated = controls.len() > options.maximum;
-        self.controls = controls.into_iter().take(options.maximum).collect();
-        let mut elements = if options.tree { self.controls.iter().enumerate().map(|(index, control)|json!({
-            "ref":format!("control:{}",index+1),"role":"x11_window","name":control.title,"class_name":control.class,
-            "x":control.x,"y":control.y,"width":control.width,"height":control.height,
-            "supports_click":true,"supports_send_keys":true,"synthetic_events_may_be_ignored":true,
-        })).collect() } else { Vec::new() };
-        if !options.tree { self.controls.clear(); }
-        let (screenshot, screenshot_status) = match pixels {
-            Some(Ok(captured)) => {
-                // Conversion and encoding happen after UngrabServer. They are
-                // bounded by the validated pixel dimensions, not a UI freeze.
-                if options.tree {
-                    image::bound_screenshot_tree(&mut elements);
-                    truncated |= elements.len() < self.controls.len();
-                    self.controls.truncate(elements.len());
+        let (screenshot,screenshot_status)=if !options.screenshot {(None,"not_requested")}
+            else if !self.composite {(None,"unsupported_xcomposite_missing")}
+            else if let Some(worker)=worker.as_mut(){
+                match worker.capture(){
+                    Ok(captured)=>{
+                        let count=elements.len();
+                        image::bound_screenshot_tree(&mut elements);
+                        truncated |= elements.len()<count;
+                        (Some(captured),"captured_cua_selected_window")
+                    },
+                    Err(issue) if issue.to_string()=="CUA_OPERATION_REFUSED" =>(None,"unsupported_cua_exact_capture_refused"),
+                    Err(issue)=>return Err(issue),
                 }
-                let(rgb,width,height)=captured.rgb();
-                (Some(image::png(width,height,&rgb)?),"captured_selected_window_pixmap")
-            },
-            Some(Err(issue)) => match issue.to_string().as_str() {
-                "WINDOW_XCOMPOSITE_UNAVAILABLE" => (None,"unsupported_xcomposite_missing"),
-                "WINDOW_CAPTURE_REQUIRES_COMPOSITED_WINDOW" => (None,"unsupported_window_not_composited"),
-                "WINDOW_CAPTURE_FORMAT_UNSUPPORTED" => (None,"unsupported_native_pixel_format"),
-                _ => return Err(issue),
-            },
-            None => (None,"not_requested"),
-        };
+            }else{(None,"unsupported_cua_runtime_unavailable")};
+        let now=self.inspect()?;
+        if (now.x,now.y,now.width,now.height)!=(before.x,before.y,before.width,before.height) {
+            return Err(error("WINDOW_CHANGED_DURING_CAPTURE"));
+        }
+        if let Some(mut worker)=worker.filter(|_|options.tree){
+            worker.keep()?;
+            self.observation=Some((worker,elements.len(),offers));
+        }
         Ok(NativeSnapshot { elements, truncated, screenshot, screenshot_status })
     }
-    fn action(&mut self, action: &Action) -> io::Result<Value> {
+    fn action(&mut self, action: &Action, allowed:&dyn Fn()->bool) -> io::Result<Value> {
+        let observation=self.observation.take();
         self.inspect()?;
-        let selector = match action { Action::Click { selector } | Action::SendKeys { selector,.. } => selector, _=>return Err(unsupported()) };
-        let index = selector.strip_prefix("control:").and_then(|value|value.parse::<usize>().ok()).and_then(|value|value.checked_sub(1))
-            .filter(|index|selector == &format!("control:{}",index+1)).ok_or_else(invalid)?;
-        let observed = self.controls.get(index).cloned().ok_or_else(||error("WINDOW_CONTROL_STALE"))?;
-        self.controls.clear();
-        let _guard = grab(&self.connection)?;
-        self.verify_x(false)?;
-        self.drain()?;
-        let current = self.walk()?.into_iter().find(|control|control.window == observed.window).ok_or_else(||error("WINDOW_CONTROL_STALE"))?;
-        if current.parent != observed.parent || current.width != observed.width || current.height != observed.height
-            || current.x != observed.x || current.y != observed.y || current.title != observed.title || current.class != observed.class {
-            return Err(error("WINDOW_CONTROL_STALE"));
-        }
-        let position = self.connection.translate_coordinates(current.window, self.root, (current.width / 2) as i16, (current.height / 2) as i16)
-            .map_err(unavailable)?.reply().map_err(unavailable)?;
-        if !position.same_screen { return Err(error("WINDOW_CONTROL_STALE")); }
-        match action {
-            Action::Click {..} => {
-                let mut event = ButtonPressEvent { response_type: BUTTON_PRESS_EVENT, detail: 1, sequence: 0, time: x11rb::CURRENT_TIME,
-                    root: self.root, event: current.window, child: 0, root_x: position.dst_x, root_y: position.dst_y,
-                    event_x: (current.width / 2) as i16, event_y: (current.height / 2) as i16, state: 0u16.into(), same_screen: true };
-                self.connection.send_event(false, current.window, EventMask::NO_EVENT, event).map_err(unavailable)?.check()
-                    .map_err(|_|error("WINDOW_ACTION_OUTCOME_UNCERTAIN"))?;
-                event.response_type = BUTTON_RELEASE_EVENT; event.state = KeyButMask::BUTTON1;
-                self.connection.send_event(false, current.window, EventMask::NO_EVENT, event).map_err(unavailable)?.check()
-                    .map_err(|_|error("WINDOW_ACTION_OUTCOME_UNCERTAIN"))?;
-            }
-            Action::SendKeys {keys,..} => {
-                let mut event = KeyPressEvent { response_type: KEY_PRESS_EVENT, detail: self.keycode(keys)?, sequence: 0, time: x11rb::CURRENT_TIME,
-                    root: self.root, event: current.window, child: 0, root_x: position.dst_x, root_y: position.dst_y,
-                    event_x: 0, event_y: 0, state: 0u16.into(), same_screen: true };
-                self.connection.send_event(false, current.window, EventMask::NO_EVENT, event).map_err(unavailable)?.check()
-                    .map_err(|_|error("WINDOW_ACTION_OUTCOME_UNCERTAIN"))?;
-                event.response_type = KEY_RELEASE_EVENT;
-                self.connection.send_event(false, current.window, EventMask::NO_EVENT, event).map_err(unavailable)?.check()
-                    .map_err(|_|error("WINDOW_ACTION_OUTCOME_UNCERTAIN"))?;
-            }
-            _ => return Err(unsupported()),
-        }
-        Ok(json!({"dispatched":true,"effect_verified":false,"transport":"x11_send_event_exact_window","synthetic_events_may_be_ignored":true}))
+        let (mut worker,count,offers)=observation.ok_or_else(||error("WINDOW_CONTROL_STALE"))?;
+        let selected=|selector:&str|selector.strip_prefix("control:").and_then(|v|v.parse::<usize>().ok())
+            .filter(|i|(1..=count).contains(i)&&selector==format!("control:{i}")).ok_or_else(invalid);
+        let result=match action{
+            Action::Drag{from,to}=>{
+                let (width,height)=offers.drag.ok_or_else(unsupported)?;
+                let in_bounds=|(x,y):(i16,i16)|x>=0 && y>=0 && (x as u16)<width && (y as u16)<height;
+                if !in_bounds(*from)||!in_bounds(*to){return Err(invalid());}
+                worker.effect(crate::cua_driver::X11Effect::Drag(*from,*to),allowed)
+            },
+            Action::SetValue{selector,value} if offers.edit&&selector=="window:edit"=>{
+                if value.len()>1024 || value.chars().any(char::is_control){return Err(invalid());}
+                worker.effect(crate::cua_driver::X11Effect::Edit(value),allowed)
+            },
+            Action::Click{selector}=>worker.effect(crate::cua_driver::X11Effect::Click(selected(selector)?),allowed),
+            Action::SendKeys{selector,keys}=>worker.effect(crate::cua_driver::X11Effect::Key(selected(selector)?,keys),allowed),
+            Action::Scroll{selector,direction}=>worker.effect(crate::cua_driver::X11Effect::Scroll(selected(selector)?,direction),allowed),
+            _=>return Err(unsupported()),
+        }?;
+        self.inspect().map_err(|_|error("WINDOW_ACTION_OUTCOME_UNCERTAIN"))?;
+        Ok(result)
     }
 }
 
