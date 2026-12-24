@@ -1,4 +1,4 @@
-// Windows-only PE manifest for the agent-bridge CLI.
+// Windows-only PE manifest and loader flag for the agent-bridge CLI.
 //
 // MSVC's linker embeds this file in the normal executable as RT_MANIFEST #1,
 // including the Common Controls v6 side-by-side dependency. It is intentionally
@@ -21,4 +21,8 @@ fn main() {
     }
     println!("cargo:rustc-link-arg-bin=agent-bridge=/MANIFEST:EMBED");
     println!("cargo:rustc-link-arg-bin=agent-bridge=/MANIFESTINPUT:{}", path.display());
+    // LOAD_LIBRARY_SEARCH_SYSTEM32 for load-time imports: the loader never
+    // looks for them beside the image, in the current directory or in PATH.
+    // The UAC-elevated helper role runs this same image.
+    println!("cargo:rustc-link-arg-bin=agent-bridge=/DEPENDENTLOADFLAG:0x800");
 }

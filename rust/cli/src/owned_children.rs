@@ -77,6 +77,20 @@ impl OwnedChild {
         Ok(Self { process })
     }
 
+    /// Terminal launch with exactly `environment`: nothing is inherited from
+    /// this process. Same Job, pipes and raw command line as above.
+    #[cfg(windows)]
+    pub(crate) fn spawn_terminal_exact(
+        executable: &Path, command: &mut [u16], cwd: &Path,
+        environment: &BTreeMap<OsString, OsString>, visible_console: bool,
+    ) -> io::Result<Self> {
+        let mut block = platform::exact_environment_block(environment)?;
+        let process = platform::Process::spawn_prepared(
+            executable, command, cwd, Some(&mut block), visible_console,
+        )?;
+        Ok(Self { process })
+    }
+
     /// Provider launch with an exact environment: nothing is inherited from
     /// this process. Same Job, handle list, pipes and no-console owner.
     #[cfg(windows)]

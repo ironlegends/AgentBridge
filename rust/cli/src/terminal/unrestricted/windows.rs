@@ -2,6 +2,7 @@
 //! Kernel handles, Job assignment and pipes live in the shared child owner.
 use super::{unified, LaunchSpec};
 use std::collections::BTreeMap;
+use crate::elevation::{AdminProgram, ElevatedRelay};
 use crate::owned_children::{OwnedChild, quote_argument};
 use std::ffi::{OsStr, OsString};
 use std::io;
@@ -102,6 +103,31 @@ fn resolve_program(specification: &LaunchSpec) -> io::Result<PathBuf> {
     Err(io::Error::new(io::ErrorKind::NotFound, "Executable was not found in cwd or PATH"))
 }
 
+/// An elevated command never runs a program found in its working directory
+/// or in the account's own PATH. An absolute path stays as given, cmd and
+/// Windows PowerShell come from System32, and any other bare name only from
+/// the machine PATH that the elevated command also receives.
+fn resolve_admin_program(specification: &LaunchSpec) -> io::Result<PathBuf> {
+    if Path::new(&specification.program).is_absolute() {
+        return resolve_program(specification);
+    }
+    let unresolved = || invalid(
+        "PROCESS_ADMIN_PROGRAM_UNRESOLVED: an elevated program must be cmd, powershell, an absolute path or a name in the machine PATH");
+    match crate::elevation::admin_program(&specification.program).ok_or_else(unresolved)? {
+        AdminProgram::System(relative) => {
+            executable_candidate(&crate::elevation::system_directory()?.join(relative))?.ok_or_else(unresolved)
+        }
+        AdminProgram::MachinePath => {
+            for directory in crate::elevation::machine_path()? {
+                if let Some(candidate) = executable_candidate(&directory.join(&specification.program))? {
+                    return Ok(candidate);
+                }
+            }
+            Err(unresolved())
+        }
+    }
+}
+
 fn ordinary_component(raw: &OsStr) -> bool {
     let Some(text) = raw.to_str() else { return false; };
     if text.ends_with('.') || text.ends_with(' ')
@@ -171,7 +197,21 @@ pub(super) fn launch_directory(selected: &Path, cmd_shell: bool) -> io::Result<P
 }
 
 
-pub(super) struct Process(OwnedChild);
+/// UAC displays, and the elevated helper re-pins, only the canonical spelling
+/// of the program and directory, so `C:/dir` becomes `C:\dir` before consent.
+fn elevated_launch(executable: &Path, cwd: &Path, specification: &LaunchSpec) -> io::Result<(PathBuf, Vec<u16>, PathBuf)> {
+    let canonical = |path: &Path| crate::windows_tools::bundle::ordinary(path).map_err(|error|
+        io::Error::new(io::ErrorKind::InvalidInput, format!("PROCESS_ADMIN_PATH_UNAVAILABLE: {error}")));
+    let executable = canonical(executable)?;
+    let command = command_line(&executable, specification)?;
+    Ok((executable, command, canonical(cwd)?))
+}
+
+pub(super) enum Process {
+    Owned(OwnedChild),
+    // The command runs in the consented helper's Job. Only its relay is here.
+    Elevated(Box<ElevatedRelay>),
+}
 impl Process {
     pub(super) fn spawn(specification: &LaunchSpec) -> io::Result<Self> {
         Self::spawn_with_presentation(specification, None)
@@ -182,7 +222,11 @@ impl Process {
     }
 
     fn spawn_with_presentation(specification: &LaunchSpec, presentation: Option<&unified::Presentation>) -> io::Result<Self> {
-        let executable = resolve_program(specification)?;
+        let executable = if presentation.is_some_and(|presentation| presentation.admin.is_some()) {
+            resolve_admin_program(specification)?
+        } else {
+            resolve_program(specification)?
+        };
         let cmd_image = executable.file_name().and_then(OsStr::to_str)
             .is_some_and(|name| name.eq_ignore_ascii_case("cmd.exe"));
         let cwd = launch_directory(&specification.cwd,
@@ -192,31 +236,62 @@ impl Process {
             return Err(invalid("cmd.exe command line exceeds 8191 UTF-16 units"));
         }
         let Some(presentation) = presentation else {
-            return Ok(Self(OwnedChild::spawn_terminal(&executable, &mut command, &cwd)?));
+            return Ok(Self::Owned(OwnedChild::spawn_terminal(&executable, &mut command, &cwd)?));
         };
+        if let Some(status) = &presentation.admin {
+            if presentation.temp.is_some() {
+                return Err(invalid("An elevated command cannot receive a private TEMP directory"));
+            }
+            let (executable, command, cwd) = elevated_launch(&executable, &cwd, specification)?;
+            return Ok(Self::Elevated(Box::new(ElevatedRelay::start(
+                &executable, command, &cwd, presentation.visible, std::sync::Arc::clone(status),
+            )?)));
+        }
         let mut environment = BTreeMap::new();
         if let Some(temp) = &presentation.temp {
             let temp = launch_directory(temp.path(), false)?.into_os_string();
             environment.insert(OsString::from("TEMP"), Some(temp.clone()));
             environment.insert(OsString::from("TMP"), Some(temp));
         }
-        Ok(Self(OwnedChild::spawn_terminal_configured(
+        Ok(Self::Owned(OwnedChild::spawn_terminal_configured(
             &executable, &mut command, &cwd, &environment, presentation.visible,
         )?))
     }
 
-    pub(super) fn owned_child(&self) -> &OwnedChild { &self.0 }
-
-    pub(super) fn read_stdout(&mut self, buf: &mut [u8]) -> io::Result<usize> { self.0.read_stdout(buf) }
-    pub(super) fn read_stderr(&mut self, buf: &mut [u8]) -> io::Result<usize> { self.0.read_stderr(buf) }
-    pub(super) fn write_stdin(&mut self, buf: &[u8]) -> io::Result<usize> { self.0.write_stdin(buf) }
-    pub(super) fn close_stdin(&mut self) { self.0.close_stdin(); }
-    pub(super) fn try_exit(&mut self) -> io::Result<Option<Option<i32>>> {
-        self.0.try_exit().map(|exit| exit.map(|exit| exit.code))
+    /// None for an elevated relay: its command tree is not in this process's Job.
+    pub(super) fn owned_child(&self) -> Option<&OwnedChild> {
+        match self { Self::Owned(child) => Some(child), Self::Elevated(_) => None }
     }
-    pub(super) fn terminate(&mut self) -> io::Result<()> { self.0.terminate() }
+
+    pub(super) fn read_stdout(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        match self { Self::Owned(child) => child.read_stdout(buf), Self::Elevated(relay) => relay.read_stdout(buf) }
+    }
+    pub(super) fn read_stderr(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        match self { Self::Owned(child) => child.read_stderr(buf), Self::Elevated(relay) => relay.read_stderr(buf) }
+    }
+    pub(super) fn write_stdin(&mut self, buf: &[u8]) -> io::Result<usize> {
+        match self {
+            Self::Owned(child) => child.write_stdin(buf),
+            Self::Elevated(_) => Err(io::Error::new(io::ErrorKind::Unsupported, "An elevated command receives no stdin")),
+        }
+    }
+    pub(super) fn close_stdin(&mut self) {
+        if let Self::Owned(child) = self { child.close_stdin(); }
+    }
+    pub(super) fn try_exit(&mut self) -> io::Result<Option<Option<i32>>> {
+        match self {
+            Self::Owned(child) => child.try_exit().map(|exit| exit.map(|exit| exit.code)),
+            Self::Elevated(relay) => relay.try_exit(),
+        }
+    }
+    pub(super) fn terminate(&mut self) -> io::Result<()> {
+        match self { Self::Owned(child) => child.terminate(), Self::Elevated(relay) => relay.terminate() }
+    }
     pub(super) fn finish(&mut self) -> io::Result<Option<Option<i32>>> {
-        self.0.finish().map(|exit| exit.map(|exit| exit.code))
+        match self {
+            Self::Owned(child) => child.finish().map(|exit| exit.map(|exit| exit.code)),
+            Self::Elevated(relay) => relay.finish(),
+        }
     }
 }
 
@@ -252,6 +327,52 @@ mod tests {
             String::from_utf16(&line[..line.len() - 1]).unwrap(),
             r#""C:\Windows\System32\cmd.exe" /D /S /C ""C:\space dir\tool.exe" "argument value"""#,
         );
+    }
+
+    #[test]
+    fn elevated_launch_shows_only_canonical_spellings() {
+        let ordinary = |path: &Path| crate::windows_tools::bundle::ordinary(path).unwrap();
+        let slashed = |path: &Path| PathBuf::from(path.to_str().unwrap().replace('\\', "/"));
+        let executable = ordinary(&std::env::current_exe().unwrap());
+        let directory = executable.parent().unwrap().to_path_buf();
+        let specification = LaunchSpec {
+            program: slashed(&executable).to_str().unwrap().to_owned(),
+            arguments: vec!["--help".into()],
+            cwd: slashed(&directory),
+            cmd_command: None,
+        };
+        let (program, command, cwd) =
+            elevated_launch(&slashed(&executable), &slashed(&directory), &specification).unwrap();
+        assert_eq!((program.as_path(), cwd.as_path()), (executable.as_path(), directory.as_path()));
+        let line = String::from_utf16(&command[..command.len() - 1]).unwrap();
+        assert_eq!(line, format!("\"{}\" --help", executable.display()));
+    }
+
+    #[test]
+    fn elevated_programs_never_come_from_the_working_directory() {
+        let root = std::env::temp_dir().join(format!("agent-bridge-admin-{}", super::super::new_session_id().unwrap()));
+        std::fs::create_dir(&root).unwrap();
+        let planted = format!("planted-{}", super::super::new_session_id().unwrap());
+        let planted_image = format!("{planted}.exe");
+        for name in ["cmd.exe", "powershell.exe", planted_image.as_str()] {
+            std::fs::write(root.join(name), b"MZ").unwrap();
+        }
+        let specification = |program: &str| LaunchSpec {
+            program: program.into(), arguments: Vec::new(), cwd: root.clone(), cmd_command: None,
+        };
+        let system = crate::elevation::system_directory().unwrap();
+        assert_eq!(resolve_admin_program(&specification("cmd")).unwrap(), system.join("cmd.exe"));
+        assert_eq!(resolve_admin_program(&specification("powershell")).unwrap(),
+            system.join(r"WindowsPowerShell\v1.0\powershell.exe"));
+        // The ordinary terminal finds the planted file first; an elevated command never does.
+        assert_eq!(resolve_program(&specification(&planted)).unwrap(), root.join(&planted_image));
+        for program in [planted.clone(), format!(r".\{planted_image}")] {
+            let error = resolve_admin_program(&specification(&program)).unwrap_err().to_string();
+            assert!(error.starts_with("PROCESS_ADMIN_PROGRAM_UNRESOLVED"), "{error}");
+        }
+        let absolute = root.join(&planted_image);
+        assert_eq!(resolve_admin_program(&specification(absolute.to_str().unwrap())).unwrap(), absolute);
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
