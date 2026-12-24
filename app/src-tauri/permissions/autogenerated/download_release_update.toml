@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-download-release-update"
+description = "Enables the download_release_update command without any pre-configured scope."
+commands.allow = ["download_release_update"]
+
+[[permission]]
+identifier = "deny-download-release-update"
+description = "Denies the download_release_update command without any pre-configured scope."
+commands.deny = ["download_release_update"]

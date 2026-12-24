@@ -2,6 +2,10 @@
 
 User-visible changes are grouped by version and dated using the UTC publication date. Prereleases are identified explicitly. See each tagged GitHub release for downloads, checksums, qualification, and limitations.
 
+## [Unreleased]
+
+- Add an explicit desktop update check and verified download for Windows x64, macOS arm64 and Linux x64. Installation remains a local operator action; the update flow does not change private state or OAuth grants.
+
 ## [2.11.0] - Pending publication
 
 [Candidate notes](docs/RELEASE-v2.11.0.md)

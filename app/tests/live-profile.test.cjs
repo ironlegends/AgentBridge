@@ -109,6 +109,7 @@ function createUi({ events = true } = {}) {
   let nextTimer = 0;
   const timers = new Map();
   const openedUrls = [];
+  const openedPaths = [];
   const clipboard = [];
   const eventHandlers = new Map();
   let hiddenWindows = 0;
@@ -119,7 +120,7 @@ function createUi({ events = true } = {}) {
     document,
     window: { __TAURI__: {
       core: { invoke }, window: { getCurrentWindow: () => ({ hide: async () => { hiddenWindows++; } }) },
-      opener: { openUrl: async (url) => { openedUrls.push(url); } },
+      opener: { openUrl: async (url) => { openedUrls.push(url); }, openPath: async (path) => { openedPaths.push(path); } },
       event: events ? { listen: async (name, handler) => { eventHandlers.set(name, handler); return () => eventHandlers.delete(name); } } : undefined,
     } },
     navigator: { clipboard: { writeText: async (value) => { clipboard.push(value); } } },
@@ -133,6 +134,7 @@ function createUi({ events = true } = {}) {
   return {
     calls,
     openedUrls,
+    openedPaths,
     clipboard,
     hiddenWindows: () => hiddenWindows,
     emit: async (name, payload) => {
@@ -2558,4 +2560,36 @@ test("Approvals names generic OAuth clients and marks declared names as not veri
     );
     assert.ok(blocks[i].includes("<code>" + oauth.pending[i].id + "</code>"), "Missing request ID for " + expected[i].label);
   }
+});
+
+
+test("release update stages only the checked release and never installs or opens it automatically", async () => {
+  const ui = await ready();
+  const updates = () => ui.calls.filter(({ command }) => ["check_release_update", "download_release_update"].includes(command));
+  assert.equal(updates().length, 0);
+  const btn = ui.el("releaseUpdateBtn");
+  const check = btn.fire("click");
+  assert.equal(btn.disabled, true);
+  await btn.fire("click");
+  assert.equal(updates().length, 1);
+  const offer = { version: "2.12.0", target: "x86_64-pc-windows-msvc", name: "agent-bridge-2.12.0-windows-x64-aaaaaaaaaaaa.zip",
+    bytes: 123456, sha256: "c".repeat(64), source_commit: "a".repeat(40), source_tree: "b".repeat(40),
+    core_schema_version: 8, metadata_sha256: "d".repeat(64) };
+  await ui.settle(ui.pending("check_release_update"), offer);
+  await check;
+  assert.equal(btn.textContent, "Download update");
+  assert.match(ui.el("releaseUpdateState").textContent, /2\.12\.0/);
+  assert.equal(updates().length, 1);
+  const download = btn.fire("click");
+  const call = ui.pending("download_release_update");
+  assert.equal(JSON.stringify(call.args.offer), JSON.stringify(offer));
+  await ui.settle(call, { directory: "C:/private/update-fixture", instructions: "Quit Agent Bridge, then verify and install the downloaded package." });
+  await download;
+  assert.equal(btn.textContent, "Open update folder");
+  assert.deepEqual(ui.openedPaths, []);
+  assert.ok(!ui.calls.some(({ command }) => command === "quit_app"));
+  assert.match(ui.el("releaseUpdateState").textContent, /Quit Agent Bridge/);
+  await btn.fire("click");
+  assert.deepEqual(ui.openedPaths, ["C:/private/update-fixture"]);
+  assert.equal(updates().length, 2);
 });

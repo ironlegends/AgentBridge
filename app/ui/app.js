@@ -3124,6 +3124,41 @@
   });
 
   // SETTINGS ACTIONS
+  /** @type {AgentBridgeUI.ReleaseUpdateOffer | null} */
+  let releaseOffer = null;
+  /** @type {AgentBridgeUI.ReleaseUpdateDownload | null} */
+  let releaseDownload = null;
+  const releaseUpdateBtn = reqBtn("releaseUpdateBtn");
+  releaseUpdateBtn.addEventListener("click", async () => {
+    if (releaseUpdateBtn.disabled) return;
+    releaseUpdateBtn.disabled = true;
+    const message = reqEl("releaseUpdateState");
+    try {
+      if (releaseDownload) {
+        await window.__TAURI__.opener.openPath(releaseDownload.directory);
+      } else if (releaseOffer) {
+        message.textContent = "Downloading and verifying…";
+        releaseDownload = await invoke("download_release_update", { offer: releaseOffer });
+        releaseOffer = null;
+        message.textContent = releaseDownload.instructions;
+        releaseUpdateBtn.textContent = "Open update folder";
+      } else {
+        message.textContent = "Checking signed releases…";
+        releaseOffer = await invoke("check_release_update");
+        message.textContent = releaseOffer
+          ? `Version ${releaseOffer.version} available (${Math.ceil(releaseOffer.bytes / 1024**2)} MiB).`
+          : "No newer signed release available.";
+        releaseUpdateBtn.textContent = releaseOffer ? "Download update" : "Check for updates";
+      }
+    } catch (error) {
+      releaseOffer = null;
+      message.textContent = String(error);
+      releaseUpdateBtn.textContent = releaseDownload ? "Open update folder" : "Check for updates";
+    } finally {
+      releaseUpdateBtn.disabled = false;
+    }
+  });
+
   document.querySelectorAll("[data-theme-choice]").forEach((btn) => {
     btn.addEventListener("click", async () => {
       if (!state) return;

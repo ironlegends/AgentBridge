@@ -6,6 +6,7 @@ mod native_tunnel;
 #[cfg(windows)]
 mod native_windows;
 mod operator_connection;
+mod release_update;
 mod state;
 mod status_card;
 mod supervisor;
@@ -73,6 +74,18 @@ async fn run_backend<T: Send + 'static>(
 ) -> Result<T, String> {
     tauri::async_runtime::spawn_blocking(action).await
         .map_err(|_| "Native operator task failed.".to_owned())?
+}
+
+#[tauri::command]
+async fn check_release_update(runtime: State<'_, Arc<AppRuntime>>) -> Result<Option<release_update::UpdateOffer>, String> {
+    let runtime = Arc::clone(runtime.inner());
+    run_backend(move || release_update::check(&runtime)).await
+}
+
+#[tauri::command]
+async fn download_release_update(runtime: State<'_, Arc<AppRuntime>>, offer: release_update::UpdateOffer) -> Result<release_update::UpdateDownload, String> {
+    let runtime = Arc::clone(runtime.inner());
+    run_backend(move || release_update::download(&runtime, &offer)).await
 }
 
 #[tauri::command]
@@ -615,6 +628,8 @@ pub fn run() {
             _ => {}
         })
         .invoke_handler(tauri::generate_handler![
+            check_release_update,
+            download_release_update,
             get_panel_state,
             save_panel_settings,
             set_permission_profile,
