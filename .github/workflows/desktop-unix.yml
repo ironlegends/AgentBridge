@@ -160,7 +160,13 @@ jobs:
               testenv["CUA_DRIVER_RS_TELEMETRY_ENABLED"] = "false"
               if linux:
                   cua = Path(e["RUNNER_TEMP"]) / "cua-input"
-                  testenv["AGENT_BRIDGE_CUA_RUNTIME"] = str(cua / "runtime")
+                  runtime = root / "cua-runtime"
+                  runtime.mkdir(mode=0o700)
+                  driver = runtime / "cua-driver"
+                  driver.write_bytes((cua / "runtime/cua-driver").read_bytes())
+                  driver.chmod(0o755)
+                  require(file_digest(driver) == "ad4b87f3a2bd2243ccbfde77b04ac323cd23c5a5365c38a1390f764cef671408", "Staged Linux Cua pin differs")
+                  testenv["AGENT_BRIDGE_CUA_RUNTIME"] = str(runtime)
                   evidence["producer"] = {"run_id": e["CUA_RUN_ID"], "commit": e["CUA_BUILD_SHA"], "receipt_sha256": file_digest(cua / "receipt.json")}
                   for name in ("TEST", "SCROLL", "DRAG"):
                       testenv[f"AB_CUA_X11_{name}_PNG"] = str(root / (name + ".png"))
