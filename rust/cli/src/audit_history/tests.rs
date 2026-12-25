@@ -1057,7 +1057,12 @@ fn recovery_expires_old_rows_on_disk_but_keeps_recent_rows_in_the_same_segment()
     let sink = AuditHistorySink::open(&dir, config.clone()).unwrap();
     sink.enqueue(sample_mcp_record(base, 1, 0xee, 1, None));
     time.store(base + 30_000, Ordering::Release);
-    sink.enqueue(sample_mcp_record(base + 30_000, 2, 0xcc, 1, None));
+    let mut expected = Vec::new();
+    for seq in 2..=41 {
+        let record = sample_mcp_record(base + 30_000, seq, 0xcc, 1, None);
+        writeln!(expected, "{}", serde_json::to_string(&record).unwrap()).unwrap();
+        sink.enqueue(record);
+    }
     assert!(sink.flush(Duration::from_secs(3)));
     assert_eq!(list_segments(&dir).unwrap().len(), 1);
     drop(sink);
@@ -1066,9 +1071,10 @@ fn recovery_expires_old_rows_on_disk_but_keeps_recent_rows_in_the_same_segment()
     assert!(sink.flush(Duration::from_secs(3)));
     let diagnostic = sink.query(&Default::default());
     assert!(diagnostic.available);
-    assert_eq!(diagnostic.records.len(), 1);
+    assert_eq!(diagnostic.records.len(), 40);
     let mut physical = Vec::new();
     for part in list_segments(&dir).unwrap() { physical.extend(fs::read(part.path).unwrap()); }
+    assert_eq!(physical, expected);
     let content = String::from_utf8(physical).unwrap();
     assert!(content.contains(&boot_hex(0xcc)));
     assert!(!content.contains(&boot_hex(0xee)));
