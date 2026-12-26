@@ -34,6 +34,8 @@ LINE = re.compile(r"([0-9a-f]{64})  ([A-Za-z0-9][A-Za-z0-9._+-]*)\Z")
 CLI_ARCHIVE = re.compile(r"agent-bridge-([0-9][0-9A-Za-z.-]*)-(x86_64-unknown-linux-gnu|aarch64-apple-darwin)"
                          r"-[0-9a-f]{12}(-development-candidate)?\.tar\.gz\Z")
 NOTICE_ROOT = "notices/core-inspector/"
+CUA_DRIVER = "cua-runtime/cua-driver"
+CUA_FILES = {CUA_DRIVER, *("notices/cua/" + name for name in COMMON.CUA_NOTICE_PINS)}
 ROOT_FILES = ("LICENSE", "NOTICE", "README.md")
 
 
@@ -77,7 +79,7 @@ def check_cli(name: str, archive: bytes, roots: list[Path]) -> dict:
                     or path.casefold() in folded
                     or "\\" in path or any(part in ("", ".", "..") for part in path.split("/"))):
                 raise ValueError("unexpected CLI archive member: " + member.name)
-            if member.mode != (0o755 if path == COMMON.PACKAGE_NAME else 0o644):
+            if member.mode != (0o755 if path in (COMMON.PACKAGE_NAME, CUA_DRIVER) else 0o644):
                 raise ValueError("unexpected CLI archive mode: " + member.name)
             budget -= member.size
             stream = tar.extractfile(member) if member.size >= 0 and budget >= 0 else None
@@ -99,6 +101,14 @@ def check_cli(name: str, archive: bytes, roots: list[Path]) -> dict:
             if (not notice["packaged"].startswith(NOTICE_ROOT)
                     or expected.setdefault(notice["packaged"], notice["sha256"]) != notice["sha256"]):
                 raise ValueError("unexpected notice record: " + notice["packaged"])
+    # Historical releases have no Cua index. If present, it must enumerate
+    # exactly the Unix driver and its source notices, never arbitrary members.
+    if "cua_runtime" in index:
+        cua = index["cua_runtime"]
+        if (not isinstance(cua, dict) or set(cua) != CUA_FILES
+                or any(not isinstance(d, str) or not re.fullmatch(r"[0-9a-f]{64}", d) for d in cua.values())):
+            raise ValueError("unexpected Cua runtime index inventory")
+        expected.update(cua)
     required = {*expected, *ROOT_FILES, "notices/index.json"}
     if COMMON.readme_uses_logo(data.get("README.md", b"")):
         required.add(COMMON.README_LOGO)

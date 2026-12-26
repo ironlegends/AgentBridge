@@ -686,6 +686,9 @@ pub fn parse_unique(raw: &str) -> Result<Value, serde_json::Error> {
     serde_json::from_str(raw)
 }
 
+#[derive(serde::Deserialize, Eq, Hash, PartialEq)]
+struct UniqueKey<'a>(#[serde(borrow)] std::borrow::Cow<'a, str>);
+
 struct UniqueKeys;
 
 impl<'de> serde::Deserialize<'de> for UniqueKeys {
@@ -708,7 +711,7 @@ impl<'de> serde::Deserialize<'de> for UniqueKeys {
             }
             fn visit_map<A: serde::de::MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
                 let mut keys = std::collections::HashSet::new();
-                while let Some(key) = map.next_key::<String>()? {
+                while let Some(key) = map.next_key::<UniqueKey<'de>>()? {
                     if !keys.insert(key) {
                         return Err(serde::de::Error::custom("duplicate JSON object key"));
                     }

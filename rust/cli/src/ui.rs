@@ -775,11 +775,12 @@ async fn handle_overview(State(state): State<Arc<UiState>>, headers: HeaderMap) 
 
 /// Read the same qualified connection used by Task Rooms. No new SQLite open,
 /// immutable inspection, recovery or checkpoint is permitted in this branch.
-fn live_operator_snapshot(database: &SharedCoreDatabase, limit: i64) -> Result<Value, String> {
+fn live_operator_snapshot(database: &SharedCoreDatabase, detail_limit: Option<i64>) -> Result<Value, String> {
     let database = database.lock().map_err(|_| "Live Core database lock unavailable".to_owned())?;
-    let mut snapshot = agent_bridge_missions::operator::inspect_operator_snapshot(
-        database.connection(), limit,
-    ).map_err(|error| error.message)?;
+    let mut snapshot = match detail_limit {
+        Some(limit) => agent_bridge_missions::operator::inspect_operator_snapshot(database.connection(), limit),
+        None => agent_bridge_missions::operator::inspect_operator_counts(database.connection()),
+    }.map_err(|error| error.message)?;
     snapshot["configured"] = json!(true);
     snapshot["path"] = json!(database.path().display().to_string());
     Ok(snapshot)
@@ -787,7 +788,7 @@ fn live_operator_snapshot(database: &SharedCoreDatabase, limit: i64) -> Result<V
 
 fn database_overview(cfg: &UiConfig, live_database: Option<&SharedCoreDatabase>) -> Value {
     if let Some(database) = live_database {
-        return match live_operator_snapshot(database, 1) {
+        return match live_operator_snapshot(database, None) {
             Ok(snapshot) => json!({
                 "configured": true,
                 "path": snapshot["path"],
@@ -814,10 +815,7 @@ fn database_overview(cfg: &UiConfig, live_database: Option<&SharedCoreDatabase>)
                 if status.pending_migrations == 0 {
                     if let Ok(db) = CoreDatabase::open_existing(path) {
                         if let Ok(snap) =
-                            agent_bridge_missions::operator::inspect_operator_snapshot(
-                                db.connection(),
-                                1,
-                            )
+                            agent_bridge_missions::operator::inspect_operator_counts(db.connection())
                         {
                             counts = json!({
                                 "missions": snap["mission_counts"],
@@ -959,7 +957,7 @@ async fn handle_missions(State(state): State<Arc<UiState>>, headers: HeaderMap) 
     let live_database = state.live_database.clone();
     let result = state.blocking(move || {
         if let Some(database) = live_database {
-            return live_operator_snapshot(&database, 100);
+            return live_operator_snapshot(&database, Some(100));
         }
         match db_path {
             None => Ok(json!({

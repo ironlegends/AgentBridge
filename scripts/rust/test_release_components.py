@@ -25,7 +25,7 @@ class ResourcePackaging(unittest.TestCase):
         root.mkdir()
         records = []
         paths = ["worker/worker.mjs", "node/node.exe", "notices/LICENSE.txt"] if kind == "browser" else [
-            "agent-bridge-native.exe", "winapp/winapp.exe", "winapp/libSkiaSharp.dll", "VirtualDesktopAccessor.dll", "notices/LICENSE.txt"]
+            "agent-bridge-native.exe", "cua-runtime/cua-driver.exe", "cua-runtime/cua-driver-uia.exe", "VirtualDesktopAccessor.dll", "notices/LICENSE.txt"]
         for path in paths:
             data = (path + "\n").encode()
             target = root / path
@@ -36,8 +36,8 @@ class ResourcePackaging(unittest.TestCase):
             manifest = {"schema_version": 1, "protocol_version": 2, "files": records}
         else:
             records = [{"path": r["path"], "sha256": r["sha256"], "size": r["bytes"]} for r in records]
-            manifest = {"schema": 1, "protocol": 1, "platform": "windows-x64",
-                        "files": dict(zip(("native", "winapp", "skia", "vda"), records[:4])),
+            manifest = {"schema": 2, "protocol": 1, "platform": "windows-x64",
+                        "files": dict(zip(("native", "cua", "cua_uia", "vda"), records[:4])),
                         "notices": {"LICENSE.txt": records[-1]}}
         self.save_manifest(root, manifest)
         return root, sha((root / "manifest.json").read_bytes())

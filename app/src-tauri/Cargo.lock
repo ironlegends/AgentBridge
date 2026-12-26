@@ -10,7 +10,7 @@ checksum = "320119579fcad9c21884f5c4861d16174d0e06250625266f50fe6898340abefa"
 
 [[package]]
 name = "agent-bridge"
-version = "2.10.0"
+version = "2.11.0"
 dependencies = [
  "agent-bridge-commands",
  "agent-bridge-core",
@@ -24,6 +24,7 @@ dependencies = [
  "agent-bridge-oauth-server",
  "agent-bridge-web-launch",
  "axum",
+ "base64 0.23.1",
  "flate2",
  "getrandom 0.4.4",
  "hex",
@@ -84,7 +85,7 @@ dependencies = [
 
 [[package]]
 name = "agent-bridge-desktop-app"
-version = "2.10.0"
+version = "2.11.0"
 dependencies = [
  "agent-bridge",
  "agent-bridge-core",
@@ -93,10 +94,14 @@ dependencies = [
  "agent-bridge-lifecycle",
  "agent-bridge-missions",
  "agent-bridge-oauth-server",
+ "base64 0.23.1",
  "glob",
  "hex",
  "libc",
  "plist",
+ "reqwest",
+ "ring",
+ "rustls",
  "serde",
  "serde_json",
  "sha2",
@@ -107,6 +112,7 @@ dependencies = [
  "tauri-plugin-single-instance",
  "tokio",
  "url",
+ "webpki-roots",
  "windows 0.101.0",
  "zeroize",
 ]

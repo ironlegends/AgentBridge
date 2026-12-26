@@ -13,7 +13,7 @@ desktop or native qualification fixtures.
 
 | Crate | Path | Responsibility |
 | --- | --- | --- |
-| `agent-bridge` | `rust/cli` | CLI and reusable workstation library: commands (`stdio`, `start`/`stop`, `serve`, `db`, `settings`, `manifest`, `oauth`, `extensions`, `gemini`, `web`, `import`, `workspace`, `ui`), native Chrome CDP pipe provider, scoped Win32/macOS AX/Linux X11 window adapters, operator extension journal, and terminal process supervisor. |
+| `agent-bridge` | `rust/cli` | CLI and reusable workstation library: commands (`stdio`, `start`/`stop`, `serve`, `db`, `settings`, `manifest`, `oauth`, `extensions`, `gemini`, `web`, `import`, `workspace`, `ui`), native Chrome CDP pipe provider, scoped Cua Windows/macOS AX/Linux X11 window adapters, operator extension journal, and terminal process supervisor. |
 | `agent-bridge-core` | `rust/core` | SQLite v8 schema initialization, transactional migrations (`contracts/sqlite/001..008`), SHA-256 migration checksum verification, and WAL sidecar safety checks. |
 | `agent-bridge-missions` | `rust/missions` | 16 durable Mission & Shared Subtask MCP handlers + persistent project-bound Task Rooms (`task_room.rs`) with optimistic revision checks and capability rotation. |
 | `agent-bridge-desktop` | `rust/desktop` | Workspace-confined filesystem tools (`cap-std`), single-use `observation_id` store, chunked SHA-256 artifacts (`artifacts.rs`), and documentary Agent Skills manager (`skills.rs` + `zip_import.rs`). |
@@ -112,7 +112,7 @@ The native panel authenticates to the Workstation's IPv4 loopback operator API. 
 
 ### Scoped window and browser tools
 
-The platform facade keeps the existing Windows backend separate from macOS Accessibility and Linux X11. Unix adapters attach only after exact local foreground selection and consent. Observation tokens remain opaque, bounded and single-use. They never turn an MCP-supplied PID, window ID or script into authority. Supported actions and screenshots are backend-specific, as described in [UNIX-PARITY.md](UNIX-PARITY.md).
+The platform facade owns exact local target consent, identity checks and revocation; the pinned Cua 0.85.0 private worker supplies window observation and actions on Windows, macOS AX and Linux X11 without WinApp fallback. The Windows lease/HUD helper and VDA retain authority and cleanup, not an alternate input engine. Observation tokens remain opaque, bounded and single-use; MCP-supplied identifiers never confer authority. See [UNIX-PARITY.md](UNIX-PARITY.md) for per-platform limitations.
 
 Unix Chrome starts with `posix_spawn`, private process-group ownership and CDP descriptors 3/4. Descriptor remapping is collision-safe and unrelated descriptors are closed. Required spawn extensions are resolved before launch; absence is a browser capability refusal rather than a CLI-wide runtime failure. Chrome profiles are private, handle-relative directories with identity checks during bounded cleanup.
 
@@ -155,7 +155,7 @@ Release tooling lives under `scripts/`:
 - `scripts/rust/release-notices.py` inventories locked target-specific third-party crate metadata and notice files in `notices/index.json`. Review its findings even when it exits successfully.
 - `scripts/rust/package-rust.py` checks the notice review and incorporates the operator-supplied standard-library notice for the exact compiler. It performs an isolated locked CLI build and assembles the binary archive with attribution and recorded file hashes.
 - `scripts/rust/package-desktop.py` builds the separate desktop ZIP. Both binary packagers accept `--release-channel` and scan for private paths, including compressed archive members and embedded payloads. The desktop packager scans the Tauri frontend sources and refuses `TAURI_CONFIG`; `app/src-tauri/build.rs` also refuses it when `AGENT_BRIDGE_RELEASE_CHANNEL` is set.
-- `scripts/rust/repository_hygiene.py --repo .` checks tracked files and product version consistency. `scripts/rust/test_build_winapp_passive.py` verifies the pinned WinApp input hashes and sizes.
+- `scripts/rust/repository_hygiene.py --repo .` checks tracked files and product version consistency. The native bundler verifies the Cua and VDA pins before publishing resources.
 - `scripts/rust/check_doc_facts.py --repo .` checks active documentary facts, edition seals, CI lane invocations, and closed JSON contract metadata against code.
 - `scripts/rust/check_dependency_sync.py --repo .` verifies both Cargo lockfiles, pinned notice indexes, and Unix dependency reviews before native qualification.
 - `scripts/js/` holds three independent `checkJs` projects. `tsconfig.ui.json` covers the DOM/Tauri UI. `tsconfig.worker.json` covers the Node browser worker. `tsconfig.dispatch.json` covers the portable MCP client, the host-loaded dispatch expression and the Gemini tab adapter. The JS unit suite exercises code assembled as strings for the browser host. Source and binary release archives exclude the development tooling.

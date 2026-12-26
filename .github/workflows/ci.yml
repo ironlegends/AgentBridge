@@ -52,6 +52,8 @@ jobs:
           node-version: "26"
       - name: Verify locked Rust lockfiles, dependency notices, and Unix review matrix
         run: python3 scripts/rust/check_dependency_sync.py --repo . --fetch
+      - name: Verify the stateless gateway boundary
+        run: python3 scripts/rust/check_gateway_boundary.py --repo .
       - name: Check workspace targets with Clippy (locked)
         run: cargo clippy --locked --workspace --all-targets
       - name: Deny warnings in the clean portable crates (locked)
@@ -141,7 +143,10 @@ jobs:
 
       - name: Precompile workspace tests for standard Windows test user (locked)
         if: runner.os == 'Windows'
-        run: cargo test --no-run --locked --workspace
+        run: |
+          cargo test --no-run --locked --workspace
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo test --no-run --locked -p agent-bridge --lib --features qualification
 
       - name: Compile native desktop tests (Windows, locked)
         if: runner.os == 'Windows'

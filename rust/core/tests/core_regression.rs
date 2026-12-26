@@ -73,6 +73,11 @@ fn core_initialize_inspect_open_and_sidecar_safety_regressions() {
     }
     assert!(!migration_checksum_matches(1, "0000000000000000000000000000000000000000000000000000000000000000"));
     assert!(!migration_checksum_matches(99, "abcd"));
+
+    drop(stmt);
+    reopened.connection().execute("UPDATE schema_migrations SET checksum='altered' WHERE version=1", []).unwrap();
+    drop(reopened);
+    assert!(matches!(inspect_existing(&db_path), Err(CoreError::IncompatibleSchema(_))));
 }
 
 #[cfg(any(target_os = "macos", target_os = "linux"))]
@@ -139,6 +144,11 @@ fn schema_seven_cancellation_migration_preserves_history_and_backup() {
         ].into_iter().enumerate() {
             let sql = source.trim_start_matches('\u{feff}');
             db.execute_batch(sql).unwrap();
+            let lf = sql.replace("\r\n", "\n");
+            for text in [&lf, &lf.replace('\n', "\r\n")] {
+                let digest: String = Sha256::digest(text.as_bytes()).iter().map(|byte| format!("{byte:02x}")).collect();
+                assert!(migration_checksum_matches((index + 1) as i64, &digest));
+            }
             let checksum: String = Sha256::digest(sql.as_bytes()).iter().map(|byte| format!("{byte:02x}")).collect();
             db.execute("INSERT INTO schema_migrations VALUES (?1,?2,'test',1)",
                 params![(index+1) as i64, checksum]).unwrap();

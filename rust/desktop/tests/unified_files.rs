@@ -49,6 +49,8 @@ fn root_scope_and_profile_are_checked_before_effects() {
     limited.shutdown().unwrap();
     let all = UnifiedFiles::open(f.config(FileScope::OsUser)).unwrap();
     assert_eq!(read(&all, &file).1["content"], "retain");
+    assert_eq!(result(&all, DesktopProfile::FullyUnlocked, "desktop_read_file_extra", json!({"path":file})).1["code"],
+        "TOOL_NOT_IMPLEMENTED");
     assert!(result(&all, DesktopProfile::FullControl, "desktop_read_file", json!({"path":file})).0,
         "downgrade must remove OS-user authority outside the workspace");
     assert!(result(&all, DesktopProfile::ReadOnly, "desktop_write_file",

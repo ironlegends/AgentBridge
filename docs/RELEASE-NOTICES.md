@@ -160,8 +160,7 @@ keys (`tauri@2.12.7`, `tauri-plugin-dialog@2.8.4`,
 notice review, not installer or application qualification.
 
 The source archive includes the reviewed license pins and all sealed native
-build inputs, including the additional WinApp patches, fixtures, build package
-pins and provenance. The application build must still verify the exact resource
+build inputs, including the Cua Driver source patch, build pins and provenance. The application build must still verify the exact resource
 manifests, compiler identity, archive checksums, signatures and runtime behavior.
 
 ### Current source candidate: desktop packaging
