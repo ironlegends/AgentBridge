@@ -1,10 +1,43 @@
 # SPDX-License-Identifier: Apache-2.0
+from pathlib import Path
+import subprocess
+import tempfile
 import unittest
+from unittest.mock import patch
 
-from comment_ratchet import findings, new_debt, scan_rust_comments
+import comment_ratchet
+from comment_ratchet import collect, findings, new_debt, scan_rust_comments
 
 
 class CommentRatchetTests(unittest.TestCase):
+    def test_base_tree_batches_duplicate_blobs_and_keeps_each_paths_findings(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp)
+
+            def git(*args):
+                return subprocess.check_output(["git", "-C", tmp, *args])
+
+            git("init", "--quiet")
+            git("config", "core.autocrlf", "false")
+            for i in range(35):
+                (repo / f"test {i}.rs").write_bytes(b"/// Docs\n// TODO: review\n")
+            (repo / "empty.rs").write_bytes(b"")
+            git("add", ".")
+            tree = git("write-tree").decode().strip()
+            expected = collect(repo)
+            (repo / "test 0.rs").write_text("// Changed locally\n", encoding="utf-8")
+            with patch.object(comment_ratchet, "scan_rust_comments", wraps=scan_rust_comments) as scan:
+                self.assertEqual(collect(repo, tree), expected)
+                self.assertEqual(scan.call_count, 36)
+            self.assertEqual(len(new_debt(expected["findings"], collect(repo)["findings"])), 1)
+
+    def test_base_tree_rejects_incomplete_or_mismatched_batch_output(self):
+        tree = b"100644 blob abc\tfile.rs\0"
+        for payload in (b"abc missing\n", b"def blob 0\n\n", b"abc blob 4\nabc\n", b"abc blob 0\n\nextra"):
+            with self.subTest(payload=payload), patch("subprocess.check_output", side_effect=[tree, payload]):
+                with self.assertRaises(ValueError):
+                    collect(Path("."), "HEAD")
+
     def test_literals_are_not_comments_and_lifetimes_are_not_strings(self):
         source = '''
 const RAW: &str = r###"// TODO: data, not a comment
