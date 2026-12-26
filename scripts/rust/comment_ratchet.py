@@ -4,6 +4,7 @@
 import argparse
 from collections import Counter
 import hashlib
+import io
 import json
 from pathlib import Path
 import re
@@ -81,8 +82,12 @@ def normalize(text):
 
 
 def findings(path, source):
+    return comment_findings(path, scan_rust_comments(source))
+
+
+def comment_findings(path, comments):
     result = []
-    for comment in scan_rust_comments(source):
+    for comment in comments:
         text = normalize(comment["text"])
         rules = []
         if DEFERRED_WORK.search(text):
@@ -116,24 +121,43 @@ def git(repo, *args):
     return subprocess.check_output(["git", "-C", str(repo), *args])
 
 
-def collect(repo, ref=None):
-    if ref:
-        names = git(repo, "ls-tree", "-rz", "--name-only", ref).decode("utf-8").split("\0")
-    else:
-        names = git(repo, "ls-files", "-z", "--cached", "--others", "--exclude-standard").decode("utf-8").split("\0")
-    all_findings, totals, summaries = [], Counter(), []
+def base_sources(repo, ref):
+    entries = []
+    for entry in git(repo, "ls-tree", "-rz", ref).split(b"\0"):
+        if entry.endswith(b".rs"):
+            header, name = entry.split(b"\t", 1)
+            entries.append((name.decode("utf-8"), header.split()[2]))
+    entries.sort()
+    # Only object IDs enter the line-based protocol. Keep paths and duplicate blobs distinct.
+    for start in range(0, len(entries), 32):
+        batch = entries[start:start + 32]
+        request = b"".join(oid + b"\n" for _, oid in batch)
+        stream = io.BytesIO(subprocess.check_output(
+            ["git", "-C", str(repo), "cat-file", "--batch"], input=request))
+        for name, oid in batch:
+            fields = stream.readline().split()
+            if len(fields) != 3 or fields[:2] != [oid, b"blob"] or not fields[2].isdigit():
+                raise ValueError(f"missing or invalid Git blob for {name}")
+            data = stream.read(int(fields[2]))
+            if stream.read(1) != b"\n":
+                raise ValueError(f"truncated Git blob for {name}")
+            yield name, data.decode("utf-8")
+        if stream.read(1):
+            raise ValueError("unexpected trailing data from git cat-file")
+
+
+def working_sources(repo):
+    names = git(repo, "ls-files", "-z", "--cached", "--others", "--exclude-standard").decode("utf-8").split("\0")
     for name in sorted(set(names)):
-        if not name.endswith(".rs"):
-            continue
-        if ref:
-            source = git(repo, "show", f"{ref}:{name}").decode("utf-8")
-        else:
-            path = repo / name
-            if not path.is_file():
-                continue
-            source = path.read_text(encoding="utf-8")
+        if name.endswith(".rs") and (repo / name).is_file():
+            yield name, (repo / name).read_text(encoding="utf-8")
+
+
+def collect(repo, ref=None):
+    all_findings, totals, summaries = [], Counter(), []
+    for name, source in (base_sources(repo, ref) if ref else working_sources(repo)):
         comments = scan_rust_comments(source)
-        file_findings = findings(name, source)
+        file_findings = comment_findings(name, comments)
         docs = sum(c["documentation"] for c in comments)
         totals.update(files=1, comments=len(comments), documentation=docs,
                       ordinary=len(comments) - docs, debt=len(file_findings))
