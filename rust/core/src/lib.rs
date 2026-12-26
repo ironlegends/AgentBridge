@@ -16,6 +16,7 @@ mod legacy_owners;
 
 use std::fs::{self, Metadata, OpenOptions};
 use std::path::{Component, Path, PathBuf};
+use std::sync::LazyLock;
 use std::time::Duration;
 
 use chrono::{SecondsFormat, Utc};
@@ -571,15 +572,17 @@ pub fn migration_checksum_matches(version: i64, recorded: &str) -> bool {
     if !(1..=i64::from(CURRENT_SCHEMA_VERSION)).contains(&version) {
         return false;
     }
-    let original = migration_source(MIGRATIONS[(version - 1) as usize]);
-    if recorded == checksum(original) {
-        return true;
-    }
-    // The Unix C# bootstrap accepts only LF/CRLF variants of the same SQL;
-    // a different statement or altered historical digest is never accepted.
-    let lf = original.replace("\r\n", "\n");
-    let crlf = lf.replace('\n', "\r\n");
-    recorded == checksum(&lf) || recorded == checksum(&crlf)
+    // Only embedded SQL is immutable. Compare every ledger row on every check.
+    static DIGESTS: LazyLock<[[String; 3]; MIGRATIONS.len()]> = LazyLock::new(|| {
+        MIGRATIONS.map(|source| {
+            let original = migration_source(source);
+            // The Unix C# bootstrap accepts only LF/CRLF variants of the same SQL.
+            let lf = original.replace("\r\n", "\n");
+            let crlf = lf.replace('\n', "\r\n");
+            [checksum(original), checksum(&lf), checksum(&crlf)]
+        })
+    });
+    DIGESTS[(version - 1) as usize].iter().any(|digest| digest == recorded)
 }
 
 pub const fn migration_compatibility_min(version: i64) -> i64 {
