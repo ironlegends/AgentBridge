@@ -147,6 +147,42 @@ fn cap(text: &str, limit: usize) -> String {
     text.chars().take(limit).collect()
 }
 
+/// Read the panel counters without loading mission text, checkpoints or handoffs.
+pub fn inspect_operator_counts(conn: &Connection) -> Result<Value> {
+    verify_schema(conn)?;
+    operator_counts(conn)
+}
+
+fn operator_counts(conn: &Connection) -> Result<Value> {
+    let (total, active, completed): (i64, i64, i64) = conn.query_row(
+        "SELECT COUNT(*), COUNT(*) FILTER (WHERE status = 'active'),
+                COUNT(*) FILTER (WHERE status = 'completed') FROM missions",
+        [],
+        |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+    )?;
+    let task_room_schema_present = conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='task_room_tasks')",
+        [],
+        |row| row.get::<_, bool>(0),
+    )?;
+    let total_task_rooms: i64 = if task_room_schema_present {
+        conn.query_row("SELECT COUNT(*) FROM task_room_tasks", [], |row| row.get(0))?
+    } else {
+        0
+    };
+    Ok(json!({
+        "schema_version": SCHEMA_VERSION,
+        "mission_counts": {
+            "total": total,
+            "active": active,
+            "completed": completed,
+            "other": total - active - completed,
+        },
+        "task_room_schema_present": task_room_schema_present,
+        "total_task_rooms": total_task_rooms,
+    }))
+}
+
 /// Produce a bounded, read-only operator snapshot of durable missions, their
 /// latest checkpoints, and (when present) Task Room tasks and contexts.
 /// Secret capability handles and hashes are strictly excluded.
@@ -219,35 +255,11 @@ pub fn inspect_operator_snapshot(conn: &Connection, limit: i64) -> Result<Value>
         }));
     }
 
-    let total_missions: i64 = conn.query_row("SELECT COUNT(*) FROM missions", [], |r| r.get(0))?;
-    let active_missions: i64 = conn.query_row(
-        "SELECT COUNT(*) FROM missions WHERE status = 'active'",
-        [],
-        |r| r.get(0),
-    )?;
-    let completed_missions: i64 = conn.query_row(
-        "SELECT COUNT(*) FROM missions WHERE status = 'completed'",
-        [],
-        |r| r.get(0),
-    )?;
-
-    let task_room_schema_present: bool = conn
-        .query_row(
-            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='task_room_tasks'",
-            [],
-            |_| Ok(true),
-        )
-        .optional()?
-        .unwrap_or(false);
-
+    let mut result = operator_counts(conn)?;
     let mut task_rooms = Vec::new();
     let mut task_room_contexts = Vec::new();
-    let mut total_task_rooms: i64 = 0;
 
-    if task_room_schema_present {
-        total_task_rooms =
-            conn.query_row("SELECT COUNT(*) FROM task_room_tasks", [], |r| r.get(0))?;
-
+    if result["task_room_schema_present"] == true {
         let mut tr_stmt = conn.prepare(
             "SELECT t.task_id, t.context_id, t.title, t.goal, t.status, t.summary, \
                     t.project, t.device, t.current_step_id, t.blocked_reason, \
@@ -303,20 +315,9 @@ pub fn inspect_operator_snapshot(conn: &Connection, limit: i64) -> Result<Value>
         }
     }
 
-    let mut result = json!({
-        "schema_version": SCHEMA_VERSION,
-        "mission_counts": {
-            "total": total_missions,
-            "active": active_missions,
-            "completed": completed_missions,
-            "other": (total_missions - active_missions - completed_missions).max(0),
-        },
-        "missions": missions,
-        "task_room_schema_present": task_room_schema_present,
-        "total_task_rooms": total_task_rooms,
-        "task_rooms": task_rooms,
-        "task_room_contexts": task_room_contexts,
-    });
+    result["missions"] = Value::Array(missions);
+    result["task_rooms"] = Value::Array(task_rooms);
+    result["task_room_contexts"] = Value::Array(task_room_contexts);
     // Historical clients keep their previous shape when there are no attempts.
     // A broken attempt ledger must not hide the rest of the mission view.
     match crate::attempts::Coordinator::default().operator_snapshot(conn, limit.min(100)) {
