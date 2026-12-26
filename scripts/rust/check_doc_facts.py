@@ -1078,6 +1078,10 @@ def _check_ci_and_docs(repo: Path) -> list[dict[str, Any]]:
         ),
     }
     required_quick_steps: tuple[tuple[str, Callable[[list[str]], bool]], ...] = (
+        (
+            "python3 scripts/rust/check_gateway_boundary.py --repo .",
+            lambda argv: argv == ["python3", "scripts/rust/check_gateway_boundary.py", "--repo", "."],
+        ),
         *(
             (command, lambda argv, command=command: argv == command.split())
             for command in (*QUICK_CLIPPY_COMMANDS, *QUICK_CARGO_PREREQUISITES)
@@ -1176,6 +1180,7 @@ def _check_ci_and_docs(repo: Path) -> list[dict[str, Any]]:
                 "-D warnings",
                 *PORTABLE_CLI_FILTERS,
                 "scripts/rust/check_dependency_sync.py",
+                "scripts/rust/check_gateway_boundary.py",
                 "scripts/rust/check_doc_facts.py",
                 "scripts/rust/repository_hygiene.py",
                 "ruff check",
@@ -1198,6 +1203,7 @@ def _check_ci_and_docs(repo: Path) -> list[dict[str, Any]]:
                 "typecheck",
                 "check_doc_facts.py",
                 "check_dependency_sync.py",
+                "check_gateway_boundary.py",
                 "cargo clippy --locked --workspace --all-targets",
                 "cargo clippy --locked --manifest-path app/src-tauri/Cargo.toml --all-targets",
                 "cargo clippy --locked --target x86_64-pc-windows-gnu --workspace --all-targets",

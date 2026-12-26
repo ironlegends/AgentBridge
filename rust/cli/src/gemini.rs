@@ -874,7 +874,12 @@ pub(crate) fn scope_file(path: &Path) -> Result<serde_json::Value,RuntimeError> 
 fn selected_window_scope(
     window: &crate::window_inspection::DedicatedWindow,
 ) -> Result<serde_json::Value,RuntimeError> {
+    #[cfg(windows)]
+    let foreground=false;
+    #[cfg(not(windows))]
+    let foreground=window.foreground;
     Ok(serde_json::json!({
+        "foreground_owner_consent_requested":foreground,
         "desktop":window.desktop_name,
         "image":scope_file(&window.executable)?,
         "class":window.class_name,
@@ -1588,6 +1593,7 @@ pub(crate) async fn prepare_workstation(
 
     // Assemble ONLY authorized, executable tools, then seal the EXACT
     // published catalog (names + schemas) before binding the listener.
+    let effects=OperationAdmission::default();
     let runtime::WorkstationRuntime {
         router: tools,
         database,
@@ -1599,6 +1605,7 @@ pub(crate) async fn prepare_workstation(
         request.permitted,local_approval,docs_approval,learn_approval,
         #[cfg(any(windows, unix))] native_chrome_approval,
         &mut supervisors.items,extension_scope.as_ref(),active_profile.clone(),
+        effects.clone(),
     )?;
     let legacy_extension_status=ui_extension_status.clone();
     let scope=workstation_scope(&expected_base,&tools)?;
@@ -1614,7 +1621,7 @@ pub(crate) async fn prepare_workstation(
         let shared_database=database.clone().or_else(|| retained_core_pin.as_ref()
             .and_then(crate::database_binding::DatabaseBinding::proven_owner));
         let assembled=runtime::unified_router(&manifest,request.database_boundary,
-            shared_database,request.settings_dir,&authority,active_profile.clone(),
+            shared_database,request.settings_dir,&authority,active_profile.clone(),effects.clone(),
             &mut supervisors.items,&mut supervisors.providers)?;
         let definitions=assembled.router.published_tools().into_iter().cloned().collect::<Vec<_>>();
         manifest.verify_catalogue(&definitions)?;
@@ -1645,7 +1652,6 @@ pub(crate) async fn prepare_workstation(
     // and distinct from the mission-only and four-tool project-read paths.
     let listener=agent_bridge_http::bind_loopback(request.port).await?;
     let requests = Arc::new(Semaphore::new(32));
-    let effects=OperationAdmission::default();
     if let (Some(seal), Some(shared_db)) = (local_agent_seal, database.as_ref()) {
         if crate::session_profile::rank(active_profile.startup_profile())
             >= crate::session_profile::rank(DesktopProfile::FullControl)

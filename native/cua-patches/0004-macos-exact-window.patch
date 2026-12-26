@@ -1,0 +1,380 @@
+diff --git a/crates/platform-macos/src/ax/bindings.rs b/crates/platform-macos/src/ax/bindings.rs
+index e8df1b0..c0793bc 100644
+--- a/crates/platform-macos/src/ax/bindings.rs
++++ b/crates/platform-macos/src/ax/bindings.rs
+@@ -63,6 +63,7 @@ pub const kAXValueIllegalType: AXValueType = 1_000;
+ #[link(name = "ApplicationServices", kind = "framework")]
+ extern "C" {
+     pub fn AXUIElementCreateApplication(pid: i32) -> AXUIElementRef;
++    pub fn AXUIElementGetPid(element: AXUIElementRef, pid: *mut i32) -> AXError;
+     pub fn AXUIElementCopyAttributeValue(
+         element: AXUIElementRef,
+         attribute: CFStringRef,
+diff --git a/crates/platform-macos/src/capture.rs b/crates/platform-macos/src/capture.rs
+index 8e9f6e4..36e7554 100644
+--- a/crates/platform-macos/src/capture.rs
++++ b/crates/platform-macos/src/capture.rs
+@@ -1370,6 +1370,31 @@ fn screenshot_window_bytes_sck_inner(window_id: u32) -> anyhow::Result<CapturedI
+     }
+ }
+ 
++
++/// A single explicitly consented capture never switches to a display crop, shell tool or a new window identity.
++pub(crate) fn agent_bridge_exact_image(id:u32,pid:i32)->anyhow::Result<CapturedImage>{
++    use crate::tools::agent_bridge_scope::{same_window,verify_focused_window};
++    let allowed=move||std::env::var("CUA_AGENT_BRIDGE_MAC_CAPTURE_WINDOW").is_ok_and(|s|s==format!("{pid}:{id}"))
++        &&crate::permissions::status::screen_recording_granted()&&crate::capture_consent::direct_capture_consented();
++    if !allowed(){anyhow::bail!("exact-window capture consent missing");}
++    refuse_without_direct_capture_consent()?;
++    run_native_capture_worker(native_capture_gate(),WINDOW_CAPTURE_NATIVE_TIMEOUT,move||{
++        let verify=||->anyhow::Result<_>{
++            if !allowed()||crate::windows::window_on_current_space_by_id(id)!=Some(true){anyhow::bail!("capture not permitted");}
++            let window=verify_focused_window(pid,id).ok_or_else(||anyhow::anyhow!("approved AX window changed"))?;
++            let identity=current_window_capture_identity(id,WindowCaptureMode::Snapshot)?;
++            if identity.pid!=pid||identity.layer!=0{anyhow::bail!("capture identity changed");}
++            Ok((window,identity))
++        };
++        let (window,identity)=verify()?;
++        let plan=build_window_capture_plan_inner(id,identity,false)?;
++        let check=||->anyhow::Result<()>{let(w,i)=verify()?;if i!=identity||!same_window(&w,&window){anyhow::bail!("window changed");}Ok(())};
++        check()?;
++        let CaptureIdentityValidation::Matched(image)=capture_window_from_plan_validated(id,&plan)? else{anyhow::bail!("window changed");};
++        check()?;Ok(image)
++    })
++}
++
+ /// Bound the dependency's synchronous callback wrappers without permitting an
+ /// unbounded number of detached workers. Ownership of the gate permit and all
+ /// ScreenCaptureKit/CF objects stays on the worker until it really returns.
+diff --git a/crates/platform-macos/src/tools/agent_bridge_scope.rs b/crates/platform-macos/src/tools/agent_bridge_scope.rs
+new file mode 100644
+index 0000000..f9ea03a
+--- /dev/null
++++ b/crates/platform-macos/src/tools/agent_bridge_scope.rs
+@@ -0,0 +1,212 @@
++// SPDX-License-Identifier: MIT
++//! Private worker for an explicitly approved window. No process-global input or activation.
++use crate::ax::{bindings::*,snapshot::RetainedElement};
++use core_foundation::base::{CFEqual,CFRelease,CFTypeRef};
++use cua_driver_core::{
++    action_record::{ActionEffect,ActionEvidence,ActionExecutionRecord,ActionTransport,ActualDelivery,EvidenceKind,RequestedDelivery},
++    desktop_state::{spawn_blocking,Dispatch},protocol::{Content,ToolResult},
++};
++use serde_json::{json,Value};
++use std::{collections::VecDeque,os::unix::fs::MetadataExt,path::PathBuf,sync::Mutex,time::{Duration,Instant}};
++
++type Target=(i32,u32);
++#[derive(PartialEq,Eq)]
++struct Fingerprint {role:String,title:String,description:String,identifier:String,press:bool,edit:bool,up:bool,down:bool}
++struct Row {element:RetainedElement,fingerprint:Fingerprint}
++static OBSERVED:Mutex<Option<(Target,RetainedElement,Vec<Row>,Instant)>>=Mutex::new(None);
++
++fn owned_birth(pid:i32)->Option<(u64,u64)>{
++    let mut info=std::mem::MaybeUninit::<libc::proc_bsdinfo>::zeroed();
++    let size=std::mem::size_of::<libc::proc_bsdinfo>() as i32;
++    if unsafe{libc::proc_pidinfo(pid,libc::PROC_PIDTBSDINFO,0,info.as_mut_ptr().cast(),size)}!=size{return None;}
++    let info=unsafe{info.assume_init()};
++    let uid=unsafe{libc::getuid()};
++    (info.pbi_pid==pid as u32&&info.pbi_uid==uid&&info.pbi_ruid==uid)
++        .then_some((info.pbi_start_tvsec,info.pbi_start_tvusec))
++}
++
++pub(super) fn verify_binding(pid:i32,id:u32)->Option<()>{
++    let env=|key|std::env::var(key).ok();
++    if env("CUA_AGENT_BRIDGE_MAC_PID")?.parse::<i32>().ok()?!=pid ||
++        env("CUA_AGENT_BRIDGE_MAC_WINDOW")?.parse::<u32>().ok()?!=id {return None;}
++    let expected=env("CUA_AGENT_BRIDGE_MAC_START")?;
++    let stamp=owned_birth(pid)?;
++    if format!("{}:{}",stamp.0,stamp.1)!=expected {return None;}
++    let actual=std::fs::canonicalize(crate::windows::executable_for_pid(pid)?).ok()?;
++    let executable=PathBuf::from(std::env::var_os("CUA_AGENT_BRIDGE_MAC_EXE")?);
++    let meta=std::fs::metadata(&actual).ok()?;
++    let image=format!("{}:{}:{}:{}:{}",meta.dev(),meta.ino(),meta.len(),meta.mtime(),meta.mtime_nsec());
++    let info=crate::windows::describe_window(id)?;
++    (actual==executable&&meta.is_file()&&image==env("CUA_AGENT_BRIDGE_MAC_IMAGE")?
++        && info.pid==pid&&info.layer==0&&info.is_on_screen
++        && crate::apps::frontmost_pid()==Some(pid)
++        && owned_birth(pid)==Some(stamp)).then_some(())
++}
++
++pub(crate) fn verify_focused_window(pid:i32,id:u32)->Option<RetainedElement>{
++    verify_binding(pid,id)?;
++    crate::security_prompt::refuse_pid(cua_driver_core::security_prompt::PromptInput::Refuse,pid).ok()?;
++    focused_window(pid,id).map(|(_,window)|window)
++}
++
++fn target(args:&Value)->Option<Target>{
++    let pid=i32::try_from(args["pid"].as_u64()?).ok()?;
++    let id=u32::try_from(args["window_id"].as_u64()?).ok()?;
++    (pid>0&&id>0).then_some((pid,id))
++}
++fn pointer(element:&RetainedElement)->AXUIElementRef {element.as_ptr() as AXUIElementRef}
++
++unsafe fn pin(raw:AXUIElementRef)->Option<RetainedElement>{
++    if raw.is_null(){return None;}
++    let retained=RetainedElement::retain(raw as usize);
++    CFRelease(raw as CFTypeRef);
++    (AXUIElementSetMessagingTimeout(pointer(&retained),0.08)==kAXErrorSuccess).then_some(retained)
++}
++unsafe fn owns(raw:AXUIElementRef,pid:i32)->bool{
++    let mut actual=0;
++    AXUIElementGetPid(raw,&mut actual)==kAXErrorSuccess&&actual==pid
++}
++fn same(left:&RetainedElement,right:&RetainedElement)->bool{
++    unsafe{CFEqual(pointer(left) as CFTypeRef,pointer(right) as CFTypeRef)!=0}
++}
++pub(crate) fn same_window(left:&RetainedElement,right:&RetainedElement)->bool{same(left,right)}
++
++unsafe fn native_window(raw:AXUIElementRef,pid:i32,id:u32)->bool{
++    owns(raw,pid)&&copy_string_attr(raw,"AXRole").as_deref()==Some("AXWindow")
++        &&ax_get_window_id(raw)==Some(id)
++}
++
++fn focused_window(pid:i32,id:u32)->Option<(RetainedElement,RetainedElement)>{
++    unsafe {
++        if !AXIsProcessTrusted(){return None;}
++        let app=pin(AXUIElementCreateApplication(pid))?;
++        let window=pin(copy_element_attr(pointer(&app),"AXFocusedWindow")?)?;
++        let title=std::env::var("CUA_AGENT_BRIDGE_MAC_TITLE").ok()?;
++        // AX-only approval does not imply Screen Recording. WindowServer
++        // may withhold the window title; the exact AX window can supply it.
++        (native_window(pointer(&window),pid,id)
++            &&copy_string_attr(pointer(&window),"AXTitle").as_deref()==Some(&title)).then_some((app,window))
++    }
++}
++
++fn optional_text(e:AXUIElementRef,attr:&str)->Option<String>{
++    unsafe {copy_string_attr(e,attr).or_else(||attr_is_absent(e,attr).then(String::new))}
++}
++
++fn inspect(e:&RetainedElement,window:&RetainedElement,target:Target)->Option<Fingerprint>{
++    let (pid,id)=target;let raw=pointer(e);
++    unsafe{
++        if !owns(raw,pid){return None;}
++        if !same(e,window){
++            let owner=pin(copy_element_attr(raw,"AXWindow")?)?;
++            if !same(&owner,window)||!native_window(pointer(&owner),pid,id){return None;}
++        }
++        let role=copy_string_attr(raw,"AXRole")?;
++        if matches!(role.as_str(),"AXMenuBar"|"AXMenu"|"AXSheet"|"AXApplication"|"AXDialog")
++            ||(role=="AXWindow"&&!same(e,window)){return None;}
++        let subrole=optional_text(raw,"AXSubrole")?;
++        let title=optional_text(raw,"AXTitle")?;
++        let description=optional_text(raw,"AXDescription")?;
++        let identifier=optional_text(raw,"AXIdentifier")?;
++        if [&role,&subrole,&title,&description,&identifier].iter().any(|s|{
++            let lower=s.to_lowercase();
++            s.len()>512||s.chars().any(char::is_control)||["secure","password","secret","token","payment","credit","auth"].iter().any(|key|lower.contains(key))
++        }){return None;}
++        let enabled=copy_bool_attr(raw,"AXEnabled")==Some(true);
++        let actions=if enabled{copy_action_names(raw)}else{Vec::new()};
++        let has=|key|actions.iter().any(|a|a==key);
++        let press=has("AXPress");
++        let edit=enabled&&matches!(role.as_str(),"AXTextField"|"AXTextArea")&&subrole.is_empty()&&is_attribute_settable(raw,"AXValue");
++        Some(Fingerprint{role,title,description,identifier,press,edit,up:has("AXScrollUpByPage"),down:has("AXScrollDownByPage")})
++    }
++}
++
++fn same_ancestry(e:&RetainedElement,w:&RetainedElement,target:Target,until:Instant)->Option<()>{
++    let mut ancestor=e.clone();
++    for _ in 0..=12{
++        if Instant::now()>=until{return None;}
++        inspect(&ancestor,w,target)?;
++        if same(&ancestor,w){return Some(());}
++        ancestor=unsafe{pin(copy_element_attr(pointer(&ancestor),"AXParent")?)?};
++    }
++    None
++}
++pub(super) async fn observe(args:&Value)->ToolResult{
++    let fail=||ToolResult::error("Exact approved AX window unavailable");
++    let Some(target)=target(args) else{return fail()};
++    let Some(max)=args["max_elements"].as_u64().filter(|n|(1..=200).contains(n)) else{return fail()};
++    let interactive=match std::env::var("CUA_AGENT_BRIDGE_MAC_INTERACTIVE").as_deref(){Ok("0")=>false,Ok("1")=>true,_=>return fail()};
++    if args["include_accessibility_tree"]!=true||args["include_screenshot"]!=false||args.get("screenshot_out_file").is_some(){return fail();}
++    let result=spawn_blocking(move||->Option<Value>{
++        let mut slot=OBSERVED.lock().ok()?;*slot=None;
++        let window=verify_focused_window(target.0,target.1)?;
++        let mut queue=VecDeque::from([(window.clone(),0usize,None::<RetainedElement>)]);
++        let mut rows=Vec::new();let mut elements=Vec::new();let mut visited=0;
++        let deadline=Instant::now()+Duration::from_secs(2);let mut truncated=false;
++        while let Some((element,depth,expected_parent))=queue.pop_front(){
++            if Instant::now()>=deadline||visited==400||rows.len()==max as usize{truncated=true;break;}
++            visited+=1;
++            if let Some(parent)=expected_parent{
++                let actual=unsafe{copy_element_attr(pointer(&element),"AXParent").and_then(|raw|pin(raw))};
++                if !actual.is_some_and(|a|same(&a,&parent)){continue;}
++            }
++            let Some(f)=inspect(&element,&window,target) else{continue};
++            let room=400usize.saturating_sub(visited+queue.len());let room=if depth<12{room}else{0};
++            let children=unsafe{copy_children_limited(pointer(&element),room.min(200)+1)};
++            for (i,raw) in children.into_iter().enumerate(){
++                if i>=room.min(200){unsafe{CFRelease(raw as CFTypeRef)};truncated=true;continue;}
++                if let Some(child)=unsafe{pin(raw)}{queue.push_back((child,depth+1,Some(element.clone())));}
++            }
++            if interactive&&!f.press&&!f.edit&&!f.up&&!f.down{continue;}
++            let token=format!("control:{}",rows.len()+1);
++            elements.push(json!({"element_token":token,"role":f.role,"name":if f.title.is_empty(){&f.description}else{&f.title},
++                 "supports_invoke":f.press,"supports_set_value":f.edit,"scroll_up":f.up,"scroll_down":f.down}));
++            rows.push(Row{element,fingerprint:f});
++        }
++        if !same(&window,&verify_focused_window(target.0,target.1)?){return None;}
++        *slot=Some((target,window,rows,Instant::now()));
++        Some(json!({"pid":target.0,"window_id":target.1,"elements":elements,"agent_bridge_mac_tree":true,"truncated":truncated}))
++    }).await;
++    match result{
++        Ok(Some(frame))=>ToolResult{content:vec![Content::text("Approved AX window")],structured_content:Some(frame),..ToolResult::default()},
++        _=>fail(),
++    }
++}
++pub(super) async fn effect(args:&Value,tool:&'static str)->ToolResult{
++    let fail=||ToolResult::error("Exact AX effect unavailable or uncertain; observe again");
++    let Some(target)=target(args) else{return fail()};
++    let Some(index)=args["element_token"].as_str().and_then(|s|s.strip_prefix("control:")).and_then(|s|s.parse::<usize>().ok()).and_then(|n|n.checked_sub(1)) else{return fail()};
++    if args["delivery_mode"]!="background"{return fail();}
++    let operation=match tool{
++        "click"=>Some("AXPress"),
++        "scroll"=>match args["direction"].as_str(){Some("up")=>Some("AXScrollUpByPage"),Some("down")=>Some("AXScrollDownByPage"),_=>None},
++        "set_value"=>Some("AXValue"),_=>None,
++    };let Some(op)=operation else{return fail()};
++    let value=if tool=="set_value"{
++        let Some(s)=args["value"].as_str().filter(|s|s.len()<=65536&&!s.contains('\0')) else{return fail()};
++        Some(s.to_owned())
++    }else{None};
++    let effect=spawn_blocking(move||->Option<bool>{
++        let (approved,window,rows,issued)=OBSERVED.lock().ok()?.take()?;
++        if approved!=target||issued.elapsed()>Duration::from_secs(30){return None;}
++        let row=rows.get(index)?;
++        let deadline=Instant::now()+Duration::from_secs(2);
++        if !same(&window,&verify_focused_window(target.0,target.1)?){return None;}
++        same_ancestry(&row.element,&window,target,deadline)?;
++        let fresh=inspect(&row.element,&window,target)?;
++        if fresh!=row.fingerprint||!match op{"AXPress"=>fresh.press,"AXValue"=>fresh.edit,"AXScrollUpByPage"=>fresh.up,"AXScrollDownByPage"=>fresh.down,_=>false}{return None;}
++        let raw=pointer(&row.element);
++        if !same(&window,&verify_focused_window(target.0,target.1)?)||Instant::now()>=deadline||Dispatch::current().admit().is_err(){return None;}
++        let status=unsafe{if let Some(s)=&value{set_string_attr(raw,"AXValue",s)}else{perform_action(raw,op)}};
++        if status!=kAXErrorSuccess{return None;}
++        Some(value.as_ref().is_some_and(|s|same_ancestry(&row.element,&window,target,deadline).is_some()
++            &&verify_focused_window(target.0,target.1).is_some_and(|w|same(&w,&window))
++            &&unsafe{copy_string_attr(raw,"AXValue")}.as_ref()==Some(s)))
++    }).await;
++    let Ok(Some(verified))=effect else{return fail()};
++    let mut record=ActionExecutionRecord::builder(if verified{ActionEffect::Confirmed}else{ActionEffect::Unverifiable},
++        if tool=="set_value"{ActionTransport::MacosAxValue}else{ActionTransport::MacosAxAction},RequestedDelivery::Background)
++        .actual_delivery(ActualDelivery::Background);
++    if verified{record=record.evidence(ActionEvidence{kind:EvidenceKind::ValueReadback,detail:"Exact retained AX field matched".into()});}
++    ToolResult::text("Agent Bridge submitted one scoped semantic effect").with_action_record(record.build().expect("AX transport"))
++}
+diff --git a/crates/platform-macos/src/tools/click.rs b/crates/platform-macos/src/tools/click.rs
+index 110ab01..e1e69a6 100644
+--- a/crates/platform-macos/src/tools/click.rs
++++ b/crates/platform-macos/src/tools/click.rs
+@@ -774,6 +774,9 @@ impl Tool for ClickTool {
+     }
+ 
+     async fn invoke(&self, args: Value) -> ToolResult {
++        if std::env::var_os("CUA_AGENT_BRIDGE_SEMANTIC_ONLY").is_some_and(|v|v=="1") {
++            return super::agent_bridge_scope::effect(&args, "click").await;
++        }
+         // Fast path (CUA-3102): the guards below leave their check summary
+         // here; it lands in the result under `fast_path`. Off by default.
+         let mut fast_path = None;
+diff --git a/crates/platform-macos/src/tools/drag.rs b/crates/platform-macos/src/tools/drag.rs
+index 73f4d84..159bec2 100644
+--- a/crates/platform-macos/src/tools/drag.rs
++++ b/crates/platform-macos/src/tools/drag.rs
+@@ -118,6 +118,10 @@ impl Tool for DragTool {
+     }
+ 
+     async fn invoke(&self, args: Value) -> ToolResult {
++        // The stock background path can briefly activate the app and permits a foreground retry.
++        if std::env::var_os("CUA_AGENT_BRIDGE_SEMANTIC_ONLY").is_some_and(|v| v == "1") {
++            return ToolResult::error("Exact-window drag is unavailable without a scoped cancellable gesture");
++        }
+         use cua_driver_core::tool_args::ArgsExt;
+         let cursor_key = super::cursor_tools::resolve_cursor_key(&args);
+         if args.opt_str("scope").as_deref() == Some("desktop")
+diff --git a/crates/platform-macos/src/tools/get_window_state.rs b/crates/platform-macos/src/tools/get_window_state.rs
+index d21d342..0b3b439 100644
+--- a/crates/platform-macos/src/tools/get_window_state.rs
++++ b/crates/platform-macos/src/tools/get_window_state.rs
+@@ -21,6 +21,27 @@ impl GetWindowStateTool {
+     }
+ }
+ 
++async fn agent_bridge_window_image(args:&Value)->ToolResult{
++    use base64::{engine::general_purpose::STANDARD,Engine as _};
++    use cua_driver_core::image_utils::ScreenshotEncoding;
++    use serde_json::json;
++    let refuse=||ToolResult::error("Cua strict route requires the approved WindowServer window and local screen-capture consent");
++    let Some(pid)=args["pid"].as_i64().and_then(|n|i32::try_from(n).ok()).filter(|n|*n>0) else{return refuse()};
++    let Some(id)=args["window_id"].as_u64().and_then(|n|u32::try_from(n).ok()).filter(|n|*n>0) else{return refuse()};
++    let Some(edge)=args["max_image_dimension"].as_u64().filter(|n|(1..=768).contains(n)) else{return refuse()};
++    if args["include_accessibility_tree"]!=false || args["include_screenshot"]!=true
++        || args.get("screenshot_out_file").is_some(){return refuse();}
++    let result=tokio::task::spawn_blocking(move || crate::capture::agent_bridge_exact_image(id,pid)?
++        .encode(edge as u32,ScreenshotEncoding::Png)).await;
++    let Ok(Ok((png,width,height)))=result else{return refuse()};
++    ToolResult{
++        content:vec![Content::image_png(STANDARD.encode(png))],
++        structured_content:Some(json!({"window_id":id,"pid":pid,"screenshot_width":width,"screenshot_height":height,
++            "screenshot_frame_valid":true,"screenshot_mime_type":"image/png","agent_bridge_capture":"macos-sck-exact"})),
++        ..ToolResult::default()
++    }
++}
++
+ static DEF: std::sync::OnceLock<ToolDef> = std::sync::OnceLock::new();
+ 
+ /// Slack past `timeout_ms` before the walk task is abandoned: one in-flight AX
+@@ -259,6 +280,12 @@ impl Tool for GetWindowStateTool {
+     }
+ 
+     async fn invoke(&self, args: Value) -> ToolResult {
++        if std::env::var_os("CUA_AGENT_BRIDGE_SEMANTIC_ONLY").is_some_and(|v|v=="1") {
++            if args["include_screenshot"]==false {
++                return super::agent_bridge_scope::observe(&args).await;
++            }
++            return agent_bridge_window_image(&args).await;
++        }
+         let display_only = match cua_driver_core::window_state_view::display_only(&args) {
+             Ok(display_only) => display_only,
+             Err(refusal) => return refusal,
+diff --git a/crates/platform-macos/src/tools/mod.rs b/crates/platform-macos/src/tools/mod.rs
+index 7300de8..58b7d73 100644
+--- a/crates/platform-macos/src/tools/mod.rs
++++ b/crates/platform-macos/src/tools/mod.rs
+@@ -9,6 +9,7 @@ mod calc_cell;
+ mod capture_binding;
+ mod check_permissions;
+ mod click;
++pub(crate) mod agent_bridge_scope;
+ mod clipboard;
+ mod cursor_tools;
+ pub(crate) mod desktop_pointer_guard;
+diff --git a/crates/platform-macos/src/tools/scroll.rs b/crates/platform-macos/src/tools/scroll.rs
+index 09b9304..a667f5d 100644
+--- a/crates/platform-macos/src/tools/scroll.rs
++++ b/crates/platform-macos/src/tools/scroll.rs
+@@ -230,6 +230,9 @@ impl Tool for ScrollTool {
+     }
+ 
+     async fn invoke(&self, args: Value) -> ToolResult {
++        if std::env::var_os("CUA_AGENT_BRIDGE_SEMANTIC_ONLY").is_some_and(|v| v == "1") {
++            return super::agent_bridge_scope::effect(&args, "scroll").await;
++        }
+         use cua_driver_core::tool_args::ArgsExt;
+         if args.opt_str("scope").as_deref() == Some("desktop")
+             && args.get("pid").is_none()
+diff --git a/crates/platform-macos/src/tools/set_value.rs b/crates/platform-macos/src/tools/set_value.rs
+index 3980fee..5ace280 100644
+--- a/crates/platform-macos/src/tools/set_value.rs
++++ b/crates/platform-macos/src/tools/set_value.rs
+@@ -108,6 +108,9 @@ impl Tool for SetValueTool {
+     }
+ 
+     async fn invoke(&self, args: Value) -> ToolResult {
++        if std::env::var_os("CUA_AGENT_BRIDGE_SEMANTIC_ONLY").is_some_and(|v|v=="1") {
++            return super::agent_bridge_scope::effect(&args, "set_value").await;
++        }
+         use cua_driver_core::tool_args::ArgsExt;
+         let pid = match super::target_pid(&self.state, &args) {
+             Ok(v) => v,

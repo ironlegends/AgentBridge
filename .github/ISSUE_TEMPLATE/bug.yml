@@ -1,0 +1,36 @@
+name: Bug report
+description: Report one reproducible Agent Bridge defect.
+title: "[Area] "
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Replace Area with the affected area (for example, Desktop UI or MCP). Search existing issues and pull requests first. Report vulnerabilities privately using the Security tab; do not include secrets or personal information here.
+  - type: input
+    id: environment
+    attributes:
+      label: Agent Bridge version, OS and mode
+      description: Include the version, platform/architecture and mode (unified desktop, attached desktop, stdio or Web Workstation).
+      placeholder: 2.10.0, Windows 11 x64, unified desktop
+    validations:
+      required: true
+  - type: input
+    id: client
+    attributes:
+      label: Client or connector, if applicable
+      placeholder: Claude Code / ChatGPT Web / Codex CLI
+  - type: textarea
+    id: repro
+    attributes:
+      label: Steps to reproduce
+      description: Use a disposable fixture and sanitized commands or tool calls. Never include tokens, OAuth links, private logs, personal paths or live screenshots.
+    validations:
+      required: true
+  - type: textarea
+    id: behavior
+    attributes:
+      label: Expected and actual behavior
+      description: Include the exact error code or sanitized result, if available.
+    validations:
+      required: true

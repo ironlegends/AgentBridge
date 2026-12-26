@@ -58,6 +58,8 @@
         }
       ]
     },
+    "allow-check-release-update",
+    "allow-download-release-update",
     "allow-get-panel-state",
     "allow-save-panel-settings",
     "allow-set-permission-profile",

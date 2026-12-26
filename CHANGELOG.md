@@ -4,13 +4,18 @@ User-visible changes are grouped by version and dated using the UTC publication 
 
 ## [Unreleased]
 
-### Added
-
 - On Windows, the local operator can select `terminal_admin` in `unified-v1.json` to run a unified terminal command as administrator after [UAC consent for each command](docs/WORKSTATION-MODES.md#opt-in-to-one-uac-consent-per-administrator-command). The prompt shows the request digest and exact command line. The helper relays stdout, stderr and the exit code from an owned Job. Declined, unverified or interrupted requests are reported as such and never retried. Agent Bridge and the target program must be installed in directories that only administrators can change, for example under `C:\Program Files`; a per-user installation returns `PROCESS_ADMIN_INSTALL_WRITABLE`. The command receives only the machine environment, and a program that is not an absolute path comes from System32 or the machine `PATH`, never from the working directory. The workstation checks the helper's elevated token before it sends the request. Off by default. Install, accept, decline and stop passed a manual run on Windows 11 Home; visible mode, revocation, disconnection and credential prompts are still pending. macOS and Linux still refuse. [#52](https://github.com/ironlegends/AgentBridge/issues/52)
-
-### Changed
-
 - The Windows CLI (`agent-bridge.exe`) loads the libraries it links at startup only from System32, never from its own directory, the current directory or `PATH`. Install the Microsoft Visual C++ runtime system-wide; a copy beside the executable is no longer used. [#52](https://github.com/ironlegends/AgentBridge/issues/52)
+- Refresh dashboard counters without loading mission details. Reduce repeated work in grouped project reads, Chromium observations and audit history retention.
+- Add an explicit desktop update check and verified download for Windows x64, macOS arm64 and Linux x64. Installation remains a local operator action; the update flow does not change private state or OAuth grants.
+
+## [2.11.0] - Pending publication
+
+[Candidate notes](docs/RELEASE-v2.11.0.md)
+
+- Migrate supported desktop window operations to the pinned Cua Driver 0.85.0 worker on Windows x64, Linux X11 x64 and macOS arm64. WinApp is no longer an input engine in these routes. [#194](https://github.com/ironlegends/AgentBridge/pull/194)
+- Windows Virtual Desktop leases offer observation and wait only. Scoped foreground actions require explicit local opt-in and a separate fresh observation. Linux Wayland/XWayland is refused; macOS interactive TCC and window effects remain unqualified. Desktop operation support remains experimental pending exact package qualification.
+- Windows catalogue seals change for the observation-only contract; preserve the previous manifest and reauthorize only the new reviewed selection. Portable and web-code seals are unchanged.
 - The CLI and native desktop use the same outbound MCP SDK pin, rmcp 3.15.0.
 
 ## [2.10.0] - 2026-12-15
@@ -80,7 +85,7 @@ See the [release notes](docs/RELEASE-v2.9.0.md) for package verification, access
 - Legacy HTTP handshakes accept matching method headers. Resource-capable views return an empty template list. [Back up audit history](docs/MCP-MODERNIZATION.md#trace-context-sep-414) before returning to 2.8.0. [#10](https://github.com/ironlegends/AgentBridge/issues/10)
 - One-shot Windows project commands now enforce the same pre-launch refusal as interactive sessions. Restricted execution remains unavailable. [#4](https://github.com/ironlegends/AgentBridge/issues/4)
 - Windows desktop leases now reject mismatched HUD replies and unconfirmed stops. A failed start withdraws local control and requests cleanup. [#3](https://github.com/ironlegends/AgentBridge/issues/3)
-- Exact window capture requires the [pinned WinApp `.3` bundle](docs/WORKSTATION-MODES.md#opt-in-to-exact-window-capture-on-windows-x64) and checks the observed process and thread. The stable bundle still refuses images. [#2](https://github.com/ironlegends/AgentBridge/issues/2)
+- Exact window capture requires the [pinned WinApp `.3` bundle](https://github.com/ironlegends/AgentBridge/blob/44ff10b6f6a69c30d4041c4d10ab654deba6cf8e/docs/WORKSTATION-MODES.md#opt-in-to-exact-window-capture-on-windows-x64) and checks the observed process and thread. The stable bundle still refuses images. [#2](https://github.com/ironlegends/AgentBridge/issues/2)
 - A pooled extension process can no longer carry browser state across OAuth callers or from HTTP into a local call. [#57](https://github.com/ironlegends/AgentBridge/issues/57)
 - Independent OAuth grants of the same app now have separate sessions and audit activity. [#54](https://github.com/ironlegends/AgentBridge/issues/54)
 - Outgoing MCP calls keep their trace ID across confirmation rounds and task requests. Each request gets a fresh span. [#111](https://github.com/ironlegends/AgentBridge/issues/111)

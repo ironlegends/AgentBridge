@@ -1,0 +1,224 @@
+diff --git a/crates/platform-windows/src/tools/agent_bridge_semantic.rs b/crates/platform-windows/src/tools/agent_bridge_semantic.rs
+index 65c36cebc098bc67f3b9e4da41baa86f1f3be58c..1f1c569878f02c0a823a27d82df03a1d63f6eb4f 100644
+--- a/crates/platform-windows/src/tools/agent_bridge_semantic.rs
++++ b/crates/platform-windows/src/tools/agent_bridge_semantic.rs
+@@ -21,7 +21,7 @@ pub(super) fn named_desktop() -> bool {
+ }
+ 
+ pub(super) async fn effect(state: &ToolState, args: &Value, write: bool) -> ToolResult {
+-    run(state,args,write,None).await
++    run(state,args,write,None,false).await
+ }
+ 
+ pub(super) async fn scroll(state: &ToolState, args: &Value) -> ToolResult {
+@@ -35,10 +35,16 @@ pub(super) async fn scroll(state: &ToolState, args: &Value) -> ToolResult {
+         || args.get("amount").is_some() || args.get("by").is_some() {
+         return ToolResult::error("Agent Bridge accepts only one semantic scroll step");
+     }
+-    run(state,args,false,Some((horizontal,increase))).await
++    let endpoint=match args.get("agent_bridge_to"){
++        None=>None,
++        Some(v) if v=="top"&&args["direction"]=="up"=>Some(0.0),
++        Some(v) if v=="bottom"&&args["direction"]=="down"=>Some(100.0),
++        _=>return ToolResult::error("Agent Bridge invalid scroll endpoint"),
++    };
++    run(state,args,false,Some((horizontal,increase,endpoint)),false).await
+ }
+ 
+-async fn run(state: &ToolState, args: &Value, write: bool, scroll:Option<(bool,bool)>) -> ToolResult {
++async fn run(state: &ToolState, args: &Value, write: bool, scroll:Option<(bool,bool,Option<f64>)>, insert:bool) -> ToolResult {
+     let refuse = || ToolResult::error("Agent Bridge requires an approved UIA control")
+         .with_structured(json!({"effect":"refused","route":"agent_bridge_semantic"}));
+     let Some(pid) = args["pid"].as_u64().and_then(|x| u32::try_from(x).ok()).filter(|x| *x > 0) else {
+@@ -49,8 +55,10 @@ async fn run(state: &ToolState, args: &Value, write: bool, scroll:Option<(bool,b
+         return refuse();
+     }
+     let value = if write {
+-        let Some(text) = args["value"].as_str()
+-            .filter(|text| text.encode_utf16().count() <= 4096 && !text.chars().any(|c|c.is_control() && !(named_desktop() && matches!(c,'\r'|'\n'|'\t'))))
++        let field=if insert{"text"}else{"value"};
++        let max=if insert||named_desktop(){4096}else{32767};
++        let Some(text) = args[field].as_str()
++            .filter(|text| text.encode_utf16().count() <= max && !text.chars().any(|c|c.is_control() && !matches!(c,'\r'|'\n'|'\t')))
+         else { return refuse() };
+         Some(text.to_owned())
+     } else {
+@@ -79,11 +87,11 @@ async fn run(state: &ToolState, args: &Value, write: bool, scroll:Option<(bool,b
+             if root.0.is_null() || crate::win32::windows::window_owner_pid(root.0 as u64) != Some(pid) {
+                 return false;
+             }
+-            if named_desktop() && (!named_target_live(pid,hwnd,native) || !observed_native(admitted.as_ptr() as usize,pid,hwnd,native)||!named_admitted()){return false;}
++            if named_desktop() && (!named_target_live(pid,hwnd,native) || !observed_native(admitted.as_ptr() as usize,pid,hwnd,native)){return false;}
+             root.0 as u64 == hwnd || (!named_desktop() && GetWindow(root, GW_OWNER).is_ok_and(|owner| owner.0 as u64 == hwnd))
+         };
+         if !in_scope() { return None; }
+-        if let Some((horizontal,increase))=scroll {
++        if let Some((horizontal,increase,endpoint))=scroll {
+             let orientation=if horizontal {OrientationType_Horizontal} else {OrientationType_Vertical};
+             let moved=|before:f64,after:f64| after.is_finite() && if increase {after>before}else{after<before};
+             if let Ok(pattern)=element.GetCurrentPattern(UIA_ScrollPatternId).and_then(|p|p.cast::<IUIAutomationScrollPattern>()) {
+@@ -92,8 +100,13 @@ async fn run(state: &ToolState, args: &Value, write: bool, scroll:Option<(bool,b
+                 if !in_scope() { return None; }
+                 let amount=if increase {ScrollAmount_LargeIncrement} else {ScrollAmount_LargeDecrement};
+                 let (x,y)=if horizontal {(amount,ScrollAmount_NoAmount)} else {(ScrollAmount_NoAmount,amount)};
+-                let confirmed=pattern.Scroll(x,y).is_ok() && in_scope() && position().is_ok_and(|after|
+-                    (0.0..=100.0).contains(&after) && moved(before,after));
++                if !effect_admitted(){return None;}
++                let dispatched=match endpoint{
++                    Some(end)=>pattern.SetScrollPercent(-1.0,end),
++                    None=>pattern.Scroll(x,y),
++                };
++                let confirmed=dispatched.is_ok() && in_scope() && position().is_ok_and(|after|
++                    (0.0..=100.0).contains(&after) && endpoint.map_or_else(||moved(before,after),|end|(after-end).abs()<0.01));
+                 return Some((if confirmed {ActionEffect::Confirmed}else{ActionEffect::Unverifiable},ActionTransport::WindowsUiaScroll));
+             }
+             // AccessKit on Windows publishes a genuine range for a scrollbar, not ScrollPattern.
+@@ -104,9 +117,11 @@ async fn run(state: &ToolState, args: &Value, write: bool, scroll:Option<(bool,b
+             let step=range.CurrentSmallChange().ok().filter(|v|v.is_finite()&&*v>0.0)?;
+             if !min.is_finite() || !max.is_finite() || min>=max || !(min..=max).contains(&before)
+                 || !range.CurrentIsReadOnly().is_ok_and(|flag|!flag.as_bool()) || !in_scope() {return None;}
+-            let next=(before+if increase {step}else{-step}).clamp(min,max);
++            let next=endpoint.map_or_else(||(before+if increase{step}else{-step}).clamp(min,max),
++                |end|if end==0.0{min}else{max});
++            if !effect_admitted(){return None;}
+             let confirmed=range.SetValue(next).is_ok() && in_scope() && range.CurrentValue().is_ok_and(|after|
+-                (min..=max).contains(&after) && moved(before,after));
++                (min..=max).contains(&after) && endpoint.map_or_else(||moved(before,after),|_|(after-next).abs()<1e-5));
+             return Some((if confirmed {ActionEffect::Confirmed}else{ActionEffect::Unverifiable},ActionTransport::WindowsUiaRangeValue));
+         }
+         if let Some(value) = value {
+@@ -121,7 +136,18 @@ async fn run(state: &ToolState, args: &Value, write: bool, scroll:Option<(bool,b
+             if !pattern.CurrentIsReadOnly().is_ok_and(|flag| !flag.as_bool()) || !in_scope() {
+                 return None;
+             }
++            let value=if insert{
++                let current=pattern.CurrentValue().ok()?.to_string();
++                let split=super::type_text::read_text_selection_split(&element);
++                let insertion=super::type_text::plan_value_insertion(&current,
++                    split.as_ref().map(|(a,s,b)|(a.as_str(),s.as_str(),b.as_str())),&value);
++                if !insertion.insertion_known||insertion.value.encode_utf16().count()>32767{return None;}
++                // A concurrently changed field cannot inherit a read/modify/write.
++                if pattern.CurrentValue().ok()?.to_string()!=current{return None;}
++                insertion.value
++            }else{value};
+             let value = BSTR::from(value.as_str());
++            if !in_scope()||!effect_admitted(){return None;}
+             if pattern.SetValue(&value).is_ok()
+                 && (!named_desktop()||in_scope())
+                 && pattern.CurrentValue().is_ok_and(|actual| actual == value)
+@@ -134,12 +160,14 @@ async fn run(state: &ToolState, args: &Value, write: bool, scroll:Option<(bool,b
+             .and_then(|p| p.cast::<IUIAutomationInvokePattern>())
+         {
+             if !in_scope() { return None; }
++            if !effect_admitted(){return None;}
+             let _ = pattern.Invoke();
+             Some((ActionEffect::Unverifiable,ActionTransport::WindowsUiaInvoke))
+         } else if let Ok(pattern) = element.GetCurrentPattern(UIA_TogglePatternId)
+             .and_then(|p| p.cast::<IUIAutomationTogglePattern>())
+         {
+             if !in_scope() { return None; }
++            if !effect_admitted(){return None;}
+             let _ = pattern.Toggle();
+             Some((ActionEffect::Unverifiable,ActionTransport::WindowsUiaToggle))
+         } else {
+@@ -268,7 +296,7 @@ fn native_target(state:&ToolState,args:&Value,allow_root:bool)->Option<(u32,u64,
+     };
+     named_target_live(pid,window,target).then_some((pid,window,target))
+ }
+-fn named_admitted()->bool{
++pub(super) fn effect_admitted()->bool{
+     use windows::{core::{Owned,PCWSTR},Win32::{Foundation::WAIT_TIMEOUT,System::Threading::{OpenEventW,WaitForSingleObject,SYNCHRONIZATION_SYNCHRONIZE}}};
+     let Ok(name)=std::env::var("CUA_AGENT_BRIDGE_DRAG_STOP")else{return false};
+     if !name.starts_with(r"Local\AgentBridge-Cua-Stop-"){return false}
+@@ -342,6 +370,14 @@ fn edit_ops(text:&str,verbatim:bool)->Option<Vec<String>> {
+     }
+     Some(ops)
+ }
++pub(super) async fn type_text(state:&ToolState,args:&Value)->ToolResult{
++    if named_desktop(){return named_keys(state,args).await;}
++    if args["literal"]!=true||args.as_object().is_none_or(|obj|obj.keys().any(|k|
++        !k.starts_with('_')&&!matches!(k.as_str(),"pid"|"window_id"|"element_token"|"delivery_mode"|"text"|"literal"))){
++        return ToolResult::error("Agent Bridge requires literal input into an observed editable field");
++    }
++    run(state,args,true,None,true).await
++}
+ pub(super) async fn named_keys(state:&ToolState,args:&Value)->ToolResult{
+     let refuse=||ToolResult::error("Agent Bridge requires an observed ordinary Edit control and bounded edit keys");
+     if !named_desktop()||args.as_object().is_none_or(|obj|obj.keys().any(|k|
+@@ -351,7 +387,7 @@ pub(super) async fn named_keys(state:&ToolState,args:&Value)->ToolResult{
+     let parent=native_parent(child);
+     let result=cua_driver_core::desktop_state::spawn_blocking(move||->anyhow::Result<()>{
+         for op in ops{
+-            anyhow::ensure!(named_admitted(),"revoked");
++            anyhow::ensure!(effect_admitted(),"revoked");
+             anyhow::ensure!(named_target_live(pid,root,child)&&native_parent(child)==parent&&ordinary_edit(child),"exact Edit changed");
+             if let Some(key)=op.strip_prefix('k'){
+                 crate::input::keyboard::post_key_to_hwnd(child,key,&[])?;
+@@ -378,7 +414,7 @@ async fn named_scroll(state:&ToolState,args:&Value)->ToolResult{
+         _=>return refuse(),
+     };
+     let result=cua_driver_core::desktop_state::spawn_blocking(move||->anyhow::Result<()>{
+-        anyhow::ensure!(named_admitted(),"revoked");
++        anyhow::ensure!(effect_admitted(),"revoked");
+         anyhow::ensure!(named_target_live(pid,window,handle),"exact scroll target changed");
+         let hwnd=HWND(handle as *mut _);
+         let style=unsafe{GetWindowLongPtrW(hwnd,GWL_STYLE)};
+diff --git a/crates/platform-windows/src/tools/scroll.rs b/crates/platform-windows/src/tools/scroll.rs
+index 3eccdf9e786d3287c6cac2a0ec223d7139e22a35..bd26a7f40cd32dfe7125c74e0e344f71f05a2b66 100644
+--- a/crates/platform-windows/src/tools/scroll.rs
++++ b/crates/platform-windows/src/tools/scroll.rs
+@@ -56,7 +56,7 @@ impl Tool for ScrollTool {
+             }),
+             read_only: false, destructive: false, idempotent: false, open_world: true,
+             };
+-            if super::agent_bridge_semantic::named_desktop(){
++            if super::agent_bridge_semantic::enabled(){
+                 def.input_schema["properties"]["agent_bridge_to"]=json!({"type":"string","enum":["top","bottom"]});
+             }
+             def
+diff --git a/crates/platform-windows/src/tools/type_text.rs b/crates/platform-windows/src/tools/type_text.rs
+index 650cb9e2c9636bbcb6fbfe611aa44e8721dc45bc..9f59d329dc5dc3623731e86d0005dac722e99513 100644
+--- a/crates/platform-windows/src/tools/type_text.rs
++++ b/crates/platform-windows/src/tools/type_text.rs
+@@ -70,7 +70,7 @@ impl Tool for TypeTextTool {
+ 
+     async fn invoke(&self, args: Value) -> ToolResult {
+         if super::agent_bridge_semantic::enabled(){
+-            return super::agent_bridge_semantic::named_keys(&self.state,&args).await;
++            return super::agent_bridge_semantic::type_text(&self.state,&args).await;
+         }
+         use crate::input::delivery::{DeliveryMode, EventKind};
+         use cua_driver_core::tool_args::ArgsExt;
+@@ -1270,11 +1270,11 @@ fn attempt_value_write<P, E>(
+ /// The value a ValuePattern write sets so that `text` lands where typing
+ /// would put it.
+ #[derive(Debug, PartialEq, Eq)]
+-struct ValueInsertion {
+-    value: String,
++pub(super) struct ValueInsertion {
++    pub(super) value: String,
+     /// Whether the caret or selection was read. False when the field held text
+     /// and the write had to assume the caret sat at the end.
+-    insertion_known: bool,
++    pub(super) insertion_known: bool,
+ }
+ 
+ /// Plan a ValuePattern write from the field's `current` value and its
+@@ -1282,7 +1282,7 @@ struct ValueInsertion {
+ /// replaces the selection (or goes in at a collapsed caret). A split that does
+ /// not add up to `current` is stale and ignored; without one, the text is
+ /// appended, which is only certain when the field is empty.
+-fn plan_value_insertion(
++pub(super) fn plan_value_insertion(
+     current: &str,
+     selection: Option<(&str, &str, &str)>,
+     text: &str,
+@@ -1304,7 +1304,7 @@ fn plan_value_insertion(
+ /// Split a UIA element's text at its single selection (or caret) into
+ /// `(before, selected, after)` through TextPattern. `None` when the element has
+ /// no TextPattern or does not report exactly one selection range.
+-fn read_text_selection_split(
++pub(super) fn read_text_selection_split(
+     elem: &windows::Win32::UI::Accessibility::IUIAutomationElement,
+ ) -> Option<(String, String, String)> {
+     use windows::core::Interface;
