@@ -1147,12 +1147,16 @@ fn recovery_idle_writer_expires_an_event_without_another_request() {
     // Observe physical deletion under the same shared lock as read_history.
     // Otherwise retention can unlink a segment between readdir and metadata.
     let segment_count = || {
-        let _lock = private_store::lock_shared(&dir.join(LOCK_FILE_NAME)).unwrap().unwrap();
-        list_segments(&dir).unwrap().len()
+        let _lock = match private_store::lock_shared(&dir.join(LOCK_FILE_NAME)) {
+            // An exclusive retention pass can outlast the shared lock's 250 ms wait.
+            Err(LifecycleError::Busy) => return None,
+            result => result.unwrap().expect("audit lock file disappeared"),
+        };
+        Some(list_segments(&dir).unwrap().len())
     };
-    assert_eq!(segment_count(), 1);
+    assert_eq!(segment_count(), Some(1));
     let deadline = Instant::now() + Duration::from_secs(5);
-    while segment_count() != 0 {
+    while segment_count() != Some(0) {
         assert!(Instant::now() < deadline, "idle writer did not expire the file");
         thread::sleep(Duration::from_millis(50));
     }
