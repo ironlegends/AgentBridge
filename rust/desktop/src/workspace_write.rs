@@ -417,7 +417,7 @@ impl DesktopFiles {
         };
         let end=start.saturating_add(length).min(total);
         let path=display_parts(&parts);
-        let hash=hex_hash(&view.data);
+        let hash: String = view.hash.iter().map(|b| format!("{b:02x}")).collect();
         let observation_id=state.issue(path.clone(),&view);
         Ok(json!({"path":path,"offset":start,"length":end-start,"total_lines":total,
             "truncated":start!=0 || end!=total,"content":lines[start..end].join("\n"),
