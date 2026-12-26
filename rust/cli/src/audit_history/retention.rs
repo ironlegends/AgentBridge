@@ -94,7 +94,8 @@ pub(super) fn retain_segments(
 fn rewrite_retained(
     segment: &SegmentInfo, staging: &Path, now_ms: u64, max_age_ms: u64, oldest: u64,
 ) -> Result<SegmentAge, AuditHistoryError> {
-    let mut output = private_store::open_private_file(staging, private_store::OpenMode::CreateNew)?;
+    let file = private_store::open_private_file(staging, private_store::OpenMode::CreateNew)?;
+    let mut output = std::io::BufWriter::new(file);
     visit_records(segment, |stamp, record| {
         if stamp.saturating_add(max_age_ms) > now_ms {
             // An invalid line remains countable until expiry without retaining its contents.
@@ -103,8 +104,10 @@ fn rewrite_retained(
         }
         Ok(())
     })?;
-    output.sync_all()?;
-    let age = SegmentAge::from_file(&output, oldest)?;
+    // Surface buffered write errors before syncing, measuring or publishing the replacement.
+    output.flush()?;
+    output.get_ref().sync_all()?;
+    let age = SegmentAge::from_file(output.get_ref(), oldest)?;
     drop(output);
     fs::rename(staging, &segment.path)?;
     Ok(age)

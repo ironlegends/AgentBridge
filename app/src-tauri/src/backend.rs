@@ -560,7 +560,7 @@ fn inspect_database_summary(db_path: &str) -> Value {
             if status.pending_migrations == 0 {
                 if let Ok(db) = CoreDatabase::open_existing(path) {
                     if let Ok(snap) =
-                        agent_bridge_missions::operator::inspect_operator_snapshot(db.connection(), 1)
+                        agent_bridge_missions::operator::inspect_operator_counts(db.connection())
                     {
                         active = snap["mission_counts"]["active"].as_i64().unwrap_or(0);
                         total = snap["mission_counts"]["total"].as_i64().unwrap_or(0);

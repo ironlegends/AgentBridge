@@ -301,8 +301,13 @@ fn row(index:usize,step:&Step,status:&str,reason:Option<&str>) -> Value {
     value
 }
 
-fn payload(rows:&[Value],stop:Option<&str>) -> Value {
-    json!({"complete":stop.is_none(),"stop_reason":stop,"results":rows})
+// The outer text envelope and the separators between rows stay constant.
+// Only the escaped JSON for the replaced row changes the provisional size.
+fn replace_row(slot: &mut Value, replacement: Value, size: &mut usize) {
+    *size = size.checked_sub(encoded_size(slot))
+        .and_then(|rest| rest.checked_add(encoded_size(&replacement)))
+        .unwrap_or(usize::MAX);
+    *slot = replacement;
 }
 
 fn encoded_size(value:&Value) -> usize {
@@ -345,8 +350,12 @@ fn checked_batch(
     deadline:Instant,
     mut dispatch:impl FnMut(&str,&Value,Instant,Arc<AtomicBool>)->Result<Value,&'static str>,
 ) -> Result<Value,&'static str> {
-    let mut rows:Vec<_>=batch.steps.iter().enumerate()
+    let rows:Vec<_>=batch.steps.iter().enumerate()
         .map(|(index,step)|row(index,step,"skipped",Some("READ_BATCH_NOT_EXECUTED"))).collect();
+    let mut response = json!({"complete":true,"stop_reason":null});
+    response["results"] = Value::Array(rows);
+    let mut size = encoded_size(&response);
+    let rows = response["results"].as_array_mut().expect("batch rows");
     let mut stop=None;
     let mut next=0;
     let mut attempted=Vec::new();
@@ -360,10 +369,10 @@ fn checked_batch(
         // Revalidate even before inspecting this item's permitted path.
         // Invalid paths do not consume a quota unit or touch the provider.
         if let Err(reason)=authority(false) {
-            withhold(&mut rows); stop=Some(reason); break;
+            withhold(rows); stop=Some(reason); break;
         }
         if !published(name) || !UnifiedFiles::project_read_allowed(name,&args) {
-            rows[index]=row(index,step,"denied",Some("PROJECT_READ_DENIED"));
+            replace_row(&mut rows[index], row(index,step,"denied",Some("PROJECT_READ_DENIED")), &mut size);
             next=index+1;
             if batch.stop_on_error { stop=Some("READ_BATCH_STOP_ON_ERROR"); break; }
             continue;
@@ -372,7 +381,7 @@ fn checked_batch(
             stop=Some(reason); break;
         }
         if let Err(reason)=authority(true) {
-            if reason!="READ_BATCH_QUOTA_EXHAUSTED" { withhold(&mut rows); }
+            if reason!="READ_BATCH_QUOTA_EXHAUSTED" { withhold(rows); }
             stop=Some(reason); break;
         }
         if let Some(reason)=stop_reason(deadline,&cancelled) {
@@ -381,7 +390,7 @@ fn checked_batch(
         let result=dispatch(name,&args,deadline,Arc::clone(&cancelled));
         // A read that returned after revocation or timeout is not disclosed.
         if let Err(reason)=authority(false) {
-            withhold(&mut rows);
+            withhold(rows);
             rows[index]=row(index,step,"withheld",Some(reason));
             stop=Some(reason); next=index+1; break;
         }
@@ -390,7 +399,7 @@ fn checked_batch(
             stop=Some(reason); next=index+1; break;
         }
         let (pointers, max_bytes) = step.output_options();
-        rows[index]=match result.and_then(|value|project_result(value,pointers,max_bytes)) {
+        let item=match result.and_then(|value|project_result(value,pointers,max_bytes)) {
             Ok(value)=>{
                 let mut item=row(index,step,"ok",None);
                 item["result"]=value;
@@ -398,9 +407,10 @@ fn checked_batch(
             }
             Err(reason)=>row(index,step,"failed",Some(reason)),
         };
+        replace_row(&mut rows[index], item, &mut size);
         next=index+1;
         // Reserve room for final status/reason metadata on every row.
-        if encoded_size(&payload(&rows,None))>batch.max_output_bytes-2048 {
+        if size>batch.max_output_bytes-2048 {
             rows[index]=row(index,step,"failed",Some("READ_BATCH_OUTPUT_LIMIT"));
             stop=Some("READ_BATCH_OUTPUT_LIMIT"); break;
         }
@@ -411,7 +421,7 @@ fn checked_batch(
     // The authority may have ended after the last item, including an entirely
     // denied batch. Do not retain successful content under a revoked bearer.
     if let Err(reason)=authority(false) {
-        withhold(&mut rows);
+        withhold(rows);
         stop=Some(reason);
     }
     if stop.is_none() { stop=stop_reason(deadline,&cancelled); }
@@ -419,9 +429,11 @@ fn checked_batch(
         for (index,step) in batch.steps.iter().enumerate().skip(next) {
             rows[index]=row(index,step,"skipped",Some(reason));
         }
+        response["complete"] = json!(false);
+        response["stop_reason"] = json!(reason);
     }
-    let response=payload(&rows,stop);
     let fits=encoded_size(&response)<=batch.max_output_bytes-32;
+    let rows = &response["results"];
     // Finalize only the items actually considered. A withheld or oversized
     // result must not create successful session activity.
     retain_receipts(attempted.into_iter().map(|(index,name,started)|{
@@ -581,6 +593,36 @@ mod tests {
     use super::*;
     use std::cell::Cell;
     use std::rc::Rc;
+
+    #[test]
+    fn batch_accounts_for_escaped_results_and_prior_denials_at_the_exact_limit() {
+        let text = "é\"\\\n".repeat(400);
+        let steps = json!([
+            {"operation":"read_file","path":"../denied"},
+            {"operation":"read_file","path":"a.txt"},
+            {"operation":"read_file","path":"b.txt"},
+            {"operation":"read_file","path":"c.txt"}
+        ]);
+        let run = |limit| {
+            let batch = parse(json!({"steps":steps,"max_output_bytes":limit}).as_object().unwrap().clone()).unwrap();
+            with_observed_authority(Arc::default(), Default::default(), |_| Ok(()), |_| true, ||
+                checked_batch(batch, Arc::default(), Instant::now()+Duration::from_secs(5),
+                    |_,_,_,_| Ok(json!({"content":text}))))
+        };
+        let mut expected = run(MAX_OUTPUT).0.unwrap();
+        expected["results"][3] = json!({"index":3,"operation":"read_file","status":"skipped",
+            "reason":"READ_BATCH_NOT_EXECUTED"});
+        let limit = serde_json::to_vec(&ToolCallResult::text(expected.to_string())).unwrap().len() + 2048;
+        for (budget, index) in [(limit-1, 2), (limit, 3)] {
+            let (response, receipts, _) = run(budget);
+            let response = response.unwrap();
+            assert_eq!(response["stop_reason"], "READ_BATCH_OUTPUT_LIMIT");
+            assert_eq!(response["results"][index]["reason"], "READ_BATCH_OUTPUT_LIMIT");
+            assert_eq!(receipts.len(), index + 1);
+            assert!(!receipts[0].accepted && !receipts[index].accepted);
+            assert!(receipts[1..index].iter().all(|r| r.accepted));
+        }
+    }
 
     #[test]
     fn program_measures_content_once_and_skips_incomplete_references() {
