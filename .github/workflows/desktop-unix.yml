@@ -58,6 +58,7 @@ env:
 
 jobs:
   desktop-unix:
+    if: github.event_name != 'pull_request' || github.event.pull_request.draft != true
     name: Desktop qualification (${{ matrix.platform }})
     runs-on: ${{ matrix.os }}
     timeout-minutes: 75

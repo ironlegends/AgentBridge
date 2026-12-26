@@ -195,6 +195,8 @@ On Windows, the portable app uses the [isolated Playwright/Chromium worker](../w
 
 Choose the isolated Chromium worker explicitly for Windows project transfers, visual checks and browser APIs missing from Obscura. Inspect the tool error before changing providers. A refusal stays in force. Never repeat an action whose outcome is uncertain. Agent Bridge does not copy tabs or credentials across providers. Other Chromium builds, Firefox, WebKit and experimental Servo are outside the qualified worker.
 
+For the Windows worker, set `screenshot: false` on `desktop_browser_snapshot` and `desktop_browser_act` when text and element references suffice. For a known target, use `desktop_browser_snapshot` with `{"session_id":"…","mode":"find","find_query":"Save changes","screenshot":false}` to return bounded matches. Use the full snapshot with its default PNG for visual checks. Each observation still issues a fresh, single-use ID.
+
 Windows launchers should preserve `SystemDrive` and `SystemRoot`. When `SystemDrive` is absent, the Rust provider takes the drive from an absolute Windows root for the child process. Without a valid drive it returns `BROWSER_SYSTEM_DRIVE_UNAVAILABLE` before opening a profile. This keeps Windows transfer caches outside the verified Chromium bundle. If verification reports `BROWSER_UNLISTED_RESOURCE`, close the app and restore the exact signed package to a clean directory. Keep private profiles separate.
 
 ### Native Chrome CLI
