@@ -2381,6 +2381,22 @@ test("Git reload discards stale diff replies and detached mutation controls", as
 });
 
 
+test("Git preserves edits made while a background refresh fails", async () => {
+  const ui = await ready(nativePanel("workspace-write"));
+  const data = { ok: true, can_write: true, project: "C:/project", branch: "main", changes: [], checkpoints: [] };
+  await ui.el("changesNavBtn").fire("click");
+  await ui.settle(ui.pending("get_git_overview"), data);
+  const refresh = ui.runTimer(3000);
+  ui.select('[id="gitCommitMsg"]')[0].value = "Typed while waiting";
+  await ui.settle(ui.pending("get_git_overview"), { ok: false, error: "Unavailable" });
+  await refresh;
+  assert.match(ui.el("changesBody").innerHTML, /Repository unavailable/);
+  const retry = ui.el("refreshChangesBtn").fire("click");
+  await ui.settle(ui.pending("get_git_overview"), data);
+  await retry;
+  assert.equal(ui.select('[id="gitCommitMsg"]')[0].value, "Typed while waiting");
+});
+
 test("Git passive refresh discards completed and pending diffs even with identical status", async () => {
   const ui = await ready(nativePanel("workspace-write"));
   const data = { ok: true, can_write: true, project: "C:/project", branch: "main",
@@ -2393,10 +2409,15 @@ test("Git passive refresh discards completed and pending diffs even with identic
   assert.match(ui.el("changesBody").innerHTML, /old bytes/);
   const waiting = ui.select('[data-git-diff="other.txt"]')[0].fire("click");
   const late = ui.pending("get_git_diff");
+  const body = ui.el("changesBody");
+  body.querySelector(".adv-details").open = true;
+  ui.select('[id="gitCommitMsg"]')[0].value = "Work in progress";
   const refresh = ui.runTimer(3000);
   assert.doesNotMatch(ui.el("changesBody").innerHTML, /old bytes|Loading diff/);
   await ui.settle(ui.pending("get_git_overview"), data);
   await refresh;
+  assert.equal(body.querySelector(".adv-details").open, true);
+  assert.equal(ui.select('[id="gitCommitMsg"]')[0].value, "Work in progress");
   await ui.settle(late, { diff: "late bytes" });
   await waiting;
   assert.doesNotMatch(ui.el("changesBody").innerHTML, /old bytes|late bytes/);
