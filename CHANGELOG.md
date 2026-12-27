@@ -6,6 +6,7 @@ User-visible changes are grouped by version and dated using the UTC publication 
 
 - Keep saving schedule changes after the state file grows past 8 KiB, up to the 128 KiB settings limit.
 - Refresh dashboard counters without loading mission details. Reduce repeated work in grouped project reads, Chromium observations and audit history retention.
+- Exclude cancelled subtasks from the open work listed in recurring mission handoffs.
 - Add an explicit desktop update check and verified download for Windows x64, macOS arm64 and Linux x64. Installation remains a local operator action; the update flow does not change private state or OAuth grants.
 
 ## [2.11.0] - Pending publication
