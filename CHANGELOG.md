@@ -9,6 +9,8 @@ User-visible changes are grouped by version and dated using the UTC publication 
 - Exclude cancelled subtasks from the open work listed in recurring mission handoffs.
 - Add an explicit desktop update check and verified download for Windows x64, macOS arm64 and Linux x64. Installation remains a local operator action; the update flow does not change private state or OAuth grants.
 
+- Keep the Git editor open and preserve the active draft and selection during background refreshes.
+
 ## [2.11.0] - Pending publication
 
 [Candidate notes](docs/RELEASE-v2.11.0.md)
