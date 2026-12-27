@@ -141,6 +141,8 @@ pub struct IterationRequest {
 
 #[derive(Debug, Clone)]
 pub enum IterationOutcome {
+    /// The trusted host recorded a measurement or a known wait in the private ledger.
+    Measured { seq: usize },
     Progressed {
         completed_subtask_ids: Vec<String>,
         note_code: &'static str,
@@ -385,6 +387,7 @@ pub fn run_goal_loop(
     let mut events_truncated = false;
     let mut iterations_run: u32 = 0;
     let mut no_progress_streak: u32 = 0;
+    let mut measured_seq = 0;
     let mut error_counts: HashMap<String, u32> = HashMap::new();
     let mut detail_code: Option<String> = None;
 
@@ -528,6 +531,19 @@ pub fn run_goal_loop(
         let iter_label: String;
 
         match outcome {
+            IterationOutcome::Measured { seq } => {
+                let Some((actor, _)) = runtime.owned() else {
+                    return Err(AutomationError::new("MEASUREMENT_REFUSED", "Qualified reviews require their existing completion receipt."));
+                };
+                let mut guard = db.lock().map_err(|_| AutomationError::new("DB_LOCK", "Database lock poisoned."))?;
+                let (streak, reason) = crate::measured::loop_progress(
+                    guard.connection_mut(), actor, &mission_id, measured_seq, seq, iter_now,
+                )?;
+                measured_seq = seq;
+                no_progress_streak = streak;
+                stop_reason = reason.or_else(|| (streak >= config.limits.no_progress_limit).then_some(LoopStopReason::NoProgress));
+                iter_label = format!("measurement:{seq}");
+            }
             IterationOutcome::AmbiguousEffect { reason_code } => {
                 let code = sanitize_reason_code(&reason_code);
                 detail_code = Some(code.clone());

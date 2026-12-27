@@ -12,8 +12,8 @@ pub use relay::{RelayOptions, RelayProjector};
 pub(crate) use relay::relay_handoff;
 
 // Only the host can provide measured progress. Never infer it from a checkpoint.
-fn relay_progress(_conn: &Connection, _mission_id: &str) -> Result<String> {
-    Ok("Budget and verified result: unavailable.".into())
+fn relay_progress(conn: &Connection, mission_id: &str) -> Result<String> {
+    crate::measured::brief(conn, mission_id, chrono::Utc::now().timestamp().max(0) as u64)
 }
 
 pub const MAX_HANDOFF_BYTES: usize = 4096;
