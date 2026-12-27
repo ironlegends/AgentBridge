@@ -340,8 +340,8 @@ async fn handle_request(app: Gateway, request: Request, is_mcp: bool, audit: &Re
                     else { return refuse(audit, StatusCode::UNAUTHORIZED, "capability_unavailable", "capability unavailable"); };
                     Some(Arc::clone(selected))
                 };
-                // La vue à la demande cède ici la place à l'appel qu'elle désigne :
-                // preuve d'acteur, quotas, sessions et audit voient le véritable outil.
+                // Expand the on-demand request into the named call here so that
+                // actor proofs, quotas, sessions and auditing see the underlying tool.
                 let wire = frame;
                 let unwrapped = unified.as_ref().and_then(|route| route.router.unwrap_call(wire));
                 if let Some(call) = &unwrapped { audit.observe_unwrapped(call); }

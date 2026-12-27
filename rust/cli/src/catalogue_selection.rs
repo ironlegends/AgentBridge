@@ -72,8 +72,8 @@ const EXTENSIONS: &[&str] = &[
 ];
 const COMMON: &[&str] = &["agent_bridge_status", "desktop_policy_status"];
 
-/// Outils annoncés d'emblée par la présentation à la demande : l'état et des
-/// lectures du projet. Tout ce qui peut agir passe par la recherche et l'appel.
+/// The on-demand view initially lists status, project reads and the code tool.
+/// Clients can discover the other permitted actions through search and call them by name.
 pub(crate) const ON_DEMAND: &[&str] = &[
     "agent_bridge_status", "desktop_list_directory", "desktop_read_file", "desktop_search",
     crate::code_mode::EXECUTE,

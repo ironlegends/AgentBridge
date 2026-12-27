@@ -534,7 +534,7 @@ async fn check_unified_bearer(
     let port=fixture.port;
     let call=|name:&str,arguments:Value| {
         let mut params=json!({"name":name,"arguments":arguments});
-        if on_demand {
+        if on_demand && !crate::catalogue_selection::ON_DEMAND.contains(&name) {
             params=json!({"name":agent_bridge_gateway::on_demand::CALL,"arguments":{"tool":name,"arguments":params["arguments"]}});
         }
         let body=json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":params}).to_string();

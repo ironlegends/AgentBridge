@@ -1049,7 +1049,7 @@ async fn tasks_are_negotiated_per_request_and_bound_to_the_grant() {
     for private in [handle, &task["taskId"]] { assert!(!text.contains(private.as_str().unwrap())); }
 }
 
-/// La vue à la demande change la liste, jamais l'outil que voient les contrôles.
+/// The on-demand view changes the listing. Checks still see the underlying tool.
 #[tokio::test(flavor="multi_thread", worker_threads=2)]
 async fn on_demand_calls_are_confirmed_and_audited_as_the_tool_they_name() {
     use agent_bridge_gateway::on_demand::{CALL, SEARCH};
@@ -1078,15 +1078,15 @@ async fn on_demand_calls_are_confirmed_and_audited_as_the_tool_they_name() {
     let direct = task_wire(app, access, "tools/call", json!({"name":TOOL,"arguments":create}), caps).await;
     assert_eq!(direct["result"]["taskId"], wrapped["result"]["taskId"], "same call, same task");
 
-    // Les en-têtes décrivent la requête reçue, pas l'outil qu'elle nomme.
-    let frame = modern("tools/call", wrap("agent_bridge_status", &json!({})), "2026-07-28");
+    // Headers describe the incoming request. The embedded tool name cannot substitute for the wrapper.
+    let frame = modern("tools/call", wrap("agent_bridge_mission_get", &json!({})), "2026-07-28");
     let (status, _) = mcp_modern(app.clone(), Some(access), frame, &[("mcp-protocol-version", "2026-07-28"),
-        ("mcp-method", "tools/call"), ("mcp-name", "agent_bridge_status")]).await;
+        ("mcp-method", "tools/call"), ("mcp-name", "agent_bridge_mission_get")]).await;
     assert_eq!(status, 400);
     assert_eq!(mcp(app.clone(), access, call(CALL, json!({"tool":"desktop_write_file"}))).await.1["result"]["isError"], true);
     let log = serde_json::to_value(app.request_audit.snapshot()).unwrap();
     let audited: Vec<_> = log["records"].as_array().unwrap().iter().filter_map(|r| r["tool_name"].as_str()).collect();
-    assert_eq!(audited, ["agent_bridge_context_create", "agent_bridge_mission_create", TOOL, TOOL, "agent_bridge_status", CALL]);
+    assert_eq!(audited, ["agent_bridge_context_create", "agent_bridge_mission_create", TOOL, TOOL, "agent_bridge_mission_get", CALL]);
 }
 
 #[tokio::test(flavor="multi_thread",worker_threads=2)]
@@ -1371,7 +1371,7 @@ async fn web_actor_proof_is_bound_to_admitted_http_grant() {
     fixture.app.unified = Some(Arc::new(route));
     let observed = mcp(fixture.app.clone(), &owner, challenge.clone()).await.1;
     assert_eq!(text_value(&observed)["next_sequence"], 1);
-    // La preuve signe l'outil nommé : elle vaut aussi par la vue à la demande.
+    // The proof signs the named tool and also applies when accessed on demand.
     let mut read = signed(&pair, 1, "agent_bridge_mission_get", json!({"mission_id":mission["mission_id"]}))["params"].take();
     read["tool"] = read.as_object_mut().unwrap().remove("name").unwrap();
     let reopened = mcp(fixture.app.clone(), &owner, call(agent_bridge_gateway::on_demand::CALL, read)).await.1;

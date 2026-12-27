@@ -56,7 +56,7 @@ fn short_listing_keeps_the_whole_catalogue_published() {
         assert_eq!(names, [CALL, SEARCH, "read_file"]);
         let call = listed["result"]["tools"].as_array().unwrap().iter().find(|tool| tool["name"] == CALL).unwrap();
         assert_eq!(call["inputSchema"]["properties"]["tool"]["enum"], json!(["edit_file", "start_process", "mission_checkpoint"]));
-        // Un client qui connaît déjà le nom garde l'appel direct.
+        // A client that already knows the name can still call the tool directly.
         let direct = send(&view, &frame("tools/call", json!({"name":"edit_file"}), era));
         assert_eq!(text(&direct)["ran"], "edit_file");
     }
@@ -79,10 +79,12 @@ fn search_returns_schemas_and_never_runs_a_tool() {
     assert_eq!(exact["tools"][0]["inputSchema"], json!({"type":"object","properties":{"path":{"type":"string"}}}));
     assert_eq!(found("start_process, edit_file").0, ["start_process", "edit_file"]);
     assert_eq!(found("run processes").0, ["start_process"]);
-    // L'outil déjà annoncé ne revient que par son nom exact.
+    // A tool already listed is returned only for an exact name match.
     assert_eq!(found("file").0, ["edit_file"]);
     assert_eq!(found("read_file").0, ["read_file"]);
     assert_eq!(found("zzz"), (vec![], vec![]));
+    assert_eq!(found(&"é".repeat(512)), (vec![], vec![]));
+    assert_eq!(search(json!({"query":"é".repeat(513)}))["error"]["code"], -32602);
     for bad in [json!({}), json!({"query":" "}), json!({"query":1}), json!({"query":"q".repeat(513)}),
         json!({"query":"edit_file","tool":"edit_file"})] {
         assert_eq!(search(bad)["error"]["code"], -32602);
@@ -95,7 +97,7 @@ fn search_returns_schemas_and_never_runs_a_tool() {
 
 #[test]
 fn unwrap_yields_the_exact_ordinary_call_or_nothing() {
-    let view = full().with_on_demand(&[]);
+    let view = full().with_on_demand(&["read_file"]);
     for era in [false, true] {
         let args = json!({"path":"a","n":1.5});
         let mut wrapped: Value = serde_json::from_str(&frame("tools/call",
@@ -112,8 +114,9 @@ fn unwrap_yields_the_exact_ordinary_call_or_nothing() {
     let bare = view.unwrap_call(&frame("tools/call", json!({"name":CALL,"arguments":{"tool":"edit_file"}}), true)).unwrap();
     assert_eq!(text(&send(&view, &bare)), json!({"ran":"edit_file","args":{}}));
 
-    // Sans remplacement, le routeur refuse et n'exécute rien.
-    for arguments in [json!({"tool":"absent"}), json!({"tool":CALL,"arguments":{"tool":"edit_file"}}), json!({"tool":SEARCH}),
+    // Without expansion the router refuses the call and runs no handler.
+    for arguments in [json!({"tool":"read_file"}), json!({"tool":"edit_file","arguments":null}),
+        json!({"tool":"absent"}), json!({"tool":CALL,"arguments":{"tool":"edit_file"}}), json!({"tool":SEARCH}),
         json!({"tool":"edit_file","arguments":[]}), json!({"tool":"edit_file","path":"a"}), json!({"tool":1}), json!({})] {
         let raw = frame("tools/call", json!({"name":CALL,"arguments":arguments}), true);
         assert!(view.unwrap_call(&raw).is_none(), "{raw}");

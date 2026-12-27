@@ -56,7 +56,7 @@ pub(crate) struct UnifiedSelection {
     pub remote_attempts: Option<RemoteAttemptSelection>,
     #[serde(default, skip_serializing_if = "is_false")]
     pub read_batches: bool,
-    /// Présentation seule : le catalogue scellé reste complet et appelable.
+    /// Presentation only. The sealed catalogue remains complete and callable.
     #[serde(default, skip_serializing_if = "is_false")]
     pub on_demand: bool,
     #[serde(default, skip_serializing_if = "is_false")]
@@ -694,7 +694,7 @@ fn physical_authority(context:&ManifestContext,selection:&UnifiedSelection,
         "fixed_commands_sha256":commands.digest(),"skill_allowed_https_origins":origins,
     });
     if selection.on_demand {
-        // Le sceau du catalogue couvre les outils ; celui-ci, leur présentation.
+        // The catalogue seal covers the tools. This seal covers how they are presented.
         authority["on_demand_sha256"]=serde_json::json!(canonical_digest(&serde_json::json!([
             crate::catalogue_selection::ON_DEMAND,agent_bridge_gateway::on_demand::definitions(&[])]))?);
     }
@@ -1100,7 +1100,8 @@ mod tests {
                 std::fs::write(&marker,"synthetic-outside").unwrap();
                 std::fs::write(project.join("marker.txt"),"synthetic-project").unwrap();
                 let call=|name:&str,args:Value| {
-                    let params=if on_demand {json!({"name":CALL,"arguments":{"tool":name,"arguments":args}})}
+                    let params=if on_demand && !crate::catalogue_selection::ON_DEMAND.contains(&name) {
+                        json!({"name":CALL,"arguments":{"tool":name,"arguments":args}})}
                         else {json!({"name":name,"arguments":args})};
                     let frame=json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":params}).to_string();
                     let frame=runtime.router.unwrap_call(&frame).unwrap_or(frame);
@@ -1205,7 +1206,7 @@ mod tests {
         assert_eq!(narrow.expected_tool_names().count(),19);
         assert_eq!(narrow.summary().unwrap()["catalogue"],"core");
         assert_eq!(narrow.summary().unwrap()["components"]["extensions"]["implementation"],"excluded");
-        // La présentation à la demande demande un nouvel accord, pour les mêmes outils.
+        // The on-demand view requires new consent even for the same tools.
         selected["catalogue"]=json!("unified");
         selected["on_demand"]=json!(true);
         std::fs::write(&path,selected.to_string()).unwrap();

@@ -1,11 +1,11 @@
 // Copyright 2026 agent-bridge contributors
 // SPDX-License-Identifier: Apache-2.0
 
-//! Présentation à la demande d'un catalogue inchangé (issue 54).
+//! On-demand presentation of an unchanged catalogue (issue 54).
 //!
-//! `tools/list` annonce une courte liste et deux outils : l'un nomme tous les
-//! autres et appelle celui qu'on choisit, l'autre rend leurs fiches, par nom ou
-//! par mots. Le catalogue, ses sceaux et ses contrôles restent les mêmes.
+//! `tools/list` advertises a short list and two additional tools. One names
+//! the remaining tools and calls the selected one. The other returns their
+//! schemas by name or keyword. The catalogue, seals and checks stay unchanged.
 use crate::{modern, JsonRpcError, McpGateway, ToolCallResult, ToolDefinition, ToolHandler};
 use serde_json::{json, Map, Value};
 
@@ -16,19 +16,19 @@ const GUIDE: &str = "This connection lists only its most common tools. agent_bri
     get their input schema with agent_bridge_tool_search, then call them.";
 const MAX_QUERY: usize = 512;
 const MAX_CARDS: usize = 10;
-/// Fiches rendues par une recherche par mots. Les suivantes sont seulement nommées.
+/// Number of full results returned for a keyword search. Further matches appear by name only.
 const BEST: usize = 3;
 const COMMON_WORDS: &[&str] = &["an", "and", "as", "at", "by", "for", "from", "in", "is", "it", "my", "of",
     "on", "or", "the", "this", "to", "tool", "tools", "use", "with", "agent", "bridge"];
 
 pub(crate) struct OnDemand {
     listing: Vec<ToolDefinition>,
-    /// Toutes les fiches, triées par nom, telles que `tools/list` les publierait.
+    /// All tool descriptions and schemas in the order used by the full `tools/list` response.
     cards: Vec<Value>,
 }
 
-/// Les deux outils ajoutés à la liste courte. Une vue scellée doit les couvrir ;
-/// le sceau du catalogue couvre déjà les noms `hidden`.
+/// A sealed view must cover both tools added to the short list.
+/// The catalogue seal already covers the names in `hidden`.
 pub fn definitions(hidden: &[&str]) -> [ToolDefinition; 2] {
     let mut search = ToolDefinition::new(SEARCH,
         Some("Get the description and full input schema of tools that are not listed. Pass exact names from \
@@ -45,7 +45,7 @@ pub fn definitions(hidden: &[&str]) -> [ToolDefinition; 2] {
             "arguments":{"type":"object","description":"Arguments matching that tool's inputSchema."}
         },"required":["tool"]}));
     if !hidden.is_empty() { call.input_schema["properties"]["tool"]["enum"] = json!(hidden); }
-    // L'outil nommé peut tout faire : l'hôte ne doit pas y voir une lecture.
+    // The named tool may perform any permitted action. The host must not treat the wrapper as read-only.
     call.annotations = Some(json!({"readOnlyHint":false,"destructiveHint":true,"openWorldHint":true}));
     [search, call]
 }
@@ -55,7 +55,7 @@ fn words(text: &str) -> Vec<String> {
         .filter(|word| word.chars().count() > 1 && !COMMON_WORDS.contains(&word.as_str())).collect()
 }
 
-/// Même mot, ou même début à partir de trois lettres (`process`, `processes`).
+/// Match the same word or a shared prefix of at least three bytes (`process`, `processes`).
 fn alike(a: &str, b: &str) -> bool {
     a == b || a.len().min(b.len()) >= 3 && (a.starts_with(b) || b.starts_with(a))
 }
@@ -63,21 +63,21 @@ fn alike(a: &str, b: &str) -> bool {
 impl OnDemand {
     pub(crate) fn listing(&self) -> &[ToolDefinition] { &self.listing }
 
-    /// Répond aux deux outils de la vue ; `None` pour tous les autres.
+    /// Answer the two tools provided by the view. Return `None` for all others.
     pub(crate) fn answer(&self, name: &str, args: &Map<String, Value>) -> Option<Result<ToolCallResult, JsonRpcError>> {
         match name {
             SEARCH => Some(self.search(args)),
-            // Un appel valable a déjà été remplacé par `unwrap_call`.
+            // A valid call has already been expanded by `unwrap_call`.
             CALL => Some(Ok(ToolCallResult::tool_error(
-                "UNKNOWN_TOOL: tool must be a name this connection publishes, and arguments an object."))),
+                "UNKNOWN_TOOL: select an unlisted tool from the call schema and supply arguments as an object."))),
             _ => None,
         }
     }
 
     fn search(&self, args: &Map<String, Value>) -> Result<ToolCallResult, JsonRpcError> {
         let query = match args.get("query") {
-            Some(Value::String(query)) if args.len() == 1 && !query.trim().is_empty() && query.len() <= MAX_QUERY => query,
-            _ => return Err(JsonRpcError::invalid_params(format!("Provide only a query of 1 to {MAX_QUERY} bytes."))),
+            Some(Value::String(query)) if args.len() == 1 && !query.trim().is_empty() && query.chars().count() <= MAX_QUERY => query,
+            _ => return Err(JsonRpcError::invalid_params(format!("Provide only a query of 1 to {MAX_QUERY} characters."))),
         };
         let named: Option<Vec<_>> = query.split([' ', ',']).filter(|name| !name.is_empty())
             .map(|name| self.cards.iter().find(|card| card["name"] == name)).collect();
@@ -87,7 +87,7 @@ impl OnDemand {
         Ok(ToolCallResult::text(json!({"tools":tools,"other_tools":others}).to_string()))
     }
 
-    /// Un mot rare compte plus, surtout dans le nom.
+    /// Rare terms have more weight, especially in the tool name.
     fn rank(&self, query: &str) -> Vec<&Value> {
         let terms = words(query);
         let index: Vec<_> = self.cards.iter().map(|card| (words(card["name"].as_str().unwrap_or_default()),
@@ -102,7 +102,7 @@ impl OnDemand {
             let known = hits.iter().filter(|hit| **hit > 0.0).count().max(1) as f64;
             for (score, hit) in scores.iter_mut().zip(hits) { *score += hit / known; }
         }
-        // Le client a déjà la fiche des outils annoncés.
+        // The client already has full definitions for the listed tools.
         let mut found: Vec<_> = self.cards.iter().zip(scores).filter(|(card, score)| *score > 0.0
             && !self.listing.iter().any(|tool| card["name"] == tool.name.as_str())).collect();
         found.sort_by(|a, b| b.1.total_cmp(&a.1));
@@ -111,8 +111,8 @@ impl OnDemand {
 }
 
 impl<H: ToolHandler> McpGateway<H> {
-    /// Réduit `tools/list` aux outils `listed` publiés ici, plus la recherche et
-    /// l'appel. Le nom du serveur et sa révision distinguent cette vue.
+    /// Limit `tools/list` to published tools in `listed` plus search and call.
+    /// The server name and catalogue revision distinguish this view.
     pub fn with_on_demand(mut self, listed: &[&str]) -> Self {
         let (shown, hidden): (Vec<_>, Vec<_>) = self.catalog.iter().partition(|tool| listed.contains(&tool.name.as_str()));
         let hidden: Vec<_> = hidden.iter().map(|tool| tool.name.as_str()).collect();
@@ -129,23 +129,24 @@ impl<H: ToolHandler> McpGateway<H> {
         self
     }
 
-    /// Remplace un appel passé par la vue à la demande par l'appel ordinaire qu'il
-    /// désigne. Le transport s'en sert dès l'autorisation, pour que l'audit, les
-    /// preuves d'acteur, les tâches et les quotas voient le véritable outil.
-    /// `None` : la trame reste telle quelle, et un appel invalide sera refusé.
+    /// Replace an on-demand call with the ordinary call it designates.
+    /// The transport expands it immediately after authorization so that auditing,
+    /// actor proofs, tasks and quotas all see the underlying tool.
+    /// On `None`, keep the frame intact so the router can refuse any invalid call.
     pub fn unwrap_call(&self, raw: &str) -> Option<String> {
-        self.on_demand.as_ref()?;
+        let view = self.on_demand.as_ref()?;
         let mut message = modern::parse_unique(raw).ok()?;
         if message["method"] != "tools/call" || message["params"]["name"] != CALL { return None; }
         let params = message["params"].as_object_mut()?;
         let Some(Value::Object(mut outer)) = params.remove("arguments") else { return None };
         let Some(Value::String(tool)) = outer.remove("tool") else { return None };
         let arguments = match outer.remove("arguments") {
-            None | Some(Value::Null) => Map::new(),
+            None => Map::new(),
             Some(Value::Object(arguments)) => arguments,
             Some(_) => return None,
         };
-        if !outer.is_empty() || !self.has_published_tool(&tool) { return None; }
+        if !outer.is_empty() || !self.has_published_tool(&tool)
+            || view.listing().iter().any(|listed| listed.name == tool) { return None; }
         params.insert("name".into(), tool.into());
         params.insert("arguments".into(), arguments.into());
         Some(message.to_string())

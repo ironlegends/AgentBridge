@@ -652,7 +652,7 @@ impl RequestDetails {
         }
     }
 
-    /// Outil réel d'un appel passé par la vue à la demande.
+    /// Record the underlying tool for a request through the on-demand view.
     pub(crate) fn observe_unwrapped(&self, frame: &str) {
         let tool = audit_tool_name(requested_tool(frame).as_deref());
         self.update(|record| record.tool_name = Some(tool));

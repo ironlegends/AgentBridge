@@ -184,7 +184,7 @@ fn stdio_on_demand_lists_few_tools_and_audits_the_one_called() {
     assert!(found["tools"][0]["inputSchema"]["properties"]["path"].is_object());
     let (failed, info) = bridge.call_tool(CALL, json!({"tool":"desktop_get_file_info","arguments":{"path":"note.txt"}}));
     assert!(!failed, "{info}");
-    // Cette vue en lecture seule ne publie pas l'écriture, même par la recherche.
+    // This read-only view keeps writes unavailable even through the on-demand tools.
     let write = json!({"path":"new.txt","mode":"rewrite","content":"x"});
     assert!(bridge.call_tool(CALL, json!({"tool":"desktop_write_file","arguments":write})).0);
     assert!(!workspace.join("new.txt").exists());
