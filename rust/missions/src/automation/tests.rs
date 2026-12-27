@@ -740,6 +740,60 @@
     }
 
     #[test]
+    fn handoff_omits_cancelled_subtasks_and_bounds_the_latest_states() {
+        let env = TempDb::new("handoff-cancelled");
+        let mut guard = env.db.lock().unwrap();
+        let conn = guard.connection_mut();
+        let actor = create_context(conn).unwrap();
+        let handle = &actor.context_handle;
+        let marker = "PRIVATE_FIXTURE_TEXT";
+        let mission_id = create_mission(conn, handle, CreateMissionRequest {
+            goal: marker.into(),
+            project_id: None,
+            actor_context_handle: handle.clone(),
+            operation_id: new_id("op"),
+            idempotency_key: "handoff-create".into(),
+        }).unwrap().mission_id;
+
+        let mut pending = Vec::new();
+        for index in 0..21 {
+            let mut sub = create_subtask(conn, handle, CreateSubtaskRequest {
+                mission_id: mission_id.clone(),
+                goal: format!("{marker} {index}"),
+                idempotency_key: format!("handoff-sub-{index}"),
+                assignee_context_id: Some(actor.context_id.clone()),
+            }).unwrap().subtask;
+            let transitions: &[&str] = match index {
+                0 => &["cancelled"],
+                1 => &["in_progress", "completed"],
+                _ => &[],
+            };
+            for &status in transitions {
+                sub = update_subtask(conn, handle, UpdateSubtaskRequest {
+                    mission_id: mission_id.clone(),
+                    subtask_id: sub.subtask_id,
+                    if_revision: sub.revision,
+                    status: status.into(),
+                    idempotency_key: format!("handoff-{index}-{status}"),
+                    summary: Some(marker.into()),
+                }).unwrap().subtask;
+            }
+            if (2..20).contains(&index) {
+                pending.push(sub.subtask_id);
+            }
+            if index >= 19 {
+                let projection = MinimalRedactedHandoff.project(conn, &mission_id).unwrap();
+                assert!(!projection.handoff.contains(marker));
+                let value: serde_json::Value = serde_json::from_str(&projection.handoff).unwrap();
+                assert_eq!(value["open_subtasks"], serde_json::json!(pending));
+                assert_eq!(value["completed_subtasks"], 1);
+                assert_eq!(projection.truncated, index == 20);
+                assert_eq!(value["truncated"], projection.truncated);
+            }
+        }
+    }
+
+    #[test]
     fn goal_loop_resumes_existing_unfinished_mission_and_redacts_handoff() {
         let env = TempDb::new("resume-existing");
         let secret_marker = "SECRET_GOAL_TEXT_SHOULD_NOT_LEAK";

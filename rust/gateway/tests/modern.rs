@@ -183,6 +183,7 @@ fn duplicate_json_keys_are_rejected_before_dispatch() {
     let mut raw = req("tools/call", json!({"name":"echo","arguments":{"value":1}})).to_string();
     raw = raw.replace("\"value\":1", "\"value\":1,\"value\":2");
     assert!(agent_bridge_gateway::modern::parse_unique(&raw).is_err());
+    assert!(agent_bridge_gateway::modern::parse_unique(r#"[{"a":1,"\u0061":2}]"#).is_err());
     let reply: Value = serde_json::from_str(&gw.handle_str(&raw).unwrap()).unwrap();
     assert_eq!(reply["error"]["code"], -32700);
     let mut route = agent_bridge_gateway::modern::StdioEra::default();
