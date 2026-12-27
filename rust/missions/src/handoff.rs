@@ -148,7 +148,7 @@ fn mission_lease_count(conn: &Connection, mission_id: &str) -> Result<i64> {
 fn copy_grant(conn: &Connection, mission_id: &str, revision: i64, context_id: Option<&str>) -> Result<Option<String>> {
     require_id("mis", mission_id)?;
     if revision < 1 || revision > 9_007_199_254_740_991 { return Err(invalid("Invalid handoff revision.")); }
-    let mut stmt = conn.prepare(
+    let mut stmt = conn.prepare_cached(
         "SELECT cp.context_hash FROM mission_checkpoints cp
          JOIN missions m ON m.mission_id=cp.mission_id AND m.current_revision=cp.revision
          JOIN mission_memberships mm ON mm.mission_id=cp.mission_id AND mm.context_hash=cp.context_hash AND mm.state='attached'

@@ -26,6 +26,10 @@ checkpoints (`refs/agent-bridge/checkpoints/*`), preview and confirm file
 restores, and run profile-gated stage, commit, fast-forward push, and `gh` pull
 request actions.
 
+While you edit a checkpoint label, commit message or pull request, a background
+refresh keeps the active field and its selection. It clears old diffs immediately
+and checks the new repository view before enabling write actions.
+
 - **Workspace and profile authority:** Reads, diffs, and restore previews work
   in `read-only` mode; creating checkpoints, restoring files, staging,
   committing, pushing, and opening pull requests require `workspace-write` or
