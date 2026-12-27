@@ -12,7 +12,7 @@ All schedule definitions, agent definitions, and persisted scheduler state live 
 
 - `<settings>/schedules.json` (read-only by runtime)
 - `<settings>/agents.json` (read-only by runtime)
-- `<settings>/schedules.state.json` (runtime-owned atomic state via `write_operator_setting_state`)
+- `<settings>/schedules.state.json` (runtime-owned atomic state via `write_operator_setting_state`, up to 128 KiB for both the existing file and its replacement)
 - `<settings>/agent-reviews.state.json` (runtime-owned, versioned, bounded redacted intent/cleanup ledger; fixed local-only storage target)
 
 Initialize and validate locally while the workstation is stopped:
