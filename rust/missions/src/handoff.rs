@@ -9,7 +9,7 @@ use crate::subtask::{list_subtasks_snapshot, ListSubtasksRequest};
 
 mod relay;
 pub use relay::{RelayOptions, RelayProjector};
-pub(crate) use relay::relay_handoff;
+pub(crate) use relay::{clean_snapshot, relay_handoff};
 
 // Only the host can provide measured progress. Never infer it from a checkpoint.
 fn relay_progress(conn: &Connection, mission_id: &str) -> Result<String> {

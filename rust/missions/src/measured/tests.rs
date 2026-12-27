@@ -369,3 +369,298 @@ fn goal_loop_counts_verified_progress_before_a_subtask_finishes() {
         f.finish();
     }
 }
+#[test]
+fn swarm_reservations_survive_restart_and_keep_the_late_alternative() {
+    let mut f = Fixture::new();
+    let w = f.workers.clone();
+    let mut g = goal();
+    g.target = Some(60);
+    g.attempts = 2;
+    let mut s = f.host(100).configure_swarm(g, vec![], true, 2).unwrap();
+    let seed = goal().base;
+    assert!(f.host(101).begin(s.seq, &w[0], 10).is_err());
+    assert!(f
+        .host(101)
+        .admit(s.seq, &w[0], "one", &reference("wrong"), 10)
+        .is_err());
+    let (a, first) = f.host(101).admit(s.seq, &w[0], "one", &seed, 10).unwrap();
+    let first = first.unwrap();
+    assert!(first.brief.handoff.contains("Relay: clean."));
+    assert!(!first.brief.handoff.contains(&w[0]));
+    f.reopen();
+    assert_eq!(
+        f.host(102).observe().unwrap().pending,
+        vec![first.id.clone()]
+    );
+    assert!(f.host(102).admit(a.seq, &w[1], "two", &seed, 10).is_err());
+    s = f.host(102).confirm(a.seq, &first.id).unwrap();
+    assert!(f.host(102).confirm(a.seq, &first.id).is_err());
+    assert!(f.host(102).admit(s.seq, &w[1], "one", &seed, 10).is_err());
+    assert!(f.host(102).admit(s.seq, &w[1], "two", &seed, 71).is_err());
+    let (b, second) = f.host(102).admit(s.seq, &w[1], "two", &seed, 10).unwrap();
+    let second = second.unwrap();
+    s = f.host(103).confirm(b.seq, &second.id).unwrap();
+    assert!(f.host(103).finish(s.seq).is_err());
+    assert!(f.host(103).admit(s.seq, &w[2], "three", &seed, 10).is_err());
+    for (attempt, name, value) in [(&first.id, "early", 59), (&second.id, "late", 52)] {
+        let a = assessment(name, value, Validation::Passed);
+        let eval = f.host(104).evaluate(s.seq, attempt, &a.candidate).unwrap();
+        assert!(f
+            .host(104)
+            .evaluate(eval.seq, &second.id, &a.candidate)
+            .is_err());
+        assert!(f.host(104).assess(s.seq, attempt, a.clone()).is_err());
+        assert!(f
+            .host(104)
+            .assess(
+                eval.seq,
+                attempt,
+                assessment("wrong", 8, Validation::Passed)
+            )
+            .is_err());
+        s = f.host(104).assess(eval.seq, attempt, a.clone()).unwrap();
+        assert!(f.host(104).assess(s.seq, attempt, a).is_err());
+        assert_eq!(s.stop.is_some(), value == 52);
+    }
+    f.reopen();
+    s = f.host(106).observe().unwrap();
+    assert_eq!(
+        (s.remaining_resources, s.remaining_attempts, s.stop),
+        (60, 0, Some(Reason::Target))
+    );
+    assert_eq!(s.best.unwrap().candidate, reference("late"));
+    assert_eq!(f.host(106).export().unwrap().lines().count(), 6);
+    f.finish();
+}
+#[test]
+fn single_slot_requires_fresh_context_and_reconciliation_without_refunds() {
+    let mut f = Fixture::new();
+    let w = f.workers.clone();
+    let mut h = f.host(100);
+    assert!(h.configure_swarm(goal(), vec![], true, 0).is_err());
+    assert!(h.configure_swarm(goal(), vec![], true, 17).is_err());
+    assert!(h.configure(goal(), Strategy::Swarm, vec![], true).is_err());
+    let mut s = h.configure_swarm(goal(), vec![], true, 1).unwrap();
+    for i in 0..4 {
+        let seed = s
+            .best
+            .as_ref()
+            .map_or_else(|| goal().base, |w| w.candidate.clone());
+        let (pending, issue) = h.admit(s.seq, &w[0], "left", &seed, 10).unwrap();
+        let id = issue.unwrap().id;
+        let ack = h.confirm(pending.seq, &id).unwrap();
+        assert!(h.admit(ack.seq, &w[1], "right", &seed, 10).is_err());
+        let a = assessment(&i.to_string(), 52, Validation::Passed);
+        let eval = h.evaluate(ack.seq, &id, &a.candidate).unwrap();
+        s = h.assess(eval.seq, &id, a).unwrap();
+    }
+    let seed = reference("0");
+    assert!(s.plateau);
+    assert!(h.admit(s.seq, &w[1], "right", &goal().base, 10).is_err());
+    assert!(h.admit(s.seq, &w[0], "left", &seed, 10).is_err());
+    let (pending, issue) = h.admit(s.seq, &w[1], "right", &seed, 10).unwrap();
+    let issue = issue.unwrap();
+    assert!(issue
+        .brief
+        .handoff
+        .contains("300 s, 3 attempts, 30 units remaining"));
+    assert!(issue.brief.handoff.contains(&seed.0));
+    let ack = h.confirm(pending.seq, &issue.id).unwrap();
+    let uncertain = h.uncertain(ack.seq, &issue.id).unwrap();
+    f.reopen();
+    let mut h = f.host(130);
+    assert!(h
+        .evaluate(uncertain.seq, &issue.id, &reference("x"))
+        .is_err());
+    let done = h.retire(uncertain.seq, &issue.id).unwrap();
+    assert_eq!(
+        (
+            done.remaining_seconds,
+            done.remaining_attempts,
+            done.remaining_resources
+        ),
+        (270, 3, 30)
+    );
+    assert!(h.confirm(done.seq, &issue.id).is_err());
+    let (s, _) = h.admit(done.seq, &w[2], "left", &seed, 30).unwrap();
+    let done = h.retire(s.seq, &s.pending[0]).unwrap();
+    assert_eq!(done.stop, Some(Reason::Resources));
+    f.finish();
+}
+
+#[test]
+fn stops_and_stale_leases_block_swarm_effects() {
+    for reason in [
+        Reason::Cancelled,
+        Reason::Emergency,
+        Reason::Revoked,
+        Reason::Duration,
+        Reason::Missing,
+        Reason::Approval,
+    ] {
+        let mut f = Fixture::new();
+        let w = f.workers[0].clone();
+        let mut h = f.host(10);
+        h.configure_swarm(goal(), vec![], true, 2).unwrap();
+        let (s, d) = h.admit(1, &w, "left", &goal().base, 10).unwrap();
+        let id = d.unwrap().id;
+        let s = h.confirm(s.seq, &id).unwrap();
+        let s = h.evaluate(s.seq, &id, &reference("x")).unwrap();
+        match reason {
+            Reason::Cancelled => {
+                dispatch_tool(h.conn,"agent_bridge_mission_complete",&json!({"actor_context_handle":h.owner,"mission_id":h.mission,"if_revision":7,"idempotency_key":"stop","outcome":"cancelled"})).unwrap();
+            }
+            Reason::Emergency => write_emergency_stop(h.conn, true, 10).unwrap(),
+            Reason::Revoked => {
+                let hash = require_context(h.conn, &w).unwrap();
+                h.conn
+                    .execute(
+                        "UPDATE mission_memberships SET state='invited' WHERE context_hash=?1",
+                        [hash],
+                    )
+                    .unwrap();
+            }
+            Reason::Duration => h.now = 310,
+            Reason::Approval => {
+                // Ownership changes invalidate both the old authority and its snapshot.
+                let context: String = h
+                    .conn
+                    .query_row(
+                        "SELECT context_id FROM agent_contexts WHERE handle_hash=?1",
+                        [require_context(h.conn, &w).unwrap()],
+                        |r| r.get(0),
+                    )
+                    .unwrap();
+                dispatch_tool(h.conn,"agent_bridge_mission_transfer",&json!({"actor_context_handle":h.owner,"mission_id":h.mission,"target_context_id":context,"if_revision":7})).unwrap();
+                h.revision = 8;
+                assert!(h
+                    .assess(s.seq, &id, assessment("x", 1, Validation::Passed))
+                    .is_err());
+                h.owner = &w;
+                assert!(h
+                    .assess(s.seq, &id, assessment("x", 1, Validation::Passed))
+                    .is_err());
+                f.finish();
+                continue;
+            }
+            _ => {
+                h.conn.execute("UPDATE resource_leases SET owner_operation='' WHERE resource_key LIKE 'service:%'",[]).unwrap();
+            }
+        }
+        let result = h.assess(s.seq, &id, assessment("x", 1, Validation::Passed));
+        if reason == Reason::Missing {
+            assert!(result.is_err());
+            assert!(h.observe().unwrap().best.is_none());
+        } else {
+            let stopped = result.unwrap();
+            assert_eq!(stopped.stop, Some(reason));
+            assert!(stopped.best.is_none());
+        }
+        f.finish();
+    }
+}
+
+#[test]
+fn matched_strategies_share_workload_and_caps_across_three_replays() {
+    let mut count = 0;
+    for _ in 0..3 {
+        for strategy in [
+            Strategy::Solo,
+            Strategy::Relay,
+            Strategy::RelayNotes,
+            Strategy::Swarm,
+        ] {
+            let mut f = Fixture::new();
+            let w = f.workers.clone();
+            let mut g = goal();
+            g.attempts = 4;
+            g.resources = 40;
+            let mut h = f.host(100);
+            crate::mission::checkpoint_mission(
+                h.conn,
+                h.owner,
+                h.mission,
+                "handoff: complete tests",
+                7,
+            )
+            .unwrap();
+            h.revision = 8;
+            let swarm = strategy == Strategy::Swarm;
+            let mut s = if swarm {
+                h.configure_swarm(g, vec![], true, 2)
+            } else {
+                h.configure(g, strategy, vec![], true)
+            }
+            .unwrap();
+            let cases = [
+                ("slow", 74, Validation::Passed),
+                ("winner", 52, Validation::Passed),
+                ("failed", 40, Validation::Failed),
+                ("tie", 53, Validation::Passed),
+            ];
+            for batch in cases.chunks(if swarm { 2 } else { 1 }) {
+                let mut ids = vec![];
+                for i in 0..batch.len() {
+                    h.now += 1;
+                    if swarm {
+                        let base = s
+                            .best
+                            .as_ref()
+                            .map_or_else(|| goal().base, |b| b.candidate.clone());
+                        let (pending, d) = h
+                            .admit(s.seq, &w[i], ["left", "right"][i], &base, 10)
+                            .unwrap();
+                        let id = d.unwrap().id;
+                        s = h.confirm(pending.seq, &id).unwrap();
+                        ids.push(id);
+                    } else {
+                        let i = if strategy == Strategy::Solo {
+                            0
+                        } else {
+                            s.remaining_attempts as usize % 2
+                        };
+                        if strategy != Strategy::Solo {
+                            let notes = strategy == Strategy::RelayNotes;
+                            let options = if notes {
+                                json!({"mode":"selected","if_revision":8,"checkpoint_revisions":[8]})
+                            } else {
+                                json!({"mode":"clean","if_revision":8})
+                            };
+                            let brief = crate::handoff::relay_handoff(
+                                h.conn,
+                                &w[i],
+                                h.mission,
+                                &serde_json::from_value(options).unwrap(),
+                            )
+                            .unwrap();
+                            assert_eq!(brief.handoff.contains("unverified"), notes);
+                        }
+                        s = h.begin(s.seq, &w[i], 10).unwrap();
+                        ids.push(s.attempt.clone().unwrap());
+                    }
+                }
+                for (&(name, value, validation), id) in batch.iter().zip(ids) {
+                    h.now += 1;
+                    let a = assessment(name, value, validation);
+                    if swarm {
+                        s = h.evaluate(s.seq, &id, &a.candidate).unwrap();
+                    }
+                    s = h.assess(s.seq, &id, a).unwrap();
+                }
+            }
+            assert_eq!(s.stop, Some(Reason::Attempts));
+            assert_eq!(s.best.unwrap().value, 52);
+            assert_eq!((s.remaining_attempts, s.remaining_resources), (0, 0));
+            assert_eq!(
+                h.conn
+                    .query_row("SELECT COUNT(*) FROM mission_checkpoints", [], |r| r
+                        .get::<_, i64>(0))
+                    .unwrap(),
+                1
+            );
+            count += h.export().unwrap().lines().count();
+            f.finish();
+        }
+    }
+    assert_eq!(count, 120);
+}

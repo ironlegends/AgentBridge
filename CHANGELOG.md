@@ -4,6 +4,8 @@ User-visible changes are grouped by version and dated using the UTC publication 
 
 ## [Unreleased]
 
+- Let a local supervisor reserve independent Swarm attempts under one mission budget and serialize shared measurements.
+
 - Let a trusted local supervisor retain a verified measurement across mission handoffs and explicitly export a bounded, redacted record.
 
 - Let attached members request a clean mission relay or select specific checkpoint reports. Existing handoffs keep their default format.

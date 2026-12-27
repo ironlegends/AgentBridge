@@ -4,6 +4,10 @@ use crate::store::*;
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 
+mod swarm;
+pub use swarm::Dispatch;
+use swarm::Pool;
+
 const LIMIT: usize = 512;
 
 macro_rules! codes {
@@ -13,7 +17,7 @@ macro_rules! codes {
         pub enum $name { $($item),* }
     };
 }
-codes!(Strategy, Solo, Relay, RelayNotes);
+codes!(Strategy, Solo, Relay, RelayNotes, Swarm);
 codes!(Direction, Min, Max);
 codes!(Metric, Memory, Latency, Throughput, Score);
 codes!(Unit, Mib, Ms, PerSecond, Points);
@@ -113,6 +117,8 @@ pub struct Snapshot {
     pub seq: usize,
     pub best: Option<Winner>,
     pub attempt: Option<Reference>,
+    pub pending: Vec<Reference>,
+    pub outstanding: Vec<Reference>,
     pub next_target: Option<i64>,
     pub since_gain: u32,
     pub elapsed_since_gain: u64,
@@ -155,6 +161,8 @@ struct Run {
     since_gain: u32,
     previous_worker: Option<String>,
     active: Option<Active>,
+    #[serde(default)]
+    pool: Option<Pool>,
     events: Vec<Event>,
     measurements: Vec<Assessment>,
     stop: Option<Reason>,
@@ -180,6 +188,10 @@ fn required(conn: &Connection, id: &str) -> Result<Run> {
 }
 
 impl Run {
+    fn seq(&self) -> usize {
+        self.pool.as_ref().map_or(self.events.len(), |p| p.seq)
+    }
+
     fn snapshot(&self, now: u64) -> Snapshot {
         let value = self.best.as_ref().map(|w| w.value).or(self.goal.baseline);
         let next_target = self
@@ -189,7 +201,9 @@ impl Run {
             .chain(self.goal.target)
             .find(|&t| value.is_none_or(|v| !self.goal.reached(v, t)));
         Snapshot {
-            seq: self.events.len(),
+            seq: self.seq(),
+            pending: self.pool.iter().flat_map(|p| p.attempts(true)).collect(),
+            outstanding: self.pool.iter().flat_map(|p| p.attempts(false)).collect(),
             best: self.best.clone(),
             attempt: self.active.as_ref().map(|a| a.id.clone()),
             next_target,
@@ -226,6 +240,32 @@ impl Run {
     fn finish(&mut self, now: u64, reason: Reason) {
         self.stop = Some(reason);
         self.push(now, Kind::Stop, Some(reason), None);
+    }
+
+    fn outstanding(&self) -> bool {
+        self.active.is_some()
+            || self
+                .pool
+                .as_ref()
+                .is_some_and(|p| p.attempts(false).next().is_some())
+    }
+
+    fn close_if_exhausted(&mut self, now: u64) {
+        if self.outstanding() {
+            return;
+        }
+        if self
+            .best
+            .as_ref()
+            .zip(self.goal.target)
+            .is_some_and(|(w, t)| self.goal.reached(w.value, t))
+        {
+            self.finish(now, Reason::Target);
+        } else if self.iterations >= self.goal.attempts {
+            self.finish(now, Reason::Attempts);
+        } else if self.spent == self.goal.resources {
+            self.finish(now, Reason::Resources);
+        }
     }
 
     fn save(&self, c: &Connection, id: &str, now: u64) -> Result<Snapshot> {
@@ -277,6 +317,20 @@ impl Host<'_> {
         targets: Vec<i64>,
         export: bool,
     ) -> Result<Snapshot> {
+        if strategy == Strategy::Swarm {
+            return Err(invalid("Swarm requires an explicit concurrency limit."));
+        }
+        self.configure_inner(goal, strategy, targets, export, None)
+    }
+
+    fn configure_inner(
+        &mut self,
+        goal: Goal,
+        strategy: Strategy,
+        targets: Vec<i64>,
+        export: bool,
+        pool: Option<Pool>,
+    ) -> Result<Snapshot> {
         if !(1..=100).contains(&goal.attempts)
             || !(1..=86400).contains(&goal.seconds)
             || goal.resources == 0
@@ -315,6 +369,7 @@ impl Host<'_> {
                 since_gain: 0,
                 previous_worker: None,
                 active: None,
+                pool,
                 events: vec![],
                 measurements: vec![],
                 stop: None,
@@ -335,13 +390,14 @@ impl Host<'_> {
     fn update(
         &mut self,
         seq: usize,
-        action: impl FnOnce(&Connection, &mut Run, u64, &str, &str) -> Result<()>,
+        action: impl FnOnce(&rusqlite::Transaction<'_>, &mut Run, u64, &str, &str) -> Result<()>,
     ) -> Result<Snapshot> {
         write(self.conn, |tx| {
             let hash = owner(tx, self.mission, self.owner)?;
             let mut r = required(tx, self.mission)?;
-            if seq != r.events.len()
+            if seq != r.seq()
                 || r.stop.is_some()
+                || r.pool.as_ref().is_some_and(|p| self.now < p.updated)
                 || r.events.last().is_none_or(|e| self.now < e.at)
             {
                 return Err(BridgeError::new(
@@ -353,21 +409,30 @@ impl Host<'_> {
             if stop.is_none() && self.now >= r.started + r.goal.seconds {
                 stop = Some(Reason::Duration);
             }
-            if let Some(a) = &r.active {
-                if let Err(e) = membership(tx, self.mission, &a.worker, false) {
+            for worker in r
+                .active
+                .iter()
+                .map(|a| &a.worker)
+                .chain(r.pool.iter().flat_map(Pool::workers))
+            {
+                if let Err(e) = membership(tx, self.mission, worker, false) {
                     if e.code != "SECURITY_DENIED" {
                         return Err(e);
                     }
                     stop.get_or_insert(Reason::Revoked);
                 }
             }
-            if stop.is_none() && seq >= LIMIT - 1 {
+            if stop.is_none() && r.events.len() >= LIMIT - 1 {
                 stop = Some(Reason::Resources);
             }
             if let Some(reason) = stop {
                 r.finish(self.now, reason);
             } else {
                 action(tx, &mut r, self.now, self.mission, &hash)?;
+            }
+            if let Some(p) = &mut r.pool {
+                p.seq += 1;
+                p.updated = self.now;
             }
             r.save(tx, self.mission, self.now)
         })
@@ -378,7 +443,8 @@ impl Host<'_> {
         self.update(seq, |tx, r, now, id, owner| {
             let hash = require_context(tx, worker)?;
             membership(tx, id, &hash, false)?;
-            if hash == owner
+            if r.pool.is_some()
+                || hash == owner
                 || (r.strategy == Strategy::Solo
                     && r.previous_worker.as_ref().is_some_and(|prev| prev != &hash))
                 || r.active.is_some()
@@ -415,12 +481,15 @@ impl Host<'_> {
         attempt: &Reference,
         mut a: Assessment,
     ) -> Result<Snapshot> {
-        self.update(seq, |_, r, now, _, owner| {
+        self.update(seq, |tx, r, now, _, owner| {
             if r.active
                 .as_ref()
                 .is_none_or(|w| &w.id != attempt || w.worker == owner)
             {
                 return Err(denied("No matching independent assessment."));
+            }
+            if let Some(p) = &mut r.pool {
+                p.complete(tx, attempt, &a.candidate)?;
             }
             if a.workload != r.goal.workload || a.evaluator != r.goal.evaluator {
                 a.checks = Validation::Incomparable;
@@ -443,17 +512,7 @@ impl Host<'_> {
             r.push(now, Kind::Trial, None, Some(&a));
             r.measurements.push(a);
             r.previous_worker = r.active.take().map(|a| a.worker);
-            if r.best
-                .as_ref()
-                .zip(r.goal.target)
-                .is_some_and(|(w, t)| r.goal.reached(w.value, t))
-            {
-                r.finish(now, Reason::Target);
-            } else if r.iterations >= r.goal.attempts {
-                r.finish(now, Reason::Attempts);
-            } else if r.spent == r.goal.resources {
-                r.finish(now, Reason::Resources);
-            }
+            r.close_if_exhausted(now);
             Ok(())
         })
     }
@@ -461,7 +520,7 @@ impl Host<'_> {
     /// Explicit host termination preserves any earlier winner.
     pub fn finish(&mut self, seq: usize) -> Result<Snapshot> {
         self.update(seq, |_, r, now, _, _| {
-            if r.active.is_some() {
+            if r.outstanding() {
                 return Err(denied("Resolve the active attempt first."));
             }
             r.finish(now, Reason::Completed);
@@ -536,11 +595,18 @@ pub(crate) fn loop_progress(
         .last()
         .ok_or_else(|| invalid("Missing measurement."))?;
     if seq <= previous
-        || seq != r.events.len()
+        || seq != r.seq()
         || now < e.at
         || !matches!(e.kind, Kind::Wait | Kind::Trial | Kind::Stop)
     {
         return Err(denied("Stale measurement receipt."));
+    }
+    if r.pool
+        .as_ref()
+        .is_some_and(|p| p.attempts(true).next().is_some())
+        && r.stop.is_none()
+    {
+        return Ok((0, Some(Stop::AmbiguousEffect)));
     }
     let stop = match e.reason {
         Some(Reason::Emergency) => Some(Stop::EmergencyStop),
@@ -567,8 +633,12 @@ pub(crate) fn brief(c: &Connection, id: &str, now: u64) -> Result<String> {
     let Some(r) = read(c, id)? else {
         return Ok("Budget and verified result: unavailable.".into());
     };
+    Ok(render_brief(&r, now))
+}
+
+fn render_brief(r: &Run, now: u64) -> String {
     let s = r.snapshot(now);
-    Ok(format!(
+    format!(
         "Budget: {} s, {} attempts, {} units remaining. Verified result: {}. Next target: {}.",
         s.remaining_seconds,
         s.remaining_attempts,
@@ -579,7 +649,7 @@ pub(crate) fn brief(c: &Connection, id: &str, now: u64) -> Result<String> {
         ),
         s.next_target
             .map_or_else(|| "none".into(), |t| t.to_string())
-    ))
+    )
 }
 
 #[cfg(test)]
