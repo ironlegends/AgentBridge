@@ -2,7 +2,7 @@
 use super::*;
 use path_policy::{contains_path, normalize_absolute, volume_and_relative, PinnedDirectory, ProtectedPaths};
 use std::collections::HashMap;
-use std::sync::{Arc, RwLock, RwLockReadGuard};
+use std::sync::{Arc, OnceLock, RwLock, RwLockReadGuard};
 use unified_artifacts::StreamStore;
 use unified_transfer::Source;
 
@@ -27,6 +27,7 @@ pub struct UnifiedFiles {
     scope: FileScope,
     protected: Arc<ProtectedPaths>,
     template: DesktopFiles,
+    tool_names: OnceLock<Box<[&'static str]>>,
     authorities: Mutex<HashMap<PathBuf, Arc<DesktopFiles>>>,
     file_operations: Mutex<()>,
     private: PinnedDirectory,
@@ -79,6 +80,7 @@ impl UnifiedFiles {
         unified_transfer::verify_private_directory(&private.directory)?;
         let store = StreamStore::open(&private.directory)?;
         Ok(Self { workspace, selected, scope: config.scope, protected, template,
+            tool_names: OnceLock::new(),
             authorities: Mutex::new(HashMap::new()), file_operations:Mutex::new(()), private, artifacts:Mutex::new(Some(store)),
             admission:RwLock::new(true), pending_uploads:Mutex::new(Vec::new()) })
     }
@@ -297,7 +299,9 @@ impl UnifiedFiles {
     }
 
     fn dispatch_inner(&self, profile: DesktopProfile, name: &str, args: &Value) -> Result<Value> {
-        if !self.tool_catalog().iter().any(|tool| tool.name == name) {
+        // The template fixes the names at open. Authorization still depends on the live profile.
+        let names = self.tool_names.get_or_init(|| self.tool_catalog().into_iter().map(|tool| tool.name).collect());
+        if !names.contains(&name) {
             return Err(DesktopError::new("TOOL_NOT_IMPLEMENTED", "Unknown desktop file tool"));
         }
         let mut arguments = args.as_object().ok_or_else(|| DesktopError::new("INVALID_ARGUMENT", "Arguments must be an object"))?.clone();
