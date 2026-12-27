@@ -95,6 +95,7 @@ impl LoopNotifier for NoopNotifier {
 #[serde(rename_all = "snake_case")]
 pub enum LoopStopReason {
     Completed,
+    MeasurementStopped,
     Cancelled,
     MaxIterations,
     MaxDuration,
@@ -112,6 +113,7 @@ impl LoopStopReason {
     pub fn as_code(self) -> &'static str {
         match self {
             Self::Completed => "completed",
+            Self::MeasurementStopped => "measurement_stopped",
             Self::Cancelled => "cancelled",
             Self::MaxIterations => "max_iterations",
             Self::MaxDuration => "max_duration",
@@ -708,7 +710,7 @@ pub fn run_goal_loop(
                 &format!("loop: iter {iteration} {iter_label}"),
             )?;
 
-            if stop_reason.is_none() {
+            if matches!(stop_reason, None | Some(LoopStopReason::MeasurementStopped)) {
                 let (open_after, cancelled) = load_open_subtasks(db, actor_handle, &mission_id)?;
                 if cancelled {
                     stop_reason = Some(LoopStopReason::Cancelled);

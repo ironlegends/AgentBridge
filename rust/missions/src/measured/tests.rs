@@ -290,65 +290,82 @@ fn one_reservation_per_generation_and_no_unverified_promotion() {
 fn goal_loop_counts_verified_progress_before_a_subtask_finishes() {
     use crate::automation::*;
     use std::sync::Mutex;
-    let mut f = Fixture::new();
-    dispatch_tool(f.db.as_mut().unwrap().connection_mut(),"agent_bridge_mission_subtask_create",&json!({
+    for mode in ["plateau", "finish", "target"] {
+        let mut f = Fixture::new();
+        dispatch_tool(f.db.as_mut().unwrap().connection_mut(),"agent_bridge_mission_subtask_create",&json!({
         "actor_context_handle":f.owner,"mission_id":f.id,"goal":"Optimize","idempotency_key":"opt"
     })).unwrap();
-    let mut h = f.host(10);
-    h.revision = 8;
-    h.configure(goal(), Strategy::Solo, vec![], false).unwrap();
-    let db = Mutex::new(f.db.take().unwrap());
-    struct Executor<'a>(&'a Mutex<CoreDatabase>, &'a str, &'a str);
-    impl LoopExecutor for Executor<'_> {
-        fn run_iteration(&self, request: &IterationRequest) -> IterationOutcome {
-            let mut db = self.0.lock().unwrap();
-            let c = db.connection_mut();
-            let revision = fetch_mission(c, &request.mission_id).unwrap().revision;
-            let mut host = Host {
-                conn: c,
-                owner: self.1,
-                mission: &request.mission_id,
-                revision,
-                now: 10,
-            };
-            let s = host.observe().unwrap();
-            let trial = host.begin(s.seq, self.2, 1).unwrap();
-            let value = if request.iteration < 3 { 70 } else { 52 };
-            let a = assessment(&request.iteration.to_string(), value, Validation::Passed);
-            let result = host.assess(trial.seq, &trial.attempt.unwrap(), a).unwrap();
-            IterationOutcome::Measured { seq: result.seq }
+        let mut h = f.host(10);
+        h.revision = 8;
+        let mut g = goal();
+        if mode == "target" {
+            g.target = Some(70);
         }
+        h.configure(g, Strategy::Solo, vec![], false).unwrap();
+        let db = Mutex::new(f.db.take().unwrap());
+        struct Executor<'a>(&'a Mutex<CoreDatabase>, &'a str, &'a str, bool);
+        impl LoopExecutor for Executor<'_> {
+            fn run_iteration(&self, request: &IterationRequest) -> IterationOutcome {
+                let mut db = self.0.lock().unwrap();
+                let c = db.connection_mut();
+                let revision = fetch_mission(c, &request.mission_id).unwrap().revision;
+                let mut host = Host {
+                    conn: c,
+                    owner: self.1,
+                    mission: &request.mission_id,
+                    revision,
+                    now: 10,
+                };
+                let s = host.observe().unwrap();
+                if self.3 {
+                    return IterationOutcome::Measured {
+                        seq: host.finish(s.seq).unwrap().seq,
+                    };
+                }
+                let trial = host.begin(s.seq, self.2, 1).unwrap();
+                let value = if request.iteration < 3 { 70 } else { 52 };
+                let a = assessment(&request.iteration.to_string(), value, Validation::Passed);
+                let result = host.assess(trial.seq, &trial.attempt.unwrap(), a).unwrap();
+                IterationOutcome::Measured { seq: result.seq }
+            }
+        }
+        let summary = run_goal_loop(
+            &db,
+            GoalLoopConfig {
+                schedule_id: None,
+                definition_name: "fixture".into(),
+                target: GoalLoopTarget::ExistingMission {
+                    mission_id: f.id.clone(),
+                    actor_handle: f.owner.clone(),
+                },
+                locked_profile: AutomationProfile::WorkspaceWrite,
+                startup_ceiling: AutomationProfile::WorkspaceWrite,
+                limits: LoopLimits {
+                    max_iterations: 7,
+                    no_progress_limit: 2,
+                    ..Default::default()
+                },
+                clock: &ManualClock::new(10),
+                executor: &Executor(&db, &f.owner, &f.workers[0], mode == "finish"),
+                handoff: &MinimalRedactedHandoff,
+                notifier: &NoopNotifier,
+                emergency_flag: &|| false,
+                active_profile: &|| Ok(AutomationProfile::WorkspaceWrite),
+            },
+        )
+        .unwrap();
+        if mode == "plateau" {
+            assert_eq!(
+                (summary.iterations, summary.stop_reason),
+                (5, LoopStopReason::NoProgress)
+            );
+        } else {
+            assert_eq!(summary.iterations, 1);
+            assert_eq!(summary.stop_reason, LoopStopReason::MeasurementStopped);
+            assert!(open_subtasks_exist(db.lock().unwrap().connection(), &f.id).unwrap());
+        }
+        assert!(summary.events.iter().all(|e| e.completed_delta == 0));
+        f.db = Some(db.into_inner().unwrap());
+        f.finish();
     }
-    let summary = run_goal_loop(
-        &db,
-        GoalLoopConfig {
-            schedule_id: None,
-            definition_name: "fixture".into(),
-            target: GoalLoopTarget::ExistingMission {
-                mission_id: f.id.clone(),
-                actor_handle: f.owner.clone(),
-            },
-            locked_profile: AutomationProfile::WorkspaceWrite,
-            startup_ceiling: AutomationProfile::WorkspaceWrite,
-            limits: LoopLimits {
-                max_iterations: 7,
-                no_progress_limit: 2,
-                ..Default::default()
-            },
-            clock: &ManualClock::new(10),
-            executor: &Executor(&db, &f.owner, &f.workers[0]),
-            handoff: &MinimalRedactedHandoff,
-            notifier: &NoopNotifier,
-            emergency_flag: &|| false,
-            active_profile: &|| Ok(AutomationProfile::WorkspaceWrite),
-        },
-    )
-    .unwrap();
-    assert_eq!(
-        (summary.iterations, summary.stop_reason),
-        (5, LoopStopReason::NoProgress)
-    );
-    assert!(summary.events.iter().all(|e| e.completed_delta == 0));
-    f.db = Some(db.into_inner().unwrap());
-    f.finish();
 }

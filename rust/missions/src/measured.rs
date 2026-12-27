@@ -153,6 +153,7 @@ struct Run {
     iterations: u32,
     best: Option<Winner>,
     since_gain: u32,
+    previous_worker: Option<String>,
     active: Option<Active>,
     events: Vec<Event>,
     measurements: Vec<Assessment>,
@@ -312,12 +313,21 @@ impl Host<'_> {
                 iterations: 0,
                 best: None,
                 since_gain: 0,
+                previous_worker: None,
                 active: None,
                 events: vec![],
                 measurements: vec![],
                 stop: None,
             };
             run.push(self.now, Kind::Start, None, None);
+            if run
+                .goal
+                .baseline
+                .zip(run.goal.target)
+                .is_some_and(|(b, t)| run.goal.reached(b, t))
+            {
+                run.finish(self.now, Reason::Target);
+            }
             run.save(tx, self.mission, self.now)
         })
     }
@@ -369,6 +379,8 @@ impl Host<'_> {
             let hash = require_context(tx, worker)?;
             membership(tx, id, &hash, false)?;
             if hash == owner
+                || (r.strategy == Strategy::Solo
+                    && r.previous_worker.as_ref().is_some_and(|prev| prev != &hash))
                 || r.active.is_some()
                 || units == 0
                 || units > r.goal.resources - r.spent
@@ -377,7 +389,9 @@ impl Host<'_> {
             {
                 return Err(denied("Worker or reservation unavailable."));
             }
-            let kind = if r.iterations > 0 && r.strategy != Strategy::Solo {
+            let kind = if r.previous_worker.as_ref().is_some_and(|prev| prev != &hash)
+                && r.strategy != Strategy::Solo
+            {
                 Kind::Relay
             } else {
                 Kind::Attempt
@@ -428,7 +442,7 @@ impl Host<'_> {
             }
             r.push(now, Kind::Trial, None, Some(&a));
             r.measurements.push(a);
-            r.active = None;
+            r.previous_worker = r.active.take().map(|a| a.worker);
             if r.best
                 .as_ref()
                 .zip(r.goal.target)
@@ -533,7 +547,7 @@ pub(crate) fn loop_progress(
         Some(Reason::Revoked | Reason::Cancelled) => Some(Stop::Cancelled),
         Some(Reason::UnknownEffect) => Some(Stop::AmbiguousEffect),
         Some(Reason::Approval) => Some(Stop::ApprovalRequired),
-        Some(Reason::Target | Reason::Completed) => Some(Stop::Completed),
+        Some(Reason::Target | Reason::Completed) => Some(Stop::MeasurementStopped),
         Some(Reason::Duration) => Some(Stop::MaxDuration),
         Some(Reason::Attempts | Reason::Resources) => Some(Stop::MaxIterations),
         Some(Reason::Plateau) => Some(Stop::NoProgress),
