@@ -58,6 +58,7 @@ use std::{
 type HmacSha256 = Hmac<Sha256>;
 const FORMAT: u32 = 1;
 const MAX_MARKER_BYTES: u64 = 8192;
+const MAX_SETTING_BYTES: usize = 128 * 1024;
 const POLL: Duration = Duration::from_millis(80);
 pub const DEFAULT_TIMEOUT: Duration = Duration::from_secs(45);
 
@@ -443,7 +444,7 @@ pub fn initialize_agent_settings(path: &Path) -> Result<()> {
 
 /// Explicit local opt-in. An existing unified manifest is never overwritten.
 pub fn write_new_unified_manifest(path: &Path, bytes: &[u8]) -> Result<()> {
-    if bytes.len() > 128 * 1024 {
+    if bytes.len() > MAX_SETTING_BYTES {
         return Err(LifecycleError::Invalid("settings file exceeds limit"));
     }
     create_new_operator_setting(path, "unified-v1.json", bytes)
@@ -492,8 +493,8 @@ fn read_operator_setting_file(root: &Path, name: &str) -> Result<Vec<u8>> {
     let file = dir.open_with(name, &options)?.into_std();
     platform::verify_private_handle(&file, false)?;
     let mut bytes = Vec::new();
-    file.take(128 * 1024 + 1).read_to_end(&mut bytes)?;
-    if bytes.len() > 128 * 1024 { return Err(LifecycleError::Invalid("settings file exceeds limit")); }
+    file.take(MAX_SETTING_BYTES as u64 + 1).read_to_end(&mut bytes)?;
+    if bytes.len() > MAX_SETTING_BYTES { return Err(LifecycleError::Invalid("settings file exceeds limit")); }
     Ok(bytes)
 }
 
@@ -512,19 +513,16 @@ pub fn write_agent_review_state(root: &Path, bytes: &[u8]) -> Result<()> {
 }
 
 fn write_operator_state_file(root: &Path, name: &str, bytes: &[u8]) -> Result<()> {
-    if bytes.len() > 128 * 1024 {
+    if bytes.len() > MAX_SETTING_BYTES {
         return Err(LifecycleError::Invalid("settings state exceeds limit"));
     }
     let root = valid_root(root, false)?;
     let target = root.join(name);
-    if name == "agent-reviews.state.json" {
-        match fs::symlink_metadata(&target) {
-            Ok(_) => { let _ = read_operator_setting_file(&root, name)?; }
-            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {},
-            Err(err) => return Err(err.into()),
-        }
-    } else {
-        let _ = existing_file(&target)?;
+    match fs::symlink_metadata(&target) {
+        Ok(_) if name == "agent-reviews.state.json" => { read_operator_setting_file(&root, name)?; }
+        Ok(md) => check_file_metadata(&target, &md, MAX_SETTING_BYTES as u64)?,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {},
+        Err(err) => return Err(err.into()),
     }
     let temp = root.join(format!("{name}.tmp.{}", random_id()?));
     let mut options = OpenOptions::new();
@@ -563,13 +561,16 @@ fn ensure_session_directories(root: &Path, id: &str) -> Result<()> {
 }
 
 fn check_regular_file(path: &Path) -> Result<()> {
-    let md = fs::symlink_metadata(path)?;
-    if !md.is_file() || md.file_type().is_symlink() || platform::is_reparse(&md)
-        || md.len() > MAX_MARKER_BYTES
+    check_file_metadata(path, &fs::symlink_metadata(path)?, MAX_MARKER_BYTES)
+}
+
+fn check_file_metadata(path: &Path, md: &fs::Metadata, limit: u64) -> Result<()> {
+    if !md.is_file() || md.file_type().is_symlink() || platform::is_reparse(md)
+        || md.len() > limit
     {
         return Err(LifecycleError::Uncertain("unsafe lifecycle marker"));
     }
-    platform::verify_private_file(path, &md)
+    platform::verify_private_file(path, md)
 }
 
 fn existing_file(path: &Path) -> Result<bool> {
