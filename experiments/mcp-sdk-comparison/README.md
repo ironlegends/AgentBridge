@@ -1,12 +1,10 @@
 # MCP SDK comparison (experimental)
 
-Historical record of the 2026-11-24 comparison. The build command below
-describes the experimental checkout. It fails against the current gateway,
-which replaced `StdioPreview` with `StdioEra` and removed the
-`modern-preview` feature. Production outbound extensions now use
-rmcp `=3.11.0`.
+The build command below uses the current gateway. The results dated 2026-11-24
+are historical measurements of the former preview, not measurements of this adapter.
+Production outbound extensions use rmcp `=3.11.0`.
 
-This standalone Cargo workspace is not part of Agent Bridge's production dependency graph. It compares two synthetic stdio fixtures, each exposing exactly one constant-result echo tool, using the same modern MCP request sequence. The official SDK is pinned to rmcp 3.11.0; the custom fixture uses the local opt-in gateway preview. There are no private files, external endpoints, credentials, operator actions, or actual Agent Bridge tools in either fixture.
+This standalone Cargo workspace is not part of Agent Bridge's production dependency graph. It compares two synthetic stdio fixtures, each exposing exactly one constant-result echo tool, using the same modern MCP request sequence. The official SDK is pinned to rmcp 3.11.0; the custom fixture uses the local gateway’s dual-era stdio adapter. There are no private files, external endpoints, credentials, operator actions, or actual Agent Bridge tools in either fixture.
 
 Build with the existing Rust/MSVC environment, an isolated target directory, and a private Cargo home if dependency fetching is required. Example:
 

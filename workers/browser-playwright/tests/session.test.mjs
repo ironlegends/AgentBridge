@@ -107,8 +107,9 @@ test('real AX snapshot carries iframe refs, find case sensitivity, masked secret
   const found = await session.snapshot({ mode: 'find', find_query: 'École', find_case_sensitive: true, max_find_results: 50, screenshot: false });
   assert.ok(found.matches.length > 0);
   assert.ok(found.matches.every(m => m.snippet.includes('École')));
-  const frame = snap.interactive_elements.find(e => /Frame button/.test(e.aria_name ?? e.text ?? ''));
-  const fresh = await session.snapshot({ screenshot: false });
+  const fresh = await session.snapshot({ mode: 'find', find_query: 'Frame button', screenshot: false });
+  const frame = fresh.matches.find(m => m.role === 'button' && /^f\d+e\d+$/.test(m.ref));
+  assert.ok(frame);
   const result = await execute(session, { browser_observation_id: fresh.browser_observation_id, actions: [{ type: 'click', ref: frame.ref }], screenshot: false });
   assert.match(JSON.stringify(result.interactive_elements), /Frame clicked/);
 });
@@ -328,4 +329,20 @@ test('review: reservations are bounded, expire, and cannot substitute actions at
   await assert.rejects(session.act({ reservation_id: next.reservation_id, actions: [{ type: 'click', selector: '#dialog' }] }), /supported/i);
   await assert.rejects(session.act({ reservation_id: next.reservation_id }), /reservation/i);
   assert.match((await session.snapshot({ screenshot: false })).text, /ready/);
+});
+
+test('full and find observations keep the selected title consistent when it changes during a read', async t => {
+  const { session } = await launch(t);
+  const page = session.context.pages()[0];
+  const title = page.title.bind(page);
+  t.mock.method(page, 'title', async () => {
+    const current = await title();
+    await page.evaluate(() => { document.title += '!'; });
+    return current;
+  });
+  for (const options of [{}, { mode: 'find', find_query: 'Count' }]) {
+    const snap = await session.snapshot({ ...options, screenshot: false });
+    assert.equal(snap.title, snap.pages.find(p => p.page_id === snap.page_id).title);
+    assert.equal(snap._screenshot_png_base64, undefined);
+  }
 });

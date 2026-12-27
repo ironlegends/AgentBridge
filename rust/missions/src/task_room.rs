@@ -373,7 +373,10 @@ fn handle_context_create(
     let context_handle = new_room_handle();
     let hash = room_handle_hash(&context_handle);
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)
-        .map_err(|_| store::invalid("failed to start transaction for context_create"))?;
+        .map_err(|err| match err.sqlite_error_code() {
+            Some(rusqlite::ErrorCode::DatabaseBusy | rusqlite::ErrorCode::DatabaseLocked) => err.into(),
+            _ => store::invalid("failed to start transaction for context_create"),
+        })?;
     tx.execute(
         "INSERT INTO task_room_contexts
          (context_id, label, project, device, created_at, updated_at, last_reattached_at)
