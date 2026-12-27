@@ -2099,6 +2099,9 @@ mod tests {
             // Startup enables the same maintenance supervisor used by the
             // gateway, even with a missing optional definition.
             let h = MaintHarness::new("codex-happy");
+            let roots = agent_bridge_lifecycle::operator_review_directories(&h.settings, "review", false).unwrap();
+            let login = roots[0].join("auth.json");
+            fs::write(&login, b"synthetic-login").unwrap();
             let before = core_counts(&h.db);
             assert_eq!(h.manager.snapshot(DesktopProfile::FullControl)["pin_validation"], "not_checked");
             assert!(h.profile.local_agent_command(json!({
@@ -2132,7 +2135,9 @@ mod tests {
             let review = status["maintenance"]["definitions"].as_array().unwrap().iter()
                 .find(|row| row["name"] == "review").unwrap();
             assert_eq!(review["receipt"]["review"]["provider_tokens"], 42);
-            for root in agent_bridge_lifecycle::operator_review_directories(&h.settings, "review", false).unwrap() {
+            assert_eq!(fs::read(&login).unwrap(), b"synthetic-login");
+            assert_eq!(fs::read_dir(&roots[0]).unwrap().count(), 1);
+            for root in &roots[1..] {
                 assert!(fs::read_dir(root).unwrap().next().is_none());
             }
 
