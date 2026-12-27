@@ -6,7 +6,10 @@ import ci_scope as scope
 
 class ScopeTests(unittest.TestCase):
     def test_docs_only_and_identical_tree(self):
-        for paths in ([], ["README.md", "docs/plan.md", "docs/a/b.md"]):
+        for paths in ([], ["README.md", "docs/plan.md", "docs/a/b.md"],
+                      ["AGENTS.md", "CONTRIBUTING.md", ".github/PULL_REQUEST_TEMPLATE.md",
+                       ".github/ISSUE_TEMPLATE/bug_report.md", ".github/ISSUE_TEMPLATE/config.yml",
+                       ".github/ISSUE_TEMPLATE/feature_request.yaml"]):
             self.assertEqual(scope.choose_lane("pull_request", False, "", paths), "hygiene")
             self.assertEqual(scope.choose_lane("push", False, "", paths), "hygiene")
 
@@ -16,7 +19,8 @@ class ScopeTests(unittest.TestCase):
     def test_unknown_paths_and_mixed_changes_are_quick(self):
         for path in ["rust/cli/src/lib.rs", "app/src-tauri/Cargo.lock", "native/helper.cs",
                      "docs/image.png", "scripts/rust/package-rust.py", "docs/../README.md",
-                     "README.md.bak", "new-component", "Cargo.lock"]:
+                     "README.md.bak", "new-component", "Cargo.lock", ".github/workflows/desktop-unix.yml",
+                     ".github/ISSUE_TEMPLATE/other.py", ".github/ISSUE_TEMPLATE/nested/form.yml"]:
             self.assertEqual(scope.choose_lane("pull_request", False, "", ["docs/plan.md", path]), "quick")
 
     def test_draft_only_hygiene_until_ready(self):

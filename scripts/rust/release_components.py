@@ -15,6 +15,10 @@ from pathlib import Path
 MAX_FILES = 20_000
 MAX_TOTAL_BYTES = 2 * 1024**3
 MAX_FILE_BYTES = 768 * 1024**2
+CUA_NOTICE_PINS = {
+    "LICENSE.md": "c0779290c1d4783169aa3dbfb55feb505e563ef8a004bbf55298ceffcfbda8d9",
+    "THIRD_PARTY_NOTICES.md": "f40bbff2a1aad4076ae9c6900fb4f2f6c5d049ba218ef448b44c7907279dd334",
+}
 HASH = re.compile(r"[0-9a-f]{64}\Z")
 RESERVED = {"CON", "PRN", "AUX", "NUL", *(f"COM{i}" for i in range(1, 10)), *(f"LPT{i}" for i in range(1, 10))}
 
@@ -88,13 +92,13 @@ def component_files(root: Path, expected: str, kind: str) -> tuple[dict, list[di
         records = manifest["files"]
         size_key = "bytes"
     elif kind == "native":
-        if (type(manifest.get("schema")) is not int or manifest["schema"] != 1
+        if (type(manifest.get("schema")) is not int or manifest["schema"] != 2
                 or "schema_version" in manifest or "protocol_version" in manifest):
             raise ValueError("unsupported native resource manifest schema")
         if (type(manifest.get("protocol")) is not int or manifest["protocol"] != 1
                 or manifest.get("platform") != "windows-x64"
                 or not isinstance(manifest.get("files"), dict)
-                or set(manifest["files"]) != {"native", "winapp", "skia", "vda"}
+                or set(manifest["files"]) != {"native", "cua", "cua_uia", "vda"}
                 or not isinstance(manifest.get("notices"), dict) or not manifest["notices"]):
             raise ValueError("unsupported native resource manifest")
         records = [*manifest["files"].values(), *manifest["notices"].values()]

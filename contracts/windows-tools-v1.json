@@ -122,7 +122,7 @@
   {
     "name": "desktop_ui_action",
     "title": "Act on Desktop UI",
-    "description": "Perform one serialized observed-window action. Background leases permit semantic/window-targeted actions; physical input needs normal foreground mode.",
+    "description": "Perform one serialized observed-window action. Virtual Desktop leases temporarily permit observation and wait only; application scope permits only offered actions. No automatic foreground fallback.",
     "inputSchema": {
       "type": "object",
       "additionalProperties": false,

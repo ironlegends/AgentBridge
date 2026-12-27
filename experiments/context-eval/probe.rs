@@ -106,7 +106,7 @@ fn step5_catalogue_size_sample() {
             let profile = if writable { DesktopProfile::WorkspaceWrite } else { DesktopProfile::ReadOnly };
             let (router, db) = super::open_qualified(&b.db, Some(super::Workspace {
                 root: b.workspace.clone(), write_files: writable, profile
-            }), None, None, None, None, None, Sel::Unified, true, &mut supervisors).unwrap();
+            }), None, None, None, None, None, Sel::Unified, super::MissionTransport::Foreground, &mut supervisors).unwrap();
             step5_size_capture(&router, name, seq, count);
             drop(router);
             for supervisor in supervisors.iter_mut().rev() { supervisor.shutdown().unwrap(); }

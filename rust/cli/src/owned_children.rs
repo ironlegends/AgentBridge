@@ -87,6 +87,17 @@ impl OwnedChild {
         Ok(Self { process: platform::Process::spawn_with_environment(executable, arguments, cwd, environment)? })
     }
 
+    #[cfg(windows)]
+    pub(crate) fn spawn_with_desktop(executable:&Path,arguments:&[OsString],cwd:&Path,
+        environment:&BTreeMap<OsString,OsString>,desktop:&str)->io::Result<Self>{
+        if desktop.is_empty() || desktop.len()>96
+            || !desktop.bytes().all(|b|b.is_ascii_alphanumeric()||b==b'_'||b==b'-')
+            || ["Default","Winlogon","Disconnect","Screen-saver"].iter().any(|name|desktop.eq_ignore_ascii_case(name)){
+            return Err(io::Error::new(io::ErrorKind::PermissionDenied,"CUA_NAMED_DESKTOP_REQUIRED"));
+        }
+        Ok(Self{process:platform::Process::spawn_with_desktop(executable,arguments,cwd,environment,Some(desktop))?})
+    }
+
     pub(crate) fn root_pid(&self) -> u32 { self.process.root_pid() }
     /// A live membership check, not an enduring capability for a caller PID.
     #[cfg(windows)]

@@ -62,6 +62,10 @@ pub(crate) struct UnifiedSelection {
     pub browser: Option<BundleSelection>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub windows: Option<BundleSelection>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cua_interactive_app: Option<PathBuf>,
+    #[serde(default,skip_serializing_if="is_false")]
+    pub cua_interactive_foreground: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub agent_desktop: Option<DesktopSelection>,
 }
@@ -70,6 +74,8 @@ pub(crate) struct UnifiedSelection {
 pub(crate) struct NativeBundles<'a> {
     pub browser: &'a BundleSelection,
     pub windows: &'a BundleSelection,
+    pub cua_interactive_app: Option<&'a Path>,
+    pub cua_interactive_foreground: bool,
     pub agent_desktop: &'a DesktopSelection,
 }
 
@@ -93,30 +99,31 @@ impl AttemptSelection {
 pub(crate) type RemoteAttemptSelection = agent_bridge_missions::attempts::remote::RemoteScope;
 
 pub(crate) const WEB_CODE_CATALOGUE_SHA256: &str = "6ad2e8436abbabc56cd4c6558e4f42920f0332cd0aea60abd93c7907bab7d7fe";
-pub(crate) const CODE_MODE_CATALOGUE_SHA256: &str = "8059148f764dce46afffaec638a1e83b0b3715269cfc15c70725e6a827c50f8d";
-pub(crate) const RESTRICTED_CODE_MODE_CATALOGUE_SHA256: &str = "8b8cc1bf826109faf796681d4bcb51dbc601f427c6eb290a026bb89ab79e3c62";
+pub(crate) const CODE_MODE_CATALOGUE_SHA256: &str = "f7cb010733c8dd582bc33371318ba95be4e5fce00cb200a6637686fdcb16d391";
+pub(crate) const RESTRICTED_CODE_MODE_CATALOGUE_SHA256: &str = "9aa555e59f539d83031447b4559e728e71ee6fd77d3af9d35829625b17f60c79";
 pub(crate) const PORTABLE_CODE_SHA256: &str = "f3bac25a813f779404d48637f4ad588bc3da14406cb3146a5ece0eeac5fc639a";
 pub(crate) const PORTABLE_RESTRICTED_SHA256: &str = "baeabe0d3f5a8a94f47fd90529b0e45a6aad94b2fc6a8e05b76145992a7f1be3";
-pub(crate) const ORIGINAL_CATALOGUE_SHA256: &str = "7603bc547b696a3c45e4cd3f5b0b98bbf0f51c9cad66bc31f5a75ae5259c349c";
-pub(crate) const DOCUMENTED_CATALOGUE_SHA256: &str = "6e3900f3fc7d8bf58aa1cf207bbb9139978c3aa002a6aef2927d2835d54a4f81";
-pub(crate) const INVITATIONS_CATALOGUE_SHA256: &str = "29006b360dc887521c61073e4612c7a76338181c44875b06d31d3dbbed57c4f1";
+pub(crate) const ORIGINAL_CATALOGUE_SHA256: &str = "b4199b102aec12f613a341e527db321e4f432996ebaa0d97fea3a7dc4a2ba379";
+pub(crate) const DOCUMENTED_CATALOGUE_SHA256: &str = "c86f311d95ea2f99eb1f1cf265cbbbae7b3c26ff49c85f84c6d38c72703002a0";
+pub(crate) const INVITATIONS_CATALOGUE_SHA256: &str = "8e9b03956d9eb0475bf51761413e7ee9ce88cdb24c32dc5aade4fcfba085ac94";
 
-pub(crate) const RESTRICTED_ORIGINAL_CATALOGUE_SHA256: &str = "35388f7da4988dab264d255d0946192d0e2dd2ba088c60d07f6ad8fef323ee24";
-pub(crate) const RESTRICTED_DOCUMENTED_CATALOGUE_SHA256: &str = "4dcbb36c82654f713441b35eea2fe3cb7e595cc88e8f780f524283b61df421f8";
-pub(crate) const RESTRICTED_INVITATIONS_CATALOGUE_SHA256: &str = "77eb45100fb212236b7613fc27f21eb96445fb1b78062fad25c09fcc0acf02aa";
+pub(crate) const RESTRICTED_ORIGINAL_CATALOGUE_SHA256: &str = "8038479bda745b21962c0fbc348969b45a31aab1d646a9b6541f9f7ec8bce815";
+pub(crate) const RESTRICTED_DOCUMENTED_CATALOGUE_SHA256: &str = "5c6a5eb3da3d428e39875a428d34eb1d834c99d6199c542ee9012411c43728d9";
+pub(crate) const RESTRICTED_INVITATIONS_CATALOGUE_SHA256: &str = "c78929b05e64f82531edb7af9710764c43a8fc079d0a2d12d605866aa325cd1b";
 
 impl UnifiedSelection {
     pub(crate) fn native_bundles(&self) -> Result<Option<NativeBundles<'_>>, RuntimeError> {
         match (self.catalogue.is_portable(), &self.browser, &self.windows, &self.agent_desktop) {
             (true, None, None, None) => Ok(None),
             (false, Some(browser), Some(windows), Some(agent_desktop)) =>
-                Ok(Some(NativeBundles { browser, windows, agent_desktop })),
+                Ok(Some(NativeBundles { browser, windows, agent_desktop,
+                    cua_interactive_app: self.cua_interactive_app.as_deref(),cua_interactive_foreground:self.cua_interactive_foreground })),
             _ => Err("A portable selection excludes native bundles. All other selections require all three bundles.".into()),
         }
     }
 
     pub(crate) fn portable_edition(&self) -> Option<&'static str> {
-        if !self.read_batches || !self.code_mode || self.allow_import || self.mission_handoff
+        if !self.read_batches || !self.code_mode || self.allow_import || self.mission_handoff || self.cua_interactive_app.is_some()||self.cua_interactive_foreground
             || self.attempt_maintenance.is_some() || self.remote_attempts.is_some() || self.focused_mission_id.is_some() {
             return None;
         }
@@ -134,6 +141,7 @@ impl UnifiedSelection {
         self.catalogue.is_unified()
             && self.focused_mission_id.is_none()
             && !self.mission_handoff
+            && !self.cua_interactive_foreground
             && self.attempt_maintenance.is_none()
             && self.remote_attempts.is_none()
             && self.read_batches == code && self.code_mode == code
@@ -152,6 +160,16 @@ pub(crate) fn decode_selection(bytes: &[u8]) -> Result<UnifiedSelection, Runtime
     if selected.policy_version != 1 { return Err("Unsupported unified policy_version: expected 1".into()); }
     if !strict_hash(&selected.catalogue_sha256) {
         return Err("Malformed catalogue_sha256: expected 64 lowercase hex characters".into());
+    }
+    if selected.cua_interactive_foreground && (!cfg!(windows)||selected.cua_interactive_app.is_none()
+        ||!selected.catalogue.allows("desktop_ui_action")){
+        return Err("CUA_FOREGROUND_APP_APPROVAL_REQUIRED".into());
+    }
+    if let Some(path) = &selected.cua_interactive_app {
+        if !cfg!(windows) || !path.is_absolute() || path.extension().and_then(|ext| ext.to_str()).is_none_or(|ext| !ext.eq_ignore_ascii_case("exe"))
+            || path.components().any(|part| matches!(part, std::path::Component::ParentDir | std::path::Component::CurDir)) {
+            return Err("CUA_INTERACTIVE_APP_PATH_INVALID".into());
+        }
     }
     if let Some(bundles) = selected.native_bundles()? {
         if matches!(selected.catalogue_sha256.as_str(), PORTABLE_CODE_SHA256 | PORTABLE_RESTRICTED_SHA256) {
@@ -496,6 +514,8 @@ impl NativeBundles<'_> {
             bundle_root: self.windows.bundle_root.clone(),
             manifest_sha256: self.windows.manifest_sha256.clone(),
             state_root: self.windows.state_root.clone(),
+            interactive_app: self.cua_interactive_app.map(Path::to_path_buf),
+            interactive_foreground:self.cua_interactive_foreground,
         }
     }
 }
@@ -711,6 +731,29 @@ mod tests {
         let duplicate = serde_json::to_string(&valid).unwrap().replacen(
             "\"version\":1", "\"version\":1,\"version\":1",1);
         assert!(decode_selection(duplicate.as_bytes()).is_err(), "duplicate selection fields are ambiguous");
+    }
+    #[test]
+    fn cua_interactive_app_changes_the_seal_without_expanding_old_selections() {
+        let old=selection();
+        let check=|v:&Value|decode_selection(&serde_json::to_vec(v).unwrap());
+        assert_eq!(serde_json::to_value(check(&old).unwrap()).unwrap(),old);
+        let mut chosen=old.clone();
+        for invalid in ["fixture.exe","C:/apps/../fixture.exe","C:/apps/fixture.txt"] {
+            chosen["cua_interactive_app"]=json!(invalid);assert!(check(&chosen).is_err());
+        }
+        chosen["cua_interactive_foreground"]=json!(true);
+        chosen.as_object_mut().unwrap().remove("cua_interactive_app");
+        assert!(check(&chosen).is_err(),"foreground is never a stand-alone grant");
+        chosen["cua_interactive_app"]=json!("C:/apps/fixture.exe");
+        if cfg!(windows) {
+            let parsed=check(&chosen).unwrap();
+            assert_eq!(serde_json::to_value(&parsed).unwrap(),chosen);
+            assert_ne!(canonical_digest(&old).unwrap(),canonical_digest(&chosen).unwrap());
+            let passive={let mut value=chosen.clone();value.as_object_mut().unwrap().remove("cua_interactive_foreground");value};
+            assert_ne!(canonical_digest(&passive).unwrap(),canonical_digest(&chosen).unwrap());
+        } else {
+            assert!(check(&chosen).is_err());
+        }
     }
     #[test]
     fn handoff_catalogue_is_explicit_and_preserves_old_selection_bytes() {
@@ -1012,7 +1055,7 @@ mod tests {
             let mut sessions=vec![];
             let authority=crate::runtime::workstation_extension_authority(&settings).unwrap();
             let runtime=crate::runtime::unified_router(&manifest,&fix.root.join("db/core.sqlite"),None,
-                &settings,&authority,profile.clone(),&mut sessions,&mut owners).unwrap();
+                &settings,&authority,profile.clone(),crate::operation_admission::OperationAdmission::default(),&mut sessions,&mut owners).unwrap();
             let tools:Vec<_>=runtime.router.published_tools().into_iter().cloned().collect();
             manifest.verify_catalogue(&tools).unwrap();
             assert_eq!(tools.len(),count);
@@ -1075,7 +1118,7 @@ mod tests {
         let runtime = crate::runtime::unified_router(&manifest, &fix.root.join("db/core.sqlite"), None,
             &fix.root.join("settings"), &json!({}),
             crate::session_profile::ProfileControl::new(agent_bridge_desktop::DesktopProfile::FullyUnlocked),
-            &mut supervisors, &mut providers).unwrap();
+            crate::operation_admission::OperationAdmission::default(),&mut supervisors, &mut providers).unwrap();
         assert!(runtime.extension_scope.is_none() && supervisors.is_empty());
         let router = runtime.router;
         let tools: Vec<_> = router.published_tools().into_iter().cloned().collect();
@@ -1115,7 +1158,7 @@ mod tests {
         let result = crate::runtime::unified_router(&manifest, &fix.root.join("db/core.sqlite"),
             Some(Arc::new(std::sync::Mutex::new(owner))), &fix.root.join("settings"), &json!({}),
             crate::session_profile::ProfileControl::new(agent_bridge_desktop::DesktopProfile::ReadOnly),
-            &mut supervisors, &mut providers);
+            crate::operation_admission::OperationAdmission::default(),&mut supervisors, &mut providers);
         assert!(result.err().unwrap().to_string().contains("DATABASE_AUTHORITY_CHANGED"));
     }
 
@@ -1223,7 +1266,7 @@ mod tests {
             let result=crate::runtime::unified_router(&fixture.manifest,&selected,
                 shared,&fixture.root.join("settings"),&json!({}),
                 crate::session_profile::ProfileControl::new(agent_bridge_desktop::DesktopProfile::FullyUnlocked),
-                &mut supervisors,&mut providers);
+                crate::operation_admission::OperationAdmission::default(),&mut supervisors,&mut providers);
             let refused=result.err().expect("a different database must be rejected");
             assert!(refused.to_string().contains("DATABASE_AUTHORITY_CHANGED"),
                 "database mismatch must be detected before any provider attachment, including legacy Core=None: {refused}");

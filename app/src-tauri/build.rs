@@ -1,4 +1,5 @@
 const COMMANDS: &[&str] = &[
+    "check_release_update", "download_release_update",
     "get_panel_state", "save_panel_settings", "set_permission_profile",
     "initialize_local_state", "start_or_restart_gateway", "stop_gateway",
     "get_missions_snapshot", "get_mission_handoff", "get_oauth_pending", "enable_oauth_enrollment",

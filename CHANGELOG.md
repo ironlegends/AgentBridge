@@ -4,11 +4,23 @@ User-visible changes are grouped by version and dated using the UTC publication 
 
 ## [Unreleased]
 
-- The CLI and native desktop use the same outbound MCP SDK pin, rmcp 3.15.0.
-
-### Fixed
-
+- Speed up the mission and session panels by reusing the prepared handoff availability query. Each check still reads the current state and time.
 - Windows Codex reviews clear generated files after process cleanup and receipt persistence, so the next review can reuse the dedicated login. Bridge also accepts the `account/updated` notice from Codex 0.177. [#58](https://github.com/ironlegends/AgentBridge/issues/58)
+- Keep saving schedule changes after the state file grows past 8 KiB, up to the 128 KiB settings limit.
+- Refresh dashboard counters without loading mission details. Reduce repeated work in grouped project reads, Chromium observations and audit history retention.
+- Exclude cancelled subtasks from the open work listed in recurring mission handoffs.
+- Add an explicit desktop update check and verified download for Windows x64, macOS arm64 and Linux x64. Installation remains a local operator action; the update flow does not change private state or OAuth grants.
+
+- Keep the Git editor open and preserve the active draft and selection during background refreshes.
+
+## [2.11.0] - Pending publication
+
+[Candidate notes](docs/RELEASE-v2.11.0.md)
+
+- Migrate supported desktop window operations to the pinned Cua Driver 0.85.0 worker on Windows x64, Linux X11 x64 and macOS arm64. WinApp is no longer an input engine in these routes. [#194](https://github.com/ironlegends/AgentBridge/pull/194)
+- Windows Virtual Desktop leases offer observation and wait only. Scoped foreground actions require explicit local opt-in and a separate fresh observation. Linux Wayland/XWayland is refused; macOS interactive TCC and window effects remain unqualified. Desktop operation support remains experimental pending exact package qualification.
+- Windows catalogue seals change for the observation-only contract; preserve the previous manifest and reauthorize only the new reviewed selection. Portable and web-code seals are unchanged.
+- The CLI and native desktop use the same outbound MCP SDK pin, rmcp 3.15.0.
 
 ## [2.10.0] - 2026-12-15
 
@@ -77,7 +89,7 @@ See the [release notes](docs/RELEASE-v2.9.0.md) for package verification, access
 - Legacy HTTP handshakes accept matching method headers. Resource-capable views return an empty template list. [Back up audit history](docs/MCP-MODERNIZATION.md#trace-context-sep-414) before returning to 2.8.0. [#10](https://github.com/ironlegends/AgentBridge/issues/10)
 - One-shot Windows project commands now enforce the same pre-launch refusal as interactive sessions. Restricted execution remains unavailable. [#4](https://github.com/ironlegends/AgentBridge/issues/4)
 - Windows desktop leases now reject mismatched HUD replies and unconfirmed stops. A failed start withdraws local control and requests cleanup. [#3](https://github.com/ironlegends/AgentBridge/issues/3)
-- Exact window capture requires the [pinned WinApp `.3` bundle](docs/WORKSTATION-MODES.md#opt-in-to-exact-window-capture-on-windows-x64) and checks the observed process and thread. The stable bundle still refuses images. [#2](https://github.com/ironlegends/AgentBridge/issues/2)
+- Exact window capture requires the [pinned WinApp `.3` bundle](https://github.com/ironlegends/AgentBridge/blob/44ff10b6f6a69c30d4041c4d10ab654deba6cf8e/docs/WORKSTATION-MODES.md#opt-in-to-exact-window-capture-on-windows-x64) and checks the observed process and thread. The stable bundle still refuses images. [#2](https://github.com/ironlegends/AgentBridge/issues/2)
 - A pooled extension process can no longer carry browser state across OAuth callers or from HTTP into a local call. [#57](https://github.com/ironlegends/AgentBridge/issues/57)
 - Independent OAuth grants of the same app now have separate sessions and audit activity. [#54](https://github.com/ironlegends/AgentBridge/issues/54)
 - Outgoing MCP calls keep their trace ID across confirmation rounds and task requests. Each request gets a fresh span. [#111](https://github.com/ironlegends/AgentBridge/issues/111)

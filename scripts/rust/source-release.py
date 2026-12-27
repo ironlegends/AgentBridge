@@ -39,10 +39,10 @@ UNIFIED_BUILD_INPUTS = {
         "notices/DeskMCP-LICENSE")),
     *(f"native/agent-bridge-native/{name}" for name in (
         "AgentBridge.Native.csproj", "app.manifest", "Program.cs", "NativeApi.cs", "Hud.cs",
-        "THIRD-PARTY-NOTICES.md", "notices/DESKMCP-APACHE-2.0.txt",
-        "notices/WINAPP-THIRD-PARTY-NOTICES.txt", "notices/WINAPP-DEPENDENCIES.json")),
+        "THIRD-PARTY-NOTICES.md", "notices/DESKMCP-APACHE-2.0.txt")),
     "scripts/rust/package-browser-worker.py", "scripts/rust/test_package_browser_worker.py",
     "scripts/rust/package-native-tools.py",
+    "scripts/rust/prepare-cua.py",
     "scripts/rust/package-desktop.py", "scripts/rust/release_components.py",
     "scripts/rust/desktop-unix-reviews.json",
     "scripts/rust/package-desktop-unix.md",
@@ -54,10 +54,7 @@ UNIFIED_BUILD_INPUTS = {
     "scripts/rust/test_desktop_notices.py",
     "scripts/rust/repository_hygiene.py", "scripts/rust/test_repository_hygiene.py",
     "scripts/rust/legacy-reference-allowlist.json",
-    "native/winapp-patches/0001-passive-screenshot.patch", "scripts/rust/build-winapp-passive.py",
-    "native/winapp-patches/tests/PassiveCaptureContract.cs",
-    "native/winapp-patches/0002-background-post-message.patch",
-    "native/winapp-patches/tests/BackgroundMessageContract.cs",
+    "native/cua-patches/README.md",
 }
 REVIEWED_RELEASE_INPUTS = {
     ".gitattributes",
@@ -167,17 +164,25 @@ REVIEWED_RELEASE_INPUTS = {
     "licenses/rust-fallbacks/webview2-com-sys-0.39.1/WEBVIEW2-SDK-LICENSE.txt",
     "licenses/rust-fallbacks/webview2-com-sys-0.39.1/WEBVIEW2-SDK-NOTICE.txt",
     "native/agent-bridge-native/.gitattributes",
-    "native/agent-bridge-native/notices/WINAPP-BUILD-PROVENANCE.json",
     "native/agent-bridge-native/tests/fixture/NativeFixture.csproj",
-    "native/winapp-patches/.gitattributes",
-    "native/winapp-patches/0003-background-uia-autofocus.patch",
-    "native/winapp-patches/0004-exact-passive-window.patch",
-    "native/winapp-patches/build-package-pins.json",
-    "native/winapp-patches/tests/BackgroundUiaContract.cs",
-    "native/winapp-patches/tests/ExactPassiveContract.cs",
+    "native/cua-patches/0001-app-scoped-effects.patch",
+    "native/cua-patches/0001b-windows-named-desktop.patch",
+    "native/cua-patches/0001c-windows-workstation-semantic.patch",
+    "native/cua-patches/0001d-windows-approved-foreground.patch",
+    "native/cua-patches/0002-linux-agent-bridge-x11-capture.patch",
+    "native/cua-patches/0003-linux-agent-bridge-x11-controls.patch",
+    "native/cua-patches/0003b-linux-agent-bridge-x11-edit.patch",
+    "native/cua-patches/0004-macos-exact-window.patch",
+    "native/cua-patches/0004b-macos-voluntary-foreground.patch",
+    "native/cua-patches/cua-driver-linux-x64.sha256",
+    "native/cua-patches/cua-driver-macos-arm64.sha256",
+    "native/cua-patches/cua-driver-windows-x64.sha256",
+    "native/cua-patches/cua-driver-uia-windows-x64.sha256",
+    "native/cua-patches/qa/windows-window-drag-fixture.c",
+    "native/cua-patches/qa/windows-named-desktop-fixture.c",
+    "native/cua-patches/qa/windows-named-desktop.md",
     "scripts/rust/ci_scope.py",
     "scripts/rust/qualification_inventory.py",
-    "scripts/rust/test_build_winapp_passive.py",
     "scripts/rust/test_ci_scope.py",
     "scripts/rust/test_qualification_inventory.py",
 }
@@ -280,7 +285,7 @@ def read_index(repo: Path) -> list[tuple[str, str, str]]:
     return selected
 
 
-def cat_blobs(repo: Path, items: list[tuple[str, str, str]]) -> dict[str, bytes]:
+def cat_blobs(repo: Path, items: list[tuple[str, str, str]]) -> dict[str, memoryview]:
     shas = sorted({sha for _, _, sha in items})
     proc = subprocess.run(
         ["git", "-C", str(repo), "cat-file", "--batch"],
@@ -290,6 +295,7 @@ def cat_blobs(repo: Path, items: list[tuple[str, str, str]]) -> dict[str, bytes]
     if proc.returncode != 0:
         raise RuntimeError(proc.stderr.decode("utf-8", "replace").strip() or "git cat-file failed")
     buf, pos, blobs = proc.stdout, 0, {}
+    payload = memoryview(buf)
     for expected in shas:
         nl = buf.find(b"\n", pos)
         if nl < 0:
@@ -300,7 +306,7 @@ def cat_blobs(repo: Path, items: list[tuple[str, str, str]]) -> dict[str, bytes]
         end = nl + 1 + int(parts[2])
         if end >= len(buf) or buf[end:end + 1] != b"\n":
             raise RuntimeError(f"corrupt git cat-file payload: {expected}")
-        blobs[expected] = buf[nl + 1:end]
+        blobs[expected] = payload[nl + 1:end]
         pos = end + 1
     if pos != len(buf):
         raise RuntimeError("unexpected trailing data from git cat-file")
@@ -333,7 +339,7 @@ def check_conflicts(paths: list[str]) -> None:
         files_ci.add(low)
 
 
-def write_zip(dest: Path, prefix: str, entries: list[tuple[str, str, bytes]]) -> str:
+def write_zip(dest: Path, prefix: str, entries: list[tuple[str, str, memoryview]]) -> str:
     if dest.is_symlink() or dest.exists():
         raise FileExistsError(f"output already exists: {dest}")
     if dest.parent.is_symlink() or not dest.parent.is_dir():
@@ -347,7 +353,8 @@ def write_zip(dest: Path, prefix: str, entries: list[tuple[str, str, bytes]]) ->
                 zi.create_system = 3
                 zi.external_attr = (0o100755 if mode == "100755" else 0o100644) << 16
                 zf.writestr(zi, data)
-        digest = hashlib.sha256(staged.read_bytes()).hexdigest()
+        with staged.open("rb") as archive:
+            digest = hashlib.file_digest(archive, "sha256").hexdigest()
         os.link(staged, dest)
     return digest
 
@@ -370,14 +377,14 @@ def main(argv: list[str]) -> int:
     entries = [(p, m, blobs[s]) for p, m, s in items]
     by_path = {p: d for p, _, d in entries}
 
-    lic = by_path["LICENSE"].decode("utf-8", "strict")
+    lic = bytes(by_path["LICENSE"]).decode("utf-8", "strict")
     if "Apache License" not in lic or "Version 2.0" not in lic:
         raise ValueError("root LICENSE must be Apache License 2.0")
-    if not by_path["NOTICE"].decode("utf-8", "strict").strip():
+    if not bytes(by_path["NOTICE"]).decode("utf-8", "strict").strip():
         raise ValueError("NOTICE must not be empty")
     check_conflicts([p for p, _, _ in entries])
 
-    prefix = f"agent-bridge-{package_version(by_path['rust/cli/Cargo.toml'])}-rust-src"
+    prefix = f"agent-bridge-{package_version(bytes(by_path['rust/cli/Cargo.toml']))}-rust-src"
     dest = Path(args.output) if args.output else (Path(args.out_dir) / f"{prefix}.zip")
     if dest.suffix.lower() != ".zip":
         raise ValueError(f"output must end with .zip: {dest}")

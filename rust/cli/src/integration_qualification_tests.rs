@@ -98,7 +98,7 @@ fn attach(bench: &Bench) -> Attached {
     let mut supervisors=Vec::new();
     let mut providers=Vec::new();
     let runtime=unified_router(&manifest,&bench.db,None,&bench.settings,&bench.extension_authority,
-        profile.clone(),&mut supervisors,&mut providers).expect("all real providers must attach");
+        profile.clone(),crate::operation_admission::OperationAdmission::default(),&mut supervisors,&mut providers).expect("all real providers must attach");
     Attached {runtime,supervisors,providers,profile,manifest}
 }
 
@@ -149,7 +149,7 @@ fn listed_digest(attached: &Attached) -> String {
     assert_eq!(modern["result"]["tools"].as_array().unwrap(),&ordered);
     let catalogue:Vec<_>=attached.runtime.router.published_tools().into_iter().cloned().collect();
     let digest = catalogue_digest(&catalogue).unwrap();
-    let stable_digest = "7603bc547b696a3c45e4cd3f5b0b98bbf0f51c9cad66bc31f5a75ae5259c349c";
+    let stable_digest = "b4199b102aec12f613a341e527db321e4f432996ebaa0d97fea3a7dc4a2ba379";
     if attached.manifest.selection.mission_handoff {
         assert_ne!(digest, stable_digest, "new catalogue cannot inherit the stable seal");
     } else {
@@ -171,7 +171,7 @@ fn integration_real_specialized_catalogues_preserve_schemas_and_profile_gates() 
     let baseline=full.runtime.router.published_tools().into_iter().cloned().collect::<Vec<_>>();
     assert_eq!(baseline.len(),46);
     assert_eq!(catalogue_digest(&baseline).unwrap(),
-        "7603bc547b696a3c45e4cd3f5b0b98bbf0f51c9cad66bc31f5a75ae5259c349c");
+        "b4199b102aec12f613a341e527db321e4f432996ebaa0d97fea3a7dc4a2ba379");
     shutdown(full,&bench.db);
     let mut revisions=BTreeSet::new();
     for (preset,count,mutation,args) in [
@@ -245,7 +245,7 @@ fn integration_documented_unified_catalogue_preserves_operator_seal() {
 #[cfg(windows)]
 #[test]
 fn integration_recovery_edition_keeps_46_tools_and_requires_http_admission() {
-    let documented = "6e3900f3fc7d8bf58aa1cf207bbb9139978c3aa002a6aef2927d2835d54a4f81";
+    let documented = "c86f311d95ea2f99eb1f1cf265cbbbae7b3c26ff49c85f84c6d38c72703002a0";
     let mut bench = bench(false, false, |_, _| {});
     bench.selected["catalogue_sha256"] = json!(documented);
     let old = attach(&bench);
@@ -297,7 +297,7 @@ fn integration_focused_catalogue_read_search_write_and_restart() {
     })).unwrap();
     drop(db);
     let mission_id = mission["mission_id"].as_str().unwrap();
-    bench.selected["catalogue_sha256"] = json!("6e3900f3fc7d8bf58aa1cf207bbb9139978c3aa002a6aef2927d2835d54a4f81");
+    bench.selected["catalogue_sha256"] = json!("c86f311d95ea2f99eb1f1cf265cbbbae7b3c26ff49c85f84c6d38c72703002a0");
     let baseline = attach(&bench);
     let full_list = mcp(&baseline.runtime, "tools/list", json!({}));
     let full_bytes = serde_json::to_vec(&full_list).unwrap().len();
@@ -409,7 +409,7 @@ fn qualify_catalogue(os_user: bool) {
         let (runtime,profile,manifest)=(&attached.runtime,&attached.profile,&attached.manifest);
         if pass==0 {
             digest=observed;
-            assert_eq!(digest,"7603bc547b696a3c45e4cd3f5b0b98bbf0f51c9cad66bc31f5a75ae5259c349c", "old pinned catalogue must be byte-compatible");
+            assert_eq!(digest,"b4199b102aec12f613a341e527db321e4f432996ebaa0d97fea3a7dc4a2ba379", "selected observation-only catalogue must match its exact seal");
             assert!(manifest.verify_catalogue(&catalogue).is_err(),"wrong seal must fail");
             bench.selected["catalogue_sha256"]=json!(digest);
         } else {

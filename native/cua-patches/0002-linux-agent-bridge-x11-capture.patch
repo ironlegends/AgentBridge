@@ -1,0 +1,126 @@
+diff --git a/crates/platform-linux/src/capture.rs b/crates/platform-linux/src/capture.rs
+index f44d473..25891e2 100644
+--- a/crates/platform-linux/src/capture.rs
++++ b/crates/platform-linux/src/capture.rs
+@@ -968,6 +968,37 @@ fn xshm_state() -> &'static Mutex<XShmState> {
+     STATE.get_or_init(|| Mutex::new(XShmState::Uninit))
+ }
+ 
++fn local_peer_pid(conn:&x11rb::rust_connection::RustConnection)->Option<libc::pid_t>{
++    use std::os::fd::AsRawFd;
++    let mut peer:libc::ucred=unsafe{std::mem::zeroed()};
++    let mut len=std::mem::size_of_val(&peer) as libc::socklen_t;
++    let ok=unsafe{libc::getsockopt(conn.stream().as_raw_fd(),libc::SOL_SOCKET,libc::SO_PEERCRED,(&mut peer as *mut libc::ucred).cast(),&mut len)};
++    (ok==0 && len as usize==std::mem::size_of_val(&peer) && peer.pid>0).then_some(peer.pid)
++}
++
++/// Agent Bridge strict route: no window/desktop pixel fallback or overlay tricks.
++pub(crate) fn agent_bridge_exact_image(xid:u64,pid:u32)->Result<CapturedImage>{
++    use x11rb::protocol::xproto::ConnectionExt as _;
++    if crate::wayland::is_wayland(){bail!("native X11 required");}
++    // A one-shot connection releases the server grab on normal exit, panic,
++    // or the host's bounded worker timeout. No reconnect or fallback.
++    let mut session=XShmSession::connect(current_display())?;
++    let expected=std::env::var("CUA_AGENT_BRIDGE_X11_SERVER")?.parse::<libc::pid_t>()?;
++    if expected<=0 || local_peer_pid(&session.conn)!=Some(expected) {bail!("approved X11 server changed");}
++    let xid32=xid_to_window(xid)?;
++    for extension in [b"XWAYLAND".as_slice(),b"Xwayland"] {
++        if session.conn.query_extension(extension)?.reply()?.present {bail!("native X11 required");}
++    }
++    session.conn.grab_server()?.check()?;
++    let raw=(|| {
++        crate::x11::agent_bridge_window(&session.conn,xid32,pid)?;
++        session.capture_raw_offscreen(xid)?.ok_or_else(||anyhow!("composited window required"))
++    })();
++    session.conn.ungrab_server()?.check()?;
++    drop(session);
++    raw?.into_image()
++}
++
+ fn capture_via_xshm_offscreen(xid: u64) -> Option<CapturedImage> {
+     let display = current_display();
+     let mut guard = lock_mutex(xshm_state());
+diff --git a/crates/platform-linux/src/tools/get_window_state.rs b/crates/platform-linux/src/tools/get_window_state.rs
+index ba270e7..a9c03db 100644
+--- a/crates/platform-linux/src/tools/get_window_state.rs
++++ b/crates/platform-linux/src/tools/get_window_state.rs
+@@ -23,6 +23,26 @@ use crate::routes::LinuxCapture as _;
+ 
+ // ── get_window_state ─────────────────────────────────────────────────────────
+ 
++async fn agent_bridge_window_image(args:&Value)->ToolResult{
++    use base64::{engine::general_purpose::STANDARD as B64,Engine as _};
++    use cua_driver_core::protocol::Content;
++    let refuse=||ToolResult::error("Cua strict route requires a locally approved composited X11 window");
++    let Some(pid)=args["pid"].as_u64().and_then(|n|u32::try_from(n).ok()).filter(|n|*n>0) else{return refuse()};
++    let Some(xid)=args["window_id"].as_u64().filter(|n|*n>0) else{return refuse()};
++    let Some(edge)=args["max_image_dimension"].as_u64().filter(|n|(1..=768).contains(n)) else{return refuse()};
++    if args["include_accessibility_tree"]!=false || args["include_screenshot"]!=true
++        || args.get("screenshot_out_file").is_some() {return refuse();}
++    let image=tokio::task::spawn_blocking(move||crate::capture::agent_bridge_exact_image(xid,pid)?
++        .encode(edge as u32,ScreenshotEncoding::Png)).await;
++    let Ok(Ok((png,width,height)))=image else{return refuse()};
++    ToolResult{
++        content:vec![Content::image_png(B64.encode(png))],
++        structured_content:Some(json!({"window_id":xid,"pid":pid,"screenshot_width":width,"screenshot_height":height,
++            "screenshot_frame_valid":true,"screenshot_mime_type":"image/png","agent_bridge_capture":"x11-composite-exact"})),
++        ..ToolResult::default()
++    }
++}
++
+ /// The largest window screenshot delivered as-is. The Anthropic API downsizes
+ /// any image above ~1.15 megapixels before the model sees it, so a 1568x861
+ /// PNG reached the model as ~1447x795 while the driver still mapped its x/y
+@@ -757,6 +777,9 @@ impl Tool for GetWindowStateTool {
+     }
+ 
+     async fn invoke(&self, args: Value) -> ToolResult {
++        if std::env::var_os("CUA_AGENT_BRIDGE_SEMANTIC_ONLY").is_some_and(|v| v=="1") {
++            return agent_bridge_window_image(&args).await;
++        }
+         let display_only = match cua_driver_core::window_state_view::display_only(&args) {
+             Ok(display_only) => display_only,
+             Err(refusal) => return refusal,
+diff --git a/crates/platform-linux/src/x11/mod.rs b/crates/platform-linux/src/x11/mod.rs
+index ac7ec8c..5e42b9d 100644
+--- a/crates/platform-linux/src/x11/mod.rs
++++ b/crates/platform-linux/src/x11/mod.rs
+@@ -890,6 +890,38 @@ impl<'c> OwnerResolver<'c> {
+     }
+ }
+ 
++/// Called on the same local connection while it owns the server grab. XRes,
++/// never the app-supplied _NET_WM_PID, attributes every drawable.
++pub(crate) fn agent_bridge_window(conn: &RustConnection, window: Window, pid: u32) -> Result<()> {
++    let resolver=OwnerResolver::new(conn);
++    let geometry=conn.get_geometry(window)?.reply()?;
++    let attributes=conn.get_window_attributes(window)?.reply()?;
++    if window==geometry.root || attributes.class!=WindowClass::INPUT_OUTPUT
++        || attributes.map_state!=MapState::VIEWABLE || attributes.override_redirect
++        || geometry.width==0 || geometry.height==0 || geometry.width>4096 || geometry.height>4096 {
++        anyhow::bail!("approved window unavailable");
++    }
++    let mut focused=conn.get_input_focus()?.reply()?.focus;
++    for _ in 0..32 {
++        if focused==window {break;}
++        if focused<=1 || focused==geometry.root || resolver.xres_pid(focused)!=Some(pid) {
++            anyhow::bail!("approved window no longer foreground");
++        }
++        focused=conn.query_tree(focused)?.reply()?.parent;
++    }
++    if focused!=window {anyhow::bail!("approved window no longer foreground");}
++    let mut remaining=vec![window];
++    let mut visited=0;
++    while let Some(child)=remaining.pop() {
++        if resolver.xres_pid(child)!=Some(pid) { anyhow::bail!("unapproved drawable"); }
++        visited+=1;
++        let tree=conn.query_tree(child)?.reply()?;
++        if remaining.len()+visited+tree.children.len()>96 { anyhow::bail!("window drawable limit"); }
++        remaining.extend(tree.children);
++    }
++    Ok(())
++}
++
+ /// `WM_CLIENT_MACHINE`, `None` when unset. Errors when the window is gone.
+ fn get_client_machine(conn: &RustConnection, window: Window) -> Result<Option<String>> {
+     let reply = conn

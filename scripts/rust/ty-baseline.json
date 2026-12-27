@@ -143,32 +143,6 @@
         "lineCount": 1
       }
     ],
-    "scripts/rust/test_build_winapp_passive.py": [
-      {
-        "rule": "invalid-argument-type",
-        "startColumn": 40,
-        "endColumn": 44,
-        "lineCount": 1
-      },
-      {
-        "rule": "missing-union-attribute",
-        "startColumn": 0,
-        "endColumn": 11,
-        "lineCount": 1
-      },
-      {
-        "rule": "missing-union-attribute",
-        "startColumn": 0,
-        "endColumn": 23,
-        "lineCount": 1
-      },
-      {
-        "rule": "missing-union-attribute",
-        "startColumn": 16,
-        "endColumn": 28,
-        "lineCount": 1
-      }
-    ],
     "scripts/rust/test_desktop_notices.py": [
       {
         "rule": "invalid-argument-type",

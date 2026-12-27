@@ -808,7 +808,26 @@ declare namespace AgentBridgeUI {
     summary?: string;
   }
 
+  interface ReleaseUpdateOffer {
+    version: string;
+    target: string;
+    name: string;
+    bytes: number;
+    sha256: string;
+    source_commit: string;
+    source_tree: string;
+    core_schema_version: number;
+    metadata_sha256: string;
+  }
+
+  interface ReleaseUpdateDownload {
+    directory: string;
+    instructions: string;
+  }
+
   interface TauriCommandMap {
+    check_release_update: { args: undefined; result: ReleaseUpdateOffer | null };
+    download_release_update: { args: { offer: ReleaseUpdateOffer }; result: ReleaseUpdateDownload };
     get_panel_state: {
       args: undefined;
       result: PanelState;

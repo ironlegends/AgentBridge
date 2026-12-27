@@ -40,6 +40,10 @@ VERSION = re.compile(r"[0-9]+\.[0-9]+\.[0-9]+(?:-(?:alpha|beta|rc)\.[0-9]+)?\Z")
 SMOKE_SECONDS = 60
 CLI_VERSION_SECONDS = 10
 REVIEW_MATRIX = "scripts/rust/desktop-unix-reviews.json"
+CUA_LINUX_PIN = "native/cua-patches/cua-driver-linux-x64.sha256"
+CUA_MAC_PIN = "native/cua-patches/cua-driver-macos-arm64.sha256"
+CUA_RUNTIME = Path("cua-runtime/cua-driver")
+CUA_NOTICES = COMMON.CUA_NOTICE_PINS
 
 
 def run(*args, **kwargs):
@@ -229,20 +233,35 @@ def linux_layout(repo: Path, stage: Path) -> tuple[Path, Path]:
     return stage / LINUX_BIN, stage / LINUX_DOC
 
 
-def linux_dependencies(temp: Path, binaries: Path) -> str:
+def stage_unix_cua(repo: Path, source: Path, binaries: Path, docs: Path, target: str) -> Path:
+    if target not in ("x86_64-unknown-linux-gnu", "aarch64-apple-darwin"):
+        raise ValueError("unsupported Unix Cua target")
+    for relative, (data, mode) in COMMON.cua_payload(repo, source, target, CUA_NOTICES).items():
+        if relative.startswith("cua-runtime/"):
+            put(binaries / relative, data, mode)
+        else:
+            put(docs / "cua" / Path(relative).name, data, mode)
+    driver = binaries / CUA_RUNTIME
+    if target.endswith("darwin"):
+        run("/usr/bin/codesign", "--verify", "--strict", driver)
+    return driver
+
+
+def linux_dependencies(temp: Path, binaries: Path, cua: Path | None = None) -> str:
     # Ask dpkg about the actual linked ELF images, rather than maintaining a
     # duplicate list of GTK/WebKit/glibc SONAMEs. AppIndicator is dlopen'ed.
     control = (f"Source: {DEB_PACKAGE}\nSection: devel\nPriority: optional\n"
                "Maintainer: Agent Bridge contributors\n\n"
                f"Package: {DEB_PACKAGE}\nArchitecture: amd64\nDescription: Agent Bridge desktop\n")
     put(temp / "debian/control", control.encode())
-    for binary in (binaries / APP, binaries / CLI):
+    inputs = [binaries / APP, binaries / CLI] + ([cua] if cua else [])
+    for binary in inputs:
         dynamic = text("readelf", "-d", binary)
         if re.search(r"\((?:RPATH|RUNPATH)\)", dynamic) or re.search(r"\(NEEDED\).*\[[^\]]*/", dynamic):
             raise ValueError("ELF carries a nonportable dynamic-library search path")
     dep_env = {"PATH": "/usr/bin:/bin", "LANG": "C", "HOME": str(Path.home())}
     output = text("dpkg-shlibdeps", "-O", "-l/usr/lib/x86_64-linux-gnu",
-                  f"-e{binaries / APP}", f"-e{binaries / CLI}", cwd=temp, env=dep_env)
+                  *(f"-e{binary}" for binary in inputs), cwd=temp, env=dep_env)
     match = re.fullmatch(r"shlibs:Depends=([^\r\n]+)\n?", output)
     if not match:
         raise ValueError("dpkg-shlibdeps did not produce one dependency field")
@@ -387,13 +406,13 @@ def linux_probe(binary: Path) -> dict:
             terminate(wm)
 
 
-def companion_version(binary: Path, version: str, env: dict[str, str]) -> dict:
+def companion_version(binary: Path, version: str, env: dict[str, str], name: str = CLI) -> dict:
     # Invoke the exact extracted companion, never a PATH lookup or build-tree CLI.
-    expected = f"{CLI} {version}\n".encode("ascii")
+    expected = f"{name} {version}\n".encode("ascii")
     result = run(binary, "--version", cwd=binary.parent, env=env, stdin=subprocess.DEVNULL,
                  capture_output=True, timeout=CLI_VERSION_SECONDS)
     if result.stdout != expected:
-        raise ValueError("extracted companion --version differs from Cargo package identity")
+        raise ValueError(f"extracted {name} --version differs from the expected package identity")
     return {"result": "pass", "method": "extracted companion --version", "exit_code": result.returncode,
             "stdout": result.stdout.decode("ascii"), "binary_sha256": COMMON.sha256_file(binary)}
 
@@ -440,13 +459,15 @@ def qualify(temp: Path, binary: Path, companion: Path, version: str, mac: bool) 
             "binary_sha256": COMMON.sha256_file(binary), "os": platform.platform()}
 
 
-def standalone_cli(archive, binary, binary_sha, docs, files, index, roots):
+def standalone_cli(archive, binary, binary_sha, docs, files, index, roots, cua=None):
     """Reuse the qualified companion, including the macOS ad-hoc signature."""
     prefix = RES.relative_path(archive.name.removesuffix(".tar.gz"))
     data = binary.read_bytes()
     if COMMON.sha256_bytes(data) != binary_sha:
         raise ValueError("qualified companion changed")
     manifest = {**index, "binary": {**index["binary"], "sha256": binary_sha}}
+    if cua:
+        manifest["cua_runtime"] = {path: COMMON.sha256_bytes(data) for path, (data, _) in cua.items()}
     payload = {**files, "notices/index.json": (json.dumps(manifest, indent=2) + "\n").encode()}
     for crate in index["packages"]:
         for notice in crate["notices"]:
@@ -460,6 +481,8 @@ def standalone_cli(archive, binary, binary_sha, docs, files, index, roots):
     entries = [COMMON.ArchiveEntry(f"{prefix}/{CLI}", data, 0o755)]
     entries.extend(COMMON.ArchiveEntry(f"{prefix}/{path}", content, 0o644)
                    for path, content in sorted(payload.items()))
+    entries.extend(COMMON.ArchiveEntry(f"{prefix}/{path}", content, mode)
+                   for path, (content, mode) in sorted((cua or {}).items()))
     COMMON.assert_no_private_content(((e.arcname, e.data) for e in entries), roots)
     COMMON.write_targz_archive(archive, entries)
     compressed = archive.read_bytes()
@@ -479,6 +502,8 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     parser.add_argument("--repo", type=Path, required=True)
     parser.add_argument("--out-dir", type=Path, required=True)
     parser.add_argument("--rust-stdlib-notice")
+    parser.add_argument("--linux-cua-dir", type=Path, help="Pinned Linux x64 Cua runtime input.")
+    parser.add_argument("--mac-cua-dir", type=Path, help="Pinned macOS arm64 Cua runtime input.")
     parser.add_argument("--standalone-cli", action="store_true",
                         help="Also package the qualified CLI companion as a standalone .tar.gz.")
     parser.add_argument("--release-channel", choices=COMMON.RELEASE_CHANNELS, default="development",
@@ -492,6 +517,13 @@ def main(argv: list[str]) -> int:
     if os.getuid() == 0 or os.geteuid() != os.getuid():
         raise ValueError("qualification requires an ordinary disposable runner user, never root")
     mac = target.endswith("darwin")
+    cua_dir = args.mac_cua_dir if mac else args.linux_cua_dir
+    if (args.linux_cua_dir if mac else args.mac_cua_dir) is not None:
+        raise ValueError("Cua input does not match the host target")
+    if cua_dir is None and args.release_channel == "stable":
+        raise ValueError("stable Unix packaging requires the qualified Cua runtime")
+    if cua_dir is not None and not cua_dir.is_absolute():
+        raise ValueError("Cua staging requires an absolute input directory")
     if not args.out_dir.is_absolute() or args.out_dir.is_symlink() or args.repo.is_symlink():
         raise ValueError("use an absolute output directory and a plain repository directory")
     repo, output = args.repo.resolve(strict=True), args.out_dir.resolve(strict=True)
@@ -548,10 +580,20 @@ def main(argv: list[str]) -> int:
             stage, unpack, publish = (temp / item for item in ("stage", "unpacked", "publish"))
             for path in (stage, unpack, publish):
                 path.mkdir()
+            cua = None
             if mac:
                 app, binaries, docs = mac_layout(repo, stage, version)
             else:
                 binaries, docs = linux_layout(repo, stage)
+            env.pop("AGENT_BRIDGE_CUA_MAC_ARM64_SHA256", None)
+            if cua_dir is not None:
+                cua = stage_unix_cua(repo, cua_dir, binaries, docs, target)
+                cua_sha = COMMON.require_regular_file(repo / (CUA_MAC_PIN if mac else CUA_LINUX_PIN),
+                                                       "Cua pin", 66).decode("ascii").strip()
+                if COMMON.sha256_file(cua) != cua_sha:
+                    raise ValueError("staged Cua driver differs from its pin")
+                if mac:
+                    env["AGENT_BRIDGE_CUA_MAC_ARM64_SHA256"] = cua_sha
             for filename, data in root_files.items():
                 put(docs / filename, data)
             put(docs / COMMON.RUST_STDLIB_NOTICE_ARCNAME, stdlib)
@@ -588,7 +630,7 @@ def main(argv: list[str]) -> int:
                 mac_sign(app, binaries)
                 archive = publish / (name + ".zip")
             else:
-                depends = linux_dependencies(temp, binaries)
+                depends = linux_dependencies(temp, binaries, cua)
                 put(docs / "copyright", root_files["NOTICE"] + b"\n\n" + root_files["LICENSE"] +
                     b"\nThird-party license texts and source notices are in notices/.\n")
                 put(docs / "SYSTEM-RUNTIMES.txt", ("Shared libraries are supplied by Ubuntu, not redistributed.\n"
@@ -602,6 +644,8 @@ def main(argv: list[str]) -> int:
             records = snapshot(stage)
             roots = [Path.home(), repo, output, temp, sysroot,
                      Path(env.get("CARGO_HOME", Path.home() / ".cargo"))]
+            if cua_dir is not None:
+                roots.append(cua_dir.resolve())
             COMMON.assert_no_private_content(itertools.chain(
                 ((name, (stage / name).read_bytes()) for name in records),
                 (("embedded " + path.name, path.read_bytes()) for path in embedded)), roots)
@@ -627,13 +671,31 @@ def main(argv: list[str]) -> int:
                     raise ValueError("ELF artifact bytes changed during packaging")
             smoke = qualify(temp / "smoke", unpack / binary_rel / APP, unpack / binary_rel / CLI,
                             version, mac)
+            components = {"windows_automation": "not included or qualified"}
+            cua_entries = {}
+            if cua is not None:
+                driver = unpack / cua.relative_to(stage)
+                _, data = COMMON.verify_binary(driver, target, CUA_RUNTIME.name)
+                if COMMON.sha256_bytes(data) != cua_sha:
+                    raise ValueError("Cua driver changed during packaging or signing")
+                cua_env = smoke_env(temp / "cua-smoke") | {"DO_NOT_TRACK": "1", "CUA_DRIVER_RS_TELEMETRY_ENABLED": "false"}
+                smoke["cua"] = companion_version(driver, "0.85.0", cua_env, CUA_RUNTIME.name)
+                if smoke["cua"]["binary_sha256"] != cua_sha:
+                    raise ValueError("Cua version probe used different bytes")
+                cua_entries[CUA_RUNTIME.as_posix()] = (data, 0o755)
+                for notice, pin in CUA_NOTICES.items():
+                    data = (unpack / docs.relative_to(stage) / "cua" / notice).read_bytes()
+                    if COMMON.sha256_bytes(data) != pin:
+                        raise ValueError("Cua notices changed during packaging")
+                    cua_entries["notices/cua/" + notice] = (data, 0o644)
+                components["cua"] = {"target": target, "sha256": cua_sha}
             extra = {}
             if args.standalone_cli:
                 cli_archive = publish / (name.replace(DEB_PACKAGE, CLI, 1) + ".tar.gz")
                 extra["standalone_cli"] = standalone_cli(
                     cli_archive, unpack / binary_rel / CLI, identities[CLI]["packaged_sha256"],
                     unpack / docs.relative_to(stage), {**root_files, COMMON.RUST_STDLIB_NOTICE_ARCNAME: stdlib},
-                    cli_index, roots)
+                    cli_index, roots, cua_entries)
             if (snapshot(unpack) != records or COMMON.sha256_file(archive) != archive_sha
                     or args.standalone_cli and COMMON.sha256_file(cli_archive) != extra["standalone_cli"]["sha256"]
                     or snapshot(stage) != records or DESKTOP.git_identity(repo) != source
@@ -648,7 +710,7 @@ def main(argv: list[str]) -> int:
                        "archive": archive.name, "sha256": archive_sha, "smoke": smoke, **extra,
                        "release_status": "candidate",
                        "distribution": "ad-hoc signed, not notarized" if mac else "unsigned local Debian package",
-                       "components": {"windows_automation": "not included or qualified"},
+                       "components": components,
                        "files": [{"path": name, "mode": oct(mode), "bytes": size, "sha256": sha}
                                  for name, (mode, size, sha) in records.items()]}
             DESKTOP.write_json(publish / "receipt.json", receipt)

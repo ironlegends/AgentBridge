@@ -1,0 +1,22 @@
+name: Feature request
+description: Suggest one focused capability or platform improvement.
+title: "[Area] "
+labels: [enhancement]
+body:
+  - type: markdown
+    attributes:
+      value: Replace Area with the affected area. Search existing issues and pull requests first. Do not include private information or request a security bypass.
+  - type: textarea
+    id: need
+    attributes:
+      label: What are you trying to do?
+      description: Describe the user need or current limitation, not just the proposed implementation.
+    validations:
+      required: true
+  - type: textarea
+    id: outcome
+    attributes:
+      label: What would a successful result look like?
+      description: Include affected platforms and any explicit local consent or safety constraints.
+    validations:
+      required: true

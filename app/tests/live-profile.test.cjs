@@ -84,17 +84,8 @@ function matches(el, selector) {
 }
 
 function createUi({ events = true } = {}) {
-  const elements = [];
-  const byId = new Map();
-  for (const tag of html.matchAll(/<[a-z][\w-]*\b([^<>]*)>/gi)) {
-    const attributes = {};
-    for (const attribute of tag[1].matchAll(/([:\w-]+)(?:="([^"]*)")?/g)) {
-      attributes[attribute[1]] = attribute[2] ?? "";
-    }
-    const el = new Element(attributes);
-    elements.push(el);
-    if (attributes.id) byId.set(attributes.id, el);
-  }
+  const elements = parseElements(html);
+  const byId = new Map(elements.filter((el) => el.id).map((el) => [el.id, el]));
   const all = () => elements.flatMap((el) => [el, ...el.children]);
   const select = (selector) => all().filter((el) => matches(el, selector));
   const document = {
@@ -109,6 +100,7 @@ function createUi({ events = true } = {}) {
   let nextTimer = 0;
   const timers = new Map();
   const openedUrls = [];
+  const openedPaths = [];
   const clipboard = [];
   const eventHandlers = new Map();
   let hiddenWindows = 0;
@@ -119,7 +111,7 @@ function createUi({ events = true } = {}) {
     document,
     window: { __TAURI__: {
       core: { invoke }, window: { getCurrentWindow: () => ({ hide: async () => { hiddenWindows++; } }) },
-      opener: { openUrl: async (url) => { openedUrls.push(url); } },
+      opener: { openUrl: async (url) => { openedUrls.push(url); }, openPath: async (path) => { openedPaths.push(path); } },
       event: events ? { listen: async (name, handler) => { eventHandlers.set(name, handler); return () => eventHandlers.delete(name); } } : undefined,
     } },
     navigator: { clipboard: { writeText: async (value) => { clipboard.push(value); } } },
@@ -133,6 +125,7 @@ function createUi({ events = true } = {}) {
   return {
     calls,
     openedUrls,
+    openedPaths,
     clipboard,
     hiddenWindows: () => hiddenWindows,
     emit: async (name, payload) => {
@@ -767,7 +760,7 @@ test("attached stop-only sessions stop without closing the desktop window", asyn
 test("a stopped supervised workstation can be started while its mode remains disconnected", async () => {
   const ui = await ready(supervisedPanel({ live: false }));
   assert.equal(ui.el("powerBtn").disabled, false);
-  assert.match(ui.el("powerBtn").textContent, /start/i);
+  assert.equal(ui.el("powerBtn").textContent, "Start Bridge");
   assert.ok(ui.buttons().every((button) => button.disabled));
   const starting = ui.el("powerBtn").fire("click");
   assert.equal(ui.el("powerBtn").textContent, "Starting Bridge…");
@@ -899,7 +892,7 @@ test("an old poll cannot overwrite a successful attached stop", async () => {
   await stopping;
   await ui.settle(oldPoll, supervisedPanel());
   await polling;
-  assert.match(ui.el("powerBtn").textContent, /start/i);
+  assert.equal(ui.el("powerBtn").textContent, "Start Bridge");
   assert.equal(ui.el("stopBtn").disabled, true);
 });
 
@@ -910,7 +903,7 @@ test("tray state events supersede in-flight polls and mode responses", async () 
   await ui.emit("workstation-state", supervisedPanel({ live: false }));
   await ui.settle(oldPoll, supervisedPanel());
   await polling;
-  assert.match(ui.el("powerBtn").textContent, /start/i);
+  assert.equal(ui.el("powerBtn").textContent, "Start Bridge");
   await ui.emit("workstation-state", supervisedPanel());
   const changing = ui.button("read-only").fire("click");
   const profileCall = ui.pending("set_permission_profile");
@@ -919,7 +912,7 @@ test("tray state events supersede in-flight polls and mode responses", async () 
   await ui.settle(ui.pending("get_panel_state"), supervisedPanel({ live: false }));
   await changing;
   assert.deepEqual(ui.active(), []);
-  assert.match(ui.el("powerBtn").textContent, /start/i);
+  assert.equal(ui.el("powerBtn").textContent, "Start Bridge");
   assert.equal(ui.hiddenWindows(), 0);
 });
 
@@ -1641,6 +1634,14 @@ test("settings diagnostics renders extension server status states and escapes va
   assert.doesNotMatch(html, /<srv>|timeout<&>/);
 });
 
+async function probeExtension(ui, data, server, report) {
+  const probe = ui.select('[data-ext-test="' + server + '"]')[0].fire("click");
+  await ui.settle(ui.pending("test_extension_connection"), report);
+  await ui.settle(ui.pending("get_oauth_pending"), { configured: true, pending: [] });
+  await ui.settle(ui.pending("get_panel_state"), data);
+  await probe;
+}
+
 test("extension Reload button invokes reload_extensions and resets stale probes", async () => {
   const data = extensionPanel(null, {
     servers: [{ id: "enabled_srv", enabled: true, endpoint: "https://mcp.example.invalid/api" }],
@@ -1648,6 +1649,9 @@ test("extension Reload button invokes reload_extensions and resets stale probes"
   });
   const ui = await ready(data);
   await showApprovals(ui, data);
+  await probeExtension(ui, data, "enabled_srv", { ok: true, status: "ok", latency_ms: 8 });
+  assert.match(ui.el("approvalsBody").innerHTML, /Check OK · 8 ms/);
+
   const reloadBtn = ui.select("[data-ext-reload]")[0];
   assert.ok(reloadBtn);
   assert.equal(reloadBtn.disabled, false);
@@ -1661,6 +1665,7 @@ test("extension Reload button invokes reload_extensions and resets stale probes"
   await ui.settle(ui.pending("get_oauth_pending"), { configured: true, pending: [] });
   await ui.settle(ui.pending("get_panel_state"), data);
   await reload;
+  assert.doesNotMatch(ui.el("approvalsBody").innerHTML, /Check OK/);
   assert.match(ui.el("toast").textContent, /Extensions reloaded \(1 server\(s\) · gen 2\)/);
 });
 
@@ -1677,18 +1682,10 @@ test("extension Check OK clears when server becomes disabled or config changes, 
   const ui = await ready(dataOne);
   await showApprovals(ui, dataOne);
 
-  const probe = ui.select('[data-ext-test="srv_alpha"]')[0].fire("click");
-  await ui.settle(ui.pending("test_extension_connection"), {
-    ok: true,
-    status: "ok",
-    latency_ms: 12,
-    protocol_version: "2026-07-28",
-    config_sha256: shaOne,
-    generation: 1,
+  await probeExtension(ui, dataOne, "srv_alpha", {
+    ok: true, status: "ok", latency_ms: 12, protocol_version: "2026-07-28",
+    config_sha256: shaOne, generation: 1,
   });
-  await ui.settle(ui.pending("get_oauth_pending"), { configured: true, pending: [] });
-  await ui.settle(ui.pending("get_panel_state"), dataOne);
-  await probe;
   assert.match(ui.el("approvalsBody").innerHTML, /Check OK · 12 ms/);
 
   // 1. Server disabled -> Check OK must disappear immediately on approvals refresh.
@@ -1710,17 +1707,9 @@ test("extension Check OK clears when server becomes disabled or config changes, 
   await ui.settle(ui.pending("get_oauth_pending"), { configured: true, pending: [] });
   await ui.settle(ui.pending("get_panel_state"), dataOne);
   await refreshOne;
-  const probe2 = ui.select('[data-ext-test="srv_alpha"]')[0].fire("click");
-  await ui.settle(ui.pending("test_extension_connection"), {
-    ok: true,
-    status: "ok",
-    latency_ms: 15,
-    config_sha256: shaOne,
-    generation: 1,
+  await probeExtension(ui, dataOne, "srv_alpha", {
+    ok: true, status: "ok", latency_ms: 15, config_sha256: shaOne, generation: 1,
   });
-  await ui.settle(ui.pending("get_oauth_pending"), { configured: true, pending: [] });
-  await ui.settle(ui.pending("get_panel_state"), dataOne);
-  await probe2;
   assert.match(ui.el("approvalsBody").innerHTML, /Check OK · 15 ms/);
 
   const dataReplaced = extensionPanel(null, {
@@ -2379,6 +2368,22 @@ test("Git reload discards stale diff replies and detached mutation controls", as
 });
 
 
+test("Git preserves edits made while a background refresh fails", async () => {
+  const ui = await ready(nativePanel("workspace-write"));
+  const data = { ok: true, can_write: true, project: "C:/project", branch: "main", changes: [], checkpoints: [] };
+  await ui.el("changesNavBtn").fire("click");
+  await ui.settle(ui.pending("get_git_overview"), data);
+  const refresh = ui.runTimer(3000);
+  ui.select('[id="gitCommitMsg"]')[0].value = "Typed while waiting";
+  await ui.settle(ui.pending("get_git_overview"), { ok: false, error: "Unavailable" });
+  await refresh;
+  assert.match(ui.el("changesBody").innerHTML, /Repository unavailable/);
+  const retry = ui.el("refreshChangesBtn").fire("click");
+  await ui.settle(ui.pending("get_git_overview"), data);
+  await retry;
+  assert.equal(ui.select('[id="gitCommitMsg"]')[0].value, "Typed while waiting");
+});
+
 test("Git passive refresh discards completed and pending diffs even with identical status", async () => {
   const ui = await ready(nativePanel("workspace-write"));
   const data = { ok: true, can_write: true, project: "C:/project", branch: "main",
@@ -2391,10 +2396,15 @@ test("Git passive refresh discards completed and pending diffs even with identic
   assert.match(ui.el("changesBody").innerHTML, /old bytes/);
   const waiting = ui.select('[data-git-diff="other.txt"]')[0].fire("click");
   const late = ui.pending("get_git_diff");
+  const body = ui.el("changesBody");
+  body.querySelector(".adv-details").open = true;
+  ui.select('[id="gitCommitMsg"]')[0].value = "Work in progress";
   const refresh = ui.runTimer(3000);
   assert.doesNotMatch(ui.el("changesBody").innerHTML, /old bytes|Loading diff/);
   await ui.settle(ui.pending("get_git_overview"), data);
   await refresh;
+  assert.equal(body.querySelector(".adv-details").open, true);
+  assert.equal(ui.select('[id="gitCommitMsg"]')[0].value, "Work in progress");
   await ui.settle(late, { diff: "late bytes" });
   await waiting;
   assert.doesNotMatch(ui.el("changesBody").innerHTML, /old bytes|late bytes/);
@@ -2558,4 +2568,36 @@ test("Approvals names generic OAuth clients and marks declared names as not veri
     );
     assert.ok(blocks[i].includes("<code>" + oauth.pending[i].id + "</code>"), "Missing request ID for " + expected[i].label);
   }
+});
+
+
+test("release update stages only the checked release and never installs or opens it automatically", async () => {
+  const ui = await ready();
+  const updates = () => ui.calls.filter(({ command }) => ["check_release_update", "download_release_update"].includes(command));
+  assert.equal(updates().length, 0);
+  const btn = ui.el("releaseUpdateBtn");
+  const check = btn.fire("click");
+  assert.equal(btn.disabled, true);
+  await btn.fire("click");
+  assert.equal(updates().length, 1);
+  const offer = { version: "2.12.0", target: "x86_64-pc-windows-msvc", name: "agent-bridge-2.12.0-windows-x64-aaaaaaaaaaaa.zip",
+    bytes: 123456, sha256: "c".repeat(64), source_commit: "a".repeat(40), source_tree: "b".repeat(40),
+    core_schema_version: 8, metadata_sha256: "d".repeat(64) };
+  await ui.settle(ui.pending("check_release_update"), offer);
+  await check;
+  assert.equal(btn.textContent, "Download update");
+  assert.match(ui.el("releaseUpdateState").textContent, /2\.12\.0/);
+  assert.equal(updates().length, 1);
+  const download = btn.fire("click");
+  const call = ui.pending("download_release_update");
+  assert.equal(JSON.stringify(call.args.offer), JSON.stringify(offer));
+  await ui.settle(call, { directory: "C:/private/update-fixture", instructions: "Quit Agent Bridge, then verify and install the downloaded package." });
+  await download;
+  assert.equal(btn.textContent, "Open update folder");
+  assert.deepEqual(ui.openedPaths, []);
+  assert.ok(!ui.calls.some(({ command }) => command === "quit_app"));
+  assert.match(ui.el("releaseUpdateState").textContent, /Quit Agent Bridge/);
+  await btn.fire("click");
+  assert.deepEqual(ui.openedPaths, ["C:/private/update-fixture"]);
+  assert.equal(updates().length, 2);
 });

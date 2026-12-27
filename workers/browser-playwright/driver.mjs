@@ -665,6 +665,11 @@ export class OwnedPlaywrightDriver {
             page_id: selected.id
         };
     }
+    async observationPage(port, selected, timeout) {
+        const pages = await this.listPages(port, timeout);
+        const title = pages.find(row=>row.page_id === selected.id)?.title ?? '';
+        return { page_id: selected.id, pages, url: selected.page.url(), title };
+    }
     async find(port, pageId, options) {
         const timeout = boundedTimeout(options.timeout_ms, 5000);
         const maxResults = options.max_results ?? 20;
@@ -673,10 +678,7 @@ export class OwnedPlaywrightDriver {
         if (state.dialogs.has(selected.id)) throw this.pendingDialogError(selected.id);
         const accessibility = await this.accessibilityState(selected.page, timeout, true);
         return {
-            page_id: selected.id,
-            pages: await this.listPages(port, timeout),
-            url: selected.page.url(),
-            title: await selected.page.title().catch(()=>''),
+            ...await this.observationPage(port, selected, timeout),
             matches: findAriaTree(accessibility.tree, options.query, options.case_sensitive === true, maxResults),
             state_token: accessibility.token
         };
@@ -712,14 +714,14 @@ export class OwnedPlaywrightDriver {
         const text = (await page.locator('body').innerText({
             timeout
         }).catch(()=>'')).slice(0, maxText);
-        const viewport = await page.evaluate(()=>({
-                width: window.innerWidth,
-                height: window.innerHeight
-            }));
-        const pageSize = await page.evaluate(()=>({
-                width: Math.max(document.documentElement?.scrollWidth ?? 0, document.body?.scrollWidth ?? 0, window.innerWidth),
-                height: Math.max(document.documentElement?.scrollHeight ?? 0, document.body?.scrollHeight ?? 0, window.innerHeight)
-            }));
+        const { viewport, pageSize } = await page.evaluate(()=>{
+            const viewport = { width: window.innerWidth, height: window.innerHeight };
+            const pageSize = {
+                width: Math.max(document.documentElement?.scrollWidth ?? 0, document.body?.scrollWidth ?? 0, viewport.width),
+                height: Math.max(document.documentElement?.scrollHeight ?? 0, document.body?.scrollHeight ?? 0, viewport.height)
+            };
+            return { viewport, pageSize };
+        });
         let png;
         if (options.screenshot !== false) {
             const width = options.full_page === true ? pageSize.width : viewport.width;
@@ -743,10 +745,7 @@ export class OwnedPlaywrightDriver {
             png = data;
         }
         return {
-            page_id: selected.id,
-            pages: await this.listPages(port, timeout),
-            url: page.url(),
-            title: await page.title().catch(()=>''),
+            ...await this.observationPage(port, selected, timeout),
             text,
             viewport,
             page_size: pageSize,

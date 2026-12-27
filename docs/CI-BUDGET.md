@@ -1,11 +1,12 @@
 # CI budget policy
 
 Every push to main and every PR revision runs `hygiene-and-source-archive`, which checks frontend transitions (`live-profile.test.cjs`), web-dispatch unit tests (`web-dispatch.test.mjs`), browser worker unit tests (`workers/browser-playwright` `test:unit`), JSDoc `checkJs` types for the UI, browser worker and web dispatch (`npm --prefix scripts/js ci` and `npm --prefix scripts/js run typecheck`), repository hygiene (`repository_hygiene.py`), documentary facts and contract metadata (`check_doc_facts.py`), the comment ratchet (`comment_ratchet.py`), Python lint and type checks (Ruff/Ty), Python script tests, and deterministic source archives.
-Draft PRs and documentation or CI-policy-only changes stop there. Ready code
+In `ci.yml`, draft PRs and documentation, contribution guides, PR/issue templates, or CI-policy-only changes stop there. Ready code
 PRs and code changes pushed to main also run `quick-rust` on Ubuntu (still selected
 by `ci_scope.py` for non-doc changes including `app/` and JS files):
 
 - Run the locked dependency/notice/Unix-review pre-check (`check_dependency_sync.py --repo . --fetch`).
+- Verify the gateway does not directly depend on missions using the resolved, locked graph (`check_gateway_boundary.py --repo .`).
 - Enforce targeted deny lints in `cargo clippy --locked --workspace --all-targets`
   and `cargo clippy --locked --manifest-path app/src-tauri/Cargo.toml --all-targets`.
   Install Linux development packages for the desktop check if needed. The lane
@@ -26,10 +27,15 @@ by `ci_scope.py` for non-doc changes including `app/` and JS files):
 - Build the CLI binary before verifying the real `stdio` dispatch contract
   (`portable-contract.test.mjs`).
 
-The [Unix desktop workflow](../.github/workflows/desktop-unix.yml) runs the same
-CLI tests on macOS for ready PRs matching its paths and for manual
-qualifications. It reuses the panel test build directory. Drafts skip this
-extra check. The full lane still covers all three systems.
+The separate [Unix desktop workflow](../.github/workflows/desktop-unix.yml)
+defers both native jobs while a PR is a draft. Matching PRs, including changes
+to `README.md`, run Linux and macOS packaging and panel checks when marked
+ready for review and on subsequent revisions. A skipped draft produces no
+archives or qualification evidence. macOS also runs the selected CLI tests
+using the panel test build directory. Manual dispatch remains available for
+qualification or Cua preparation. After a workflow change, prepare fresh Unix
+Cua artifacts because verification binds them to the exact workflow file.
+The full lane still covers all three systems.
 
 Unknown Git change boundaries select the quick Rust lane rather than silently
 treating changes as documentation.
@@ -54,7 +60,9 @@ is quick. Use the full lane sparingly, after economical checks are green:
 
 This runs the existing Windows, Linux and macOS native qualification, standard-user
 Windows tests, both Windows Cargo workspaces, real native browser fixture checks,
-release builds, archive compilation and CLI smoke checks. The Windows Tauri
+release builds, archive compilation and CLI smoke checks. The Windows opt-in
+native qualification fixtures are compiled here; compilation alone does not
+qualify Cua window effects. The Windows Tauri
 workspace is explicitly included in the dependency cache. Hygiene must pass
 before expensive runners start. One failing native platform does not cancel its
 siblings; any failed or canceled member still prevents full qualification.
@@ -71,7 +79,7 @@ job is not release qualification. Recheck the exact candidate and full gate befo
 deployment; physical operator consent, interactive platform tests, signatures,
 installer/update/rollback evidence and final reboot gates remain separately
 required. Do not rerun the entire matrix to investigate a failing unit test.
-Use scoped tests and consolidate changes first. No self-hosted runner is required.
+Use scoped tests and consolidate changes first. The resolved gateway dependency check runs in the quick lane, not again in the full matrix: use the quick result for the exact candidate before full qualification. No self-hosted runner is required.
 
 ## Baseline (24 November 2026)
 

@@ -4,7 +4,7 @@ This document defines the minimum supported release boundary, not a claim that t
 
 ## Target
 
-Agent Bridge 2.10.0 targets Windows 10/11 x64, macOS Apple Silicon and Ubuntu 24.04 x64. Qualify the desktop and standalone CLI on each native system. Windows ships ZIPs. The [Unix packager](../scripts/rust/package-desktop-unix.md) reuses the verified desktop companion for each standalone CLI tarball. The local Tauri app runs as a standard interactive user and can own the MCP listener. Only Windows manages a tunnel. See the [platform matrix](UNIX-PARITY.md#capability-matrix) for operation-level limits.
+The Agent Bridge 2.11.0 candidate targets Windows 10/11 x64, macOS Apple Silicon and Ubuntu 24.04 x64. Qualify the desktop and standalone CLI on each native system. Windows ships ZIPs. The [Unix packager](../scripts/rust/package-desktop-unix.md) reuses the verified desktop companion for each standalone CLI tarball. The local Tauri app runs as a standard interactive user and can own the MCP listener. Only Windows manages a tunnel. See the [platform matrix](UNIX-PARITY.md#capability-matrix) for operation-level limits.
 
 | Capability | Release boundary |
 | --- | --- |
@@ -14,7 +14,7 @@ Agent Bridge 2.10.0 targets Windows 10/11 x64, macOS Apple Silicon and Ubuntu 24
 | Explicit os-user file scope | Required for the selected Fully Unlocked configuration. Confirm read, create, rewrite, append, edit, move, revocation and protected boundaries using real fixtures. |
 | Browser | Qualify each supported action with isolated fixtures; persistent-profile reopen and resource cleanup are release-relevant. Any remaining experimental operation must be clearly marked and fail safely. |
 | Restricted process execution | Required on Windows for a pinned project command under the Low-IL restricted token. On a standard account, confirm the child starts and is denied writes outside the project and to the registry. A failed check must refuse explicitly, never fall back to current-user execution. |
-| Native capture, Agent Desktop and visible input | Experimental until exact packaged resources, consent and observable effects are qualified. Unsupported operations must explicitly refuse. |
+| Native capture, Agent Desktop and visible input | Experimental until exact packaged resources, consent and observable effects are qualified. The Cua candidate restricts Windows Virtual Desktop leases to observation/wait; foreground input requires separate explicit consent. Unsupported operations must explicitly refuse. |
 | Scheduled missions and operator-approved code reviews | Qualify approval, durable emergency stop, restart recovery and unresolved review intent handling; the selected Codex review path requires a pinned, signed Windows executable and compatible read-only handshake. |
 | Desktop Git checkpoints | Qualify current physical repository binding, profile restrictions, redacted diffs, confirmed restore and publication confirmation. |
 | Desktop and CLI distribution | Test all three targets on the final commit. Verify graphical startup and cleanup, the CLI and the selected portable manifest. Check independent OS signing and updater status for each package. |
@@ -37,6 +37,7 @@ Agent Bridge follows Semantic Versioning 2.0.0. The public API is the documented
 | `2.8.0` | Durable mission Tasks and confirmations, polling and opt-in webhooks, documentary Skills, read-only Apps, outbound `rmcp` 3.13.0, trace context and isolated ChatGPT CIMD. [Upgrade and rollback](RELEASE-v2.8.0.md#upgrade-and-rollback). |
 | `2.9.0` | Pinned CIMD clients with unified Windows profiles, Code Mode and usage history, signed Unix stdio mission actors and service controls. [Upgrade and rollback](RELEASE-v2.9.0.md#upgrade-and-rollback). |
 | `2.10.0` | [Portable Workstations](WORKSTATION-MODES.md#generate-and-check-unified-v1json-locally), standalone CLI downloads for all three targets, approval IDs, recovery and restricted launch fixes. [Upgrade and rollback](../CHANGELOG.md#upgrade-and-rollback). |
+| `2.11.0` | [Cua Driver 0.85.0 candidate](RELEASE-v2.11.0.md): pinned desktop worker, explicit foreground consent and Windows catalogue resealing. Pending native qualification and publication. |
 | `3.0.0` | Removals or changes that break the 2.x public API. |
 
 A 2.x minor release adds or deprecates; it does not remove. A deprecated option keeps working and prints a notice on stderr until the next major release. The browser Learn reader options are deprecated in 2.1.0 and reserved for removal in 3.0.0.
@@ -49,7 +50,6 @@ The product version is set only in `rust/cli/Cargo.toml` and `app/src-tauri/Carg
 - The scanned roots also include the Rust sysroot, and each spelling is matched in JSON-escaped form.
 - Zip (stored or deflated, also after a preamble) and gzip (all members, as one stream) content is opened and scanned up to three levels deep, within 2 GiB of decompressed bytes for the whole release. A deeper, larger, truncated, encrypted, otherwise compressed or CRC-mismatched member is refused.
 - Tauri compresses the frontend into the executable, so the `frontendDist` sources are scanned as well. `TAURI_CONFIG` (also from Cargo's `[env]`, refused by `build.rs` in release builds) and platform Tauri configuration files are refused, so the scanned frontend is the embedded one.
-- `scripts/rust/build-winapp-passive.py` is stored with the CRLF bytes pinned by `WINAPP-BUILD-PROVENANCE.json` (`-text`), so a checkout on any platform and the source archive reproduce the recorded hash. A test compares the build script, patches and contract sources with the committed provenance; changing one requires a rebuild of the WinApp derivative.
 
 ## Promotion gates
 
@@ -61,6 +61,20 @@ The product version is set only in `rust/cli/Cargo.toml` and `app/src-tauri/Carg
 
 The exact candidate receipt must record source commit, binary and resource hashes, OS/architecture, commands and real outcomes. Never present an explicit refusal, filtered-out test, historical green result, or fixture-only result as evidence of an unsupported product feature.
 
+## Executable local promotion evidence check
+
+Build development and stable candidates before qualification; neither packaging nor a green CI job promotes a release. Before publishing a stable release, run this check from its clean, reviewed commit after collecting the real native results and package receipts. Keep all proof files in a private directory outside the checkout (flat, ordinary files, no links):
+
+```sh
+python3 scripts/rust/qualification_inventory.py --repo . --candidate <full-commit-sha> --proof-root <private-dir> --promotion <private-dir>/promotion.json
+```
+
+`promotion.json` has `schema: 1`, `candidate`, `tree`, `plan`, `receipt`, `reviews` and `platforms`. Each proof reference has `file` (a filename in the private directory) and `sha256` (SHA-256 of its actual bytes). `plan` and `receipt` reference the existing exact-test inventory and result formats checked by `qualification_inventory.py`; `--plan` and `--receipt` remain available for a partial qualification, but not for promotion.
+
+- `reviews` has two references to independent review objects: `candidate`, `tree`, `role` (`normal` or `adversarial`), distinct `reviewer`, `verdict: "APPROVE"`, and a nonempty `summary`. Store the actual reviewers' receipts, not checkboxes added to the PR. A new candidate needs new reviews.
+- `platforms` has a native receipt per supported OS. Each contains `candidate`, `tree`, `platform` (`windows`, `linux`, `macos`), `target` (Windows MSVC x64, Linux GNU x64, macOS ARM64), `status: "native-tested"`, `suites` (the exact inventory suite IDs for that OS), `plan_sha256`, `receipt_sha256` (the exact referenced inventory files), and `commands` (the native operations actually run). `evidence` references the actual native outcome transcript, `archive` the package, and `build_receipt` the official Windows `package-desktop.py` JSON stdout summary or Unix `receipt.json`. The check hashes the real archives, binds each archive digest to its official build receipt and the Windows manifest inside its ZIP to the report, and refuses development builds, missing tests, stale reviews and non-native results. Use hosted native CI evidence where appropriate; a local Mac is not required.
+
+The output `promotion-evidence-verified` binds the exact commit, tree, promotion manifest and archive hashes. It verifies the consistency of the supplied receipts and the exact-test inventory, not the identities of human reviewers or the completeness of a manually reported native operation. This checks the three desktop packages, not separate standalone CLI archives or signed installers. The owner must still verify their receipts, privacy, signing, installation, rollback, interactive and other promotion gates above, including any explicitly approved reduced scope. A supported OS that is not native-tested must not pass this default gate. The repository has no automated GitHub publication entry point: a manual GitHub release can bypass this command; do not publish without its verified result and the remaining release decisions.
 ## Publish the matching README on Glama
 
 1. Resolve the published tag with `git rev-parse <tag>^{commit}`. Open the root `README.md` at that SHA on GitHub and record its permalink.

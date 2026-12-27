@@ -561,10 +561,6 @@
       approvalsRead++;
       nativeApprovalsRefreshNeeded = false;
     }
-    if (pageId !== "pageChanges") {
-      closeRestoreModal();
-      closePublicationModal();
-    }
     document.querySelectorAll(".page").forEach((el) => {
       el.classList.toggle("active", el.id === pageId);
     });
@@ -2371,6 +2367,7 @@
     if (base) gitDrafts.prBase = base.value;
     const draft = /** @type {HTMLInputElement | null} */ ($("gitPrDraft"));
     if (draft) gitDrafts.prDraft = Boolean(draft.checked);
+    return [cp, msg, remote, title, body, base, draft].find((field) => field === document.activeElement);
   }
 
   /**
@@ -2397,7 +2394,7 @@
     return header + '<pre class="git-diff-view">' + text + "</pre>";
   }
 
-  function renderChangesPage() {
+  function renderChangesPage(refreshing = false) {
     const body = reqEl("changesBody");
     const snap = changesSnapshot;
     changesRender++;
@@ -2405,12 +2402,13 @@
       body.innerHTML = '<div class="empty-note">Loading repository changes…</div>';
       return;
     }
+    const editor = captureGitDrafts();
     if (snap.ok === false || snap.error) {
       body.innerHTML = '<div class="empty-state"><div class="set-title">Repository unavailable</div>' +
         '<div class="set-sub">' + escapeHtml(snap.error || "Select a Git project workspace.") + "</div></div>";
       return;
     }
-    captureGitDrafts();
+    const actions = /** @type {HTMLDetailsElement | null} */ (body.querySelector(".adv-details"));
     const canWrite = snap.can_write === true;
     const disabledWrite = !canWrite || operatorMutationsBlocked() || !gitViewCurrent(captureGitView()) || changesBusy || Boolean(pendingPublication) || Boolean(pendingRestore);
     const changes = listOf(snap.changes);
@@ -2498,7 +2496,7 @@
 
     const branchBlocked = disabledWrite || snap.detached === true || snap.unborn === true;
     const prDisabled = branchBlocked || snap.gh_available !== true;
-    html += '<details class="adv-details"><summary class="adv-summary"><span>Commit, push, and pull request</span>' +
+    html += '<details class="adv-details"' + (actions?.open ? " open" : "") + '><summary class="adv-summary"><span>Commit, push, and pull request</span>' +
       '<svg class="chevron" viewBox="0 0 16 16" width="12" height="12" fill="none" aria-hidden="true"><path d="M6 3.5L10.5 8 6 12.5" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>' +
       "</summary><div class=\"adv-body\">" +
       '<div class="adv-group"><h4 class="group-title">Commit staged changes</h4>' +
@@ -2537,6 +2535,14 @@
     if (prBaseEl) prBaseEl.value = gitDrafts.prBase;
     const prDraftEl = /** @type {HTMLInputElement | null} */ ($("gitPrDraft"));
     if (prDraftEl) prDraftEl.checked = gitDrafts.prDraft;
+    // Keep the focused field and its selection, never buttons bound to an older view.
+    if (editor && !editor.disabled) {
+      const next = optField(editor.id);
+      if (next && (refreshing || !next.disabled)) {
+        next.replaceWith(editor);
+        editor.focus({ preventScroll: true });
+      }
+    }
     bindChangesHandlers(body);
   }
 
@@ -2943,7 +2949,7 @@
     const current = () => read === changesRead && epoch === pageEpoch
       && activePage === "pageChanges" && generation === stateGeneration;
     changesInFlight++;
-    renderChangesPage();
+    renderChangesPage(passive);
     try {
       const data = await invoke("get_git_overview");
       if (!current()) return;
@@ -3124,6 +3130,41 @@
   });
 
   // SETTINGS ACTIONS
+  /** @type {AgentBridgeUI.ReleaseUpdateOffer | null} */
+  let releaseOffer = null;
+  /** @type {AgentBridgeUI.ReleaseUpdateDownload | null} */
+  let releaseDownload = null;
+  const releaseUpdateBtn = reqBtn("releaseUpdateBtn");
+  releaseUpdateBtn.addEventListener("click", async () => {
+    if (releaseUpdateBtn.disabled) return;
+    releaseUpdateBtn.disabled = true;
+    const message = reqEl("releaseUpdateState");
+    try {
+      if (releaseDownload) {
+        await window.__TAURI__.opener.openPath(releaseDownload.directory);
+      } else if (releaseOffer) {
+        message.textContent = "Downloading and verifying…";
+        releaseDownload = await invoke("download_release_update", { offer: releaseOffer });
+        releaseOffer = null;
+        message.textContent = releaseDownload.instructions;
+        releaseUpdateBtn.textContent = "Open update folder";
+      } else {
+        message.textContent = "Checking signed releases…";
+        releaseOffer = await invoke("check_release_update");
+        message.textContent = releaseOffer
+          ? `Version ${releaseOffer.version} available (${Math.ceil(releaseOffer.bytes / 1024**2)} MiB).`
+          : "No newer signed release available.";
+        releaseUpdateBtn.textContent = releaseOffer ? "Download update" : "Check for updates";
+      }
+    } catch (error) {
+      releaseOffer = null;
+      message.textContent = String(error);
+      releaseUpdateBtn.textContent = releaseDownload ? "Open update folder" : "Check for updates";
+    } finally {
+      releaseUpdateBtn.disabled = false;
+    }
+  });
+
   document.querySelectorAll("[data-theme-choice]").forEach((btn) => {
     btn.addEventListener("click", async () => {
       if (!state) return;

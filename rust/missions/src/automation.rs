@@ -341,17 +341,19 @@ impl HandoffProjector for MinimalRedactedHandoff {
         let mut completed_count = 0usize;
         let mut truncated = false;
         let mut rows = sub_stmt.query([mission_id])?;
+        let mut inspected = 0;
         while let Some(row) = rows.next()? {
-            if open_ids.len() + completed_count >= 20 {
+            if inspected == 20 {
                 truncated = true;
                 break;
             }
+            inspected += 1;
             let raw: String = row.get(0)?;
             if let Ok(sub) = serde_json::from_str::<MissionSubtask>(&raw) {
-                if sub.status == "completed" {
-                    completed_count += 1;
-                } else {
-                    open_ids.push(sub.subtask_id);
+                match sub.status.as_str() {
+                    "completed" => completed_count += 1,
+                    "cancelled" => {}
+                    _ => open_ids.push(sub.subtask_id),
                 }
             }
         }
@@ -375,9 +377,6 @@ impl HandoffProjector for MinimalRedactedHandoff {
             encoded = serde_json::to_string(&value).unwrap_or_default();
             if encoded.len() > MAX_HANDOFF_BYTES {
                 encoded.truncate(MAX_HANDOFF_BYTES);
-                while !encoded.is_char_boundary(encoded.len()) {
-                    encoded.pop();
-                }
             }
         }
         Ok(RedactedHandoff {

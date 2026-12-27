@@ -1,0 +1,334 @@
+diff --git a/crates/platform-windows/src/tools/agent_bridge_semantic.rs b/crates/platform-windows/src/tools/agent_bridge_semantic.rs
+index 79bd79804108b6f31978013b9ed5ba6bc65eff10..65c36cebc098bc67f3b9e4da41baa86f1f3be58c 100644
+--- a/crates/platform-windows/src/tools/agent_bridge_semantic.rs
++++ b/crates/platform-windows/src/tools/agent_bridge_semantic.rs
+@@ -16,11 +16,16 @@ pub(crate) fn enabled() -> bool {
+     std::env::var_os("CUA_AGENT_BRIDGE_SEMANTIC_ONLY").is_some_and(|v| v == "1")
+ }
+ 
++pub(super) fn named_desktop() -> bool {
++    enabled() && std::env::var_os("CUA_AGENT_BRIDGE_NAMED_DESKTOP").is_some()
++}
++
+ pub(super) async fn effect(state: &ToolState, args: &Value, write: bool) -> ToolResult {
+     run(state,args,write,None).await
+ }
+ 
+ pub(super) async fn scroll(state: &ToolState, args: &Value) -> ToolResult {
++    if named_desktop() {return named_scroll(state,args).await;}
+     let (horizontal,increase)=match args["direction"].as_str(){
+         Some("left")=>(true,false), Some("right")=>(true,true),
+         Some("up")=>(false,false), Some("down")=>(false,true),
+@@ -45,7 +50,7 @@ async fn run(state: &ToolState, args: &Value, write: bool, scroll:Option<(bool,b
+     }
+     let value = if write {
+         let Some(text) = args["value"].as_str()
+-            .filter(|text| text.encode_utf16().count() <= 4096 && !text.chars().any(char::is_control))
++            .filter(|text| text.encode_utf16().count() <= 4096 && !text.chars().any(|c|c.is_control() && !(named_desktop() && matches!(c,'\r'|'\n'|'\t'))))
+         else { return refuse() };
+         Some(text.to_owned())
+     } else {
+@@ -59,7 +64,7 @@ async fn run(state: &ToolState, args: &Value, write: bool, scroll:Option<(bool,b
+     if window != Some(hwnd) || !admitted.is_uia() || admitted.read_while_minimized {
+         return refuse();
+     }
+-    let execution = tokio::task::spawn_blocking(move || unsafe {
++    let execution = cua_driver_core::desktop_state::spawn_blocking(move || unsafe {
+         let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+         let element = ManuallyDrop::new(IUIAutomationElement::from_raw(admitted.as_ptr() as *mut _));
+         let in_scope = || -> bool {
+@@ -74,7 +79,8 @@ async fn run(state: &ToolState, args: &Value, write: bool, scroll:Option<(bool,b
+             if root.0.is_null() || crate::win32::windows::window_owner_pid(root.0 as u64) != Some(pid) {
+                 return false;
+             }
+-            root.0 as u64 == hwnd || GetWindow(root, GW_OWNER).is_ok_and(|owner| owner.0 as u64 == hwnd)
++            if named_desktop() && (!named_target_live(pid,hwnd,native) || !observed_native(admitted.as_ptr() as usize,pid,hwnd,native)||!named_admitted()){return false;}
++            root.0 as u64 == hwnd || (!named_desktop() && GetWindow(root, GW_OWNER).is_ok_and(|owner| owner.0 as u64 == hwnd))
+         };
+         if !in_scope() { return None; }
+         if let Some((horizontal,increase))=scroll {
+@@ -117,6 +123,7 @@ async fn run(state: &ToolState, args: &Value, write: bool, scroll:Option<(bool,b
+             }
+             let value = BSTR::from(value.as_str());
+             if pattern.SetValue(&value).is_ok()
++                && (!named_desktop()||in_scope())
+                 && pattern.CurrentValue().is_ok_and(|actual| actual == value)
+             {
+                 return Some((ActionEffect::Confirmed,ActionTransport::WindowsUiaValue));
+@@ -229,3 +236,203 @@ pub(super) async fn window_drag(args: &Value) -> ToolResult {
+         .actual_delivery(ActualDelivery::Background).build().expect("bounded window drag record");
+     ToolResult::text("Agent Bridge queued one window-scoped gesture").with_action_record(record)
+ }
++
++// Named Win32 desktop only. It retains the old local tool's explicit,
++// non-password native Edit and one-window scrollbar contracts. Cua owns
++// rendering, selectors and effects; no desktop fallback is available.
++type NativeWitness=(u32,u64,u64,u64,String);
++static NAMED_OBSERVATION:std::sync::Mutex<Vec<(usize,NativeWitness)>>=std::sync::Mutex::new(Vec::new());
++fn observed_native(ptr:usize,pid:u32,window:u64,handle:u64)->bool{
++    NAMED_OBSERVATION.lock().is_ok_and(|rows|rows.iter().any(|(observed,(p,w,h,parent,class))|
++        *observed==ptr&&*p==pid&&*w==window&&*h==handle&&*parent==native_parent(handle)&&*class==native_class(handle)))
++}
++fn native_target(state:&ToolState,args:&Value,allow_root:bool)->Option<(u32,u64,u64)> {
++    let pid=u32::try_from(args["pid"].as_u64()?).ok()?;
++    let window=args["window_id"].as_u64()?;
++    if pid==0 || window==0 || args["delivery_mode"]!="background"{return None;}
++    let target=if allow_root && args.get("element_token").is_none(){window}else{
++        let resolved=state.snapshots.resolve(pid as i32,args).ok()?;
++        let (_,observed,Some(element))=resolved.into_parts(None) else{return None};
++        if observed!=Some(window)||!element.is_uia()||element.read_while_minimized{return None;}
++        unsafe {
++            let _=CoInitializeEx(None,COINIT_MULTITHREADED);
++            let ax=ManuallyDrop::new(IUIAutomationElement::from_raw(element.as_ptr() as *mut _));
++            if ax.CurrentProcessId().ok()!=Some(pid as i32)||!ax.CurrentIsEnabled().is_ok_and(|e|e.as_bool())
++                || ax.CurrentIsPassword().is_ok_and(|v|v.as_bool()){return None;}
++            // Ancestor handles are insufficient when editing a virtual field.
++            let child=ax.CurrentNativeWindowHandle().ok()?;
++            let handle=child.0 as u64;
++            if !observed_native(element.as_ptr() as usize,pid,window,handle){return None;}
++            handle
++        }
++    };
++    named_target_live(pid,window,target).then_some((pid,window,target))
++}
++fn named_admitted()->bool{
++    use windows::{core::{Owned,PCWSTR},Win32::{Foundation::WAIT_TIMEOUT,System::Threading::{OpenEventW,WaitForSingleObject,SYNCHRONIZATION_SYNCHRONIZE}}};
++    let Ok(name)=std::env::var("CUA_AGENT_BRIDGE_DRAG_STOP")else{return false};
++    if !name.starts_with(r"Local\AgentBridge-Cua-Stop-"){return false}
++    let name:Vec<u16>=name.encode_utf16().chain(Some(0)).collect();
++    unsafe{
++        let Ok(event)=OpenEventW(SYNCHRONIZATION_SYNCHRONIZE,false,PCWSTR(name.as_ptr()))else{return false};
++        let event=Owned::new(event);
++        WaitForSingleObject(*event,0)==WAIT_TIMEOUT
++            && cua_driver_core::desktop_state::Dispatch::current().admit().is_ok()
++    }
++}
++
++pub(super) fn named_scope(pid:u32,window:u64)->bool{
++    let Ok(expected)=std::env::var("CUA_AGENT_BRIDGE_NAMED_DESKTOP")else{return false};
++    let desktop=crate::diagnostics::desktop_state();
++    let same=|name:Option<&str>|name.is_some_and(|name|name.eq_ignore_ascii_case(&expected));
++    same(desktop.thread_desktop_name.as_deref())&&same(desktop.input_desktop_name.as_deref())
++        && desktop.foreground_hwnd==Some(window as usize)
++        && crate::win32::windows::window_owner_pid(window)==Some(pid)
++}
++fn named_target_live(pid:u32,window:u64,handle:u64)->bool{
++    named_scope(pid,window)&&same_native_window(pid,window,handle)
++}
++fn same_native_window(pid:u32,window:u64,handle:u64)->bool{
++    use windows::Win32::UI::{Input::KeyboardAndMouse::IsWindowEnabled,WindowsAndMessaging::{
++        GetForegroundWindow,GetWindowThreadProcessId,IsWindowVisible,IsIconic,
++    }};
++    let root=HWND(window as *mut _);
++    let child=HWND(handle as *mut _);
++    unsafe{
++        !child.0.is_null() && GetForegroundWindow()==root && !IsIconic(root).as_bool()
++            && IsWindowVisible(child).as_bool() && IsWindowEnabled(child).as_bool()
++            && GetAncestor(child,GA_ROOT)==root
++            && crate::win32::windows::window_owner_pid(window)==Some(pid)
++            && crate::win32::windows::window_owner_pid(handle)==Some(pid)
++            && GetWindowThreadProcessId(root,None)==GetWindowThreadProcessId(child,None)
++    }
++}
++fn native_parent(handle:u64)->u64{
++    unsafe{windows::Win32::UI::WindowsAndMessaging::GetParent(HWND(handle as *mut _))}
++        .map(|parent|parent.0 as u64).unwrap_or(0)
++}
++fn native_class(handle:u64)->String{
++    let mut buffer=[0u16;256];
++    let len=unsafe{windows::Win32::UI::WindowsAndMessaging::GetClassNameW(HWND(handle as *mut _),&mut buffer)};
++    String::from_utf16_lossy(&buffer[..(len.max(0) as usize).min(buffer.len())])
++}
++fn ordinary_edit(handle:u64)->bool{
++    use windows::Win32::UI::WindowsAndMessaging::{GetWindowLongPtrW,GWL_STYLE};
++    native_class(handle)=="Edit" && unsafe{GetWindowLongPtrW(HWND(handle as *mut _),GWL_STYLE)} & 0x20==0
++}
++
++fn edit_ops(text:&str,verbatim:bool)->Option<Vec<String>> {
++    if text.is_empty()||text.encode_utf16().count()>4096||text.chars().any(|c|c.is_control()&&!matches!(c,'\n'|'\r'|'\t')){return None;}
++    let mut tail=text;let mut ops=Vec::new();
++    while !tail.is_empty(){
++        if !verbatim && tail.starts_with('{'){
++            let end=tail.find('}')?;
++            let token=tail[1..end].to_ascii_uppercase();
++            let key=match token.as_str(){
++                "ENTER"|"RETURN"=>"Enter","TAB"=>"Tab","BACKSPACE"|"BS"|"BACK"=>"Backspace",
++                "ESC"|"ESCAPE"=>"Escape","DEL"|"DELETE"=>"Delete","HOME"=>"Home","END"=>"End",
++                "LEFT"=>"Left","RIGHT"=>"Right","UP"=>"Up","DOWN"=>"Down",_=>return None
++            };
++            ops.push(format!("k{key}"));tail=&tail[end+1..];
++        }else{
++            let chars=tail.char_indices().take(16).take_while(|(i,c)|verbatim||*i==0||*c!='{');
++            let n=chars.map(|(i,c)|i+c.len_utf8()).last()?;
++            ops.push(format!("t{}",&tail[..n]));tail=&tail[n..];
++        }
++    }
++    Some(ops)
++}
++pub(super) async fn named_keys(state:&ToolState,args:&Value)->ToolResult{
++    let refuse=||ToolResult::error("Agent Bridge requires an observed ordinary Edit control and bounded edit keys");
++    if !named_desktop()||args.as_object().is_none_or(|obj|obj.keys().any(|k|
++        !k.starts_with('_')&&!matches!(k.as_str(),"pid"|"window_id"|"element_token"|"delivery_mode"|"text"|"literal"))){return refuse();}
++    let Some(ops)=args["text"].as_str().and_then(|s|edit_ops(s,args["literal"]==true))else{return refuse()};
++    let Some((pid,root,child))=native_target(state,args,false)else{return refuse()};
++    let parent=native_parent(child);
++    let result=cua_driver_core::desktop_state::spawn_blocking(move||->anyhow::Result<()>{
++        for op in ops{
++            anyhow::ensure!(named_admitted(),"revoked");
++            anyhow::ensure!(named_target_live(pid,root,child)&&native_parent(child)==parent&&ordinary_edit(child),"exact Edit changed");
++            if let Some(key)=op.strip_prefix('k'){
++                crate::input::keyboard::post_key_to_hwnd(child,key,&[])?;
++            }else{
++                crate::input::keyboard::post_type_text_to_hwnd_with_delay(child,&op[1..],0)?;
++            }
++        }
++        Ok(())
++    }).await;
++    if !matches!(result,Ok(Ok(()))){return refuse()}
++    named_message_receipt("Agent Bridge submitted scoped Edit keys")
++}
++async fn named_scroll(state:&ToolState,args:&Value)->ToolResult{
++    use windows::Win32::Foundation::{LPARAM,WPARAM};
++    use windows::Win32::UI::WindowsAndMessaging::{GetWindowLongPtrW,GWL_STYLE,PostMessageW,WM_VSCROLL,WM_HSCROLL};
++    let refuse=||ToolResult::error("Agent Bridge requires an exact scrollable control or selected window");
++    if args.as_object().is_none_or(|obj|obj.keys().any(|k|!k.starts_with('_')
++        &&!matches!(k.as_str(),"pid"|"window_id"|"element_token"|"delivery_mode"|"direction"|"agent_bridge_to"))){return refuse();}
++    let Some((pid,window,handle))=native_target(state,args,true)else{return refuse()};
++    let (msg,code)=match (args["direction"].as_str(),args["agent_bridge_to"].as_str()){
++        (Some("up"),None)=>(WM_VSCROLL,0),(Some("down"),None)=>(WM_VSCROLL,1),
++        (Some("left"),None)=>(WM_HSCROLL,0),(Some("right"),None)=>(WM_HSCROLL,1),
++        (Some("up"),Some("top"))=>(WM_VSCROLL,6),(Some("down"),Some("bottom"))=>(WM_VSCROLL,7),
++        _=>return refuse(),
++    };
++    let result=cua_driver_core::desktop_state::spawn_blocking(move||->anyhow::Result<()>{
++        anyhow::ensure!(named_admitted(),"revoked");
++        anyhow::ensure!(named_target_live(pid,window,handle),"exact scroll target changed");
++        let hwnd=HWND(handle as *mut _);
++        let style=unsafe{GetWindowLongPtrW(hwnd,GWL_STYLE)};
++        anyhow::ensure!(native_class(handle)!="Edit"||ordinary_edit(handle),"password edit refused");
++        anyhow::ensure!(style & (if msg==WM_HSCROLL{0x00100000}else{0x00200000})!=0
++            || matches!(native_class(handle).as_str(),"ScrollBar"|"SysListView32"|"SysTreeView32"|"ListBox"),"control is not scrollable");
++        unsafe{PostMessageW(Some(hwnd),msg,WPARAM(code),LPARAM(0))?;PostMessageW(Some(hwnd),msg,WPARAM(8),LPARAM(0))?;}
++        Ok(())
++    }).await;
++    if !matches!(result,Ok(Ok(()))){return refuse()}
++    named_message_receipt("Agent Bridge submitted scoped window scroll")
++}
++fn named_message_receipt(summary:&str)->ToolResult{
++    ToolResult::text(summary).with_action_record(ActionExecutionRecord::builder(
++        ActionEffect::Unverifiable,ActionTransport::WindowsPostMessage,RequestedDelivery::Background)
++        .actual_delivery(ActualDelivery::Background).build().expect("scoped native message receipt"))
++}
++
++#[cfg(test)]
++#[test]
++fn named_edit_parser_does_not_accept_system_keys(){
++    for bad in ["{WIN}","{ALT+F4}","{CTRL+C}","{F4}","{UNCLOSED","a\0b"]{
++        assert!(edit_ops(bad,false).is_none());
++    }
++    assert_eq!(edit_ops("{END}_ab{BACKSPACE}",false).unwrap(),["kEnd","t_ab","kBackspace"]);
++    assert_eq!(edit_ops("{ENTER}",true).unwrap(),["t{ENTER}"]);
++}
++
++pub(super) fn restrict_named_tree(pid:u32,root:u64,nodes:&mut [crate::uia::UiaNode]){
++    use windows::Win32::UI::WindowsAndMessaging::{GetWindowLongPtrW,GWL_STYLE};
++    let active=named_scope(pid,root);
++    let mut witnesses=Vec::new();
++    for node in nodes{
++        let original=std::mem::take(&mut node.actions);
++        let handle=(node.element_ptr!=0 && node.msaa_role.is_none()).then(||unsafe{
++            let ax=ManuallyDrop::new(IUIAutomationElement::from_raw(node.element_ptr as *mut _));
++            ax.CurrentNativeWindowHandle().ok().map(|h|h.0 as u64)
++        }).flatten();
++        let Some(handle)=handle.filter(|h|active&&same_native_window(pid,root,*h))else{
++            node.name=None;node.value=None;node.help_text=None;node.automation_id=None;continue;
++        };
++        let class=native_class(handle);
++        witnesses.push((node.element_ptr,(pid,root,handle,native_parent(handle),class.clone())));
++        let style=unsafe{GetWindowLongPtrW(HWND(handle as *mut _),GWL_STYLE)};
++        if handle!=root && class=="Button" && original.iter().any(|s|s=="invoke"){
++            node.actions.push("invoke".into());
++        }
++        if handle!=root && ordinary_edit(handle) && node.is_password==Some(false){
++            node.actions.push("agent_bridge_named_keys".into());
++            if original.iter().any(|s|s=="set_value"){node.actions.push("set_value".into());}
++        }
++        if node.is_password!=Some(true)&&(style & 0x00300000!=0 || matches!(class.as_str(),"ScrollBar"|"SysListView32"|"SysTreeView32"|"ListBox")){
++            node.actions.push("agent_bridge_named_scroll".into());
++        }
++    }
++    if let Ok(mut observed)=NAMED_OBSERVATION.lock(){*observed=witnesses;}
++}
+diff --git a/crates/platform-windows/src/tools/get_window_state.rs b/crates/platform-windows/src/tools/get_window_state.rs
+index 4459564a271cc56bae5438882a0e8a4964f71e6c..c7fe2991643e24e3201d21cadd4cda168fd8e5f1 100644
+--- a/crates/platform-windows/src/tools/get_window_state.rs
++++ b/crates/platform-windows/src/tools/get_window_state.rs
+@@ -364,6 +364,9 @@ impl Tool for GetWindowStateTool {
+                  the target app's windows, or read `launch_app`'s `windows` array.",
+                 ),
+             };
++        if super::agent_bridge_semantic::named_desktop()&&!super::agent_bridge_semantic::named_scope(pid,hwnd){
++            return ToolResult::error("Agent Bridge named desktop or selected window changed");
++        }
+         // Validate window belongs to pid — Swift's hard error. The exact HWND is
+         // probed through Win32 first; the desktop-wide UIA union (2 s deadline)
+         // is consulted only on a miss (#4416).
+@@ -498,6 +501,9 @@ impl Tool for GetWindowStateTool {
+                 let chromium_occluded = crate::input::delivery::chromium_window_is_occluded(hwnd);
+                 let mut tree =
+                     crate::uia::walk_window_state(pid, hwnd, q.as_deref(), max_depth, &mut budget);
++                if super::agent_bridge_semantic::named_desktop(){
++                    super::agent_bridge_semantic::restrict_named_tree(pid,hwnd,&mut tree.nodes);
++                }
+                 let kind = if tree.nodes.iter().any(|node| node.msaa_role.is_some()) {
+                     crate::uia::snapshot::SnapshotKind::Msaa
+                 } else {
+@@ -612,6 +618,8 @@ impl Tool for GetWindowStateTool {
+             Ok((screenshot_opt, screenshot_err, composited, frame)) => {
+                 let mut content = Vec::new();
+                 let mut structured = json!({ "window_id": hwnd, "pid": pid });
++                if super::agent_bridge_semantic::named_desktop(){structured["agent_bridge_named_desktop"]=json!(true);}
++
+                 if super::agent_bridge_semantic::enabled() && do_tree {
+                     if let Some(offer) = super::agent_bridge_semantic::window_drag_offer(pid, hwnd) {
+                         structured["agent_bridge_drag_offer"] = json!(offer);
+diff --git a/crates/platform-windows/src/tools/scroll.rs b/crates/platform-windows/src/tools/scroll.rs
+index 29153516df8e27605adfc4fa6cad2964bac6fb8e..3eccdf9e786d3287c6cac2a0ec223d7139e22a35 100644
+--- a/crates/platform-windows/src/tools/scroll.rs
++++ b/crates/platform-windows/src/tools/scroll.rs
+@@ -23,7 +23,8 @@ static SCROLL_DEF: std::sync::OnceLock<ToolDef> = std::sync::OnceLock::new();
+ #[async_trait]
+ impl Tool for ScrollTool {
+     fn def(&self) -> &ToolDef {
+-        SCROLL_DEF.get_or_init(|| ToolDef {
++        SCROLL_DEF.get_or_init(|| {
++            let mut def=ToolDef {
+             name: "scroll".into(),
+             // Description ported from Swift `ScrollTool.swift` with the
+             // Windows-specific transport note (WM_VSCROLL/WM_HSCROLL).
+@@ -54,6 +55,11 @@ impl Tool for ScrollTool {
+                 },"additionalProperties":false
+             }),
+             read_only: false, destructive: false, idempotent: false, open_world: true,
++            };
++            if super::agent_bridge_semantic::named_desktop(){
++                def.input_schema["properties"]["agent_bridge_to"]=json!({"type":"string","enum":["top","bottom"]});
++            }
++            def
+         })
+     }
+ 
+diff --git a/crates/platform-windows/src/tools/type_text.rs b/crates/platform-windows/src/tools/type_text.rs
+index a08ab435d086625380348ce5509af9aa84680d19..650cb9e2c9636bbcb6fbfe611aa44e8721dc45bc 100644
+--- a/crates/platform-windows/src/tools/type_text.rs
++++ b/crates/platform-windows/src/tools/type_text.rs
+@@ -69,6 +69,9 @@ impl Tool for TypeTextTool {
+     }
+ 
+     async fn invoke(&self, args: Value) -> ToolResult {
++        if super::agent_bridge_semantic::enabled(){
++            return super::agent_bridge_semantic::named_keys(&self.state,&args).await;
++        }
+         use crate::input::delivery::{DeliveryMode, EventKind};
+         use cua_driver_core::tool_args::ArgsExt;
+         let cursor_key = resolve_cursor_key(&args);
