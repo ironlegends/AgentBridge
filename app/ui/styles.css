@@ -1043,10 +1043,6 @@ input[type="checkbox"]:focus-visible {
   margin-top: 0;
 }
 
-.diag-box .kv-compact:first-child {
-  margin-top: 0;
-}
-
 .item-meta {
   font-size: var(--t-meta);
   color: var(--fg-secondary);
@@ -1162,11 +1158,6 @@ input[type="checkbox"]:focus-visible {
   display: flex;
   flex-direction: column;
   gap: 10px;
-}
-
-.sessions-body > .list-heading:first-child,
-.scroll-body > .page-heading {
-  margin-top: var(--s1);
 }
 
 .session-list {
@@ -1594,14 +1585,10 @@ input[type="checkbox"]:focus-visible {
 .task-progress::-webkit-progress-value { background: var(--accent-grad); border-radius: 6px; }
 
 /* GIT CHANGES AND CHECKPOINTS */
-.git-file-row {
+.git-file-row,
+.git-cp-row {
   padding: 8px 0;
   border-top: 1px solid var(--border);
-}
-
-.git-file-row:first-child {
-  border-top: 0;
-  padding-top: 2px;
 }
 
 .git-file-head {
@@ -1717,16 +1704,6 @@ input[type="checkbox"]:focus-visible {
 .git-textarea {
   min-height: 60px;
   resize: vertical;
-}
-
-.git-cp-row {
-  padding: 8px 0;
-  border-top: 1px solid var(--border);
-}
-
-.git-cp-row:first-child {
-  border-top: 0;
-  padding-top: 2px;
 }
 
 /* MOTION: state changes only */
