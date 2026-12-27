@@ -120,6 +120,33 @@ fn host_invocation_parsing_and_fail_closed_lifecycle_guards() {
 }
 
 #[test]
+fn scheduler_state_can_be_replaced_up_to_the_settings_limit() {
+    use agent_bridge_lifecycle::{
+        initialize_operator_settings, read_operator_setting, write_operator_setting_state,
+    };
+
+    let root = TempDir::new("state-size");
+    let settings = root.0.join("settings");
+    initialize_operator_settings(&settings).unwrap();
+    let name = "schedules.state.json";
+    let mut state = b"{}".to_vec();
+    for size in [8192, 8193, 12_768, 128 * 1024] {
+        state.resize(size, b' ');
+        write_operator_setting_state(&settings, name, &state).unwrap();
+        assert_eq!(read_operator_setting(&settings, name).unwrap(), state);
+    }
+    assert!(write_operator_setting_state(&settings, name, &vec![0; 128 * 1024 + 1]).is_err());
+    assert_eq!(read_operator_setting(&settings, name).unwrap(), state);
+    write_operator_setting_state(&settings, name, b"{}").unwrap();
+    assert_eq!(read_operator_setting(&settings, name).unwrap(), b"{}");
+
+    let path = settings.join(name);
+    fs::OpenOptions::new().write(true).open(&path).unwrap().set_len(128 * 1024 + 1).unwrap();
+    assert!(write_operator_setting_state(&settings, name, b"{}").is_err());
+    assert_eq!(fs::metadata(path).unwrap().len(), 128 * 1024 + 1);
+}
+
+#[test]
 fn operator_settings_read_and_state_write_enforce_allowlist() {
     use agent_bridge_lifecycle::{
         initialize_operator_settings, read_operator_setting, write_operator_setting_state,
