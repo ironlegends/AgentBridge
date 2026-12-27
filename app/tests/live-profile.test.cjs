@@ -84,17 +84,8 @@ function matches(el, selector) {
 }
 
 function createUi({ events = true } = {}) {
-  const elements = [];
-  const byId = new Map();
-  for (const tag of html.matchAll(/<[a-z][\w-]*\b([^<>]*)>/gi)) {
-    const attributes = {};
-    for (const attribute of tag[1].matchAll(/([:\w-]+)(?:="([^"]*)")?/g)) {
-      attributes[attribute[1]] = attribute[2] ?? "";
-    }
-    const el = new Element(attributes);
-    elements.push(el);
-    if (attributes.id) byId.set(attributes.id, el);
-  }
+  const elements = parseElements(html);
+  const byId = new Map(elements.filter((el) => el.id).map((el) => [el.id, el]));
   const all = () => elements.flatMap((el) => [el, ...el.children]);
   const select = (selector) => all().filter((el) => matches(el, selector));
   const document = {
@@ -769,7 +760,7 @@ test("attached stop-only sessions stop without closing the desktop window", asyn
 test("a stopped supervised workstation can be started while its mode remains disconnected", async () => {
   const ui = await ready(supervisedPanel({ live: false }));
   assert.equal(ui.el("powerBtn").disabled, false);
-  assert.match(ui.el("powerBtn").textContent, /start/i);
+  assert.equal(ui.el("powerBtn").textContent, "Start Bridge");
   assert.ok(ui.buttons().every((button) => button.disabled));
   const starting = ui.el("powerBtn").fire("click");
   assert.equal(ui.el("powerBtn").textContent, "Starting Bridge…");
@@ -901,7 +892,7 @@ test("an old poll cannot overwrite a successful attached stop", async () => {
   await stopping;
   await ui.settle(oldPoll, supervisedPanel());
   await polling;
-  assert.match(ui.el("powerBtn").textContent, /start/i);
+  assert.equal(ui.el("powerBtn").textContent, "Start Bridge");
   assert.equal(ui.el("stopBtn").disabled, true);
 });
 
@@ -912,7 +903,7 @@ test("tray state events supersede in-flight polls and mode responses", async () 
   await ui.emit("workstation-state", supervisedPanel({ live: false }));
   await ui.settle(oldPoll, supervisedPanel());
   await polling;
-  assert.match(ui.el("powerBtn").textContent, /start/i);
+  assert.equal(ui.el("powerBtn").textContent, "Start Bridge");
   await ui.emit("workstation-state", supervisedPanel());
   const changing = ui.button("read-only").fire("click");
   const profileCall = ui.pending("set_permission_profile");
@@ -921,7 +912,7 @@ test("tray state events supersede in-flight polls and mode responses", async () 
   await ui.settle(ui.pending("get_panel_state"), supervisedPanel({ live: false }));
   await changing;
   assert.deepEqual(ui.active(), []);
-  assert.match(ui.el("powerBtn").textContent, /start/i);
+  assert.equal(ui.el("powerBtn").textContent, "Start Bridge");
   assert.equal(ui.hiddenWindows(), 0);
 });
 
@@ -1643,6 +1634,14 @@ test("settings diagnostics renders extension server status states and escapes va
   assert.doesNotMatch(html, /<srv>|timeout<&>/);
 });
 
+async function probeExtension(ui, data, server, report) {
+  const probe = ui.select('[data-ext-test="' + server + '"]')[0].fire("click");
+  await ui.settle(ui.pending("test_extension_connection"), report);
+  await ui.settle(ui.pending("get_oauth_pending"), { configured: true, pending: [] });
+  await ui.settle(ui.pending("get_panel_state"), data);
+  await probe;
+}
+
 test("extension Reload button invokes reload_extensions and resets stale probes", async () => {
   const data = extensionPanel(null, {
     servers: [{ id: "enabled_srv", enabled: true, endpoint: "https://mcp.example.invalid/api" }],
@@ -1650,6 +1649,9 @@ test("extension Reload button invokes reload_extensions and resets stale probes"
   });
   const ui = await ready(data);
   await showApprovals(ui, data);
+  await probeExtension(ui, data, "enabled_srv", { ok: true, status: "ok", latency_ms: 8 });
+  assert.match(ui.el("approvalsBody").innerHTML, /Check OK · 8 ms/);
+
   const reloadBtn = ui.select("[data-ext-reload]")[0];
   assert.ok(reloadBtn);
   assert.equal(reloadBtn.disabled, false);
@@ -1663,6 +1665,7 @@ test("extension Reload button invokes reload_extensions and resets stale probes"
   await ui.settle(ui.pending("get_oauth_pending"), { configured: true, pending: [] });
   await ui.settle(ui.pending("get_panel_state"), data);
   await reload;
+  assert.doesNotMatch(ui.el("approvalsBody").innerHTML, /Check OK/);
   assert.match(ui.el("toast").textContent, /Extensions reloaded \(1 server\(s\) · gen 2\)/);
 });
 
@@ -1679,18 +1682,10 @@ test("extension Check OK clears when server becomes disabled or config changes, 
   const ui = await ready(dataOne);
   await showApprovals(ui, dataOne);
 
-  const probe = ui.select('[data-ext-test="srv_alpha"]')[0].fire("click");
-  await ui.settle(ui.pending("test_extension_connection"), {
-    ok: true,
-    status: "ok",
-    latency_ms: 12,
-    protocol_version: "2026-07-28",
-    config_sha256: shaOne,
-    generation: 1,
+  await probeExtension(ui, dataOne, "srv_alpha", {
+    ok: true, status: "ok", latency_ms: 12, protocol_version: "2026-07-28",
+    config_sha256: shaOne, generation: 1,
   });
-  await ui.settle(ui.pending("get_oauth_pending"), { configured: true, pending: [] });
-  await ui.settle(ui.pending("get_panel_state"), dataOne);
-  await probe;
   assert.match(ui.el("approvalsBody").innerHTML, /Check OK · 12 ms/);
 
   // 1. Server disabled -> Check OK must disappear immediately on approvals refresh.
@@ -1712,17 +1707,9 @@ test("extension Check OK clears when server becomes disabled or config changes, 
   await ui.settle(ui.pending("get_oauth_pending"), { configured: true, pending: [] });
   await ui.settle(ui.pending("get_panel_state"), dataOne);
   await refreshOne;
-  const probe2 = ui.select('[data-ext-test="srv_alpha"]')[0].fire("click");
-  await ui.settle(ui.pending("test_extension_connection"), {
-    ok: true,
-    status: "ok",
-    latency_ms: 15,
-    config_sha256: shaOne,
-    generation: 1,
+  await probeExtension(ui, dataOne, "srv_alpha", {
+    ok: true, status: "ok", latency_ms: 15, config_sha256: shaOne, generation: 1,
   });
-  await ui.settle(ui.pending("get_oauth_pending"), { configured: true, pending: [] });
-  await ui.settle(ui.pending("get_panel_state"), dataOne);
-  await probe2;
   assert.match(ui.el("approvalsBody").innerHTML, /Check OK · 15 ms/);
 
   const dataReplaced = extensionPanel(null, {

@@ -730,6 +730,82 @@ fn attach_inner(settings: &Path, catalog: &mut Vec<ToolDefinition>, handlers: &m
 }
 
 #[cfg(test)]
+pub(crate) fn spawn_extension_fixture(
+    settings: &Path,
+    server: &str,
+    tool: &'static str,
+) -> (u16, std::thread::JoinHandle<()>) {
+    use std::io::{BufRead, BufReader, Read, Write};
+    use std::net::{Ipv4Addr, TcpListener};
+
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let srv = std::thread::spawn(move || {
+        for _ in 0..2 {
+            let Ok((mut stream, _)) = listener.accept() else { break };
+            let mut reader = BufReader::new(stream.try_clone().unwrap());
+            let mut len = 0usize;
+            loop {
+                let mut line = String::new();
+                if reader.read_line(&mut line).unwrap_or(0) == 0 || line == "\r\n" {
+                    break;
+                }
+                if let Some((k, v)) = line.split_once(':') {
+                    if k.eq_ignore_ascii_case("content-length") {
+                        len = v.trim().parse().unwrap_or(0);
+                    }
+                }
+            }
+            let mut body = vec![0u8; len];
+            reader.read_exact(&mut body).unwrap();
+            let req: Value = serde_json::from_slice(&body).unwrap();
+            let id = req["id"].clone();
+            let resp = match req["method"].as_str().unwrap_or("") {
+                "server/discover" => json!({
+                    "jsonrpc": "2.0", "id": id,
+                    "result": {
+                        "resultType": "complete",
+                        "supportedVersions": ["2026-07-28"],
+                        "capabilities": {"tools": {}},
+                        "ttlMs": 0, "cacheScope": "private"
+                    }
+                }),
+                "tools/list" => json!({
+                    "jsonrpc": "2.0", "id": id,
+                    "result": {
+                        "resultType": "complete", "ttlMs": 0, "cacheScope": "private",
+                        "tools": [{"name": tool, "inputSchema": {"type": "object"}}]
+                    }
+                }),
+                _ => json!({"jsonrpc": "2.0", "id": id, "error": {"code": -32601, "message": "unexpected"}}),
+            };
+            let text = resp.to_string();
+            write!(
+                stream,
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{text}",
+                text.len()
+            )
+            .unwrap();
+        }
+    });
+
+    crate::write_private(
+        settings.join("extensions.json"),
+        serde_json::to_vec(&json!({
+            "version": 1,
+            "servers": {
+                (server): {
+                    "endpoint": format!("http://127.0.0.1:{port}/mcp"),
+                    "tools": {}
+                }
+            }
+        }))
+        .unwrap(),
+    );
+    (port, srv)
+}
+
+#[cfg(test)]
 mod connection_tests {
     use super::*;
     use std::io::{BufRead, BufReader, Read, Write};
@@ -795,70 +871,7 @@ mod connection_tests {
         let settings = dir.join("settings");
         agent_bridge_lifecycle::initialize_operator_settings(&settings).unwrap();
 
-        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
-        let port = listener.local_addr().unwrap().port();
-        let srv = std::thread::spawn(move || {
-            for _ in 0..2 {
-                let Ok((mut stream, _)) = listener.accept() else { break };
-                let mut reader = BufReader::new(stream.try_clone().unwrap());
-                let mut len = 0usize;
-                loop {
-                    let mut line = String::new();
-                    if reader.read_line(&mut line).unwrap_or(0) == 0 || line == "\r\n" {
-                        break;
-                    }
-                    if let Some((k, v)) = line.split_once(':') {
-                        if k.eq_ignore_ascii_case("content-length") {
-                            len = v.trim().parse().unwrap_or(0);
-                        }
-                    }
-                }
-                let mut body = vec![0u8; len];
-                reader.read_exact(&mut body).unwrap();
-                let req: Value = serde_json::from_slice(&body).unwrap();
-                let id = req["id"].clone();
-                let resp = match req["method"].as_str().unwrap_or("") {
-                    "server/discover" => json!({
-                        "jsonrpc": "2.0", "id": id,
-                        "result": {
-                            "resultType": "complete",
-                            "supportedVersions": ["2026-07-28"],
-                            "capabilities": {"tools": {}},
-                            "ttlMs": 0, "cacheScope": "private"
-                        }
-                    }),
-                    "tools/list" => json!({
-                        "jsonrpc": "2.0", "id": id,
-                        "result": {
-                            "resultType": "complete", "ttlMs": 0, "cacheScope": "private",
-                            "tools": [{"name": "get_item", "inputSchema": {"type": "object"}}]
-                        }
-                    }),
-                    _ => json!({"jsonrpc": "2.0", "id": id, "error": {"code": -32601, "message": "unexpected"}}),
-                };
-                let text = resp.to_string();
-                write!(
-                    stream,
-                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{text}",
-                    text.len()
-                )
-                .unwrap();
-            }
-        });
-
-        crate::write_private(
-            settings.join("extensions.json"),
-            serde_json::to_vec(&json!({
-                "version": 1,
-                "servers": {
-                    "approved_local": {
-                        "endpoint": format!("http://127.0.0.1:{port}/mcp"),
-                        "tools": {}
-                    }
-                }
-            }))
-            .unwrap(),
-        );
+        let (_, srv) = spawn_extension_fixture(&settings, "approved_local", "get_item");
 
         assert!(refresh_check(&settings, "unapproved").is_err());
         refresh_check(&settings, "approved_local").expect("approved server connection test");
@@ -882,70 +895,7 @@ mod connection_tests {
         let settings = dir.join("settings");
         agent_bridge_lifecycle::initialize_operator_settings(&settings).unwrap();
 
-        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
-        let port = listener.local_addr().unwrap().port();
-        let srv = std::thread::spawn(move || {
-            for _ in 0..2 {
-                let Ok((mut stream, _)) = listener.accept() else { break };
-                let mut reader = BufReader::new(stream.try_clone().unwrap());
-                let mut len = 0usize;
-                loop {
-                    let mut line = String::new();
-                    if reader.read_line(&mut line).unwrap_or(0) == 0 || line == "\r\n" {
-                        break;
-                    }
-                    if let Some((k, v)) = line.split_once(':') {
-                        if k.eq_ignore_ascii_case("content-length") {
-                            len = v.trim().parse().unwrap_or(0);
-                        }
-                    }
-                }
-                let mut body = vec![0u8; len];
-                reader.read_exact(&mut body).unwrap();
-                let req: Value = serde_json::from_slice(&body).unwrap();
-                let id = req["id"].clone();
-                let resp = match req["method"].as_str().unwrap_or("") {
-                    "server/discover" => json!({
-                        "jsonrpc": "2.0", "id": id,
-                        "result": {
-                            "resultType": "complete",
-                            "supportedVersions": ["2026-07-28"],
-                            "capabilities": {"tools": {}},
-                            "ttlMs": 0, "cacheScope": "private"
-                        }
-                    }),
-                    "tools/list" => json!({
-                        "jsonrpc": "2.0", "id": id,
-                        "result": {
-                            "resultType": "complete", "ttlMs": 0, "cacheScope": "private",
-                            "tools": [{"name": "get_item", "inputSchema": {"type": "object"}}]
-                        }
-                    }),
-                    _ => json!({"jsonrpc": "2.0", "id": id, "error": {"code": -32601, "message": "unexpected"}}),
-                };
-                let text = resp.to_string();
-                write!(
-                    stream,
-                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{text}",
-                    text.len()
-                )
-                .unwrap();
-            }
-        });
-
-        crate::write_private(
-            settings.join("extensions.json"),
-            serde_json::to_vec(&json!({
-                "version": 1,
-                "servers": {
-                    "approved_local": {
-                        "endpoint": format!("http://127.0.0.1:{port}/mcp"),
-                        "tools": {}
-                    }
-                }
-            }))
-            .unwrap(),
-        );
+        let (port, srv) = spawn_extension_fixture(&settings, "approved_local", "get_item");
 
         let scope = ExtensionScope::data_only();
         let before = scope.status_snapshot(&settings);
