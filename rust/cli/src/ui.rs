@@ -2832,9 +2832,6 @@ mod native_operator_tests {
 
     #[tokio::test]
     async fn operator_extension_connection_test_probes_approved_and_refuses_unapproved() {
-        use std::io::{BufRead, BufReader, Read, Write};
-        use std::net::TcpListener;
-
         let dir = crate::test_state_base().join(format!(
             "ext-ui-test-{}",
             agent_bridge_missions::operator::random_token_hex(8)
@@ -2850,70 +2847,7 @@ mod native_operator_tests {
         let settings = dir.join("settings");
         agent_bridge_lifecycle::initialize_operator_settings(&settings).unwrap();
 
-        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
-        let mcp_port = listener.local_addr().unwrap().port();
-        let srv = std::thread::spawn(move || {
-            for _ in 0..2 {
-                let Ok((mut stream, _)) = listener.accept() else { break };
-                let mut reader = BufReader::new(stream.try_clone().unwrap());
-                let mut len = 0usize;
-                loop {
-                    let mut line = String::new();
-                    if reader.read_line(&mut line).unwrap_or(0) == 0 || line == "\r\n" {
-                        break;
-                    }
-                    if let Some((k, v)) = line.split_once(':') {
-                        if k.eq_ignore_ascii_case("content-length") {
-                            len = v.trim().parse().unwrap_or(0);
-                        }
-                    }
-                }
-                let mut body = vec![0u8; len];
-                reader.read_exact(&mut body).unwrap();
-                let req: Value = serde_json::from_slice(&body).unwrap();
-                let id = req["id"].clone();
-                let resp = match req["method"].as_str().unwrap_or("") {
-                    "server/discover" => json!({
-                        "jsonrpc": "2.0", "id": id,
-                        "result": {
-                            "resultType": "complete",
-                            "supportedVersions": ["2026-07-28"],
-                            "capabilities": {"tools": {}},
-                            "ttlMs": 0, "cacheScope": "private"
-                        }
-                    }),
-                    "tools/list" => json!({
-                        "jsonrpc": "2.0", "id": id,
-                        "result": {
-                            "resultType": "complete", "ttlMs": 0, "cacheScope": "private",
-                            "tools": [{"name": "list_items", "inputSchema": {"type": "object"}}]
-                        }
-                    }),
-                    _ => json!({"jsonrpc": "2.0", "id": id, "error": {"code": -32601, "message": "unexpected"}}),
-                };
-                let text = resp.to_string();
-                write!(
-                    stream,
-                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{text}",
-                    text.len()
-                )
-                .unwrap();
-            }
-        });
-
-        crate::write_private(
-            settings.join("extensions.json"),
-            serde_json::to_vec(&json!({
-                "version": 1,
-                "servers": {
-                    "approved_local": {
-                        "endpoint": format!("http://127.0.0.1:{mcp_port}/mcp"),
-                        "tools": {}
-                    }
-                }
-            }))
-            .unwrap(),
-        );
+        let (_, srv) = crate::extensions::spawn_extension_fixture(&settings, "approved_local", "list_items");
 
         let operator = NativeOperator::new(
             UiConfig {
@@ -2960,9 +2894,6 @@ mod native_operator_tests {
 
     #[tokio::test]
     async fn operator_diagnostics_exposes_redacted_extension_status() {
-        use std::io::{BufRead, BufReader, Read, Write};
-        use std::net::TcpListener;
-
         let dir = crate::test_state_base().join(format!(
             "ext-diag-test-{}",
             agent_bridge_missions::operator::random_token_hex(8)
@@ -2978,70 +2909,7 @@ mod native_operator_tests {
         let settings = dir.join("settings");
         agent_bridge_lifecycle::initialize_operator_settings(&settings).unwrap();
 
-        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
-        let mcp_port = listener.local_addr().unwrap().port();
-        let srv = std::thread::spawn(move || {
-            for _ in 0..2 {
-                let Ok((mut stream, _)) = listener.accept() else { break };
-                let mut reader = BufReader::new(stream.try_clone().unwrap());
-                let mut len = 0usize;
-                loop {
-                    let mut line = String::new();
-                    if reader.read_line(&mut line).unwrap_or(0) == 0 || line == "\r\n" {
-                        break;
-                    }
-                    if let Some((k, v)) = line.split_once(':') {
-                        if k.eq_ignore_ascii_case("content-length") {
-                            len = v.trim().parse().unwrap_or(0);
-                        }
-                    }
-                }
-                let mut body = vec![0u8; len];
-                reader.read_exact(&mut body).unwrap();
-                let req: Value = serde_json::from_slice(&body).unwrap();
-                let id = req["id"].clone();
-                let resp = match req["method"].as_str().unwrap_or("") {
-                    "server/discover" => json!({
-                        "jsonrpc": "2.0", "id": id,
-                        "result": {
-                            "resultType": "complete",
-                            "supportedVersions": ["2026-07-28"],
-                            "capabilities": {"tools": {}},
-                            "ttlMs": 0, "cacheScope": "private"
-                        }
-                    }),
-                    "tools/list" => json!({
-                        "jsonrpc": "2.0", "id": id,
-                        "result": {
-                            "resultType": "complete", "ttlMs": 0, "cacheScope": "private",
-                            "tools": [{"name": "list_items", "inputSchema": {"type": "object"}}]
-                        }
-                    }),
-                    _ => json!({"jsonrpc": "2.0", "id": id, "error": {"code": -32601, "message": "unexpected"}}),
-                };
-                let text = resp.to_string();
-                write!(
-                    stream,
-                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{text}",
-                    text.len()
-                )
-                .unwrap();
-            }
-        });
-
-        crate::write_private(
-            settings.join("extensions.json"),
-            serde_json::to_vec(&json!({
-                "version": 1,
-                "servers": {
-                    "diag_srv": {
-                        "endpoint": format!("http://127.0.0.1:{mcp_port}/mcp"),
-                        "tools": {}
-                    }
-                }
-            }))
-            .unwrap(),
-        );
+        let (_, srv) = crate::extensions::spawn_extension_fixture(&settings, "diag_srv", "list_items");
 
         let operator = NativeOperator::new(
             UiConfig {

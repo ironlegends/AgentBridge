@@ -4,10 +4,15 @@ User-visible changes are grouped by version and dated using the UTC publication 
 
 ## [Unreleased]
 
+- Speed up the mission and session panels by reusing the prepared handoff availability query. Each check still reads the current state and time.
+- Keep saving schedule changes after the state file grows past 8 KiB, up to the 128 KiB settings limit.
+- Refresh dashboard counters without loading mission details. Reduce repeated work in grouped project reads, Chromium observations and audit history retention.
 - On Windows, the local operator can select `terminal_admin` in `unified-v1.json` to run a unified terminal command as administrator after [UAC consent for each command](docs/WORKSTATION-MODES.md#opt-in-to-one-uac-consent-per-administrator-command). The prompt shows the request digest and exact command line. The helper relays stdout, stderr and the exit code from an owned Job. Declined, unverified or interrupted requests are reported as such and never retried. Agent Bridge and the target program must be installed in directories that only administrators can change, for example under `C:\Program Files`; a per-user installation returns `PROCESS_ADMIN_INSTALL_WRITABLE`. The command receives only the machine environment, and a program that is not an absolute path comes from System32 or the machine `PATH`, never from the working directory. The workstation checks the helper's elevated token before it sends the request. Off by default. Install, accept, decline and stop passed a manual run on Windows 11 Home; visible mode, revocation, disconnection and credential prompts are still pending. macOS and Linux still refuse. [#52](https://github.com/ironlegends/AgentBridge/issues/52)
 - The Windows CLI (`agent-bridge.exe`) loads the libraries it links at startup only from System32, never from its own directory, the current directory or `PATH`. Install the Microsoft Visual C++ runtime system-wide; a copy beside the executable is no longer used. [#52](https://github.com/ironlegends/AgentBridge/issues/52)
-- Refresh dashboard counters without loading mission details. Reduce repeated work in grouped project reads, Chromium observations and audit history retention.
+- Exclude cancelled subtasks from the open work listed in recurring mission handoffs.
 - Add an explicit desktop update check and verified download for Windows x64, macOS arm64 and Linux x64. Installation remains a local operator action; the update flow does not change private state or OAuth grants.
+
+- Keep the Git editor open and preserve the active draft and selection during background refreshes.
 
 ## [2.11.0] - Pending publication
 
