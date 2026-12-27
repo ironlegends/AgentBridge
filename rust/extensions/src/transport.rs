@@ -253,12 +253,6 @@ impl Session {
     /// held handle and compared with the pin before launch, then re-checked
     /// after launch. At most four stdio sessions are live; a fifth is
     /// refused, never queued.
-    #[allow(dead_code)]
-    pub fn open_stdio(spec: &StdioSpec, launcher: &dyn StdioLauncher,
-        resolve: &dyn Fn(&str) -> Option<OsString>) -> Result<Self> {
-        Self::open_stdio_cancellable(spec, launcher, resolve, None)
-    }
-
     pub fn open_stdio_cancellable(
         spec: &StdioSpec,
         launcher: &dyn StdioLauncher,
@@ -350,12 +344,6 @@ impl Session {
         self.service.as_ref().ok_or_else(|| error("Extension session closed"))
     }
 
-    #[allow(dead_code)]
-    fn run<T, F>(&self, future: F) -> Result<T>
-    where F: Future<Output = std::result::Result<T, rmcp::ServiceError>> {
-        self.run_cancellable(future, None)
-    }
-
     fn run_cancellable<T, F>(&self, future: F, cancel: Option<&CancellationToken>) -> Result<T>
     where F: Future<Output = std::result::Result<T, rmcp::ServiceError>> {
         self.run_until(future, cancel, Instant::now() + REQUEST_DEADLINE)
@@ -389,11 +377,6 @@ impl Session {
         let tools = listed.tools.iter().map(serde_json::to_value).collect::<std::result::Result<Vec<_>, _>>()
             .map_err(|_| error("Invalid remote MCP descriptor"))?;
         Ok((tools, listed.next_cursor.map(|cursor| cursor.to_string())))
-    }
-
-    #[allow(dead_code)]
-    fn page(&self, cursor: Option<String>) -> Result<(Vec<Value>, Option<String>)> {
-        self.page_cancellable(cursor, None)
     }
 
     /// One confirmed MCP tools/list traversal, without tool invocation or

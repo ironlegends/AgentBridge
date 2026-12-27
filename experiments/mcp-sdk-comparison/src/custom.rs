@@ -1,7 +1,7 @@
 // Copyright 2026 agent-bridge contributors
 // SPDX-License-Identifier: Apache-2.0
 use agent_bridge_gateway::{
-    modern::StdioPreview, stdio, GatewayConfig, McpGateway, ToolCallResult,
+    modern::StdioEra, stdio, GatewayConfig, McpGateway, ToolCallResult,
     ToolDefinition, ToolMapHandler,
 };
 use serde_json::json;
@@ -19,7 +19,7 @@ fn main() -> io::Result<()> {
         )],
         handlers,
     );
-    let mut route = StdioPreview::default();
+    let mut route = StdioEra::default();
     stdio::serve(io::stdin().lock(), io::stdout().lock(), |frame| {
         route.dispatch(&gateway, frame)
     })
