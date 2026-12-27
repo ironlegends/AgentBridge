@@ -1,2 +1,3 @@
 notices/*.txt text eol=lf
 notices/*.json text eol=lf
+/THIRD-PARTY-NOTICES.md text eol=lf

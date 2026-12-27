@@ -285,7 +285,7 @@ def read_index(repo: Path) -> list[tuple[str, str, str]]:
     return selected
 
 
-def cat_blobs(repo: Path, items: list[tuple[str, str, str]]) -> dict[str, bytes]:
+def cat_blobs(repo: Path, items: list[tuple[str, str, str]]) -> dict[str, memoryview]:
     shas = sorted({sha for _, _, sha in items})
     proc = subprocess.run(
         ["git", "-C", str(repo), "cat-file", "--batch"],
@@ -295,6 +295,7 @@ def cat_blobs(repo: Path, items: list[tuple[str, str, str]]) -> dict[str, bytes]
     if proc.returncode != 0:
         raise RuntimeError(proc.stderr.decode("utf-8", "replace").strip() or "git cat-file failed")
     buf, pos, blobs = proc.stdout, 0, {}
+    payload = memoryview(buf)
     for expected in shas:
         nl = buf.find(b"\n", pos)
         if nl < 0:
@@ -305,7 +306,7 @@ def cat_blobs(repo: Path, items: list[tuple[str, str, str]]) -> dict[str, bytes]
         end = nl + 1 + int(parts[2])
         if end >= len(buf) or buf[end:end + 1] != b"\n":
             raise RuntimeError(f"corrupt git cat-file payload: {expected}")
-        blobs[expected] = buf[nl + 1:end]
+        blobs[expected] = payload[nl + 1:end]
         pos = end + 1
     if pos != len(buf):
         raise RuntimeError("unexpected trailing data from git cat-file")
@@ -338,7 +339,7 @@ def check_conflicts(paths: list[str]) -> None:
         files_ci.add(low)
 
 
-def write_zip(dest: Path, prefix: str, entries: list[tuple[str, str, bytes]]) -> str:
+def write_zip(dest: Path, prefix: str, entries: list[tuple[str, str, memoryview]]) -> str:
     if dest.is_symlink() or dest.exists():
         raise FileExistsError(f"output already exists: {dest}")
     if dest.parent.is_symlink() or not dest.parent.is_dir():
@@ -352,7 +353,8 @@ def write_zip(dest: Path, prefix: str, entries: list[tuple[str, str, bytes]]) ->
                 zi.create_system = 3
                 zi.external_attr = (0o100755 if mode == "100755" else 0o100644) << 16
                 zf.writestr(zi, data)
-        digest = hashlib.sha256(staged.read_bytes()).hexdigest()
+        with staged.open("rb") as archive:
+            digest = hashlib.file_digest(archive, "sha256").hexdigest()
         os.link(staged, dest)
     return digest
 
@@ -375,14 +377,14 @@ def main(argv: list[str]) -> int:
     entries = [(p, m, blobs[s]) for p, m, s in items]
     by_path = {p: d for p, _, d in entries}
 
-    lic = by_path["LICENSE"].decode("utf-8", "strict")
+    lic = bytes(by_path["LICENSE"]).decode("utf-8", "strict")
     if "Apache License" not in lic or "Version 2.0" not in lic:
         raise ValueError("root LICENSE must be Apache License 2.0")
-    if not by_path["NOTICE"].decode("utf-8", "strict").strip():
+    if not bytes(by_path["NOTICE"]).decode("utf-8", "strict").strip():
         raise ValueError("NOTICE must not be empty")
     check_conflicts([p for p, _, _ in entries])
 
-    prefix = f"agent-bridge-{package_version(by_path['rust/cli/Cargo.toml'])}-rust-src"
+    prefix = f"agent-bridge-{package_version(bytes(by_path['rust/cli/Cargo.toml']))}-rust-src"
     dest = Path(args.output) if args.output else (Path(args.out_dir) / f"{prefix}.zip")
     if dest.suffix.lower() != ".zip":
         raise ValueError(f"output must end with .zip: {dest}")
