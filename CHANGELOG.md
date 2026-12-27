@@ -4,6 +4,7 @@ User-visible changes are grouped by version and dated using the UTC publication 
 
 ## [Unreleased]
 
+- Speed up the mission and session panels by reusing the prepared handoff availability query. Each check still reads the current state and time.
 - Keep saving schedule changes after the state file grows past 8 KiB, up to the 128 KiB settings limit.
 - Refresh dashboard counters without loading mission details. Reduce repeated work in grouped project reads, Chromium observations and audit history retention.
 - Exclude cancelled subtasks from the open work listed in recurring mission handoffs.
