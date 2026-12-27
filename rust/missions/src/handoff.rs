@@ -7,6 +7,15 @@ use crate::mission::{get_mission_snapshot, observe_mission_snapshot, recent_chec
 use crate::store::{attached_assignee, denied, invalid, require_context, require_id, verify_schema, Result};
 use crate::subtask::{list_subtasks_snapshot, ListSubtasksRequest};
 
+mod relay;
+pub use relay::{RelayOptions, RelayProjector};
+pub(crate) use relay::relay_handoff;
+
+// Only the host can provide measured progress. Never infer it from a checkpoint.
+fn relay_progress(_conn: &Connection, _mission_id: &str) -> Result<String> {
+    Ok("Budget and verified result: unavailable.".into())
+}
+
 pub const MAX_HANDOFF_BYTES: usize = 4096;
 const SUBTASK_LIMIT: i64 = 20;
 const NOTE_LIMIT: i64 = 3;

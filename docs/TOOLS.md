@@ -122,6 +122,34 @@ The default mission outcome remains `completed`. Cancellation changes mission
 records, not workspace files; historical mission-only and HTTP/Workstation
 catalogue behavior is unchanged.
 
+### Optional worker relay
+
+Where enabled, `agent_bridge_mission_handoff` and Core `Mission.Handoff` keep
+the usual brief when `relay` is absent. Supply the private handle and mission ID
+as usual. Observe the current mission revision before choosing either option.
+
+- `"relay": {"mode":"clean","if_revision":17}` excludes checkpoints, published
+  goal overrides, suggested actions, task prose, scratch scripts and optional memory.
+- `"relay": {"mode":"selected","if_revision":17,"checkpoint_revisions":[4,12]}`
+  adds one to three distinct reports in the order requested. Use exact mission
+  checkpoint revisions with recognized subjects such as `handoff: complete tests`
+  or `handoff: blocked build needs approval`. These are unverified member reports.
+  Missing, ambiguous, unrecognized or instructional notes fail the request.
+
+Inside either option, `assignment` can bind a `subtask_id` and its own
+`if_revision`. It must still be open and assigned to the attached caller.
+Omitting it gives a mission-only brief. Both modes require an active mission,
+retain only original goal ticket references or a pointer to the member-only goal,
+and remind the worker to check owner limits and mandatory project rules. Only
+host records can supply remaining budget and verified results. Missing evidence
+is marked unavailable. The serialized brief is limited to 4096 bytes.
+
+Recurring hosts can supply `handoff::RelayProjector` to the existing
+`HandoffProjector` interface. It checks the same private handle, mission and
+revisions on every call. Reobserve after a change. The default scheduler and
+desktop copy stay unchanged. Filtering the brief cannot clear files or model
+history, start a worker, grant access or authorize an effect.
+
 ---
 
 ## 2. Workspace Files & Policy (9 Tools)
