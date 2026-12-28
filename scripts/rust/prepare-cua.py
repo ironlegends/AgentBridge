@@ -43,11 +43,17 @@ def recipe(target):
         "opt_level": 3, "lto": "thin" if windows else "fat", "codegen_units": 4 if windows else 1,
         "debug": 0, "strip": "symbols", "panic": "unwind", "incremental": False,
         "crt": "static" if windows else "target-default",
+        "link_arg": "/Brepro" if windows else None,
         "path_remaps": ["/src/agent-bridge-cua-085", "/build/home", "/cargo-cache", "/rust-toolchain"]
                        if windows else ["/src/cua", "/build/home"],
         "c_path_remaps": not windows,
         "macos_deployment_target": "13.0" if target.endswith("darwin") else None,
     }
+
+
+def path_mappings(roots, destinations):
+    # Last match wins. A CI build root under HOME must hide its random suffix.
+    return sorted(zip(roots, destinations), key=lambda pair: len(pair[0].parts))
 
 
 def validate_build(target, build):
@@ -175,10 +181,10 @@ def prepare(repo, output, target, run_id, builder_commit, repository, source_arc
         if target == WINDOWS:
             roots.extend((Path(env.get("CARGO_HOME") or Path.home() / ".cargo"),
                           tool_sysroot(rustc, source, env)))
-            flags.extend(("-C", "target-feature=+crt-static"))
+            flags.extend(("-C", "target-feature=+crt-static", "-C", "link-arg=" + contract["link_arg"]))
             env.pop("CFLAGS", None)
             env.pop("CXXFLAGS", None)
-        mappings = list(zip(roots, contract["path_remaps"]))
+        mappings = path_mappings(roots, contract["path_remaps"])
         flags.extend(f"--remap-path-prefix={path}={dst}" for path, dst in mappings)
         env["CARGO_ENCODED_RUSTFLAGS"] = chr(31).join(flags)
         if contract["c_path_remaps"]:
