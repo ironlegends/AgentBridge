@@ -405,8 +405,9 @@ mod tests {
         let reply = |version: &str| json!({"v":2,"id":"r7","ok":true,"receipt":receipt("init"),
             "result":{"session_id":"s1","active":true,"headless":true,"pages":[],"protocol_version":2,
                 "playwright_version":version,"node_version":"26.14.0","worker_pid":123,"session_usable":true}});
-        for expected in ["1.66.0", "1.65.2"] {
-            for actual in ["1.66.0", "1.65.2"] {
+        let versions = ["1.66.1", "1.66.0", "1.65.2"];
+        for expected in versions {
+            for actual in versions {
                 let result = validate_reply(reply(actual),"r7","init",&json!({}),Some("s1"),None,expected);
                 if actual == expected { assert!(result.is_ok()); }
                 else { assert!(result.unwrap_err().transport); }
