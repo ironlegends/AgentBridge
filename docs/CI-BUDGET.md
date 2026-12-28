@@ -10,8 +10,8 @@ by `ci_scope.py` for non-doc changes including `app/` and JS files):
 - Enforce targeted deny lints in `cargo clippy --locked --workspace --all-targets`
   and `cargo clippy --locked --manifest-path app/src-tauri/Cargo.toml --all-targets`.
   Install Linux development packages for the desktop check if needed. The lane
-  also uses `-D warnings` for the warning-clean subset: core, import, http, leases,
-  and web-launch. Other warnings are reported without suppression.
+  also uses `-D warnings` for the warning-clean subset: core, import, gateway,
+  http, leases, and web-launch. Other warnings are reported without suppression.
 - Type-check the Windows code with `cargo clippy --locked --target x86_64-pc-windows-gnu --workspace --all-targets`
   and the MinGW-w64 C compiler on ready code PRs. This covers `cfg(windows)`
   in the root workspace, not the separate desktop app or MSVC-only paths.

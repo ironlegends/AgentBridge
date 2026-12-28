@@ -12,6 +12,26 @@ Thank you for your interest in contributing to **Agent Bridge**!
 - Google Chrome at a qualified standard installation for native browser tests; Unix CI requires those tests to run.
 - Linux native window tests: Xvfb, XKB utilities and base fonts (the fixture uses a disposable display).
 
+### Tested Rust versions
+
+Use current stable with Clippy for development. On Windows x64 (MSVC), Linux
+x64 and macOS ARM64, stable was Rust 1.101.0 when we checked the locked
+graphs at `3c4da75`. With both toolchains installed, reproduce the checks
+from the repository root.
+
+```sh
+cargo +1.91.0 check --locked --workspace --all-targets
+cargo +1.94.0 check --locked --manifest-path app/src-tauri/Cargo.toml --all-targets
+```
+
+The root dependencies declare up to Rust 1.89. The CLI uses
+[`str::floor_char_boundary`](https://doc.rust-lang.org/std/primitive.str.html#method.floor_char_boundary),
+stable since 1.91. The independent desktop lock includes the dialog and
+filesystem plugins requiring 1.94. Some dependencies declare no minimum.
+These checks cover the default features of those revisions. They do not
+promise compatibility with future lockfiles, qualify release packages or
+replace the [CUA producer's exact toolchain records](native/cua-patches/README.md).
+
 ### Build & Test
 
 Run the full workspace regression suite across all 14 crates:
@@ -42,7 +62,7 @@ Run the locked Clippy gates used by the Ubuntu quick lane:
 
 ```sh
 cargo clippy --locked --workspace --all-targets
-cargo clippy --locked --all-targets -p agent-bridge-core -p agent-bridge-import -p agent-bridge-http -p agent-bridge-leases -p agent-bridge-web-launch -- -D warnings
+cargo clippy --locked --all-targets -p agent-bridge-core -p agent-bridge-import -p agent-bridge-gateway -p agent-bridge-http -p agent-bridge-leases -p agent-bridge-web-launch -- -D warnings
 cargo clippy --locked --manifest-path app/src-tauri/Cargo.toml --all-targets
 ```
 
@@ -51,7 +71,7 @@ command needs `pkg-config`, `libgtk-3-dev`, `libwebkit2gtk-4.1-dev`, and
 `libayatana-appindicator3-dev`. Workspace members inherit the targeted deny
 rules for debug output, leaked resources via `mem::forget`, and unfinished code.
 The standalone Tauri app has the same rules in its own manifest. All other
-warnings remain visible; the five portable crates in the second command also
+warnings remain visible; the six portable crates in the second command also
 treat every warning as an error.
 
 The quick lane also type-checks Windows code from Ubuntu. Locally, install the

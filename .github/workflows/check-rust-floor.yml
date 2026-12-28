@@ -15,25 +15,19 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
-          fetch-depth: 3
+          ref: e00984cbb924daed40761b3581a6c7af58f5e778
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: clippy
-      - name: Check the first Rust version with str::floor_char_boundary
+      - name: Check both crates in the locked workspace and run strict stable Clippy
         shell: bash
         run: |
           set -euo pipefail
-          git switch --detach 3c4da75404e8e6791dbfdd01af4b15a1dca42158
+          test "$(git rev-parse HEAD)" = e00984cbb924daed40761b3581a6c7af58f5e778
           rustup toolchain install 1.91.0 --profile minimal --no-self-update
           rustc +1.91.0 -vV
           cargo +1.91.0 check --locked --workspace --all-targets
-      - name: Check the HTTP candidate on the same compiler and run strict stable Clippy
-        shell: bash
-        run: |
-          set -euo pipefail
-          git switch --detach 77bc6b752565547211dc5eeaa6974bb2c8120268
-          cargo +1.91.0 check --locked --workspace --all-targets
-          cargo +1.91.0 test --locked -p agent-bridge-http
+          cargo +1.91.0 test --locked -p agent-bridge-gateway -p agent-bridge-http
           rustc -vV
-          cargo clippy --locked --all-targets -p agent-bridge-core -p agent-bridge-import -p agent-bridge-http -p agent-bridge-leases -p agent-bridge-web-launch -- -D warnings
+          cargo clippy --locked --all-targets -p agent-bridge-core -p agent-bridge-import -p agent-bridge-gateway -p agent-bridge-http -p agent-bridge-leases -p agent-bridge-web-launch -- -D warnings
