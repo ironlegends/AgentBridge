@@ -6,7 +6,8 @@ This source candidate is not yet a published stable release. The current publish
 
 ## Desktop operations
 
-- A single pinned Cua Driver 0.85.0 worker replaces WinApp in the affected desktop routes. The native lease/HUD and VDA remain authorization dependencies. Browser automation is unchanged.
+- A single pinned Cua Driver 0.85.0 worker replaces WinApp in the affected desktop routes. The native lease/HUD and VDA remain authorization dependencies. The migration leaves the browser API unchanged.
+- The separate [Windows browser bundle](../workers/browser-playwright/README.md#frozen-dependencies) on `main` pairs Playwright Core 1.66.1 with Chromium 161.0.8219.4 (revision 1260). The final package still needs qualification.
 - Windows Virtual Desktop (Task View) leases allow observation and wait only. Named-desktop effects and capture still require exact package qualification. A separate locally approved application foreground grant requires explicit action delivery and a fresh observation; delivery alone is not proof of an effect.
 - Linux desktop scope is X11. Native Wayland and XWayland fail closed. The rebuilt 0.85.0 worker still needs the X11 action fixtures on its exact bytes.
 - macOS targets Apple Silicon, with protected helper installation and explicit local consent. Hosted native packaging does not qualify interactive TCC, semantic or foreground effects. No physical Mac session was tested.

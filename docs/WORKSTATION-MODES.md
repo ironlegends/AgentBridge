@@ -341,10 +341,10 @@ Changing a workspace-scoped capability to OS-user scope changes the unified auth
 
 ### List fewer tools
 
-By default a client receives every tool definition at once. The on-demand list starts with status, directory listing, file reading, search and `bridge_execute`. Two more tools reach all the others. The selected catalogue, its seal and the permissions stay the same on Windows, macOS and Linux.
+By default a client receives every definition in the selected catalogue. The on-demand list shows status, directory listing, file reading, search and `bridge_execute` where available, plus a search tool and a call wrapper. The catalogue and permissions stay the same. The Workstation binds the presentation to a separate seal, so switching views requires fresh consent.
 
-- `agent_bridge_tool_call` names every other tool in its input schema and runs the one you choose.
-- `agent_bridge_tool_search` returns the description and full input schema of up to ten exact names. Words describing the task return the three best matches.
+- `agent_bridge_tool_call` lists the remaining names in its schema. Choose one of those names and supply an argument object when needed. Call tools already on the short list directly.
+- `agent_bridge_tool_search` returns full schemas for up to ten exact names or the three best keyword matches. Its `query` accepts 1–512 characters and must contain more than whitespace.
 
 To try it, add `--on-demand` to the `manifest generate` command for any edition except `web-code`. For an existing 43- to 50-tool selection, back up `unified-v1.json` and add `"on_demand": true`. Run `manifest check`, then start with fresh private OAuth state and authorize the client again. `agent_bridge_status` reports `"on_demand": true` and the same `total_tools`. For a foreground connection, pass `--on-demand` to `agent-bridge stdio`. To go back, restore the previous manifest and its OAuth state, or drop the flag.
 

@@ -34,7 +34,7 @@ Starting from the 46-tool unified catalogue, `mission_handoff: true` adds `agent
 
 All three Code Mode editions enable `desktop_read_batch`. A custom `unified` or `code` manifest can also set `read_batches: true` independently. It executes up to 8 ordered, bounded, project-relative read steps (`read_file`, `file_info`, `list_directory`, `find_files`) under the Web project-read policy with per-step OAuth authorization, quota accounting, revocation checks, stripped write-observation fields, and redacted internal audit records, and requires its own manifest seal and fresh OAuth consent.
 
-The optional [on-demand list](WORKSTATION-MODES.md#list-fewer-tools) announces at most seven tools. `agent_bridge_tool_search` takes a `query` of exact names or words and returns input schemas. `agent_bridge_tool_call` takes a `tool` name and its `arguments`. The other tools on this page keep the same behavior through it.
+The optional [on-demand list](WORKSTATION-MODES.md#list-fewer-tools) announces at most seven tools. Call listed tools directly. For an unlisted tool, use `agent_bridge_tool_search` with a nonblank `query` of up to 512 characters, then pass its name as `tool` to `agent_bridge_tool_call`. Supply `arguments` as an object or omit it for `{}`. The wrapper rejects `null` and names already in the short list. The named tool's normal checks still apply.
 
 ## Code Mode
 
@@ -148,9 +148,9 @@ is marked unavailable. The serialized brief is limited to 4096 bytes.
 
 Recurring hosts can supply `handoff::RelayProjector` to the existing
 `HandoffProjector` interface. It checks the same private handle, mission and
-revisions on every call. Reobserve after a change. The default scheduler and
-desktop copy stay unchanged. The CLI scheduler still selects the default projector. Filtering the brief cannot clear files or model
-history, start a worker, grant access or authorize an effect.
+revisions on every call. Reobserve after a change. The CLI scheduler and
+desktop copy keep their default behavior. Filtering the brief cannot clear
+files or model history, start a worker, grant access or authorize an effect.
 
 See [measured missions](MEASURED-MISSIONS.md) for host-supplied progress and the local record.
 
