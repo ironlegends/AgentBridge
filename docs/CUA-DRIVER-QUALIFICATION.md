@@ -3,12 +3,13 @@
 The 0.85.0 candidate uses the same pinned Cua private worker for the
 Windows Workstation, X11 and new macOS exact-window paths. The verified
 lease/HUD helper and VDA remain authority dependencies, not alternate
-input engines. WinApp is removed from these candidate routes. Browser automation
-is unchanged. This is not an installed or promoted Agent Bridge version.
+input engines. WinApp is removed from these candidate routes. The
+[Windows browser worker](../workers/browser-playwright/README.md) has separate dependency pins.
+This candidate still awaits qualification and publication.
 
 ### 0.85.0 development evidence (December 23, 2026)
 
-The final pinned driver artifacts were produced from Agent Bridge
+The driver artifacts tested on December 23 were produced from Agent Bridge
 `dda053421940c5253ed1badf4824a75ce78297b2` (Windows local build; native
 Linux/macOS producer run `51465452172`).
 
@@ -43,7 +44,9 @@ nonlayered 500×350 bounds and two 0×0 WGC items (private receipt SHA-256
 `ab42929ff5c8ef5ef9fd7947a7f8a3f416b1e68d71e8cf500ed3c9dad060d15e`).
 The replacement exact-HWND PrintWindow Windows producer built and verified
 (private producer receipt SHA-256 `4fe3f55a92c5cc6fc6fe6d38e97dff6fdb7373e8a82f83f7653859882f5d666f`).
-The full named fixture on the rebuilt artifact is still required; no gate is waived.
+The [current Windows pin](../native/cua-patches/cua-driver-windows-x64.sha256)
+identifies the replacement. The December 23 results apply to the earlier driver.
+The rebuilt driver still needs the full [named desktop fixture](../native/cua-patches/qa/windows-named-desktop.md).
 
 These are separate exact-candidate receipts, not promotion evidence for a
 later commit. Windows and X11 results in the following table remain

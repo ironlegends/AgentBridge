@@ -22,7 +22,11 @@ Only an authorized native supervisor can select `configure_swarm` with an explic
 
 - Call `admit` with the attached worker, physical workspace binding, verified starting reference and units. Check for a stop and use only the newly returned dispatch. Its clean brief includes the post-reservation balance. After three comparable trials without gain, use a previously unused authorized context. Keep waiting when no such context is available.
 - Record the original delivery with `confirm`. After lost acknowledgement, inspect `outstanding` and `pending` and reconcile with the supervisor. Use `uncertain` when an effect becomes ambiguous. A snapshot cannot launch work. An unresolved effect blocks further admission and evaluation. Use `retire` only with proof that the attempt is quiescent. Retiring never refunds units.
-- Call `evaluate` once to bind a candidate and reserve the shared hardware before running checks. Pass the same candidate to `assess`. An early target blocks new admissions while already reserved alternatives can still finish. The private sequence also fences confirmations and evaluation starts. The public event sequence is independent and contiguous.
+- Call `evaluate` once to bind a candidate and reserve the shared hardware before running checks. Pass the same candidate to `assess`. An early target blocks new admissions while already reserved alternatives can still finish.
 - Keep operations inside the shorter of the remaining time and the existing 15-minute lease ceiling. Recheck stops and fences before effects. A lost lease prevents promotion. On termination, stop owned work through its qualified supervisor and allow outstanding grants to expire. Unqualified providers remain disabled.
+
+Use the latest private sequence for each update. Only a new trial, wait or stop can supply an `IterationOutcome::Measured` receipt. A successful `confirm` or `evaluate` can advance the private sequence without recording an event. Never reuse the previous result for that sequence. Exported events have their own contiguous numbering.
+
+A measurement stop can leave mission subtasks open. Check their status separately before reporting the mission complete.
 
 The synthetic replay in `measured::tests::matched_strategies_share_workload_and_caps_across_three_replays` runs each strategy three times against the same candidates. The fixed clock is for accounting tests. It cannot establish a speedup or predict provider quality.
