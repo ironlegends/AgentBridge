@@ -141,7 +141,7 @@ as usual. Observe the current mission revision before choosing either option.
 Inside either option, `assignment` can bind a `subtask_id` and its own
 `if_revision`. It must still be open and assigned to the attached caller.
 Omitting it gives a mission-only brief. Both modes require an active mission,
-retain only original goal ticket references or a pointer to the member-only goal,
+retain a redacted original objective, ticket references or a pointer to the member-only goal,
 and remind the worker to check owner limits and mandatory project rules. Only
 host records can supply remaining budget and verified results. Missing evidence
 is marked unavailable. The serialized brief is limited to 4096 bytes.
@@ -149,8 +149,10 @@ is marked unavailable. The serialized brief is limited to 4096 bytes.
 Recurring hosts can supply `handoff::RelayProjector` to the existing
 `HandoffProjector` interface. It checks the same private handle, mission and
 revisions on every call. Reobserve after a change. The default scheduler and
-desktop copy stay unchanged. Filtering the brief cannot clear files or model
+desktop copy stay unchanged. The CLI scheduler still selects the default projector. Filtering the brief cannot clear files or model
 history, start a worker, grant access or authorize an effect.
+
+See [measured missions](MEASURED-MISSIONS.md) for host-supplied progress and the local record.
 
 ---
 

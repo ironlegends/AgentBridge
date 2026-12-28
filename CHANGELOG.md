@@ -4,6 +4,8 @@ User-visible changes are grouped by version and dated using the UTC publication 
 
 ## [Unreleased]
 
+- Let a trusted local supervisor retain a verified measurement across mission handoffs and explicitly export a bounded, redacted record.
+
 - Let attached members request a clean mission relay or select specific checkpoint reports. Existing handoffs keep their default format.
 
 - Pair Playwright 1.66.1 with Chromium 161.0.8219.4 in the Windows browser bundle. Verified 1.66.0 and 1.65.2 bundles remain supported.

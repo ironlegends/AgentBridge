@@ -14,6 +14,7 @@
 
 pub mod automation;
 pub mod mission;
+pub mod measured;
 pub mod signed_actors;
 pub mod attempts;
 pub mod handoff;
