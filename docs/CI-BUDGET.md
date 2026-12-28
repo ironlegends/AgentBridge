@@ -6,6 +6,8 @@ PRs and code changes pushed to main also run `quick-rust` on Ubuntu (still selec
 by `ci_scope.py` for non-doc changes including `app/` and JS files):
 
 - Run the locked dependency/notice/Unix-review pre-check (`check_dependency_sync.py --repo . --fetch`).
+- Check that selecting `agent-bridge-leases` alone enables bundled SQLite.
+  The feature graph catches missing linkage even on hosts with system SQLite.
 - Verify the gateway does not directly depend on missions using the resolved, locked graph (`check_gateway_boundary.py --repo .`).
 - Enforce targeted deny lints in `cargo clippy --locked --workspace --all-targets`
   and `cargo clippy --locked --manifest-path app/src-tauri/Cargo.toml --all-targets`.
