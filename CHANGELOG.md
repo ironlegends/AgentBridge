@@ -4,6 +4,8 @@ User-visible changes are grouped by version and dated using the UTC publication 
 
 ## [Unreleased]
 
+- Let attached members request a clean mission relay or select specific checkpoint reports. Existing handoffs keep their default format.
+
 - Pair Playwright 1.66.1 with Chromium 161.0.8219.4 in the Windows browser bundle. Verified 1.66.0 and 1.65.2 bundles remain supported.
 - Speed up the mission and session panels by reusing the prepared handoff availability query. Each check still reads the current state and time.
 - Windows Codex reviews clear generated files after process cleanup and receipt persistence, so the next review can reuse the dedicated login. Bridge also accepts the `account/updated` notice from Codex 0.177. [#58](https://github.com/ironlegends/AgentBridge/issues/58)
