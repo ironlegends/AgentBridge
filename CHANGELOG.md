@@ -4,13 +4,22 @@ User-visible changes are grouped by version and dated using the UTC publication 
 
 ## [Unreleased]
 
+- Let a local supervisor reserve independent Swarm attempts under one mission budget and serialize shared measurements.
+
+- Let a trusted local supervisor retain a verified measurement across mission handoffs and explicitly export a bounded, redacted record.
+
+- Let attached members request a clean mission relay or select specific checkpoint reports. Existing handoffs keep their default format.
+
+- Pair Playwright 1.66.1 with Chromium 161.0.8219.4 in the Windows browser bundle. Verified 1.66.0 and 1.65.2 bundles remain supported.
 - Speed up the mission and session panels by reusing the prepared handoff availability query. Each check still reads the current state and time.
+- Windows Codex reviews clear generated files after process cleanup and receipt persistence, so the next review can reuse the dedicated login. Bridge also accepts the `account/updated` notice from Codex 0.177. [#58](https://github.com/ironlegends/AgentBridge/issues/58)
 - Keep saving schedule changes after the state file grows past 8 KiB, up to the 128 KiB settings limit.
 - Refresh dashboard counters without loading mission details. Reduce repeated work in grouped project reads, Chromium observations and audit history retention.
 - On Windows, the local operator can select `terminal_admin` in `unified-v1.json` to run a unified terminal command as administrator after [UAC consent for each command](docs/WORKSTATION-MODES.md#opt-in-to-one-uac-consent-per-administrator-command). The prompt shows the request digest and exact command line. The helper relays stdout, stderr and the exit code from an owned Job. Declined, unverified or interrupted requests are reported as such and never retried. Agent Bridge and the target program must be installed in directories that only administrators can change, for example under `C:\Program Files`; a per-user installation returns `PROCESS_ADMIN_INSTALL_WRITABLE`. The command receives only the machine environment, and a program that is not an absolute path comes from System32 or the machine `PATH`, never from the working directory. The workstation checks the helper's elevated token before it sends the request. Off by default. Install, accept, decline and stop passed a manual run on Windows 11 Home; visible mode, revocation, disconnection and credential prompts are still pending. macOS and Linux still refuse. [#52](https://github.com/ironlegends/AgentBridge/issues/52)
 - The Windows CLI (`agent-bridge.exe`) loads the libraries it links at startup only from System32, never from its own directory, the current directory or `PATH`. Install the Microsoft Visual C++ runtime system-wide; a copy beside the executable is no longer used. [#52](https://github.com/ironlegends/AgentBridge/issues/52)
 - Exclude cancelled subtasks from the open work listed in recurring mission handoffs.
 - Add an explicit desktop update check and verified download for Windows x64, macOS arm64 and Linux x64. Installation remains a local operator action; the update flow does not change private state or OAuth grants.
+- An optional [on-demand list](docs/WORKSTATION-MODES.md#list-fewer-tools) announces at most seven tools and makes every other permitted tool searchable and callable. The default list, existing manifests and grants stay unchanged. [#54](https://github.com/ironlegends/AgentBridge/issues/54)
 
 - Keep the Git editor open and preserve the active draft and selection during background refreshes.
 
@@ -21,7 +30,7 @@ User-visible changes are grouped by version and dated using the UTC publication 
 - Migrate supported desktop window operations to the pinned Cua Driver 0.85.0 worker on Windows x64, Linux X11 x64 and macOS arm64. WinApp is no longer an input engine in these routes. [#194](https://github.com/ironlegends/AgentBridge/pull/194)
 - Windows Virtual Desktop leases offer observation and wait only. Scoped foreground actions require explicit local opt-in and a separate fresh observation. Linux Wayland/XWayland is refused; macOS interactive TCC and window effects remain unqualified. Desktop operation support remains experimental pending exact package qualification.
 - Windows catalogue seals change for the observation-only contract; preserve the previous manifest and reauthorize only the new reviewed selection. Portable and web-code seals are unchanged.
-- The CLI and native desktop use the same outbound MCP SDK pin, rmcp 3.15.0.
+- The CLI and native desktop use the same outbound MCP SDK pin, rmcp 3.17.0.
 
 ## [2.10.0] - 2026-12-15
 

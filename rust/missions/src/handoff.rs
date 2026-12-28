@@ -7,6 +7,15 @@ use crate::mission::{get_mission_snapshot, observe_mission_snapshot, recent_chec
 use crate::store::{attached_assignee, denied, invalid, require_context, require_id, verify_schema, Result};
 use crate::subtask::{list_subtasks_snapshot, ListSubtasksRequest};
 
+mod relay;
+pub use relay::{RelayOptions, RelayProjector};
+pub(crate) use relay::{clean_snapshot, relay_handoff};
+
+// Only the host can provide measured progress. Never infer it from a checkpoint.
+fn relay_progress(conn: &Connection, mission_id: &str) -> Result<String> {
+    crate::measured::brief(conn, mission_id, chrono::Utc::now().timestamp().max(0) as u64)
+}
+
 pub const MAX_HANDOFF_BYTES: usize = 4096;
 const SUBTASK_LIMIT: i64 = 20;
 const NOTE_LIMIT: i64 = 3;

@@ -34,6 +34,8 @@ Starting from the 46-tool unified catalogue, `mission_handoff: true` adds `agent
 
 All three Code Mode editions enable `desktop_read_batch`. A custom `unified` or `code` manifest can also set `read_batches: true` independently. It executes up to 8 ordered, bounded, project-relative read steps (`read_file`, `file_info`, `list_directory`, `find_files`) under the Web project-read policy with per-step OAuth authorization, quota accounting, revocation checks, stripped write-observation fields, and redacted internal audit records, and requires its own manifest seal and fresh OAuth consent.
 
+The optional [on-demand list](WORKSTATION-MODES.md#list-fewer-tools) announces at most seven tools. Call listed tools directly. For an unlisted tool, use `agent_bridge_tool_search` with a nonblank `query` of up to 512 characters, then pass its name as `tool` to `agent_bridge_tool_call`. Supply `arguments` as an object or omit it for `{}`. The wrapper rejects `null` and names already in the short list. The named tool's normal checks still apply.
+
 ## Code Mode
 
 A chat can send an ordinary MCP `tools/call` without a JavaScript runtime on the client. When `bridge_execute` is listed and has a handler, the server includes tool selection guidance in `initialize` and `server/discover`. Clients decide whether to follow it. The server never redirects a direct call automatically.
@@ -121,6 +123,36 @@ active attempts, and resolve all open subtasks before cancelling the mission.
 The default mission outcome remains `completed`. Cancellation changes mission
 records, not workspace files; historical mission-only and HTTP/Workstation
 catalogue behavior is unchanged.
+
+### Optional worker relay
+
+Where enabled, `agent_bridge_mission_handoff` and Core `Mission.Handoff` keep
+the usual brief when `relay` is absent. Supply the private handle and mission ID
+as usual. Observe the current mission revision before choosing either option.
+
+- `"relay": {"mode":"clean","if_revision":17}` excludes checkpoints, published
+  goal overrides, suggested actions, task prose, scratch scripts and optional memory.
+- `"relay": {"mode":"selected","if_revision":17,"checkpoint_revisions":[4,12]}`
+  adds one to three distinct reports in the order requested. Use exact mission
+  checkpoint revisions with recognized subjects such as `handoff: complete tests`
+  or `handoff: blocked build needs approval`. These are unverified member reports.
+  Missing, ambiguous, unrecognized or instructional notes fail the request.
+
+Inside either option, `assignment` can bind a `subtask_id` and its own
+`if_revision`. It must still be open and assigned to the attached caller.
+Omitting it gives a mission-only brief. Both modes require an active mission,
+retain a redacted original objective, ticket references or a pointer to the member-only goal,
+and remind the worker to check owner limits and mandatory project rules. Only
+host records can supply remaining budget and verified results. Missing evidence
+is marked unavailable. The serialized brief is limited to 4096 bytes.
+
+Recurring hosts can supply `handoff::RelayProjector` to the existing
+`HandoffProjector` interface. It checks the same private handle, mission and
+revisions on every call. Reobserve after a change. The CLI scheduler and
+desktop copy keep their default behavior. Filtering the brief cannot clear
+files or model history, start a worker, grant access or authorize an effect.
+
+See [measured missions](MEASURED-MISSIONS.md) for host-supplied progress and the local record.
 
 ---
 
@@ -218,7 +250,7 @@ Project transfers require local `approve_local_with_transfers` approval for the 
 
 ## 7. MCP Extensions over Streamable HTTP and Stdio (4 Tools)
 
-The outbound client uses rmcp `=3.15.0` and tries MCP `2026-07-28` first, with an `initialize` fallback for legacy servers. Only the local CLI can queue `add_stdio`, via `extensions import`. The proposal includes a SHA-256 pin for the native executable and an optional per-server `inherit_path`. On the unified catalogue, HTTP `add` accepts `header_env` references to local environment variables. Approving `set_oauth`, `auth_start`, or Web `refresh` for a `stdio` server yields `stdio_transport_unsupported_operation`.
+The outbound client uses rmcp `=3.17.0` and tries MCP `2026-07-28` first, with an `initialize` fallback for legacy servers. Only the local CLI can queue `add_stdio`, via `extensions import`. The proposal includes a SHA-256 pin for the native executable and an optional per-server `inherit_path`. On the unified catalogue, HTTP `add` accepts `header_env` references to local environment variables. Approving `set_oauth`, `auth_start`, or Web `refresh` for a `stdio` server yields `stdio_transport_unsupported_operation`.
 
 The registry checks individual grants, the active `ToolScope`, and approved argument types, including bounded `number` and `public_https_url`. A call handler with a `read-only` or unavailable profile limits registry scope to named data operations. The unified workstation requires `full-control` or `fully-unlocked` for `desktop_mcp_tool_call` (`LIVE_PROFILE_REFUSED` below that floor). The legacy Web workstation admits it from `workspace-write` upward when published (`PROFILE_DENIED` in `read-only`).
 

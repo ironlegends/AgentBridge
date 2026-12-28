@@ -37,7 +37,7 @@ No separate model API key is required for these web connections. Agent Bridge do
 | Browser | Navigate and automate websites in isolated sessions |
 | Desktop | Interact with supported windows and applications (experimental) |
 | Missions and multi-agent | Share missions, subtasks, checkpoints, and Task Rooms in SQLite, with cancellation, optional Mission Focus (10 initial tools for one selected mission), and signed actor identities that survive restarts and support key recovery. Compatible hosts can show [attached missions in a read-only table](docs/MCP-MODERNIZATION.md#mcp-apps-missions-view-132). |
-| Scheduled missions & approved reviews | Schedule recurring missions. The native Windows Missions panel can prepare, attach, start and stop an [approved read-only review](docs/SCHEDULES-AND-REVIEWS.md). Reviews require a pinned, OpenAI-signed Codex executable and a compatible handshake. The gateway starts without Codex. Emergency stop persists. Unresolved reviews stay on hold. Recurring runs keep the last three resume markers. |
+| Scheduled missions & approved reviews | Schedule recurring missions. The Windows Missions panel can prepare, attach, start and stop an [approved read-only review](docs/SCHEDULES-AND-REVIEWS.md). Reviews require a pinned, OpenAI-signed Codex executable and a compatible handshake. After exit and a saved receipt, Bridge clears generated files but keeps the dedicated login. The gateway starts without Codex. Emergency stop persists. Unresolved reviews stay on hold. Recurring runs keep the last three resume markers. |
 | Git changes and checkpoints | Review redacted diffs, save private-ref checkpoints, restore confirmed files, and run profile-gated stage, commit, fast-forward push, and `gh` PR actions ([Desktop Application](docs/UNIFIED-DESKTOP.md#git-changes-and-checkpoints)) |
 | Skills and extensions | Add documentary skills and locally approved external HTTP or `stdio` MCP servers. Compatible clients can [discover and read active skills](docs/MCP-MODERNIZATION.md#skills-over-mcp-129) with file sizes and SHA-256 digests. |
 
@@ -51,10 +51,10 @@ Ask your assistant to summarize the README. If the workspace allows the read, Ag
 
 | Client | Connection | Availability |
 |---|---|---|
-| ChatGPT Web | Secure MCP Tunnel and authenticated OAuth 2.1 HTTPS route | `v2.8.0`, `v2.7.0`, `v2.6.0`, `v2.5.0`, `v2.4.0`, and `main` |
-| Gemini Web | Authenticated HTTPS / OAuth 2.1 route | `v2.8.0`, `v2.7.0`, `v2.6.0`, `v2.5.0`, `v2.4.0`, and `main` |
-| Other compatible OAuth MCP clients (e.g., Claude Code, Codex CLI, Cursor, VS Code, web connectors) | Generic OAuth 2.1 `AI client` family (public clients, PKCE `S256`, rotating refresh tokens, local consent) | `v2.8.0`, `v2.7.0`, `v2.6.0`, `v2.5.0`, and `main` (protocol-compatible; not all external clients tested) |
-| Local MCP harnesses (Claude Code, Codex CLI, Cursor, custom tools) | Local MCP over `stdio` (22 foreground workspace tools; declared output schemas since `v2.5.0`) or loopback HTTP | `v2.8.0`, `v2.7.0`, `v2.6.0`, `v2.5.0`, `v2.4.0`, Glama (read-only `stdio`), and `main` |
+| ChatGPT Web | Secure MCP Tunnel and authenticated OAuth 2.1 HTTPS route | `v2.4.0` through `v2.10.0` and `main` |
+| Gemini Web | Authenticated HTTPS / OAuth 2.1 route | `v2.4.0` through `v2.10.0` and `main` |
+| Other compatible OAuth MCP clients (e.g., Claude Code, Codex CLI, Cursor, VS Code, web connectors) | Generic OAuth 2.1 `AI client` family (public clients, PKCE `S256`, rotating refresh tokens, local consent) | `v2.5.0` through `v2.10.0` and `main` (protocol-compatible; not all external clients tested) |
+| Local MCP harnesses (Claude Code, Codex CLI, Cursor, custom tools) | Local MCP over `stdio` (22 foreground workspace tools; declared output schemas since `v2.5.0`) or loopback HTTP | `v2.4.0` through `v2.10.0`, Glama (read-only `stdio`), and `main` |
 
 Dynamic Client Registration remains the default. The [isolated CIMD pilot](docs/QUICKSTART.md#optional-isolated-cimd-pilot) keeps existing hosted connections unchanged. The current source also accepts an operator-pinned client and callback.
 
@@ -65,6 +65,12 @@ With [MCP 2026-07-28](docs/MCP-MODERNIZATION.md), eligible clients can follow a 
 A [W3C trace ID](docs/MCP-MODERNIZATION.md#trace-context-sep-414) can reach the local audit log and the called extension, including public documentation servers. Keep secrets out of trace metadata.
 
 Any connected client with mission access can assign or accept work. An idle conversation needs a host to notify it. The [web dispatch guide](docs/WEB-DISPATCH.md#handoff-from-any-active-mcp-client) covers Codex delivery to ChatGPT and Gemini, two-stage receipts, model selection and recovery after a late Gemini pickup.
+
+### Mission handoffs on `main`
+
+An attached member can request a [clean brief or select checkpoint reports](docs/TOOLS.md#optional-worker-relay) for the current mission revision. A clean brief omits past notes. It leaves workspace files and provider memory intact. Selected reports remain unverified. Omit `relay` to keep the usual handoff.
+
+A trusted Rust host can [track measured results and reserve Swarm attempts](docs/MEASURED-MISSIONS.md) under one budget. The host must authorize each worker separately. The ledger neither launches workers nor grants permissions. Reaching a target stops new reservations and can leave subtasks open.
 
 ## Getting started
 
@@ -83,7 +89,7 @@ See the [Quick Start Guide](docs/QUICKSTART.md) for the portable release setup, 
 | Read Only | Inspect workspace files |
 | Workspace Write | Read and modify workspace files |
 | Full Control | Extended tools and approved commands |
-| Fully Unlocked | Direct commands when explicitly enabled, with your OS account permissions |
+| Fully Unlocked | Run explicitly enabled processes as the current OS user. [Windows administrator requests are blocked by default in this proposal](docs/WORKSTATION-MODES.md#windows-consent-and-terminal-ownership). |
 
 Permissions are controlled locally and cannot be escalated through MCP. Fully Unlocked processes can access resources permitted by your OS account; choose this mode only for trusted work. The one exception is the Windows-only [`terminal_admin`](docs/WORKSTATION-MODES.md#opt-in-to-one-uac-consent-per-administrator-command) opt-in in your private settings: each administrator command then runs only after you approve its own UAC prompt, and only from an Agent Bridge installed in a directory that only administrators can change. Lowering the live desktop profile leaves listed tool names unchanged but restricts their execution according to current permissions ([catalog cache hints](docs/MCP-MODERNIZATION.md#catalog-cache-hints-and-progressive-discovery-128)).
 
@@ -94,16 +100,16 @@ The CLI and native desktop share the same pinned [outbound MCP client](docs/MCP-
 | Platform | Release package ([latest GitHub release](https://github.com/ironlegends/AgentBridge/releases/latest)) | Qualification and signing tradeoffs |
 |---|---|---|
 | Windows 10/11 x64 | Portable desktop ZIP (WebView2) or standalone CLI ZIP | Signed checksums and [manual update and recovery](docs/QUICKSTART.md#managed-windows-x64-installation-from-a-signed-archive). Agent Bridge binaries lack Authenticode. No installer EXE or automatic updater. |
-| macOS Apple Silicon (ARM64) | Desktop ZIP | Ad-hoc signed, unnotarized (no Apple notarization), and covered by `SHA256SUMS.sig`. Check the signed GitHub release for native qualification receipts. |
-| Linux x64 (Ubuntu 24.04) | Debian `.deb` package (Glama also publishes a read-only `stdio` image) | Covered by `SHA256SUMS.sig`. Check the signed GitHub release for native qualification receipts. |
+| macOS Apple Silicon (ARM64) | Desktop ZIP or standalone CLI tarball | Ad-hoc signed, unnotarized (no Apple notarization), and covered by `SHA256SUMS.sig`. Check the signed GitHub release for native qualification receipts. |
+| Linux x64 (Ubuntu 24.04) | Debian `.deb` package or standalone CLI tarball (Glama also publishes a read-only `stdio` image) | Covered by `SHA256SUMS.sig`. Check the signed GitHub release for native qualification receipts. |
 
-Unix development builds also test [standalone CLI archives](scripts/rust/package-desktop-unix.md). For version 2.8.0, use the CLI included in the desktop package.
+Every `v2.10.0` desktop package includes the CLI. For a standalone Unix download, [verify the signature, checksum and archive contents](scripts/rust/package-desktop-unix.md#verify-downloaded-cli-archives).
 
 The [Unix panel checks](docs/UNIX-PARITY.md#capability-matrix) cover mode changes, Quit and recovery. Managed activation and Codex review integration remain Windows-only. See the [release scope](docs/PUBLIC-RELEASE-SCOPE.md).
 
-In the current Windows source, `manifest generate` defaults to `restricted-code-mode` (50 tools). For a `fully-unlocked` startup, pass `--edition code-mode` or keep the previous 46-tool default with `--edition original`. Existing manifests and connections stay unchanged. Other choices include five specialized views, the 22-tool foreground `stdio` catalogue and the 10-tool Mission Focus catalogue. The Rust CLI and Tauri desktop app run without a separate Node.js, Python or Electron installation. See the [2.8.0 release notes](docs/RELEASE-v2.8.0.md) for bundled versions and upgrade steps.
+In the current Windows source, `manifest generate` defaults to `restricted-code-mode` (50 tools). For a `fully-unlocked` startup, pass `--edition code-mode` or keep the previous 46-tool default with `--edition original`. Existing manifests and connections stay unchanged. On supported editions, `--on-demand` [lists up to seven tools](docs/WORKSTATION-MODES.md#list-fewer-tools). Changing this view on an existing Workstation requires fresh consent. Other choices include five specialized views, the 22-tool foreground `stdio` catalogue and the 10-tool Mission Focus catalogue. The Rust CLI and Tauri desktop app run without a separate Node.js, Python or Electron installation. See the [Quick Start Guide](docs/QUICKSTART.md) for released packages and upgrade steps.
 
-Verify `SHA256SUMS.sig` with the [release public key](licenses/agent-bridge-release-public.pem) before checking a download. The signed list covers three desktop packages, the Windows CLI, the Rust source archive and the MPL source companion. On Windows, [restricted project commands](docs/TOOLS.md#restricted-provider) require local approval, a prepared workspace and a verified Low-IL child token. The launcher refuses an unqualified request without falling back to the current account.
+Verify `SHA256SUMS.sig` with the [release public key](licenses/agent-bridge-release-public.pem) before checking a download. The `v2.10.0` list covers three desktop packages, three standalone CLIs, the Rust source archive and the MPL source companion. On Windows, [restricted project commands](docs/TOOLS.md#restricted-provider) require local approval, a prepared workspace and a verified Low-IL child token. The launcher refuses an unqualified request without falling back to the current account.
 
 For [Windows UI automation](docs/TOOLS.md#9-scoped-desktop-ui-up-to-4-tools), explicitly select an application in the local Workstation configuration. Cua handles scoped semantic controls; dedicated work-window inspection has a separate approval.
 
@@ -112,6 +118,8 @@ For [Windows UI automation](docs/TOOLS.md#9-scoped-desktop-ui-up-to-4-tools), ex
 | Track | Scope | Notes |
 |---|---|---|
 | `2.11.0` candidate | [Candidate notes](docs/RELEASE-v2.11.0.md) | Pinned Cua Driver 0.85.0, experimental desktop operations; pending qualification and publication. |
+| Release `v2.10.0` | [Downloads and native test results](https://github.com/ironlegends/AgentBridge/releases/tag/v2.10.0) | Portable Workstation manifests and standalone CLIs for Windows, macOS and Linux. |
+| Release `v2.9.0` | [Release notes](docs/RELEASE-v2.9.0.md) · [Downloads](https://github.com/ironlegends/AgentBridge/releases/tag/v2.9.0) | Connect a pinned OAuth client. |
 | Release `v2.8.0` | [Release notes](docs/RELEASE-v2.8.0.md) · [Downloads](https://github.com/ironlegends/AgentBridge/releases/tag/v2.8.0) · [Changelog](CHANGELOG.md) | Durable Tasks and confirmations, Events, Skills, Apps, trace context and an isolated ChatGPT CIMD pilot. Back up audit history before downgrading. |
 | `v2.7.0` | [Release notes](docs/RELEASE-v2.7.0.md) · [Downloads](https://github.com/ironlegends/AgentBridge/releases/tag/v2.7.0) | Worker invitations, late Gemini pickup recovery and ChatGPT registration fix. |
 | `v2.6.0` | [Release notes](docs/RELEASE-v2.6.0.md) · [Downloads](https://github.com/ironlegends/AgentBridge/releases/tag/v2.6.0) | Manifest commands and opt-in read batches. |

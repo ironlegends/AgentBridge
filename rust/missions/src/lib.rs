@@ -14,6 +14,7 @@
 
 pub mod automation;
 pub mod mission;
+pub mod measured;
 pub mod signed_actors;
 pub mod attempts;
 pub mod handoff;
@@ -267,7 +268,18 @@ fn dispatch_core(
             conn, actor, required(payload, "mission_id")?,
             required(payload, "summary")?, maybe_int(payload, "if_revision", 0)?
         )?),
-        "Mission.Handoff" => handoff::mission_handoff(conn, actor, required(payload, "mission_id")?),
+        "Mission.Handoff" => {
+            let id = required(payload, "mission_id")?;
+            match payload.get("relay") {
+                Some(options) => {
+                    if !options.is_object() || options.get("assignment").is_some_and(|a| !a.is_object()) {
+                        return Err(invalid("Relay options and assignment must be objects."));
+                    }
+                    to_value(handoff::relay_handoff(conn, actor, id, &decode(options)?)?)
+                }
+                None => handoff::mission_handoff(conn, actor, id),
+            }
+        }
         "Mission.Checkpoints" => to_value(recent_checkpoints(
             conn, actor, required(payload, "mission_id")?,
             maybe_int(payload, "limit", 20)?
@@ -338,7 +350,7 @@ fn tool_contract(name: &str, args: &Value) -> Result<&'static str> {
         "agent_bridge_mission_transfer" => ("Mission.Transfer",
             &["actor_context_handle","mission_id","if_revision","target_context_id"]),
         "agent_bridge_mission_handoff" => ("Mission.Handoff",
-            &["actor_context_handle","mission_id"]),
+            &["actor_context_handle","mission_id","relay"]),
         // Only the Events extension routes to this unpublished handler.
         "agent_bridge_mission_events" => ("Mission.Events",
             &["actor_context_handle","mission_id","cursor","max_age_ms","max_events"]),

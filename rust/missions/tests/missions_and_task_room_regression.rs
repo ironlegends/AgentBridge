@@ -1290,3 +1290,142 @@ fn task_room_context_create_reports_write_contention_without_writing() {
     assert_eq!((busy.code, busy.retryable), ("DATABASE_BUSY", true), "write admission must preserve SQLite contention");
     assert_eq!(busy.message, expected.message);
 }
+
+#[test]
+fn relay_handoff_is_revision_bound_and_clean_on_the_same_mission() {
+    use agent_bridge_missions::{automation::HandoffProjector, dispatch_rpc, handoff::RelayProjector};
+    let mut fixture = TempDb::new("relay");
+    let conn = fixture.db.connection_mut();
+    let owner = agent_bridge_missions::create_context(conn).unwrap();
+    let actor = &owner.context_handle;
+    let mission = dispatch_tool(conn, "agent_bridge_mission_create", &json!({
+        "actor_context_handle": actor, "goal": "Fix #237 without scratch.ps1", "idempotency_key": "relay"
+    })).unwrap();
+    let mid = mission["mission_id"].as_str().unwrap();
+    let mut revision = rev_of(&mission);
+    for summary in ["handoff: complete tests", "scratch.ps1", "handoff: goal complete storage", "handoff: verify provider"] {
+        revision = rev_of(&dispatch_tool(conn, "agent_bridge_mission_checkpoint", &json!({
+            "actor_context_handle": actor, "mission_id": mid, "if_revision": revision, "summary": summary
+        })).unwrap());
+    }
+    let task = dispatch_tool(conn, "agent_bridge_mission_subtask_create", &json!({
+        "actor_context_handle": actor, "mission_id": mid, "goal": "handoff: review release",
+        "assignee_context_id": owner.context_id, "idempotency_key": "create-task"
+    })).unwrap();
+    let sid = &task["subtask"]["subtask_id"];
+    let mut update = json!({
+        "actor_context_handle": actor, "mission_id": mid, "subtask_id": sid,
+        "if_revision": 1, "status": "in_progress", "summary": "handoff: verify provider",
+        "idempotency_key": "progress"
+    });
+    let active = dispatch_tool(conn, "agent_bridge_mission_subtask_update", &update).unwrap();
+    revision = active["subtask"]["mission_revision"].as_i64().unwrap();
+    let tool = "agent_bridge_mission_handoff";
+    let mut args = json!({"actor_context_handle": actor, "mission_id": mid});
+    let legacy = dispatch_tool(conn, tool, &args).unwrap();
+    let text = legacy["handoff"].as_str().unwrap();
+    assert!(text.contains("Goal: Completed storage."));
+    assert!(text.contains("Next: Verify the provider integration."));
+    assert!(text.contains("note: Verify the provider integration."));
+
+    let clean = json!({"mode":"clean", "if_revision":revision, "assignment":{"subtask_id":sid,"if_revision":2}});
+    let selected = json!({"mode":"selected", "if_revision":revision, "checkpoint_revisions":[rev_of(&mission)+1]});
+    for relay in [&clean, &selected] {
+        args["relay"] = relay.clone();
+        let output = dispatch_tool(conn, tool, &args).unwrap();
+        let text = output["handoff"].as_str().unwrap();
+        assert!(text.contains("#237") && text.contains(&format!("revision {revision}")));
+        assert!(text.contains("Budget") && text.contains("project rules"));
+        assert_eq!(text.contains("Completed tests."), relay == &selected);
+        assert_eq!(text.contains(sid.as_str().unwrap()), relay == &clean);
+        for forbidden in ["provider integration", "release", "storage", "scratch.ps1", actor] {
+            assert!(!text.contains(forbidden), "{text}");
+        }
+        assert!(serde_json::to_vec(&output).unwrap().len() <= 4096);
+        let rpc = dispatch_rpc(conn, "Mission.Handoff", &json!({
+            "api_version":"1", "request_id":"relay", "actor_context_handle":actor,
+            "payload":{"mission_id":mid, "relay":relay}
+        }));
+        assert_eq!(rpc.result.as_ref(), Some(&output));
+        let projector = RelayProjector::new(actor.clone(), mid.into(), serde_json::from_value(relay.clone()).unwrap());
+        assert_eq!(json!(projector.project(conn, mid).unwrap()), output);
+        assert!(projector.project(conn, "mis_00000000000000000000000000000000").is_err());
+    }
+
+    for bad in [
+        json!(null), json!({"mode":"clean"}), json!({"mode":"clean", "if_revision":revision-1}),
+        json!({"mode":"clean","if_revision":revision,"checkpoint_revisions":[2]}),
+        json!({"mode":"clean","if_revision":revision,"budget":999}),
+        json!({"mode":{"clean":null},"if_revision":revision}),
+        json!({"mode":{"selected":null},"if_revision":revision,"checkpoint_revisions":[2]}),
+        json!(["clean",revision]),
+        json!({"mode":"clean","if_revision":revision,"assignment":[sid,2]}),
+        json!({"mode":"clean","if_revision":revision,"assignment":null}),
+        json!({"mode":"clean","if_revision":revision,"assignment":{"subtask_id":sid,"if_revision":1}}),
+    ] {
+        args["relay"] = bad;
+        assert!(dispatch_tool(conn, tool, &args).is_err());
+    }
+    for bad in [json!([]), json!([2,2]), json!([2,3,4,5]), json!([3]), json!([4]), json!([5]), json!([999])] {
+        args["relay"] = selected.clone();
+        args["relay"]["checkpoint_revisions"] = bad;
+        assert!(dispatch_tool(conn, tool, &args).is_err());
+    }
+    update["status"] = json!("cancelled");
+    update["idempotency_key"] = json!("cancel");
+    update["if_revision"] = json!(2);
+    let cancelled = dispatch_tool(conn, "agent_bridge_mission_subtask_update", &update).unwrap();
+    args["relay"] = clean;
+    args["relay"]["assignment"]["if_revision"] = cancelled["subtask"]["revision"].clone();
+    args["relay"]["if_revision"] = cancelled["subtask"]["mission_revision"].clone();
+    assert!(dispatch_tool(conn, tool, &args).is_err());
+    let stopped = dispatch_tool(conn, "agent_bridge_mission_complete", &json!({
+        "actor_context_handle":actor, "mission_id":mid, "if_revision":cancelled["subtask"]["mission_revision"],
+        "idempotency_key":"cancel-mission", "outcome":"cancelled"
+    })).unwrap();
+    args["relay"] = json!({"mode":"clean","if_revision":rev_of(&stopped)});
+    assert!(dispatch_tool(conn, tool, &args).is_err());
+}
+
+#[test]
+fn recurring_relay_handoff_rechecks_live_membership_and_assignment() {
+    use agent_bridge_missions::{automation::HandoffProjector, handoff::RelayProjector};
+    let mut fixture = TempDb::new("relay-member");
+    let conn = fixture.db.connection_mut();
+    let owner = agent_bridge_missions::create_context(conn).unwrap();
+    let worker = agent_bridge_missions::create_context(conn).unwrap();
+    let mission = dispatch_tool(conn, "agent_bridge_mission_create", &json!({
+        "actor_context_handle":owner.context_handle, "goal":"handoff: implement tests", "idempotency_key":"new"
+    })).unwrap();
+    let mid = mission["mission_id"].as_str().unwrap();
+    let invitation = dispatch_tool(conn, "agent_bridge_mission_grant", &json!({
+        "actor_context_handle":owner.context_handle, "mission_id":mid,
+        "target_context_id":worker.context_id, "if_revision":rev_of(&mission)
+    })).unwrap();
+    let projector = |revision| RelayProjector::new(worker.context_handle.clone(), mid.into(),
+        serde_json::from_value(json!({"mode":"clean","if_revision":revision})).unwrap());
+    let invited = projector(rev_of(&invitation));
+    assert_eq!(invited.project(conn, mid).unwrap_err().code, "SECURITY_DENIED");
+    dispatch_tool(conn, "agent_bridge_mission_attach", &json!({
+        "actor_context_handle":worker.context_handle, "mission_id":mid, "if_revision":rev_of(&invitation)
+    })).unwrap();
+    assert_eq!(invited.project(conn, mid).unwrap_err().code, "CONFLICT_REVISION");
+    let task = dispatch_tool(conn, "agent_bridge_mission_subtask_create", &json!({
+        "actor_context_handle":owner.context_handle, "mission_id":mid, "goal":"Internal",
+        "assignee_context_id":owner.context_id, "idempotency_key":"assignment"
+    })).unwrap();
+    let task = &task["subtask"];
+    let rev = task["mission_revision"].as_i64().unwrap();
+    let bound = RelayProjector::new(worker.context_handle.clone(), mid.into(),
+        serde_json::from_value(json!({"mode":"clean","if_revision":rev,
+            "assignment":{"subtask_id":task["subtask_id"],"if_revision":task["revision"]}
+        })).unwrap());
+    assert_eq!(bound.project(conn, mid).unwrap_err().code, "SECURITY_DENIED");
+    let attached = projector(rev);
+    let output = attached.project(conn, mid).unwrap();
+    assert!(output.handoff.contains("Implement tests."));
+    assert!(!output.handoff.contains(task["subtask_id"].as_str().unwrap()));
+    // Simulate membership loss without a revision change to isolate the recheck.
+    conn.execute("UPDATE mission_memberships SET state='invited' WHERE mission_id=?1 AND role='member'", [mid]).unwrap();
+    assert_eq!(attached.project(conn, mid).unwrap_err().code, "SECURITY_DENIED");
+}
