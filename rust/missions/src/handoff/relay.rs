@@ -10,11 +10,20 @@ use crate::subtask::read_subtask;
 use rusqlite::{params, Connection};
 use serde::{Deserialize, Deserializer};
 
-#[derive(Deserialize)]
-#[serde(rename_all = "snake_case")]
 enum Mode {
     Clean,
     Selected,
+}
+
+// Serde's default enum decoder also accepts externally tagged JSON objects.
+impl<'de> Deserialize<'de> for Mode {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> std::result::Result<Self, D::Error> {
+        match String::deserialize(d)?.as_str() {
+            "clean" => Ok(Self::Clean),
+            "selected" => Ok(Self::Selected),
+            _ => Err(serde::de::Error::custom("Unknown relay mode.")),
+        }
+    }
 }
 
 #[derive(Deserialize)]

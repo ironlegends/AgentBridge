@@ -1356,6 +1356,8 @@ fn relay_handoff_is_revision_bound_and_clean_on_the_same_mission() {
         json!(null), json!({"mode":"clean"}), json!({"mode":"clean", "if_revision":revision-1}),
         json!({"mode":"clean","if_revision":revision,"checkpoint_revisions":[2]}),
         json!({"mode":"clean","if_revision":revision,"budget":999}),
+        json!({"mode":{"clean":null},"if_revision":revision}),
+        json!({"mode":{"selected":null},"if_revision":revision,"checkpoint_revisions":[2]}),
         json!(["clean",revision]),
         json!({"mode":"clean","if_revision":revision,"assignment":[sid,2]}),
         json!({"mode":"clean","if_revision":revision,"assignment":null}),
