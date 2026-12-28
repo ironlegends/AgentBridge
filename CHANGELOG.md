@@ -4,6 +4,7 @@ User-visible changes are grouped by version and dated using the UTC publication 
 
 ## [Unreleased]
 
+- Pair Playwright 1.66.1 with Chromium 161.0.8219.4 in the Windows browser bundle. Verified 1.66.0 and 1.65.2 bundles remain supported.
 - Speed up the mission and session panels by reusing the prepared handoff availability query. Each check still reads the current state and time.
 - Windows Codex reviews clear generated files after process cleanup and receipt persistence, so the next review can reuse the dedicated login. Bridge also accepts the `account/updated` notice from Codex 0.177. [#58](https://github.com/ironlegends/AgentBridge/issues/58)
 - Keep saving schedule changes after the state file grows past 8 KiB, up to the 128 KiB settings limit.
@@ -20,7 +21,7 @@ User-visible changes are grouped by version and dated using the UTC publication 
 - Migrate supported desktop window operations to the pinned Cua Driver 0.85.0 worker on Windows x64, Linux X11 x64 and macOS arm64. WinApp is no longer an input engine in these routes. [#194](https://github.com/ironlegends/AgentBridge/pull/194)
 - Windows Virtual Desktop leases offer observation and wait only. Scoped foreground actions require explicit local opt-in and a separate fresh observation. Linux Wayland/XWayland is refused; macOS interactive TCC and window effects remain unqualified. Desktop operation support remains experimental pending exact package qualification.
 - Windows catalogue seals change for the observation-only contract; preserve the previous manifest and reauthorize only the new reviewed selection. Portable and web-code seals are unchanged.
-- The CLI and native desktop use the same outbound MCP SDK pin, rmcp 3.15.0.
+- The CLI and native desktop use the same outbound MCP SDK pin, rmcp 3.17.0.
 
 ## [2.10.0] - 2026-12-15
 

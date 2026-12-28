@@ -12,12 +12,13 @@ profile, auxiliary web service or installation step at application startup.
 | Component | Release | Provenance and verification |
 | --- | --- | --- |
 | Node.js | 26.14.0 LTS win-x64 | Official nodejs.org ZIP and node.exe SHA-256 from SHASUMS256.txt |
-| playwright-core | 1.66.0 | Exact npm archive SHA-512 integrity in package-lock.json |
-| Chromium for Testing | 160.0.8195.19, Playwright revision 1259 | Distribution URL from this Playwright package's browsers.json/installer, exact archive SHA-256 |
+| playwright-core | 1.66.1 | Exact npm archive SHA-512 integrity in package-lock.json |
+| Chromium for Testing | 161.0.8219.4, Playwright revision 1260 | Distribution URL from this Playwright package's browsers.json/installer, exact archive SHA-256 |
 
-The provider also accepts existing sealed bundles with playwright-core 1.65.2
-and Chromium 159.0.8154.6 (revision 1255). It checks the pair as a unit and
-requires the worker to report the Playwright version of the verified bundle.
+The provider still accepts two sealed pairs of playwright-core and Chromium.
+These are 1.66.0 with 160.0.8195.19 (revision 1259) and 1.65.2 with
+159.0.8154.6 (revision 1255). It checks each pair as a unit and requires
+the worker to report the Playwright version of the verified bundle.
 
 The fixed hashes are constants in `scripts/rust/package-browser-worker.py`.
 The build only accepts offline archives. It rejects traversal, case aliases,
@@ -29,8 +30,8 @@ The output must be a fresh directory; it never replaces an installed runtime.
 Obtain the three official archives at build time:
 
 * https://nodejs.org/dist/v26.14.0/node-v26.14.0-win-x64.zip
-* https://registry.npmjs.org/playwright-core/-/playwright-core-1.66.0.tgz
-* https://cdn.playwright.dev/builds/cft/160.0.8195.19/win64/chrome-win64.zip
+* https://registry.npmjs.org/playwright-core/-/playwright-core-1.66.1.tgz
+* https://cdn.playwright.dev/builds/cft/161.0.8219.4/win64/chrome-win64.zip
 
 Keep the Node release SHASUMS256.txt with build evidence. `npm ci --omit=dev
 --ignore-scripts --no-audit --no-fund` installs only the locked Playwright package
