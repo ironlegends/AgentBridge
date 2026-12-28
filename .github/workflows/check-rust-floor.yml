@@ -1,0 +1,39 @@
+name: Verify root workspace compiler and portable lints
+on:
+  push:
+    branches: [bench/rust-floor-1228]
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-latest, macos-15]
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 3
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - name: Check the first Rust version with str::floor_char_boundary
+        shell: bash
+        run: |
+          set -euo pipefail
+          git switch --detach 3c4da75404e8e6791dbfdd01af4b15a1dca42158
+          rustup toolchain install 1.91.0 --profile minimal --no-self-update
+          rustc +1.91.0 -vV
+          cargo +1.91.0 check --locked --workspace --all-targets
+      - name: Check the HTTP candidate on the same compiler and run strict stable Clippy
+        shell: bash
+        run: |
+          set -euo pipefail
+          git switch --detach 77bc6b752565547211dc5eeaa6974bb2c8120268
+          cargo +1.91.0 check --locked --workspace --all-targets
+          cargo +1.91.0 test --locked -p agent-bridge-http
+          rustc -vV
+          cargo clippy --locked --all-targets -p agent-bridge-core -p agent-bridge-import -p agent-bridge-http -p agent-bridge-leases -p agent-bridge-web-launch -- -D warnings
