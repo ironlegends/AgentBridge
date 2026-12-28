@@ -155,6 +155,8 @@ fn stdio_modern_and_legacy_use_the_same_bounded_framing_without_downgrade() {
     assert_eq!(replies[2]["result"]["content"][0]["text"], "synthetic");
 
     let mut legacy = StdioEra::default();
+    let notification = json!({"jsonrpc":"2.0","method":"tools/call","params":{"name":"echo"}});
+    assert!(legacy.dispatch(&gw, &notification.to_string()).is_none());
     let denied: Value = serde_json::from_str(&legacy.dispatch(&gw, &legacy_call.to_string()).unwrap()).unwrap();
     assert_eq!(denied["error"]["code"], -32602);
     let init = json!({"jsonrpc":"2.0","id":3,"method":"initialize","params":{"protocolVersion":"2025-06-18"}});
