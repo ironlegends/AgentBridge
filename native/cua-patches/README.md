@@ -19,6 +19,14 @@ The historical 0.81.1 results and newer scoped evidence are distinguished in
 [qualification](../../docs/CUA-DRIVER-QUALIFICATION.md). Do not reuse old
 0.81.1 binaries or promote development evidence as a stable release.
 
+For a reproducibility check, build twice in succession into different artifact
+directories under the same absolute parent. Cargo hashes paths to dependencies
+outside the workspace before compiler remapping. Each build creates a fresh
+private `.ab-cua-build-<target>` directory under that parent and refuses an
+existing one. The more specific build path takes precedence over the home
+directory in compiler remaps. On Windows, `/Brepro` keeps the link time out of
+the PE timestamp field. Matching builds still need the approved driver pins.
+
 Build the Windows driver with Rust 1.100.0 MSVC x64, MSVC 14.52.37025,
 the reviewed official x64 Spectre CRT and Windows SDK 10.0.26100.0. The
 previous Windows qualification used the original lockfile, the earlier
@@ -29,7 +37,7 @@ Windows patch:
 $env:CARGO_PROFILE_RELEASE_LTO = "thin"
 $env:CARGO_PROFILE_RELEASE_CODEGEN_UNITS = "4"
 $env:CARGO_INCREMENTAL = "0"
-# Include -C target-feature=+crt-static and path remapping in the encoded Rust flags.
+# Include -C target-feature=+crt-static, -C link-arg=/Brepro and path remapping in the encoded Rust flags.
 cargo build --release --locked --offline -p cua-driver --bin cua-driver --target x86_64-pc-windows-msvc -j1
 ```
 

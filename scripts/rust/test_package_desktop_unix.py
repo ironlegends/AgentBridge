@@ -161,7 +161,7 @@ class PackagingTests(unittest.TestCase):
             archive_with({driver: cua[driver]})
 
     def test_cua_ci_receipt_binds_artifact_run_patches_and_bytes(self):
-        for target in ("x86_64-unknown-linux-gnu", "x86_64-pc-windows-msvc"):
+        for target in ("x86_64-unknown-linux-gnu", "aarch64-apple-darwin", "x86_64-pc-windows-msvc"):
             with self.subTest(target=target):
                 self.cua_receipt_contract(target)
 
@@ -174,6 +174,32 @@ class PackagingTests(unittest.TestCase):
         repo, artifact = self.root / target / "repo", self.root / target / "artifact"
         runtime = artifact / "runtime"
         windows = target == prep.WINDOWS
+        home = self.root / "home"
+        parent = home / "work" / "_temp"
+        parent.mkdir(parents=True, exist_ok=True)
+        with prep.build_root(parent, target) as first:
+            marker = first / "existing"
+            marker.write_bytes(b"owned by the first build")
+            with self.assertRaises(FileExistsError):
+                with prep.build_root(parent, target):
+                    self.fail("an active build root was reused")
+            self.assertEqual(marker.read_bytes(), b"owned by the first build")
+        self.assertFalse(first.exists())
+        with self.assertRaisesRegex(RuntimeError, "interrupted"):
+            with prep.build_root(parent, target) as second:
+                self.assertEqual(first, second)
+                self.assertEqual(list(second.iterdir()), [])
+                raise RuntimeError("interrupted")
+        self.assertFalse(second.exists())
+        inputs = [first, home]
+        if windows:
+            inputs.extend((home / ".cargo", home / "tools" / "rust"))
+        destinations = prep.recipe(target)["path_remaps"]
+        mappings = prep.path_mappings(inputs, destinations)
+        for directory, expected in zip(inputs, destinations):
+            # rustc applies the last matching prefix, including for nested CI workspaces.
+            matches = [dst for prefix, dst in mappings if directory.is_relative_to(prefix)]
+            self.assertEqual(matches[-1], expected)
         repository, run_id = ("local", "local") if windows else ("owner/repo", "123")
         pkg.put(repo / ".github/workflows/desktop-unix.yml", b"workflow")
         pkg.put(repo / "scripts/rust/prepare-cua.py", b"builder")
@@ -217,6 +243,12 @@ class PackagingTests(unittest.TestCase):
             record.write_text(json.dumps(damaged))
             with self.assertRaisesRegex(ValueError, "build recipe"):
                 prep.verify(repo, artifact, target, run_id, commit, repository)
+            if windows:
+                damaged = json.loads(original)
+                damaged["build"]["recipe"].pop("link_arg")
+                record.write_text(json.dumps(damaged))
+                with self.assertRaisesRegex(ValueError, "build recipe"):
+                    prep.verify(repo, artifact, target, run_id, commit, repository)
             record.write_bytes(original)
             self.assertEqual((build["recipe"]["lto"], build["recipe"]["codegen_units"], build["recipe"]["crt"]),
                              ("thin", 4, "static") if windows else ("fat", 1, "target-default"))
