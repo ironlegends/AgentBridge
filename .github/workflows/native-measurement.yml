@@ -1,0 +1,109 @@
+name: Native build measurements
+on:
+  push:
+    branches: [bench/native-targets-1228]
+permissions:
+  contents: read
+env:
+  PYTHONDONTWRITEBYTECODE: '1'
+  PYTHONUTF8: '1'
+  CARGO_TERM_COLOR: never
+jobs:
+  compare:
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 145
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-24.04, macos-15]
+    env:
+      CARGO_BUILD_JOBS: '2'
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 6
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Install Tauri v2 and X11 dependencies (Linux)
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          # The hosted runner's Microsoft feed has returned 403. Preserve other entries.
+          sudo find /etc/apt/sources.list.d -maxdepth 1 -type f -name microsoft-prod.list \
+            -exec sed -Ei '\|^\s*deb(-src)?\s+(\[[^]]+\]\s+)?https?://packages\.microsoft\.com/|d' {} +
+          for attempt in 1 2 3; do
+            sudo apt-get update -qq && sudo apt-get install -y --no-install-recommends \
+              build-essential binutils dpkg-dev curl wget file pkg-config \
+              libgtk-3-dev libwebkit2gtk-4.1-dev libxdo-dev libssl-dev \
+              libx11-dev libxi-dev libxtst-dev libxext-dev libwayland-dev libxkbcommon-dev \
+              libayatana-appindicator3-dev librsvg2-dev \
+              libwebkit2gtk-4.1-0 libayatana-appindicator3-1 \
+              xvfb xauth x11-xkb-utils xfonts-base openbox x11-utils dbus-daemon dbus-x11 && break
+            [ "$attempt" -lt 3 ] || exit 1
+            sleep 30
+          done
+
+      - name: Measure fresh builds, verify packages and compare stdio
+        shell: bash
+        run: |
+          set -euo pipefail
+          py=python3
+          if [[ "$RUNNER_OS" == Windows ]]; then py=python; fi
+          "$py" -B -c 'import os, runpy, shutil
+          script = shutil.copyfile(".github/native_comparison.py", os.path.join(os.environ["RUNNER_TEMP"], "native_comparison.py"))
+          runpy.run_path(script, run_name="__main__")'
+
+  check:
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-24.04, macos-15]
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: 3c4da75404e8e6791dbfdd01af4b15a1dca42158
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Run the leases regression before any workspace build
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = 3c4da75404e8e6791dbfdd01af4b15a1dca42158
+          rustc -vV
+          cargo tree --locked -p agent-bridge-leases -e features -i libsqlite3-sys | tee "$RUNNER_TEMP/leases-tree.txt"
+          grep -F 'libsqlite3-sys feature "bundled"' "$RUNNER_TEMP/leases-tree.txt"
+          cargo test --locked -p agent-bridge-leases
+      - name: Install Tauri v2 and X11 dependencies (Linux)
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          # The hosted runner's Microsoft feed has returned 403. Preserve other entries.
+          sudo find /etc/apt/sources.list.d -maxdepth 1 -type f -name microsoft-prod.list \
+            -exec sed -Ei '\|^\s*deb(-src)?\s+(\[[^]]+\]\s+)?https?://packages\.microsoft\.com/|d' {} +
+          for attempt in 1 2 3; do
+            sudo apt-get update -qq && sudo apt-get install -y --no-install-recommends \
+              build-essential binutils dpkg-dev curl wget file pkg-config \
+              libgtk-3-dev libwebkit2gtk-4.1-dev libxdo-dev libssl-dev \
+              libx11-dev libxi-dev libxtst-dev libxext-dev libwayland-dev libxkbcommon-dev \
+              libayatana-appindicator3-dev librsvg2-dev \
+              libwebkit2gtk-4.1-0 libayatana-appindicator3-1 \
+              xvfb xauth x11-xkb-utils xfonts-base openbox x11-utils dbus-daemon dbus-x11 && break
+            [ "$attempt" -lt 3 ] || exit 1
+            sleep 30
+          done
+
+      - name: Check root workspace on the highest declared dependency floor
+        shell: bash
+        run: |
+          set -euo pipefail
+          rustup toolchain install 1.89.0 --profile minimal --no-self-update
+          cargo +1.89.0 check --locked --workspace --all-targets
+      - name: Check independent Tauri workspace on its declared dependency floor
+        if: ${{ !cancelled() }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          rustup toolchain install 1.94.0 --profile minimal --no-self-update
+          cargo +1.94.0 check --locked --manifest-path app/src-tauri/Cargo.toml --all-targets
