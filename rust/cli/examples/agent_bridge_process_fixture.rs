@@ -78,6 +78,10 @@ pub(super) fn codex_review_fixture() {
     #[link(name="kernel32")]
     extern "system" {fn GetConsoleWindow()->*mut std::ffi::c_void;}
     assert!(unsafe{GetConsoleWindow().is_null()});
+    for key in ["CODEX_HOME","HOME","APPDATA","LOCALAPPDATA","TEMP"] {
+        std::fs::write(Path::new(&std::env::var(key).unwrap()).join("state_5.sqlite"),b"fixture").unwrap();
+    }
+    std::fs::create_dir(cwd.join("tmp")).unwrap();
     let cwd=cwd.to_string_lossy().into_owned();
     let mut input=std::io::stdin().lock();
     let mut output=std::io::stdout().lock();

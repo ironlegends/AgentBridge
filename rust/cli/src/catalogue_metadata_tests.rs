@@ -630,6 +630,59 @@ fn portable_seals_preserve_the_shared_code_mode_contracts() {
 }
 
 #[test]
+fn on_demand_names_every_workstation_tool_and_returns_its_exact_card() {
+    use agent_bridge_gateway::on_demand::SEARCH;
+    let fix = TempFixture::new("on-demand-search");
+    let tools = build_portable_workstation(&fix, DesktopProfile::FullyUnlocked, true);
+    let gateway = || {
+        let mut handlers = ToolMapHandler::new();
+        for tool in &tools { handlers.register(tool.name.clone(), |_| Ok(ToolCallResult::text(""))); }
+        McpGateway::new(GatewayConfig::new("search", "1"), tools.clone(), handlers)
+    };
+    let view = gateway().with_on_demand(crate::catalogue_selection::ON_DEMAND);
+    let send = |frame: Value| view.handle_str(&frame.to_string()).unwrap();
+    let list = json!({"jsonrpc":"2.0","id":1,"method":"tools/list"});
+    let (full, short) = (gateway().handle_str(&list.to_string()).unwrap(), send(list));
+    println!("tools/list: {} bytes, on demand: {} bytes", full.len(), short.len());
+    let listed = |raw: &str| serde_json::from_str::<Value>(raw).unwrap()["result"]["tools"].as_array().unwrap().clone();
+    let search = |query: &str| {
+        let raw = send(json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":SEARCH,"arguments":{"query":query}}}));
+        let reply: Value = serde_json::from_str(&raw).unwrap();
+        serde_json::from_str::<Value>(reply["result"]["content"][0]["text"].as_str().unwrap()).unwrap()["tools"].as_array().unwrap().clone()
+    };
+    let short = listed(&short);
+    let hidden = short.last().unwrap()["inputSchema"]["properties"]["tool"]["enum"].as_array().unwrap();
+    assert_eq!(short.len() - 2 + hidden.len(), tools.len());
+    for card in listed(&full).iter().filter(|card| !short.iter().any(|shown| shown["name"] == card["name"])) {
+        assert!(hidden.contains(&card["name"]));
+        assert_eq!(&search(card["name"].as_str().unwrap()), std::slice::from_ref(card));
+    }
+    for (query, expected) in [
+        ("edit a file", "desktop_edit_file"),
+        ("replace text in a file", "desktop_edit_file"),
+        ("create a new file", "desktop_write_file"),
+        ("rename a file", "desktop_move_file"),
+        ("create a directory", "desktop_create_directory"),
+        ("file size and modification date", "desktop_get_file_info"),
+        ("run a shell command", "desktop_start_process"),
+        ("read the output of a running process", "desktop_read_process"),
+        ("send input to a process", "desktop_interact_process"),
+        ("stop a process", "desktop_terminate_process"),
+        ("run a predefined project command", "agent_bridge_project_command"),
+        ("which commands are allowed", "desktop_list_allowed_commands"),
+        ("save progress in a mission", "agent_bridge_mission_checkpoint"),
+        ("finish a mission", "agent_bridge_mission_complete"),
+        ("create a subtask", "agent_bridge_mission_subtask_create"),
+        ("click a button in the browser", "desktop_browser_act"),
+        ("call an extension tool", "desktop_mcp_tool_call"),
+        ("add an MCP server", "desktop_mcp_manage"),
+        ("load a skill", "desktop_skill_manage"),
+    ] {
+        assert!(search(query).iter().any(|card| card["name"] == expected), "{query}");
+    }
+}
+
+#[test]
 fn code_mode_editions_retain_invitation_and_process_contracts() {
     let fix = TempFixture::new("workstation-code-mode");
     let digests = [DesktopProfile::WorkspaceWrite, DesktopProfile::FullyUnlocked].map(|startup| {

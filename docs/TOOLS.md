@@ -34,6 +34,8 @@ Starting from the 46-tool unified catalogue, `mission_handoff: true` adds `agent
 
 All three Code Mode editions enable `desktop_read_batch`. A custom `unified` or `code` manifest can also set `read_batches: true` independently. It executes up to 8 ordered, bounded, project-relative read steps (`read_file`, `file_info`, `list_directory`, `find_files`) under the Web project-read policy with per-step OAuth authorization, quota accounting, revocation checks, stripped write-observation fields, and redacted internal audit records, and requires its own manifest seal and fresh OAuth consent.
 
+The optional [on-demand list](WORKSTATION-MODES.md#list-fewer-tools) announces at most seven tools. `agent_bridge_tool_search` takes a `query` of exact names or words and returns input schemas. `agent_bridge_tool_call` takes a `tool` name and its `arguments`. The other tools on this page keep the same behavior through it.
+
 ## Code Mode
 
 A chat can send an ordinary MCP `tools/call` without a JavaScript runtime on the client. When `bridge_execute` is listed and has a handler, the server includes tool selection guidance in `initialize` and `server/discover`. Clients decide whether to follow it. The server never redirects a direct call automatically.
@@ -248,7 +250,7 @@ Project transfers require local `approve_local_with_transfers` approval for the 
 
 ## 7. MCP Extensions over Streamable HTTP and Stdio (4 Tools)
 
-The outbound client uses rmcp `=3.15.0` and tries MCP `2026-07-28` first, with an `initialize` fallback for legacy servers. Only the local CLI can queue `add_stdio`, via `extensions import`. The proposal includes a SHA-256 pin for the native executable and an optional per-server `inherit_path`. On the unified catalogue, HTTP `add` accepts `header_env` references to local environment variables. Approving `set_oauth`, `auth_start`, or Web `refresh` for a `stdio` server yields `stdio_transport_unsupported_operation`.
+The outbound client uses rmcp `=3.17.0` and tries MCP `2026-07-28` first, with an `initialize` fallback for legacy servers. Only the local CLI can queue `add_stdio`, via `extensions import`. The proposal includes a SHA-256 pin for the native executable and an optional per-server `inherit_path`. On the unified catalogue, HTTP `add` accepts `header_env` references to local environment variables. Approving `set_oauth`, `auth_start`, or Web `refresh` for a `stdio` server yields `stdio_transport_unsupported_operation`.
 
 The registry checks individual grants, the active `ToolScope`, and approved argument types, including bounded `number` and `public_https_url`. A call handler with a `read-only` or unavailable profile limits registry scope to named data operations. The unified workstation requires `full-control` or `fully-unlocked` for `desktop_mcp_tool_call` (`LIVE_PROFILE_REFUSED` below that floor). The legacy Web workstation admits it from `workspace-write` upward when published (`PROFILE_DENIED` in `read-only`).
 
