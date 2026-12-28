@@ -201,7 +201,7 @@ pub struct GatewayConfig {
     pub events: Vec<modern::EventDefinition>,
     /// Published tool backing the Skills extension through a private read-only action.
     pub skills: Option<String>,
-    /// Vue MCP Apps ; annoncée seulement si son outil est publié dans la vue.
+    /// Advertise the MCP Apps view only when this catalogue publishes its tool.
     pub app: Option<apps::AppView>,
 }
 
@@ -579,8 +579,8 @@ impl<H: ToolHandler> McpGateway<H> {
             }
         }
 
-        // La vue s'ajoute à la seule liste publiée : les définitions, et donc les
-        // sceaux de catalogue calculés dessus, restent inchangées.
+        // Annotate only the published list. This preserves both the definitions
+        // and the catalogue seals computed from them.
         let app = config.app.as_ref().filter(|app| published_names.contains(app.tool));
         let modern_catalog = modern::Catalog::new(&filtered_catalog, config.catalog_partition.as_deref(), app);
         Self {
@@ -794,13 +794,13 @@ impl<H: ToolHandler> McpGateway<H> {
         serialize_success(id, result)
     }
 
-    /// La vue MCP Apps, seulement si son outil est publié dans cette vue.
+    /// Return the MCP Apps view only if the current listing includes its tool.
     pub(crate) fn app(&self) -> Option<&apps::AppView> {
         self.config.app.as_ref().filter(|app| self.has_published_tool(app.tool)
             && self.on_demand.as_ref().is_none_or(|view| view.listing().iter().any(|tool| tool.name == app.tool)))
     }
 
-    /// Seule la vue MCP Apps est disponible après `initialize`.
+    /// After `initialize`, legacy clients can read only the MCP Apps resource.
     fn legacy_extension(&self, id: JsonRpcId, method: &str, params: Option<Value>) -> JsonRpcResponse {
         let params = match params {
             None | Some(Value::Null) => Map::new(),

@@ -29,15 +29,15 @@ const AX_INACTIVE_RE = /\b(?:hidden|invisible|disabled|unavailable|offscreen)\b/
 const SIGN_IN_BTN_RE = /^(?:se connecter|sign in)$/i;
 const CONSENT_BTN_RE = /^(?:toujours autoriser|always allow|autoriser une fois|allow once|autoriser cet outil|allow this tool)$/i;
 const STOP_BTN_RE = /^(?:interrompre la réponse|arrête de répondre|arrêter la réponse|arrêter la génération|arrêter|stop response|stop generating|stop)$/i;
-// La bannière française du composeur affiche « Limite atteinte » sans rôle alert ou status.
-// `(?<![\p{L}\d])` remplace `\b` (ASCII), pour que « dé|limite » ne compte jamais comme « limite ».
-// Les mots intercalés n'admettent le point que suivi de chiffres (« 2.5 »), jamais en fin de phrase.
+// The French composer banner shows “Limite atteinte” without an alert or status role.
+// Use `(?<![\p{L}\d])` instead of ASCII `\b` so “délimite” cannot match “limite”.
+// Inside a phrase, allow a period only before digits (as in “2.5”). Stop at a sentence boundary.
 /** @param {string} en @param {string} fr @returns {RegExp} */
 const quotaReachedRe = (en, fr) => new RegExp(`(?<![\\p{L}\\d])(?:you(?:'ve| have) (?:reached|hit|used up|run out of) ${en}|vous avez (?:atteint|[ée]puis[ée]|utilis[ée]) ${fr}) (?:[\\p{L}\\d+'-]+(?:\\.\\d+)? ){0,4}?(?:limit|limite|quota|cap)s?(?![\\p{L}\\d])`, 'iu');
-// Tour marqué : sa réponse peut contenir de la prose du modèle ou des résultats d'outils, donc seule
-// la tournure possessive adressée à l'utilisateur compte (« You've reached your … limit »).
+// A marked turn can contain model prose or tool output. Match only a
+// possessive notice addressed to the user, such as “You've reached your … limit”.
 const QUOTA_TURN_RE = quotaReachedRe('your', '(?:votre|vos)');
-// Les avis de quota hors du fil admettent des formes supplémentaires.
+// Quota notices outside the conversation can use additional forms.
 const QUOTA_GLOBAL_RES = [
   quotaReachedRe('(?:your|the)', '(?:votre|vos|la|les)'),
   /(?<![\p{L}\d])(?:limits? (?:will )?resets?|(?:usage|daily|message|prompt|rate) limit (?:reached|exceeded)|limite (?:quotidienne |d'utilisation |de messages |de requ[êe]tes )?atteinte)(?![\p{L}\d])/iu,
@@ -65,13 +65,13 @@ const outcome = (status, reasonCode, extra = {}) => ({
 const defaultSleep = (ms) => (ms > 0 ? new Promise((r) => setTimeout(r, ms)) : Promise.resolve());
 /** @param {unknown} s @returns {string} */
 const normalizeWs = (s) => String(s || '').replace(/\u00a0/g, ' ').replace(/\s+/g, ' ').trim();
-// `\s` couvre déjà les espaces insécables et fines ; les apostrophes typographiques deviennent « ' ».
+// `\s` includes nonbreaking and thin spaces. Normalize typographic apostrophes to ASCII.
 /** @param {unknown} s @returns {string} */
 const quotaText = (s) => normalizeWs(s).replace(/[\u2018\u2019\u02bc\u2032]/g, "'");
 
 /**
- * Dit si un texte visible est un avis de quota Gemini (motifs stricts du tour marqué si `turn`).
- * Un texte vide ou de plus de 600 caractères n'est jamais un avis.
+ * Match visible Gemini quota notices. Use stricter patterns for a marked turn.
+ * Reject empty text and normalized strings longer than 600 UTF-16 code units.
  * @param {unknown} text @param {boolean} [turn] @returns {boolean}
  */
 export function isGeminiQuotaNotice(text, turn = false) {
@@ -80,8 +80,8 @@ export function isGeminiQuotaNotice(text, turn = false) {
 }
 
 /**
- * Exécutée dans la page (autonome, sérialisée) : textes des éléments visibles, hors du fil si
- * `skipThread`, au plus 20 retenus ; `false` marque un texte trop long pour être un avis.
+ * This self-contained function runs in the page. Read up to 20 visible texts,
+ * excluding the thread when `skipThread` is set. Use `false` for oversized text.
  * @param {DispatchGemini.PageElement[]} els @param {boolean} skipThread @returns {(string | false)[]}
  */
 const readVisibleTexts = (els, skipThread) => {
@@ -92,7 +92,7 @@ const readVisibleTexts = (els, skipThread) => {
     try {
       const r = el.getBoundingClientRect?.();
       if (el.checkVisibility?.({ visibilityProperty: true, opacityProperty: true }) === false || !r || r.width <= 0 || r.height <= 0) continue;
-      // Hors du fil : ni dans un tour, ni englobant un tour.
+      // Exclude both descendants and ancestors of a conversation turn.
       const sections = 'section[data-test-id="user-query"], section[data-test-id="model-response"]';
       if (skipThread && (el.closest?.('.conversation-container') || el.closest?.(sections) ||
           el.querySelector?.('.conversation-container, user-query, model-response, ' + sections))) continue;
@@ -104,9 +104,9 @@ const readVisibleTexts = (els, skipThread) => {
 };
 
 /**
- * Cherche un avis de quota dans les locators, lus chacun en un seul `evaluateAll` sans attente
- * Playwright (jamais `innerText()` ni `isVisible()`). Toute lecture impossible vaut « pas d'avis ».
- * Renvoie 'unknown' si aucun contenu n'a pu être lu ; jamais le texte lu.
+ * Read each locator once with `evaluateAll`, without waiting for Playwright.
+ * Avoid `innerText()` and `isVisible()`. An unreadable locator cannot confirm a notice.
+ * Return 'unknown' if nothing was readable. Never return the text itself.
  * @param {(() => DispatchGemini.Locator | undefined)[]} getLocators @param {boolean} turn
  * @returns {Promise<DispatchGemini.QuotaNotice>}
  */
@@ -505,7 +505,7 @@ export async function sendGeminiAssignment(input) {
 
     const blockErr = await checkBlockingButtons(tab);
     if (blockErr) return outcome('not_sent', blockErr);
-    // Quota : avant toute frappe seulement, pour ne jamais laisser le corps et le marqueur dans le composeur.
+    // Check quota only before typing so the message and marker cannot be left in the composer.
     if (await hasGlobalQuotaNotice(tab)) return outcome('not_sent', 'quota_exceeded');
     if (initial.idx !== null && initial.value) return outcome('not_sent', 'draft_present');
 
@@ -670,7 +670,7 @@ export async function observeGeminiModelEvidence(input) {
 
     const idx = matches[0];
     const turn = containers.nth(idx);
-    // Quota : seulement la réponse visible et les bandeaux de ce tour, jamais `user-query`.
+    // Check only this turn's visible response and banners. Always exclude `user-query`.
     const targets = sections ? [':scope > section[data-test-id="model-response"]']
       : [':scope > model-response', ':scope > model-response-disclaimers'];
     const quotaNotice = await findQuotaNotice(targets

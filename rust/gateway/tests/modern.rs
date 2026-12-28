@@ -263,7 +263,7 @@ fn app_view_is_attached_to_its_published_tool_in_both_eras() {
     };
     let gw = build("missions");
     let modern = |method, params| gw.handle_modern(req(method, params)).unwrap();
-    // Les définitions publiées, sur lesquelles portent les sceaux, restent sans `_meta`.
+    // The published definitions used for the seals stay free of `_meta`.
     assert!(!serde_json::to_string(&gw.published_tools()).unwrap().contains("_meta"));
     let init = legacy(&gw, "initialize", json!({"protocolVersion":"2025-06-18"})).result.unwrap();
     assert_eq!((&init["capabilities"]["extensions"][UI_EXTENSION], &init["capabilities"]["resources"]), (&json!({}), &json!({})));
@@ -284,7 +284,7 @@ fn app_view_is_attached_to_its_published_tool_in_both_eras() {
         let meta = |name: &str| tools.as_array().unwrap().iter().find(|t| t["name"] == name).unwrap().get("_meta").cloned();
         assert_eq!((meta("missions"), meta("echo")), (Some(json!({"ui":{"resourceUri":"ui://fixture/view.html"}})), None));
     }
-    // En 2026-07-28, la vue ouvre la première page de ressources ; les suivantes viennent des compétences.
+    // In 2026-07-28 the app view starts the first resource page. Skill resources follow.
     let first = modern("resources/list", json!({})).result.unwrap();
     let templates = "resources/templates/list";
     let current = modern(templates, json!({})).result.unwrap();
@@ -314,7 +314,7 @@ fn app_view_is_attached_to_its_published_tool_in_both_eras() {
         assert_eq!(modern(method, params.clone()).error.unwrap().code, -32602, "{method} {params}");
     }
     assert_eq!(legacy(&gw, "resources/list", json!({"cursor":"x"})).error.unwrap().code, -32602);
-    // Sans son outil dans la vue, rien n'est annoncé ni servi.
+    // If the listing omits the tool, the gateway neither advertises nor serves its view.
     let hidden = build("absent");
     assert!(legacy(&hidden, "initialize", json!({"protocolVersion":"2025-06-18"})).result.unwrap()["capabilities"]
         .get("extensions").is_none());
