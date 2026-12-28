@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """Prepare or verify one exact native Cua build artifact; never publish a release."""
 from argparse import ArgumentParser
+from contextlib import contextmanager
 from hashlib import sha256
 import json
 import os
@@ -10,7 +11,6 @@ from pathlib import Path, PurePosixPath
 import shutil
 import stat
 import subprocess
-import tempfile
 import urllib.request
 import zipfile
 
@@ -44,6 +44,7 @@ def recipe(target):
         "debug": 0, "strip": "symbols", "panic": "unwind", "incremental": False,
         "crt": "static" if windows else "target-default",
         "link_arg": "/Brepro" if windows else None,
+        "build_directory": f".ab-cua-build-{target}",
         "path_remaps": ["/src/agent-bridge-cua-085", "/build/home", "/cargo-cache", "/rust-toolchain"]
                        if windows else ["/src/cua", "/build/home"],
         "c_path_remaps": not windows,
@@ -52,7 +53,7 @@ def recipe(target):
 
 
 def path_mappings(roots, destinations):
-    # Last match wins. A CI build root under HOME must hide its random suffix.
+    # Last match wins. A CI build root under HOME must take precedence.
     return sorted(zip(roots, destinations), key=lambda pair: len(pair[0].parts))
 
 
@@ -130,6 +131,21 @@ def checked(runtime, target):
         raise ValueError("Cua source notices differ")
 
 
+@contextmanager
+def build_root(parent, target):
+    # Cargo hashes out-of-workspace dependency paths before rustc remaps them.
+    # Reserve the same private path exclusively, never reuse an existing tree.
+    root = parent / recipe(target)["build_directory"]
+    root.mkdir(mode=0o700)
+    identity = root.lstat()
+    try:
+        yield root
+    finally:
+        if not os.path.samestat(identity, root.lstat()):
+            raise RuntimeError("Cua build directory changed during preparation")
+        shutil.rmtree(root)
+
+
 def prepare(repo, output, target, run_id, builder_commit, repository, source_archive=None):
     if subprocess.check_output(["git", "-C", repo, "rev-parse", "HEAD"], text=True).strip() != builder_commit:
         raise ValueError("Cua builder commit does not match checkout")
@@ -140,8 +156,7 @@ def prepare(repo, output, target, run_id, builder_commit, repository, source_arc
     if subprocess.run(["git", "rev-parse", "--git-dir"], cwd=output.parent,
                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode == 0:
         raise ValueError("Cua artifact directory must be outside a Git repository")
-    with tempfile.TemporaryDirectory(prefix="ab-cua-", dir=output.parent) as tmp:
-        root = Path(tmp)
+    with build_root(output.parent, target) as root:
         archive = root / "source.zip"
         if source_archive:
             shutil.copyfile(source_archive, archive)

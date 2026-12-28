@@ -175,7 +175,23 @@ class PackagingTests(unittest.TestCase):
         runtime = artifact / "runtime"
         windows = target == prep.WINDOWS
         home = self.root / "home"
-        inputs = [home / "work" / "_temp" / "ab-cua-random", home]
+        parent = home / "work" / "_temp"
+        parent.mkdir(parents=True, exist_ok=True)
+        with prep.build_root(parent, target) as first:
+            marker = first / "existing"
+            marker.write_bytes(b"owned by the first build")
+            with self.assertRaises(FileExistsError):
+                with prep.build_root(parent, target):
+                    self.fail("an active build root was reused")
+            self.assertEqual(marker.read_bytes(), b"owned by the first build")
+        self.assertFalse(first.exists())
+        with self.assertRaisesRegex(RuntimeError, "interrupted"):
+            with prep.build_root(parent, target) as second:
+                self.assertEqual(first, second)
+                self.assertEqual(list(second.iterdir()), [])
+                raise RuntimeError("interrupted")
+        self.assertFalse(second.exists())
+        inputs = [first, home]
         if windows:
             inputs.extend((home / ".cargo", home / "tools" / "rust"))
         destinations = prep.recipe(target)["path_remaps"]
