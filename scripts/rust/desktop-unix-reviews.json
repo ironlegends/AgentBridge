@@ -18,7 +18,7 @@
     {"code": "native_links_check", "links": "tauri-plugin-dialog", "package": "tauri-plugin-dialog@2.9.0"},
     {"code": "native_links_check", "links": "tauri-plugin-fs", "package": "tauri-plugin-fs@2.8.0"},
     {"code": "native_links_check", "links": "tauri-plugin-opener", "package": "tauri-plugin-opener@2.7.3"},
-    {"code": "native_links_check", "links": "Tauri", "package": "tauri@2.13.0"}
+    {"code": "native_links_check", "links": "Tauri", "package": "tauri@2.13.1"}
   ],
   "targets": {
     "aarch64-apple-darwin": {
