@@ -405,6 +405,8 @@ fn swarm_reservations_survive_restart_and_keep_the_late_alternative() {
     for (attempt, name, value) in [(&first.id, "early", 59), (&second.id, "late", 52)] {
         let a = assessment(name, value, Validation::Passed);
         let eval = f.host(104).evaluate(s.seq, attempt, &a.candidate).unwrap();
+        let h = f.host(104);
+        assert!(loop_progress(h.conn, h.owner, h.mission, s.seq, eval.seq, 104).is_err());
         assert!(f
             .host(104)
             .evaluate(eval.seq, &second.id, &a.candidate)
@@ -419,6 +421,8 @@ fn swarm_reservations_survive_restart_and_keep_the_late_alternative() {
             )
             .is_err());
         s = f.host(104).assess(eval.seq, attempt, a.clone()).unwrap();
+        let h = f.host(104);
+        assert!(loop_progress(h.conn, h.owner, h.mission, eval.seq, s.seq, 104).is_ok());
         assert!(f.host(104).assess(s.seq, attempt, a).is_err());
         assert_eq!(s.stop.is_some(), value == 52);
     }
@@ -472,7 +476,17 @@ fn single_slot_requires_fresh_context_and_reconciliation_without_refunds() {
     assert!(h
         .evaluate(uncertain.seq, &issue.id, &reference("x"))
         .is_err());
-    let done = h.retire(uncertain.seq, &issue.id).unwrap();
+    let confirmed = h.confirm(uncertain.seq, &issue.id).unwrap();
+    assert!(loop_progress(
+        h.conn,
+        h.owner,
+        h.mission,
+        uncertain.seq,
+        confirmed.seq,
+        130
+    )
+    .is_err());
+    let done = h.retire(confirmed.seq, &issue.id).unwrap();
     assert_eq!(
         (
             done.remaining_seconds,

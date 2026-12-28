@@ -22,6 +22,9 @@ pub(super) struct Pool {
     used: Vec<String>,
     evaluation: Option<(Reference, ResourceLeaseGrant)>,
     pub(super) seq: usize,
+    // Confirmations and evaluation starts advance the private sequence without a new event.
+    #[serde(default)]
+    pub(super) has_event: bool,
     pub(super) updated: u64,
 }
 
@@ -150,6 +153,7 @@ impl Host<'_> {
                 used: vec![],
                 evaluation: None,
                 seq: 1,
+                has_event: true,
                 updated: self.now,
             }),
         )

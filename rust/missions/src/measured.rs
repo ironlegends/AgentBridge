@@ -405,6 +405,7 @@ impl Host<'_> {
                     "Stale or closed measurement.",
                 ));
             }
+            let events_before = r.events.len();
             let mut stop = stopped(tx, &fetch_mission(tx, self.mission)?, self.revision)?;
             if stop.is_none() && self.now >= r.started + r.goal.seconds {
                 stop = Some(Reason::Duration);
@@ -432,6 +433,7 @@ impl Host<'_> {
             }
             if let Some(p) = &mut r.pool {
                 p.seq += 1;
+                p.has_event = r.events.len() > events_before;
                 p.updated = self.now;
             }
             r.save(tx, self.mission, self.now)
@@ -596,6 +598,7 @@ pub(crate) fn loop_progress(
         .ok_or_else(|| invalid("Missing measurement."))?;
     if seq <= previous
         || seq != r.seq()
+        || r.pool.as_ref().is_some_and(|p| !p.has_event)
         || now < e.at
         || !matches!(e.kind, Kind::Wait | Kind::Trial | Kind::Stop)
     {
