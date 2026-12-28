@@ -39,13 +39,17 @@ fn hex(value: &str, length: usize) -> bool {
 }
 fn valid_oid(value: &str) -> bool { hex(value, 40) || hex(value, 64) }
 
+pub(crate) fn workspace_digest(qualified_binding: &str) -> Result<String> {
+    if qualified_binding.trim().is_empty() { return Err(denied("Missing physical worktree binding.")); }
+    Ok(sha256_hex(format!("agent-bridge.task-room.workspace.v1\0{qualified_binding}")))
+}
+
 impl LocalMandate {
     pub fn from_qualified_workspace(mission_id: String, subtask_id: String,
         qualified_binding: &str, base_commit: String) -> Result<Self>
     {
-        if qualified_binding.is_empty() { return Err(denied("Missing physical worktree binding.")); }
         let result = Self { mandate:MandateKind::VerifyLocalGitHeadV1, mission_id, subtask_id, base_commit,
-            worktree_sha256: sha256_hex(format!("agent-bridge.task-room.workspace.v1\0{qualified_binding}")) };
+            worktree_sha256: workspace_digest(qualified_binding)? };
         result.validate()?;
         Ok(result)
     }
@@ -140,7 +144,7 @@ pub struct Coordinator<C = SystemClock> { clock: C }
 impl Default for Coordinator<SystemClock> {
     fn default() -> Self { Self::with_clock(SystemClock) }
 }
-fn lease_error(error: LeaseError) -> BridgeError {
+pub(crate) fn lease_error(error: LeaseError) -> BridgeError {
     let code = match error.code() {
         "RESOURCE_BUSY" => "RESOURCE_BUSY",
         "STALE_OBSERVATION" => "STALE_FENCE",

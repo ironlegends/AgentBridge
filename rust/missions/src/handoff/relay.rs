@@ -178,19 +178,55 @@ pub(crate) fn relay_handoff(
 ) -> Result<RedactedHandoff> {
     verify_schema(conn)?;
     let tx = conn.unchecked_transaction()?;
-    let hash = require_context(&tx, actor)?;
-    let mission = get_mission_snapshot(&tx, &hash, mission_id)?;
+    let result = relay_snapshot(&tx, actor, mission_id, options, None)?;
+    tx.commit()?;
+    Ok(result)
+}
+
+pub(crate) fn clean_snapshot(
+    tx: &Connection,
+    actor: &str,
+    id: &str,
+    revision: i64,
+    progress: String,
+) -> Result<RedactedHandoff> {
+    relay_snapshot(
+        tx,
+        actor,
+        id,
+        &RelayOptions {
+            mode: Mode::Clean,
+            if_revision: revision,
+            assignment: None,
+            checkpoint_revisions: None,
+        },
+        Some(progress),
+    )
+}
+
+fn relay_snapshot(
+    tx: &Connection,
+    actor: &str,
+    mission_id: &str,
+    options: &RelayOptions,
+    reserved: Option<String>,
+) -> Result<RedactedHandoff> {
+    let hash = require_context(tx, actor)?;
+    let mission = get_mission_snapshot(tx, &hash, mission_id)?;
     require_revision(options.if_revision, mission.revision)?;
     if mission.status != "active" {
         return Err(denied("Relay requires an active mission."));
     }
-    let owner = observe_mission_snapshot(&tx, &hash, mission_id)?.owner_context_id;
+    let owner = observe_mission_snapshot(tx, &hash, mission_id)?.owner_context_id;
     require_id("ctx", &owner)?;
     let objective = Some(safe_note(&mission.goal, &mission.goal))
         .filter(|text| text != OMITTED && !mission.goal.ends_with("-copy"))
         .or_else(|| goal_references(&mission.goal))
         .unwrap_or_else(|| "Read the member-only objective with agent_bridge_mission_get.".into());
-    let progress = relay_progress(&tx, mission_id)?;
+    let progress = match reserved {
+        Some(s) => s,
+        None => relay_progress(tx, mission_id)?,
+    };
     let mut text = format!(
         "Mission {mission_id} | revision {} | owner {owner}\nObjective: {objective}\n\
          Constraints: follow required project rules and owner limits. Confirm authority before any effect.\n\
@@ -198,7 +234,7 @@ pub(crate) fn relay_handoff(
         mission.revision,
     );
     if let Some(assignment) = &options.assignment {
-        append_assignment(&mut text, &tx, mission_id, &hash, assignment)?;
+        append_assignment(&mut text, tx, mission_id, &hash, assignment)?;
     }
     match (&options.mode, options.checkpoint_revisions.as_deref()) {
         (Mode::Clean, None) => text.push_str("\nRelay: clean."),
@@ -206,7 +242,7 @@ pub(crate) fn relay_handoff(
             text.push_str("\nRelay: selected.");
             append_notes(
                 &mut text,
-                &tx,
+                tx,
                 mission_id,
                 &mission.goal,
                 mission.revision,
@@ -227,6 +263,5 @@ pub(crate) fn relay_handoff(
     if serde_json::to_vec(&output)?.len() > MAX_HANDOFF_BYTES {
         return Err(invalid("Relay exceeds its serialized byte budget."));
     }
-    tx.commit()?;
     Ok(output)
 }
