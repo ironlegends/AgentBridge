@@ -11,6 +11,7 @@ User-visible changes are grouped by version and dated using the UTC publication 
 - Refresh dashboard counters without loading mission details. Reduce repeated work in grouped project reads, Chromium observations and audit history retention.
 - Exclude cancelled subtasks from the open work listed in recurring mission handoffs.
 - Add an explicit desktop update check and verified download for Windows x64, macOS arm64 and Linux x64. Installation remains a local operator action; the update flow does not change private state or OAuth grants.
+- An optional [on-demand list](docs/WORKSTATION-MODES.md#list-fewer-tools) announces at most seven tools and makes every other permitted tool searchable and callable. The default list, existing manifests and grants stay unchanged. [#54](https://github.com/ironlegends/AgentBridge/issues/54)
 
 - Keep the Git editor open and preserve the active draft and selection during background refreshes.
 

@@ -34,6 +34,8 @@ Starting from the 46-tool unified catalogue, `mission_handoff: true` adds `agent
 
 All three Code Mode editions enable `desktop_read_batch`. A custom `unified` or `code` manifest can also set `read_batches: true` independently. It executes up to 8 ordered, bounded, project-relative read steps (`read_file`, `file_info`, `list_directory`, `find_files`) under the Web project-read policy with per-step OAuth authorization, quota accounting, revocation checks, stripped write-observation fields, and redacted internal audit records, and requires its own manifest seal and fresh OAuth consent.
 
+The optional [on-demand list](WORKSTATION-MODES.md#list-fewer-tools) announces at most seven tools. `agent_bridge_tool_search` takes a `query` of exact names or words and returns input schemas. `agent_bridge_tool_call` takes a `tool` name and its `arguments`. The other tools on this page keep the same behavior through it.
+
 ## Code Mode
 
 A chat can send an ordinary MCP `tools/call` without a JavaScript runtime on the client. When `bridge_execute` is listed and has a handler, the server includes tool selection guidance in `initialize` and `server/discover`. Clients decide whether to follow it. The server never redirects a direct call automatically.

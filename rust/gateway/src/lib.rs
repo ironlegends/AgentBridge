@@ -24,6 +24,7 @@ pub mod trace;
 pub mod stdio;
 pub mod modern;
 pub mod apps;
+pub mod on_demand;
 
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Number, Value};
@@ -540,6 +541,7 @@ pub struct McpGateway<H: ToolHandler> {
     modern_catalog: modern::Catalog,
     handler: H,
     tasks: Option<modern::Tasks>,
+    on_demand: Option<on_demand::OnDemand>,
 }
 
 impl<H: ToolHandler> McpGateway<H> {
@@ -589,6 +591,7 @@ impl<H: ToolHandler> McpGateway<H> {
             modern_catalog,
             handler,
             tasks: None,
+            on_demand: None,
         }
     }
 
@@ -793,7 +796,8 @@ impl<H: ToolHandler> McpGateway<H> {
 
     /// La vue MCP Apps, seulement si son outil est publié dans cette vue.
     pub(crate) fn app(&self) -> Option<&apps::AppView> {
-        self.config.app.as_ref().filter(|app| self.has_published_tool(app.tool))
+        self.config.app.as_ref().filter(|app| self.has_published_tool(app.tool)
+            && self.on_demand.as_ref().is_none_or(|view| view.listing().iter().any(|tool| tool.name == app.tool)))
     }
 
     /// Seule la vue MCP Apps est disponible après `initialize`.
@@ -847,7 +851,10 @@ impl<H: ToolHandler> McpGateway<H> {
             }
         }
 
-        let mut result = json!({ "tools": self.published_tools() });
+        let mut result = match &self.on_demand {
+            Some(view) => json!({ "tools": view.listing() }),
+            None => json!({ "tools": self.published_tools() }),
+        };
         if let Some(app) = self.app() { app.annotate(&mut result["tools"]); }
         JsonRpcResponse::success(id, result)
     }
@@ -897,6 +904,12 @@ impl<H: ToolHandler> McpGateway<H> {
             }
         };
 
+        if let Some(answer) = self.on_demand.as_ref().and_then(|view| view.answer(&name, &arguments)) {
+            return match answer {
+                Ok(result) => serialize_success(id, result),
+                Err(error) => JsonRpcResponse::error(id, error),
+            };
+        }
         if !self.has_published_tool(&name) {
             return JsonRpcResponse::error(
                 id,
