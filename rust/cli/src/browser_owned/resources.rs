@@ -26,8 +26,11 @@ impl Manifest {
             || chrome.archive_url != format!("https://cdn.playwright.dev/builds/cft/{}/win64/chrome-win64.zip", chrome.version) {
             return Err("BROWSER_DEPENDENCY_PIN_MISMATCH".into());
         }
-        // Keep the previous sealed bundle usable without admitting mixed releases.
+        // Keep previous sealed bundles usable without admitting mixed releases.
         match (pw.version.as_str(), pw.sri.as_str(), chrome.version.as_str(), chrome.revision.as_str(), chrome.archive_sha256.as_str()) {
+            ("1.66.1", "sha512-lP5efAl+gYWinAxY57w9Nmrx84KG5xTxwNkMp+wygEFVXHLLjSIoVqRqW0DgJlLcTdr4qOKjyiyMb3tLHxJBAg==",
+             "161.0.8219.4", "1260", "9d85b561e6bcf0e5997a7abc86ace7187acfa6aca82f7808e21434bd16044af9")
+                => Ok("85b7753e121e8883140983fff0078dff89a7a751de780506201befbc35b8904b"),
             ("1.66.0", "sha512-VjAtmvoI0E5oNYeas7l4sVNybr2Q0fW67YLQGdXQgYvG4YV2DivtSDRaKnVuJuRYhqE6lBs/Mbq7B0FELupSjA==",
              "160.0.8195.19", "1259", "577f8245ed6d21399e7e45b3a0b1c1175cb908520497587f12c5d18bef00d68e")
                 => Ok("3afe8d8c797bff8a5de8135086d3380504c6846c64ed61664289d4b0f1e373d1"),
