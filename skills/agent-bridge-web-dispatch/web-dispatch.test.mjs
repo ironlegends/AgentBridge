@@ -193,7 +193,7 @@ test("YAML-quoted user heading confirms marker while Gemini heading alone does n
   assert.equal(badRes.reasonCode, "unconfirmed_after_enter");
 });
 
-test("French stop button Interrompre la réponse waits boundedly or refuses", async () => {
+test("Gemini waits for the French stop button to disappear or refuses to send", async () => {
   const marker = `ab-dispatch:v2:work:${SUB}:r3`;
   const cleared = await sendGeminiAssignment({
     tab: makeTab({ snapshotLines: [`  - 'heading "Vous avez dit [${marker}]" [level=5]'`], stopCount: 1 }),
@@ -1080,7 +1080,7 @@ test("model evidence inspects turn disclaimers only (isolates prior turn, prose,
   });
   assert.deepEqual(priorAndProse, { substitution: "unknown", demandNotice: false, subsequentSelector: "neon_high", turnMatched: true, isLastTurn: true, quotaNotice: "unknown" });
 
-  // Demand-only + Hydrogen Élevé picker -> demandNotice true, substitution still unknown
+  // A demand notice and the Hydrogen High picker leave substitution unknown.
   const demandOnly = await observeGeminiModelEvidence({
     tab: mkDomTab(
       [{ query: `[${m1}]`, disclaimers: [{ text: "Pro est actuellement très demandé" }] }],
@@ -1609,13 +1609,13 @@ test("dispatch.js bounds concurrency per provider, isolates providers, and relea
   assert.equal(globalThis[registrySym]?.size ?? 0, 0);
 });
 
-// --- Avis de quota Gemini et reprise tardive ---
+// Gemini quota notices and late pickup
 
 const QUOTA_INLINE = "Limite atteinte. Réinitialisation\u00a0: 17:47\nLimite atteinte · Réinitialisation\u00a0: 17:47\nVoir l’utilisation\nForfait supérieur";
 const QUOTA_EN = "You’ve reached your limit for 2.5 Pro. Your limit resets at 3:00 PM.";
 const QUOTA_FR = "Vous avez atteint votre limite pour 2.5 Pro. Elle sera réinitialisée le 12 déc. à 15 h.";
 const never = () => new Promise(() => {});
-// Locator lu par evaluateAll (éléments DOM simulés) ; `noEval` retire evaluateAll et fait bloquer toute autre lecture.
+// The locator reads simulated DOM elements via evaluateAll. With noEval, evaluateAll is absent and all other reads block.
 const pageLoc = (items) => ({
   count: async () => items.length,
   nth: () => ({ isVisible: never, innerText: never }),
@@ -1629,7 +1629,7 @@ const pageLoc = (items) => ({
     })), arg),
   }),
 });
-// Onglet Chrome simulé : avis globaux (alerte, statut, snackbar ou bannière du composeur) et tours DOM avec la réponse du modèle.
+// Simulate a Chrome tab with global notices (alert, status, snackbar or composer banner) and model responses in DOM turns.
 function makeQuotaTab({ alerts = () => [], replyFor = () => "", onSend = null, recordSent = true } = {}) {
   const turns = [];
   const tab = makeTab({ snapshotLines: [], recordSent, onSend: (v) => { turns.push({ query: v, reply: replyFor(v) }); onSend?.(v); } });
@@ -1758,7 +1758,7 @@ test("Gemini section layout uses prompt content, the selected model and a real c
 });
 
 test("Gemini quota patterns: anchored EN/FR notices, strict possessive turn subset, no bare limit", () => {
-  // [texte, avis global (alerte/statut/snackbar), avis dans la réponse du tour marqué]
+  // [text, global notice (alert/status/snackbar), notice in the marked turn's reply]
   for (const [text, global, turn] of [
     [QUOTA_EN, true, true], [QUOTA_FR, true, true], [QUOTA_INLINE, true, false],
     ["You have reached your Pro limit. Try again later.", true, true],
@@ -1799,7 +1799,7 @@ test("Gemini quota notice before or after Enter returns quota_exceeded and dispa
     [{ text: "Your message mentions a limit." }, "submitted:sent:1"],
     [{ text: QUOTA_EN, noEval: true }, "submitted:sent:1"],
     [{ text: QUOTA_EN, wrapsTurn: true }, "submitted:sent:1"],
-    // Apparu pendant la frappe : pas d'abandon avec le corps et le marqueur dans le composeur.
+    // A notice during typing must not leave the message and marker in the composer.
     [{ text: QUOTA_EN, late: true }, "submitted:sent:1"],
   ]) {
     let sends = 0, typed = false;
@@ -1833,7 +1833,7 @@ test("Gemini timeout is quota only when the timed-out stage's own marker turn an
     [QUOTA_EN, false, "", ["timed_out_waiting_in_progress", "quota", true, "unknown"]],
     ["", false, "", ["timed_out_waiting_in_progress", "inactivity", "unknown", "unknown"]],
     ["D'accord.", true, QUOTA_FR, ["timed_out_waiting_terminal", "quota", false, true]],
-    // Avis sur le tour start seulement, prose d'outil sur le tour work : inactivity.
+    // Only the start turn shows a notice. Tool prose in the work turn still counts as inactivity.
     [QUOTA_EN, true, "Tests: 12 passed, 0 remaining.", ["timed_out_waiting_terminal", "inactivity", true, false]],
   ]) {
     const store = makeStore();
@@ -1871,14 +1871,14 @@ test("Gemini pickup races and failed readbacks never lose a send or send work tw
   };
   const recover = (tools) => loadDispatch()({ ...geminiBase, recoverWorkStage: true }, tools);
 
-  // Prise en charge pendant l'observation du tour START : la relecture unique mène à une seule étape work.
+  // Pickup during START observation advances to one work stage after a single readback.
   const a = setup({ onObserve: (s) => s.mutate({ status: "in_progress" }) });
   const resA = await loadDispatch()(geminiBase, a.tools);
   assert.deepEqual([resA.ok, resA.outcome, resA.stage, resA.receiptState, resA.subtask.revision], [true, "completed", "work", "server_completed", 4]);
   assert.equal(workSends(a.sent), 1);
   assert.equal((await recover(a.tools)).outcome, "refused_recovery_ineligible");
 
-  // Relecture en échec après le timeout : timeout gardé, aucun envoi, reprise possible ensuite.
+  // A failed readback after timeout preserves the timeout for later recovery and sends nothing.
   let fail = false;
   const b = setup({ onObserve: () => { fail = true; }, subtask_list: () => (fail ? ((fail = false), { isError: true, content: [{ type: "text", text: "UPSTREAM_UNAVAILABLE" }] }) : null) });
   const resB = await loadDispatch()(geminiBase, b.tools);

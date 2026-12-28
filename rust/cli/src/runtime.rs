@@ -785,8 +785,8 @@ pub(crate) const CATALOG_TTL_MS: u64 = 300_000;
 
 pub(crate) const SKILL_SOURCE: &str = agent_bridge_desktop::skills::TOOL_NAME;
 
-/// Vue MCP Apps en lecture seule du résultat de `agent_bridge_mission_list`.
-/// Le routeur ne l'annonce que là où cet outil est publié.
+/// Read-only MCP Apps view of the `agent_bridge_mission_list` result.
+/// The router advertises it only where the tool is published.
 pub(crate) const MISSIONS_VIEW: agent_bridge_gateway::apps::AppView = agent_bridge_gateway::apps::AppView {
     uri: "ui://agent-bridge/missions.html",
     name: "Agent Bridge missions",
@@ -1978,7 +1978,7 @@ mod session_transport_tests {
         assert_eq!(resource["contents"][0]["mimeType"], agent_bridge_gateway::apps::UI_MIME_TYPE);
         let owner = tool("agent_bridge_context_create", json!({}));
         tool("agent_bridge_mission_create", json!({"actor_context_handle":owner["context_handle"],"goal":"Show","idempotency_key":"show"}));
-        // La vue accepte le tableau du résultat texte et le champ structuré `missions`.
+        // The view accepts both the array in the text result and the structured `missions` field.
         let result = tool("agent_bridge_mission_list", json!({"actor_context_handle":owner["context_handle"]}));
         let rows = result.as_array().or_else(|| result["missions"].as_array()).unwrap();
         assert_eq!((rows.len(), rows[0]["goal"].as_str(), rows[0]["mission_id"].is_string()), (1, Some("Show"), true), "{result}");

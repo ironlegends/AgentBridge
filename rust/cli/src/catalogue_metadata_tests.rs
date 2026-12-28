@@ -936,7 +936,7 @@ fn workstation_editions_portable_overlays_verify_digests_content_and_isolation()
     }
     let config = agent_bridge_gateway::GatewayConfig::new("fixture", "1").with_app(crate::runtime::MISSIONS_VIEW);
     let router = agent_bridge_gateway::McpGateway::new(config, baseline, handlers);
-    // Le sceau vérifié au démarrage porte sur les définitions, pas sur la liste annotée.
+    // The startup seal covers the definitions. Annotations apply only to the published list.
     let published: Vec<ToolDefinition> = router.published_tools().into_iter().cloned().collect();
     assert_eq!(catalogue_digest(&published).unwrap(), ORIGINAL_CATALOGUE_SHA256);
     let listed = router.handle_value(serde_json::json!({"jsonrpc":"2.0","id":1,"method":"tools/list"})).unwrap().result.unwrap();

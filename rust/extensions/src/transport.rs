@@ -35,10 +35,10 @@ const REQUEST_DEADLINE: Duration = Duration::from_secs(12);
 /// HTTP an unanswered `server/discover` ends the single-request worker at the
 /// request deadline, so the SDK's 10-second fallback never sends `initialize`.
 const OPEN_DEADLINE: Duration = Duration::from_secs(24);
-/// Attente totale d'une tâche (SEP-2663) créée par une extension. L'appelant
-/// reçoit toujours un résultat final ou une erreur, jamais une tâche.
+/// Total wait budget for an extension task (SEP-2663). The caller always
+/// receives a final result or an error. The task stays inside the transport.
 const TASK_DEADLINE: Duration = Duration::from_secs(60);
-/// Délai de la seule demande d'annulation envoyée pour une tâche laissée ouverte.
+/// Timeout for the single cancellation request sent for a task that remains open.
 const CANCEL_DEADLINE: Duration = Duration::from_secs(2);
 
 /// The session runtime. Dropping it never waits for blocking work, such as a
@@ -296,7 +296,7 @@ impl Session {
         if cancel.is_some_and(CancellationToken::is_cancelled) {
             return Err(error("Extension call cancelled due to revocation"));
         }
-        // Une extension peut répondre par une tâche : elle est attendue ici.
+        // If the extension returns a task, wait here for its final result.
         let mut capabilities = ClientCapabilities::default();
         capabilities.elicitation = Some(ElicitationCapability::new().with_form(Default::default()));
         capabilities.extensions = Some([(TASKS_EXTENSION_ID.to_owned(), Default::default())].into());
@@ -509,7 +509,7 @@ impl Session {
     }
 
     fn await_task(&self, mut task: Task, cancel: Option<&CancellationToken>, budget: Duration, trace: Option<TraceSource>) -> Result<Value> {
-        // L'extension n'est définie qu'en 2026-07-28 et seulement si le serveur l'annonce.
+        // Tasks require protocol version 2026-07-28 and explicit support from the server.
         let service = self.service()?;
         let negotiated = service.peer_info().is_some_and(|info|
             info.protocol_version == ProtocolVersion::V_2026_07_28 && info.capabilities.supports_tasks());
@@ -520,8 +520,8 @@ impl Session {
             return Err(error("Extension returned an invalid task identifier"));
         }
         let outcome = self.poll_task(&mut task, cancel, Instant::now() + budget, trace);
-        // Une tâche négociée encore ouverte après un échec reçoit au plus une
-        // demande d'annulation. Une révocation interdit tout nouveau suivi.
+        // If a negotiated task remains open after a failure, request cancellation
+        // at most once. Revocation blocks all further requests.
         if !task.status.is_terminal() && !cancel.is_some_and(CancellationToken::is_cancelled) {
             let params = self.traced(trace, CancelTaskParams::new(task.task_id));
             let _ = self.run_until(service.cancel_task(params), cancel, Instant::now() + CANCEL_DEADLINE);
@@ -529,7 +529,7 @@ impl Session {
         outcome
     }
 
-    /// Interroge `tasks/get` au rythme proposé (borné) jusqu'à un état final.
+    /// Poll `tasks/get` at the suggested interval, within bounds, until the task reaches a final state.
     fn poll_task(&self, task: &mut Task, cancel: Option<&CancellationToken>, deadline: Instant, trace: Option<TraceSource>) -> Result<Value> {
         let mut answered = std::collections::BTreeSet::new();
         loop {
@@ -565,7 +565,7 @@ impl Session {
                     self.run_until(self.service()?.update_task(self.traced(trace, update)), cancel, deadline)?;
                 }
             } else if let TaskPayload::Completed { mut result } = polled.payload {
-                // Comme pour une réponse directe, un résultat sans contenu reste valide.
+                // A result may omit content, just like a direct response.
                 if !result.contains_key("content") && result.keys().all(|k| k == "_meta" || k == "resultType") {
                     result.insert("content".into(), Value::Array(Vec::new()));
                 }
@@ -1498,8 +1498,8 @@ mod modern_tests {
         }
     }
 
-    /// Seul un résultat MRTR explicite autorise une continuation. Une tâche
-    /// ouverte est annulée une fois en cas d'échec. Un `null` simule une erreur HTTP.
+    /// Only an explicit MRTR result allows a continuation. On failure, cancel
+    /// an open task once. A `null` entry simulates an HTTP error.
     #[test]
     fn mrtr_continuations_and_task_updates_are_bounded_and_never_approve_input() {
         let task = |status: &str, extra: Value| {

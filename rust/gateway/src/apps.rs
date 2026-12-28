@@ -1,31 +1,31 @@
 // Copyright 2026 agent-bridge contributors
 // SPDX-License-Identifier: Apache-2.0
 
-//! MCP Apps (SEP-1865) : une vue HTML en lecture seule rattachée à un outil
-//! publié. L'outil garde son résultat texte ; un hôte compatible affiche en plus
-//! la vue dans un iframe isolé, qui ne reçoit que ce résultat.
+//! MCP Apps (SEP-1865) attaches a read-only HTML view to a published tool.
+//! The tool keeps its text result. A compatible host also displays the view
+//! in a sandboxed iframe that receives only that result.
 use serde_json::{json, Value};
 
-/// Identifiant de l'extension, version `2026-01-26` de la spécification.
+/// Extension identifier from the `2026-01-26` specification.
 pub const UI_EXTENSION: &str = "io.modelcontextprotocol/ui";
 pub const UI_MIME_TYPE: &str = "text/html;profile=mcp-app";
 
 /// Static, bundled resource. Cloning a gateway never copies its HTML.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct AppView {
-    /// Adresse `ui://` de la vue.
+    /// The view's `ui://` address.
     pub uri: &'static str,
     pub name: &'static str,
     pub description: &'static str,
-    /// Document HTML autonome : aucune ressource ni connexion externe.
+    /// Self-contained HTML document with no external resources or connections.
     pub html: &'static str,
-    /// Outil dont le résultat alimente la vue.
+    /// Tool whose result supplies the view.
     pub tool: &'static str,
 }
 
 impl AppView {
-    /// Ajoute `_meta.ui.resourceUri` à la liste de l'outil de la vue, sans
-    /// écraser un `_meta` existant non objet.
+    /// Add `_meta.ui.resourceUri` to the tool listing. Preserve an existing
+    /// `_meta` value if it is not an object.
     pub(crate) fn annotate(&self, tools: &mut Value) {
         let Some(tool) = tools.as_array_mut().and_then(|items| items.iter_mut()
             .find(|item| item["name"] == self.tool)) else { return };
@@ -43,7 +43,7 @@ impl AppView {
         json!({"uri": self.uri, "name": self.name, "description": self.description, "mimeType": UI_MIME_TYPE})
     }
 
-    /// Contenu de `resources/read` : CSP vide, donc aucune origine externe permise.
+    /// The `resources/read` response uses empty CSP allowlists to block external origins.
     pub(crate) fn contents(&self) -> Value {
         json!({"contents": [{"uri": self.uri, "mimeType": UI_MIME_TYPE, "text": self.html,
             "_meta": {"ui": {"csp": {"connectDomains": [], "resourceDomains": []}, "prefersBorder": true}}}]})

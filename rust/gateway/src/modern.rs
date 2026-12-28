@@ -142,7 +142,7 @@ fn strip_parameter_headers(schema: &mut Value) {
 }
 
 impl<H: ToolHandler> McpGateway<H> {
-    /// La vue ouvre la première page. Seul le protocole moderne autorise les ressources des compétences.
+    /// The app view comes first. Only the modern protocol supports skill resources.
     pub(super) fn dispatch_resource(&self, method: &str, params: &Map<String, Value>, modern: bool) -> Result<Value, JsonRpcError> {
         let app = self.app();
         if !modern && app.is_none() { return Err(JsonRpcError::method_not_found(method)); }

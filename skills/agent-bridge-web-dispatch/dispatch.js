@@ -167,7 +167,7 @@
   /** @param {WebDispatch.Provider} prov @param {WebDispatch.DeliveryStatus | null} deliveryStatus @param {string} outcome @param {unknown} reason @param {unknown} [transport] @param {unknown} [quotaNotice] @returns {WebDispatch.FailureClass | null} */
   const classifyFailure = (prov, deliveryStatus, outcome, reason, transport = null, quotaNotice = false) => {
     if (!FAILURE_OUTCOMES.has(outcome)) return null;
-    // Gemini : un timeout dont le tour marqué a répondu par un avis de quota est un quota.
+    // Classify a Gemini timeout as a quota limit if the marked turn returned a quota notice.
     if (outcome.startsWith("timed_out_")) return prov === "gemini" && quotaNotice === true ? "quota" : "inactivity";
     const text = typeof reason === "string" ? reason.trim() : "";
     if (prov === "gemini") {
@@ -707,9 +707,9 @@
   if (isGemini) {
     startEv = await observeGeminiTurn(startMarker);
     startStage.uiModelEvidence = startEv;
-    // Une relecture sans délai après l'observation (jusqu'à 15 s), aussi sur timeout : une prise en
-    // charge pendant l'observation mène à l'étape work. Si elle échoue après un timeout, le timeout
-    // est gardé sans envoi, pour que la reprise opt-in reste possible.
+    // Read back once immediately after observation (up to 15 s), even on timeout.
+    // A pickup during observation advances to the work stage. If readback fails
+    // after a timeout, keep that timeout and send nothing so opt-in recovery remains possible.
     if (gate.state === "in_progress" || gate.state === "timeout") {
       const recheck = await waitReceipt("in_progress", assigned.revision, 1, gate.subtask, 0);
       gate = gate.state === "timeout" && recheck.state === "receipt_poll_failed" ? { ...gate, error: recheck.error } : recheck;
