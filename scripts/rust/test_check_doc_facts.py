@@ -417,7 +417,7 @@ class CheckDocFactsTests(unittest.TestCase):
             "cargo clippy --locked --workspace --all-targets",
             (
                 "cargo clippy --locked --all-targets -p agent-bridge-core -p agent-bridge-import"
-                " -p agent-bridge-leases -p agent-bridge-web-launch -- -D warnings"
+                " -p agent-bridge-http -p agent-bridge-leases -p agent-bridge-web-launch -- -D warnings"
             ),
             "cargo clippy --locked --manifest-path app/src-tauri/Cargo.toml --all-targets",
             "cargo clippy --locked --target x86_64-pc-windows-gnu --workspace --all-targets",

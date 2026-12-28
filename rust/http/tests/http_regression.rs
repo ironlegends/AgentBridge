@@ -68,6 +68,18 @@ fn http_loopback_only_health_mcp_accept_header_and_shutdown_regressions() {
         assert!(h.starts_with("HTTP/1.1 200"), "unexpected /health: {h}");
         assert!(h.contains("rust"), "missing details in /health: {h}");
 
+        // The default origin policy accepts loopback HTTP and refuses external origins.
+        for (origin, status) in [("http://localhost:8080", 200), ("https://example.org", 403)] {
+            let response = tokio::task::spawn_blocking(move || {
+                send_http(port, &format!(
+                    "GET /health HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nOrigin: {origin}\r\nConnection: close\r\n\r\n"
+                ))
+            })
+            .await
+            .unwrap();
+            assert!(response.starts_with(&format!("HTTP/1.1 {status} ")), "{response}");
+        }
+
         // 2. POST /mcp WITHOUT Accept: application/json -> rejected (4xx)
         let no_acc = tokio::task::spawn_blocking(move || {
             let body = r#"{"jsonrpc":"2.0","id":1,"method":"ping"}"#;

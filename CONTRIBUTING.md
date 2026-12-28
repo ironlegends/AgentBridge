@@ -42,7 +42,7 @@ Run the locked Clippy gates used by the Ubuntu quick lane:
 
 ```sh
 cargo clippy --locked --workspace --all-targets
-cargo clippy --locked --all-targets -p agent-bridge-core -p agent-bridge-import -p agent-bridge-leases -p agent-bridge-web-launch -- -D warnings
+cargo clippy --locked --all-targets -p agent-bridge-core -p agent-bridge-import -p agent-bridge-http -p agent-bridge-leases -p agent-bridge-web-launch -- -D warnings
 cargo clippy --locked --manifest-path app/src-tauri/Cargo.toml --all-targets
 ```
 
@@ -51,7 +51,7 @@ command needs `pkg-config`, `libgtk-3-dev`, `libwebkit2gtk-4.1-dev`, and
 `libayatana-appindicator3-dev`. Workspace members inherit the targeted deny
 rules for debug output, leaked resources via `mem::forget`, and unfinished code.
 The standalone Tauri app has the same rules in its own manifest. All other
-warnings remain visible; the four portable crates in the second command also
+warnings remain visible; the five portable crates in the second command also
 treat every warning as an error.
 
 The quick lane also type-checks Windows code from Ubuntu. Locally, install the
