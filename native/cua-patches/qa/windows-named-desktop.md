@@ -17,14 +17,18 @@ the ignored qualification test named_desktop_cua_fixture_preserves_controls_and_
 It exercises the selected window's capture, ordinary field SetValue, bounded
 keys and literal braces, scroll direction/endpoints and button invoke; verifies
 the untouched password and same-PID sibling; and refuses replay and a stopped
-lease. Confirm the visible HUD and the operator's consent separately. No
+lease. For the capture proof, the named fixture paints an orange marker in the
+selected window and green in its sibling; an exact capture must show the orange
+marker but no green sibling marker. Do not retain personal pixels. Confirm the visible HUD and the operator's consent separately. No
 script creates or switches desktops; restore the operator's original desktop
 after the fixture closes. Remove the disposable state and binary afterwards.
 
-Qualification gaps: these are candidate checks, not results. UIA reports
-only the controls the pinned Cua walker actually attests. Cua's exact WGC
-capture may fail on a restricted/nondisplayed desktop where the old WM_PRINT
-implementation succeeded; the new path must refuse, not crop the desktop.
+Qualification gaps: UIA reports only the controls the pinned Cua walker
+actually attests. On the frozen 2.11.0 candidate, WGC returned two 0×0 items
+for the active visible, nonlayered and unprotected fixture. The revised Cua
+source permits one exact-HWND PrintWindow into a zeroed private DIB after
+that specific error only; all other errors, changed identity, unknown
+protection or unusable pixels refuse. The revised path is not qualified.
 Keys reuse Cua's exact-child posting and pacing; native CR/LF and Tab
 handling must be tested against the previous behavior. Do not release if
 the fixture fails or the real scope cannot be attested. No older pin is
