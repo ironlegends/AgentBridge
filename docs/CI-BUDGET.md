@@ -82,6 +82,25 @@ installer/update/rollback evidence and final reboot gates remain separately
 required. Do not rerun the entire matrix to investigate a failing unit test.
 Use scoped tests and consolidate changes first. The resolved gateway dependency check runs in the quick lane, not again in the full matrix: use the quick result for the exact candidate before full qualification. No self-hosted runner is required.
 
+## Release profile trade-offs
+
+Both Cargo workspaces use the default release profile. In a
+[native comparison at 3c4da75](https://github.com/ironlegends/AgentBridge/actions/runs/52411204426),
+ThinLTO increased build and verification time by 14% on Windows, 19% on
+Linux and 26% on macOS. The Linux desktop archive shrank by less than 1%.
+Both Unix CLI archives and the macOS desktop archive grew. The Windows
+comparison covered only the two executables, without desktop resources.
+The small gains in median local catalogue latency did not justify the
+extra build time.
+
+To repeat the comparison, use the same commit, compiler, host and job count
+for each pair. Run the development packagers with fresh output directories
+and locked dependencies. Set `CARGO_PROFILE_RELEASE_LTO=thin` only for the
+candidate run. Keep archive and binary verification enabled. Report link
+time, peak memory, delivered sizes and latency separately. Measure more
+than one pair before relying on a small difference. Keep the CUA build
+recipe separate from the application profile.
+
 ## Baseline (24 November 2026)
 
 Eight recent CI runs consumed about 298 raw runner-minutes, including 258 Windows
