@@ -679,7 +679,7 @@ def main(argv: list[str]) -> int:
                 if COMMON.sha256_bytes(data) != cua_sha:
                     raise ValueError("Cua driver changed during packaging or signing")
                 cua_env = smoke_env(temp / "cua-smoke") | {"DO_NOT_TRACK": "1", "CUA_DRIVER_RS_TELEMETRY_ENABLED": "false"}
-                smoke["cua"] = companion_version(driver, "0.85.0", cua_env, CUA_RUNTIME.name)
+                smoke["cua"] = companion_version(driver, RES.CUA_DRIVER_VERSION, cua_env, CUA_RUNTIME.name)
                 if smoke["cua"]["binary_sha256"] != cua_sha:
                     raise ValueError("Cua version probe used different bytes")
                 cua_entries[CUA_RUNTIME.as_posix()] = (data, 0o755)

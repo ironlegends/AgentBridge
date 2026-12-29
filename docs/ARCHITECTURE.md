@@ -112,7 +112,7 @@ The native panel authenticates to the Workstation's IPv4 loopback operator API. 
 
 ### Scoped window and browser tools
 
-The platform facade owns exact local target consent, identity checks and revocation; the pinned Cua 0.85.0 private worker supplies window observation and actions on Windows, macOS AX and Linux X11 without WinApp fallback. The Windows lease/HUD helper and VDA retain authority and cleanup, not an alternate input engine. Observation tokens remain opaque, bounded and single-use; MCP-supplied identifiers never confer authority. See [UNIX-PARITY.md](UNIX-PARITY.md) for per-platform limitations.
+The platform facade owns exact local target consent, identity checks and revocation; the pinned Cua 0.88.0 private worker supplies window observation and actions on Windows, macOS AX and Linux X11 without WinApp fallback. The Windows lease/HUD helper and VDA retain authority and cleanup, not an alternate input engine. Observation tokens remain opaque, bounded and single-use; MCP-supplied identifiers never confer authority. See [UNIX-PARITY.md](UNIX-PARITY.md) for per-platform limitations.
 
 Unix Chrome starts with `posix_spawn`, private process-group ownership and CDP descriptors 3/4. Descriptor remapping is collision-safe and unrelated descriptors are closed. Required spawn extensions are resolved before launch; absence is a browser capability refusal rather than a CLI-wide runtime failure. Chrome profiles are private, handle-relative directories with identity checks during bounded cleanup.
 

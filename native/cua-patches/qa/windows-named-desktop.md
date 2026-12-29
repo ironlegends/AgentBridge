@@ -4,7 +4,7 @@ Unqualified until the exact Agent Bridge and private driver binaries are built
 together. This replaces the local Win32 screenshot/PNG/control engine; the
 native host still owns the local consent, foreground identity, exclusive
 named desktop lease, HUD and owned-child Job. No desktop changing API was
-added. The new source patch is applied to Cua 0.85 after 0001.
+added. The 0.88.0 Windows patch includes the named desktop guards.
 
 Use a disposable named desktop prepared and activated by the local operator.
 Build only the QA fixture (`cl /Fe:named-qa.exe windows-named-desktop-fixture.c user32.lib`)

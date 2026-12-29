@@ -14,7 +14,7 @@ This guide covers the CLI's Unix browser transport, workspace handles and scoped
 | Chrome interactive DOM | Private inherited handles | Private CDP descriptors 3/4 | Private CDP descriptors 3/4 |
 | Chrome document reader | Bounded document renderer | Native --dump-dom with bounded stdout | Native --dump-dom with bounded stdout |
 | Chrome project upload/download | Locally approved fixture only | Same fixture, pinned Unix directories | Same fixture, pinned Unix directories |
-| Scoped desktop inspection (Cua 0.85.0 candidate) | Locally approved application or named desktop | Exact-window AX, interactive TCC unqualified | Exact local X11 window |
+| Scoped desktop inspection (Cua 0.88.0 candidate) | Locally approved application or named desktop | Exact-window AX, interactive TCC unqualified | Exact local X11 window |
 | Window-only screenshot | Cua exact-window capture; final package effects unqualified | Separate capture consent and OS permission; unqualified | Pinned Cua, existing XComposite pixmap and supported TrueColor |
 | Dedicated Agent Desktop for scoped automation | Virtual Desktop leases: observation/wait only | Unavailable | Unavailable |
 | [App-managed tunnel](UNIFIED-DESKTOP.md#optional-managed-tunnel) | Pinned executable and current-user DPAPI credential | Unavailable. Manage the tunnel separately. | Same as macOS |

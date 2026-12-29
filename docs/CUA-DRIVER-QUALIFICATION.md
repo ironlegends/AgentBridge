@@ -1,6 +1,6 @@
 # Cua Driver qualification
 
-The 0.85.0 candidate uses the same pinned Cua private worker for the
+The 0.88.0 candidate uses the same pinned Cua private worker for the
 Windows Workstation, X11 and new macOS exact-window paths. The verified
 lease/HUD helper and VDA remain authority dependencies, not alternate
 input engines. WinApp is removed from these candidate routes. The
@@ -15,21 +15,23 @@ arm64. Only the listed combination is supported.
 | Field | Minimum | Supported range |
 | --- | --- | --- |
 | Private worker protocol (`protocol_version`) | 1 | [1, 1] |
-| Driver (`metadata.driver_version`) | 0.85.0 | [0.85.0, 0.85.0] |
-| API contract (`metadata.contract_version`) | 0.9.0 | [0.9.0, 0.9.0] |
+| Driver (`metadata.driver_version`) | 0.88.0 | [0.88.0, 0.88.0] |
+| API contract (`metadata.contract_version`) | 0.12.0 | [0.12.0, 0.12.0] |
 
 Even a patch release needs explicit review of the worker contract, native
 patches and locked dependencies before inclusion. Missing, unknown and
 suffixed versions fail the handshake.
 
-The 0.85.1 tag declares the same API and accepts the patches, but its
-lockfile and native sources differ. It remains unqualified. Versions 0.86.0
-(API 0.10.0) and 0.87.0–0.88.0 (API 0.12.0) are incompatible with the
-current patch set on all three targets, even though the wire protocol is
-still 1. Treat untested versions as unknown. To support a later version,
-review its exact driver/API pair, extend the passive contract tests and
-qualify each platform artifact independently before enabling that pair.
-Do not infer compatibility from version ordering.
+The [0.88.0 release](https://github.com/trycua/cua/releases/tag/cua-driver-rs-v0.88.0)
+moves desktop tools into the shared wire registry. Each scoped adapter uses
+that registry and the host still controls the lease, consent and revocation.
+The macOS foreground receipt now describes HID delivery as `global_input`.
+It still needs the foreground grant and does not confirm an application effect.
+
+New builds reject 0.85.x and 0.86.0. They also reject 0.87.0 even though it
+reports API 0.12.0. A future version needs an explicit contract review,
+passive fixtures and separate artifact qualification for every target.
+Earlier results below refer only to the exact historical builds.
 
 Run `cargo test --locked -p agent-bridge --lib cua_driver::tests::private_worker_contract -- --exact`
 to check synthetic replies, request correlation and worker identity without
@@ -82,8 +84,8 @@ The December 23 results apply to the earlier driver.
 
 ### Windows 0.85.0 build identity (December 29, 2026)
 
-The [Windows candidate pin](../native/cua-patches/cua-driver-windows-x64.sha256)
-identifies the reproducible MSVC build from `aa9c2d6`. The [hosted measurement](https://github.com/ironlegends/AgentBridge/actions/runs/52470925098)
+The [historical Windows pin](https://github.com/ironlegends/AgentBridge/blob/0c754fa6dff0d30d0737324e6c1b1ea1968cd303/native/cua-patches/cua-driver-windows-x64.sha256)
+identified the reproducible MSVC build from `aa9c2d6`. The [hosted measurement](https://github.com/ironlegends/AgentBridge/actions/runs/52470925098)
 and the independent local build agree on the executable and receipt digests.
 The two earlier [Windows attempts](https://github.com/ironlegends/AgentBridge/actions/runs/52456954285)
 produced the same bytes and failed admission against the previous pin.
@@ -108,10 +110,10 @@ verify their actual root. Linux's scoped click/wheel/key receipts acknowledge
 delivery, not an application effect. Cancel cannot retract a Drop already
 admitted, and uncertain dispatch is never retried automatically.
 
-### Linux 0.85.0 candidate (not release evidence)
+### Linux 0.88.0 candidate (not release evidence)
 
 The scoped X11 field edit was exercised in the **0.81.1** Xvfb fixture;
-0.85.0 still requires the rebuilt private worker and that fixture on its
+0.88.0 still requires the rebuilt private worker and that fixture on its
 exact bytes. The application explicitly offers a field. An ordinary GTK
 or Qt field does not gain this contract from a driver update.
 

@@ -14,21 +14,16 @@ import subprocess
 import urllib.request
 import zipfile
 
-from release_components import CUA_NOTICE_PINS, digest, inventory
+from release_components import CUA_DRIVER_VERSION, CUA_NOTICE_PINS, digest, inventory
 
-UPSTREAM = "202c54051f97dd5f1533a4377aa9bb3860662232"
-SOURCE_SHA = "c8f9a679260d078ffa719c7cff5d6452e16294344280383fb86848e7397a81c8"
-LOCK_SHA = "c3030e49d902294f7cc85f21392ef0e76d615e8a69db62ed78509bc98edd314c"
+UPSTREAM = "4a4994c3d4baecb1198cfc904cbd596214385d35"
+SOURCE_SHA = "5f89cb8ee5492b615fbfd695938560bb65184c01cd7a34016aa8a991e627053b"
+LOCK_SHA = "8bb86b3539d70015a66e8d06bb6cc8ee03e16d568b2506d8987adfbf73612ed5"
 WINDOWS = "x86_64-pc-windows-msvc"
 PATCHES = {
-    WINDOWS: ("0001-app-scoped-effects.patch", "0001b-windows-named-desktop.patch",
-              "0001c-windows-workstation-semantic.patch", "0001d-windows-approved-foreground.patch"),
-    "x86_64-unknown-linux-gnu": (
-        "0002-linux-agent-bridge-x11-capture.patch",
-        "0003-linux-agent-bridge-x11-controls.patch",
-        "0003b-linux-agent-bridge-x11-edit.patch",
-    ),
-    "aarch64-apple-darwin": ("0004-macos-exact-window.patch", "0004b-macos-voluntary-foreground.patch"),
+    WINDOWS: ("0001-app-scoped-effects.patch",),
+    "x86_64-unknown-linux-gnu": ("0002-linux-agent-bridge-x11-capture.patch",),
+    "aarch64-apple-darwin": ("0004-macos-exact-window.patch",),
 }
 
 
@@ -50,7 +45,7 @@ def recipe(target):
         "crt": "static" if windows else "target-default",
         "link_arg": "/Brepro" if windows else None,
         "build_directory": directory,
-        "path_remaps": ["/src/agent-bridge-cua-085", "/build/home", "/cargo-cache", "/rust-toolchain"]
+        "path_remaps": ["/src/agent-bridge-cua", "/build/home", "/cargo-cache", "/rust-toolchain"]
                        if windows else [f"/build/home/work/_temp/{directory}", "/build/home"],
         "c_path_remaps": not windows,
         "macos_deployment_target": "13.0" if target.endswith("darwin") else None,
@@ -118,6 +113,7 @@ def verify_inputs(repo, target, builder_commit):
 def receipt(repo, target, runtime, run_id, builder_commit, repository, build):
     patches = repo / "native/cua-patches"
     return {
+        "driver_version": CUA_DRIVER_VERSION,
         "source_commit": UPSTREAM, "source_archive_sha256": SOURCE_SHA,
         "target": target, "run_id": run_id, "lock_sha256": LOCK_SHA, "build": build,
         "repository": repository, "builder_commit": builder_commit,
@@ -186,6 +182,8 @@ def prepare(repo, output, target, run_id, builder_commit, repository, source_arc
         source = root / "libs/cua-driver/rust"
         for patch in PATCHES[target]:
             subprocess.run(["git", "apply", str(repo / "native/cua-patches" / patch)], cwd=source, check=True)
+        if (source / "VERSION").read_text(encoding="ascii").strip() != CUA_DRIVER_VERSION:
+            raise ValueError("Cua source version differs")
         if digest(source / "Cargo.lock") != LOCK_SHA:
             raise ValueError("Cua Cargo.lock differs")
         env = {key: value for key, value in os.environ.items() if not key.startswith("CARGO_PROFILE_")}
@@ -239,7 +237,7 @@ def prepare(repo, output, target, run_id, builder_commit, repository, source_arc
         # Version only: no desktop interaction or persistent daemon.
         version_env = {**env, "HOME": str(root), "XDG_CONFIG_HOME": str(root),
                        "CUA_HOME": str(root), "CUA_DRIVER_RS_TELEMETRY_ENABLED": "false"}
-        if subprocess.check_output([runtime / driver_name(target), "--version"], env=version_env, text=True).strip() != "cua-driver 0.85.0":
+        if subprocess.check_output([runtime / driver_name(target), "--version"], env=version_env, text=True).strip() != f"cua-driver {CUA_DRIVER_VERSION}":
             raise ValueError("unexpected Cua executable version")
         (runtime.parent / "receipt.json").write_text(json.dumps(receipt(repo, target, runtime, run_id, builder_commit, repository, build), indent=2) + "\n")
         runtime.parent.rename(output)

@@ -256,6 +256,14 @@ class PackagingTests(unittest.TestCase):
             prep.verify(repo, artifact, target, run_id, commit, repository)
             record = artifact / "receipt.json"
             original = record.read_bytes()
+            for version in ("0.85.0", "0.87.0", "0.88.1", None):
+                damaged = json.loads(original)
+                self.assertEqual(damaged.pop("driver_version"), "0.88.0")
+                if version is not None:
+                    damaged["driver_version"] = version
+                record.write_text(json.dumps(damaged))
+                with self.assertRaisesRegex(ValueError, "provenance"):
+                    prep.verify(repo, artifact, target, run_id, commit, repository)
             damaged = json.loads(original)
             damaged["build"]["recipe"]["lto"] = "fat" if windows else "thin"
             record.write_text(json.dumps(damaged))
