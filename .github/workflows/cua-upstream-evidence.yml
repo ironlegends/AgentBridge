@@ -1,0 +1,83 @@
+name: Verify upstream Cua release evidence
+on:
+  push:
+    branches: [bench/cua-upstream-1228]
+permissions: {}
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - version: "0.85.0"
+            commit: 202c54051f97dd5f1533a4377aa9bb3860662232
+            sums: a11748802aba3768808634daa5013f939feb35d145084d9232982a83d6f4d125
+            manifest: de40a0d62fd9f25c0c3ca74f84d41001ca03776c35befe1e48b4379130e10a85
+          - version: "0.87.0"
+            commit: 58fd2cf726de3cfae1cba29e0498a2fd97b2bdd1
+            sums: 72121124bcdca28b2537740281cccebf75f240b16ecfd22809deec8338b85103
+            manifest: f6ed1cbc28d1836b7bad54e97ef58e0e6ecffa444d5a13919b6576c513814424
+    steps:
+      - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab
+        with:
+          cosign-release: 'v3.1.5'
+      - name: Verify the release checksums and three binary archives without executing their contents
+        env:
+          VERSION: ${{ matrix.version }}
+          UPSTREAM_SHA: ${{ matrix.commit }}
+          SUMS_SHA: ${{ matrix.sums }}
+          MANIFEST_SHA: ${{ matrix.manifest }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$(mktemp -d)"
+          tag="cua-driver-rs-v$VERSION"
+          url="https://github.com/trycua/cua/releases/download/$tag"
+          identity="https://github.com/trycua/cua/.github/workflows/cd-rust-cua-driver.yml@refs/tags/$tag"
+          download() {
+            curl --proto '=https' --fail --silent --show-error --location "$url/$1" --output "$1"
+          }
+          verify_blob() {
+            download "$1.sigstore.json"
+            cosign verify-blob --bundle "$1.sigstore.json" --certificate-identity "$identity" \
+              --certificate-github-workflow-sha "$UPSTREAM_SHA" \
+              --certificate-oidc-issuer "https://token.actions.githubusercontent.com" "$1"
+          }
+          download release-manifest.json
+          download SHA256SUMS
+          printf '%s  %s\n' "$MANIFEST_SHA" release-manifest.json "$SUMS_SHA" SHA256SUMS | sha256sum --check -
+          verify_blob SHA256SUMS
+          for suffix in windows-x86_64-binary.zip linux-x86_64-binary.tar.gz darwin-arm64-binary.tar.gz; do
+            file="cua-driver-rs-$VERSION-$suffix"
+            download "$file"
+            verify_blob "$file"
+          done
+          python3 - <<'PY'
+          import hashlib, json, os, pathlib, tarfile, zipfile
+          v = os.environ['VERSION']
+          manifest = json.loads(pathlib.Path('release-manifest.json').read_bytes())
+          if (manifest['version'], manifest['sha'], manifest['tag']) != (v, os.environ['UPSTREAM_SHA'], 'cua-driver-rs-v' + v):
+              raise ValueError('Wrong manifest identity')
+          sums = [line.split() for line in pathlib.Path('SHA256SUMS').read_text().splitlines() if line.strip()]
+          def digest(data):
+              return hashlib.sha256(data).hexdigest()
+          for suffix in ['windows-x86_64-binary.zip', 'linux-x86_64-binary.tar.gz', 'darwin-arm64-binary.tar.gz']:
+              p = pathlib.Path(f'cua-driver-rs-{v}-{suffix}')
+              entry, = [a for a in manifest['assets'] if a['name'] == p.name]
+              checksum, = [h for h, name in sums if name == p.name]
+              if checksum != entry['sha256'] or p.stat().st_size != entry['bytes'] or checksum != digest(p.read_bytes()):
+                  raise ValueError('Archive checksum or length differs')
+              if p.suffix == '.zip':
+                  with zipfile.ZipFile(p) as z:
+                      blobs = {}
+                      for name in ['cua-driver.exe', 'cua-driver-uia.exe']:
+                          match, = [item for item in z.infolist() if item.filename == name and 0 < item.file_size < 2**28]
+                          blobs[name] = digest(z.read(match))
+              else:
+                  with tarfile.open(p) as t:
+                      match, = [item for item in t if item.isfile() and item.name.removeprefix('./') == 'cua-driver' and 0 < item.size < 2**28]
+                      blobs = {'cua-driver': digest(t.extractfile(match).read())}
+              print('UPSTREAM_PROOF', json.dumps(dict(version=v, name=p.name, archive=checksum, binaries=blobs)))
+          PY
