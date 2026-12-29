@@ -144,6 +144,18 @@ class PackagingTests(unittest.TestCase):
             pkg.standalone_cli(archive, binary, pkg.COMMON.sha256_file(binary),
                                self.root, files, index, [], payload)
             return ver.check_cli(archive.name, archive.read_bytes(), [])
+        with self.assertRaisesRegex(ValueError, "qualified Cua"):
+            archive_with(cua)
+        pkg.put(self.root / "native/cua-patches/cua-driver-linux-x64.sha256",
+                pkg.COMMON.sha256_bytes(cua[driver][0]).encode())
+        notices = {name: pkg.COMMON.sha256_bytes(name.encode()) for name in pkg.COMMON.CUA_NOTICE_PINS}
+        fixtures = ExitStack()
+        self.addCleanup(fixtures.close)
+        fixtures.enter_context(patch.object(ver, "REPO", self.root))
+        fixtures.enter_context(patch.object(ver.COMMON, "CUA_NOTICE_PINS", notices))
+        for path in cua:
+            with self.subTest(path=path), self.assertRaisesRegex(ValueError, "qualified Cua"):
+                archive_with({**cua, path: (b"unreviewed", cua[path][1])})
         self.assertEqual(archive_with(cua)["binary_sha256"], pkg.COMMON.sha256_file(binary))
         with pkg.COMMON.open_cli_archive(archive.read_bytes()) as tar:
             entries = [pkg.COMMON.ArchiveEntry(m.name,
@@ -196,6 +208,12 @@ class PackagingTests(unittest.TestCase):
             inputs.extend((home / ".cargo", home / "tools" / "rust"))
         destinations = prep.recipe(target)["path_remaps"]
         mappings = prep.path_mappings(inputs, destinations)
+        if not windows:
+            # Producer 51465452172 records these source roots in its Cargo output.
+            original = {"x86_64-unknown-linux-gnu": "ab-cua-80znlbsg",
+                        "aarch64-apple-darwin": "ab-cua-z8ucf60e"}[target]
+            self.assertEqual(first, parent / original)
+            self.assertEqual(destinations[0], f"/build/home/work/_temp/{original}")
         for directory, expected in zip(inputs, destinations):
             # rustc applies the last matching prefix, including for nested CI workspaces.
             matches = [dst for prefix, dst in mappings if directory.is_relative_to(prefix)]

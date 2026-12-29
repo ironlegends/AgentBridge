@@ -247,26 +247,33 @@ def verify_binary(binary_path: Path, target: str, package_name: str = PACKAGE_NA
 CUA_NOTICE_PINS = resources.CUA_NOTICE_PINS
 
 
-def cua_payload(repo: Path, source: Path, target: str, notice_pins=CUA_NOTICE_PINS):
-    """Only the exact driver(s) and upstream notices pinned for a published target."""
+def cua_driver_pins(repo: Path, target: str) -> dict[str, str]:
+    """Read only the reviewed drivers for this target from the release checkout."""
     flavor, names = {
         "x86_64-pc-windows-msvc": ("windows-x64", ("cua-driver.exe", "cua-driver-uia.exe")),
         "x86_64-unknown-linux-gnu": ("linux-x64", ("cua-driver",)),
         "aarch64-apple-darwin": ("macos-arm64", ("cua-driver",)),
     }.get(target, ("", ()))
-    if not names or not source.is_absolute():
+    if not names:
+        raise ValueError("unsupported Cua target")
+    return {name: require_regular_file(
+        repo / "native/cua-patches" / f"{name.removesuffix('.exe')}-{flavor}.sha256",
+        "Cua pin", 66).decode("ascii").strip() for name in names}
+
+
+def cua_payload(repo: Path, source: Path, target: str, notice_pins=CUA_NOTICE_PINS):
+    """Only the exact driver(s) and upstream notices pinned for a published target."""
+    if not source.is_absolute():
         raise ValueError("requires an absolute pinned Cua input for a published target")
-    if resources.inventory(source) != {*names, *notice_pins}:
+    drivers = cua_driver_pins(repo, target)
+    if resources.inventory(source) != {*drivers, *notice_pins}:
         raise ValueError("unexpected Cua runtime inventory")
     result = {}
-    for name in names:
+    for name, pin in drivers.items():
         path = source / name
         if not 0 < resources.plain(path, False).st_size <= 256 * 1024 * 1024:
             raise ValueError("Cua driver exceeds the runtime byte limit")
         _, data = verify_binary(path, target, name.removesuffix(".exe"))
-        pin = require_regular_file(
-            repo / "native/cua-patches" / f"{name.removesuffix('.exe')}-{flavor}.sha256",
-            "Cua pin", 66).decode("ascii").strip()
         if sha256_bytes(data) != pin:
             raise ValueError("Cua driver does not match its runtime pin")
         result["cua-runtime/" + name] = (data, 0o755)

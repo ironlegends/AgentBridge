@@ -4,7 +4,8 @@
 
 Checks the detached P-256 signature on SHA256SUMS with OpenSSL, every downloaded
 file against that list, and each standalone CLI archive against its own notice
-index. It never signs, publishes or extracts anything to disk.
+index and any declared Cua files against the checkout pins. It never signs,
+publishes or extracts anything to disk.
 """
 from __future__ import annotations
 
@@ -26,7 +27,8 @@ COMMON = importlib.util.module_from_spec(SPEC)
 sys.modules[SPEC.name] = COMMON
 SPEC.loader.exec_module(COMMON)
 
-PUBLIC_KEY = Path(__file__).resolve().parents[2] / "licenses/agent-bridge-release-public.pem"
+REPO = Path(__file__).resolve().parents[2]
+PUBLIC_KEY = REPO / "licenses/agent-bridge-release-public.pem"
 SIGNED = ("SHA256SUMS", "SHA256SUMS.sig")
 # sign-release.ps1 writes "<lowercase sha256>  <file name>" with LF endings. Names are
 # restricted further here to the published archive alphabet.
@@ -108,6 +110,10 @@ def check_cli(name: str, archive: bytes, roots: list[Path]) -> dict:
         if (not isinstance(cua, dict) or set(cua) != CUA_FILES
                 or any(not isinstance(d, str) or not re.fullmatch(r"[0-9a-f]{64}", d) for d in cua.values())):
             raise ValueError("unexpected Cua runtime index inventory")
+        driver = COMMON.cua_driver_pins(REPO, target)["cua-driver"]
+        if (cua[CUA_DRIVER] != driver or any(cua["notices/cua/" + name] != pin
+                                             for name, pin in COMMON.CUA_NOTICE_PINS.items())):
+            raise ValueError("CLI archive differs from the qualified Cua driver or notices")
         expected.update(cua)
     required = {*expected, *ROOT_FILES, "notices/index.json"}
     if COMMON.readme_uses_logo(data.get("README.md", b"")):

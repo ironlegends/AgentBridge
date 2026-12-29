@@ -811,10 +811,17 @@ mod tests {
             frame["result"]["metadata"]["driver_version"] = json!(version);
             assert_eq!(check(&frame).unwrap_err().to_string(), "CUA_HANDSHAKE_MISMATCH", "{version}");
         }
+        for (driver, api) in [("0.86.0", "0.10.0"), ("0.87.0", "0.12.0"), ("0.88.0", "0.12.0")] {
+            let mut frame = fixture.clone();
+            frame["result"]["metadata"]["driver_version"] = json!(driver);
+            frame["result"]["metadata"]["contract_version"] = json!(api);
+            assert_eq!(check(&frame).unwrap_err().to_string(), "CUA_HANDSHAKE_MISMATCH", "{driver}/{api}");
+        }
         for (path, value) in [
             ("/result/metadata/driver_version", Value::Null), ("/result/metadata/driver_version", json!(85)),
             ("/result/metadata/contract_version", Value::Null),
             ("/result/metadata/contract_version", json!("0.9.1")),
+            ("/result/metadata/contract_version", json!("0.10.0")),
             ("/result/metadata/contract_version", json!("0.12.0")),
             ("/result/ready", json!(false)), ("/result/metadata/pid", json!(43)),
             ("/result/host_bundle_id", json!("org.example.other")),
