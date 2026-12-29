@@ -44,6 +44,44 @@ A 2.x minor release adds or deprecates; it does not remove. A deprecated option 
 
 The product version is set only in `rust/cli/Cargo.toml` and `app/src-tauri/Cargo.toml`, with the same value. `tauri.conf.json` has no version, so Tauri reads the app manifest. The MCP status, build metadata and archive names read it from Cargo. `scripts/rust/repository_hygiene.py` refuses two different values, a version that is not `X.Y.Z` or `X.Y.Z-alpha|beta|rc.N`, and a version in `tauri.conf.json`. A product release tag is `v` followed by that version. From `v2.8.0` the Windows CLI shares the desktop release and signed checksum list. The older `cli-v2.7.0` has its own list.
 
+## Release notes
+
+Write GitHub release descriptions in English. Start with one to three major outcomes for users. Use the other sections for different changes and the details developers need. Give each distinct change or fix its own bullet. Group minor fixes to the same problem. Omit empty sections and replace every placeholder. Include a short image or GIF only when it explains a visual change.
+
+```markdown
+## Highlights
+
+- <Most important outcome for users>
+
+## What's New
+
+- <New capability and who can use it>
+
+## Improvements
+
+- <Usability or performance gain>
+
+## Bug Fixes
+
+- <Symptom and what now works>
+
+## Breaking Changes
+
+- <Affected users and required migration>
+
+## Installation & Update
+
+- <Supported platforms, prerequisites and download links>
+- <Signature and checksum verification, upgrade steps and rollback>
+- <What was tested on the exact packages and any remaining limitations>
+
+**Full Changelog:** [<previous>...<current>](https://github.com/ironlegends/AgentBridge/compare/<previous>...<current>)
+```
+
+Link to the tagged history for a first release. For a prerelease, identify the baseline if the summary covers more than the comparison. Check the links and keep version-specific prerequisites, evidence and limitations. State compatibility and measurements only for the builds and environments tested. A source candidate must clearly identify the checks still pending. Use the final tag in the comparison only when publishing.
+
+For editorial corrections to a published release, change only the description. Preserve the title, tags, files, publication status and other metadata. Read the release back and verify its links, assets and status.
+
 ## Archive privacy and provenance
 
 - `package-desktop.py`, `package-desktop-unix.py` and `package-rust.py` refuse to publish when a staged file contains a private build root: the profile, checkout, output, build and Cargo directories, in every spelling (absolute, resolved, 8.3, `/c/...`, escaped, UTF-8 and UTF-16, any case).
