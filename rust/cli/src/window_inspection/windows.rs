@@ -847,13 +847,13 @@ fn named_desktop_cua_fixture_preserves_controls_and_scope(){
     let (executable,_image_pin)=crate::test_process_fixture::native_gui_fixture();
     let selected=DedicatedWindow{desktop_name:std::env::var("AB_NAMED_CUA_QA_DESKTOP").unwrap(),
         executable,class_name:"AB_CUA_NAMED_QA_V1".into(),title:"Agent Bridge Named CUA QA".into()};
-    selected.validate().unwrap();
     let state_path=PathBuf::from(std::env::var_os("AB_NAMED_CUA_QA_STATE").unwrap());
-    let identity=native::foreground(&selected).unwrap().identity;
+    let mut approval=confirm_local_selection(selected).unwrap();
     let profile=ProfileControl::new(agent_bridge_desktop::DesktopProfile::FullyUnlocked);
     let effects=OperationAdmission::default();
-    let mut session=Session{selection:selected,approved_identity:identity,ticket:None,observation:None,lease:None,last_free_status:None,
-        workstation:Some((effects.clone(),profile.review_authority()))};
+    approval.bind_workstation(effects.clone(),&profile);
+    let mut session=Session{selection:approval.selection,approved_identity:approval.approved_identity,
+        ticket:None,observation:None,lease:None,last_free_status:None,workstation:approval.workstation};
     let args=|value:Value|value.as_object().unwrap().clone();
     assert_eq!(session.desktop(args(json!({"action":"status"}))).unwrap()["status"],"free");
     let lease=session.desktop(args(json!({"action":"start","desktop_number":2}))).unwrap()["lease_id"].clone();

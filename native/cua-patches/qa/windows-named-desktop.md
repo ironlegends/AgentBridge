@@ -14,6 +14,10 @@ Stage the verified Cua runtime beside the test executable. Set
 AGENT_BRIDGE_NATIVE_TEST_FIXTURE, AGENT_BRIDGE_NATIVE_TEST_FIXTURE_SHA256,
 AB_NAMED_CUA_QA_DESKTOP and AB_NAMED_CUA_QA_STATE to this fixture and run only
 the ignored qualification test named_desktop_cua_fixture_preserves_controls_and_scope.
+Run it on the same active disposable desktop as the fixture. Check the desktop,
+executable and window identity in the local approval dialog before choosing
+Yes. No is the default. Dismissal or a changed window stops the test before
+the lease starts. Never automate this approval.
 It exercises the selected window's capture, ordinary field SetValue, bounded
 keys and literal braces, scroll direction/endpoints and button invoke; verifies
 the untouched password and same-PID sibling; and refuses replay and a stopped
