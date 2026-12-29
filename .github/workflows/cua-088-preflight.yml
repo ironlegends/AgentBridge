@@ -1,0 +1,102 @@
+name: Validate scoped Cua adapters without desktop interaction
+on:
+  push:
+    branches: [bench/cua-088-preflight-1229]
+permissions:
+  contents: read
+jobs:
+  scoped:
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-24.04
+            pkg: platform-linux
+            target: x86_64-unknown-linux-gnu
+            check_client: true
+            check_adapter: true
+          - os: macos-15
+            pkg: platform-macos
+            target: aarch64-apple-darwin
+            check_client: true
+            check_adapter: false
+          - os: windows-2025-vs2026
+            pkg: platform-windows
+            target: x86_64-pc-windows-msvc
+            check_client: true
+            check_adapter: false
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Verify isolated contract fixtures
+        if: ${{ matrix.check_client }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          py=python3
+          if [[ "$RUNNER_OS" == Windows ]]; then py=python; fi
+          "$py" -B -c 'import shutil; assert shutil.which("openssl")'
+          "$py" -B -m unittest discover -v -s scripts/rust -p test_package_desktop_unix.py -k test_standalone_cua_download_verifier_round_trip -k test_cua_payload_covers_every_published_cli_arch -k test_cua_ci_receipt_binds_artifact_run_patches_and_bytes
+          "$py" -B -m unittest discover -v -s scripts/rust -p test_verify_release_downloads.py
+          "$py" -B -m unittest discover -v -s scripts/rust -p test_package_native_tools.py
+          result="$(cargo test --locked -p agent-bridge --lib cua_driver::tests::)"
+          printf '%s\n' "$result"
+          grep -F 'test cua_driver::tests::private_worker_contract ... ok' <<< "$result"
+          grep -F 'test cua_driver::tests::mac_foreground_receipt_requires_the_hid_route_and_explicit_delivery ... ok' <<< "$result"
+      - name: Prepare X11 build headers
+        if: runner.os == 'Linux' && matrix.check_adapter
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends pkg-config libssl-dev libx11-dev libxi-dev libxtst-dev libxext-dev libwayland-dev libxkbcommon-dev libgtk-3-dev libxdo-dev
+      - name: Check pinned sources against the native compiler
+        if: ${{ matrix.check_adapter }}
+        shell: bash
+        env:
+          NATIVE_PKG: ${{ matrix.pkg }}
+          NATIVE_TARGET: ${{ matrix.target }}
+          CARGO_PROFILE_DEV_DEBUG: '0'
+          CARGO_INCREMENTAL: '0'
+        run: |
+          set -euo pipefail
+          py=python3
+          if [[ "$RUNNER_OS" == Windows ]]; then py=python; fi
+          export RUSTUP_TOOLCHAIN=stable
+          "$py" -B - <<'PY'
+          import os, hashlib, zipfile, sys, runpy, subprocess, urllib.request, shutil, stat
+          from pathlib import Path, PurePosixPath
+          sys.path.insert(0,'scripts/rust')
+          p=runpy.run_path('scripts/rust/prepare-cua.py')
+          root=Path(os.environ['RUNNER_TEMP'])/'check-cua'
+          root.mkdir()
+          target=os.environ['NATIVE_TARGET']
+          repo=Path.cwd()
+          p['verify_inputs'](repo,target,os.environ['GITHUB_SHA'])
+          zip_path=root/'source.zip'
+          with urllib.request.urlopen('https://api.github.com/repos/trycua/cua/zipball/'+p['UPSTREAM'],timeout=120) as src,zip_path.open('xb') as out:
+              shutil.copyfileobj(src,out)
+          assert p['digest'](zip_path)==p['SOURCE_SHA']
+          with zipfile.ZipFile(zip_path) as z:
+              assert z.comment.decode()==p['UPSTREAM']
+              for f in z.infolist():
+                  name=PurePosixPath(*PurePosixPath(f.filename).parts[1:])
+                  if not name.as_posix().startswith(('libs/cua-driver/rust/','libs/cua/')) and name.as_posix() not in ('LICENSE.md','libs/images/sandbox-images.json'):continue
+                  if f.is_dir():continue
+                  path=root/name
+                  assert path.resolve().is_relative_to(root.resolve()) and not stat.S_ISLNK(f.external_attr>>16)
+                  path.parent.mkdir(parents=True,exist_ok=True)
+                  path.write_bytes(z.read(f))
+          src=root/'libs/cua-driver/rust'
+          for patch in p['PATCHES'][target]:
+              patchpath=repo/'native/cua-patches'/patch
+              print(patch,p['digest'](patchpath),flush=True)
+              subprocess.run(['git','apply','--whitespace=error-all',str(patchpath)],cwd=src,check=True)
+          assert p['digest'](src/'Cargo.lock')==p['LOCK_SHA'] and (src/'VERSION').read_text().strip()==p['CUA_DRIVER_VERSION']
+          pkg=os.environ['NATIVE_PKG']
+          os.environ['CUA_DRIVER_GIT_SHA']=p['UPSTREAM']
+          cmd=['cargo','test','--lib','--locked','-p',pkg,'agent_bridge_request_tests::strict_requests_match_only_local_observed_selectors'] if pkg=='platform-linux' else ['cargo','check','--locked','-p',pkg]
+          subprocess.run(cmd,cwd=src,check=True)
+          PY

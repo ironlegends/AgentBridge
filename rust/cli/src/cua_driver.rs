@@ -1,4 +1,4 @@
-//! Pinned Cua 0.85.0 private-worker protocol. No public socket or generic RPC.
+//! Pinned Cua 0.88.0 private-worker protocol. No public socket or generic RPC.
 //! Only the host supplies the process/window pair from its prevalidated lease.
 use serde_json::{json, Value};
 use crate::extensions::stdio_child::ContainedLauncher;
@@ -13,8 +13,8 @@ use std::time::{Duration, Instant};
 mod macos_install;
 
 // One reviewed driver/API pair. Binary provenance and hashes are checked separately.
-const DRIVER_VERSION: &str = "0.85.0";
-const CONTRACT_VERSION: &str = "0.9.0";
+const DRIVER_VERSION: &str = "0.88.0";
+const CONTRACT_VERSION: &str = "0.12.0";
 const HOST: &str = "org.agentbridge.desktop";
 const LIMIT: u64 = 4 * 1024 * 1024;
 const MAX_PNG_EDGE: u64 = 768;
@@ -335,10 +335,7 @@ impl UnixWorker {
         };
         let reply=self.worker.exchange("call",Some(tool),args,allowed)
             .map_err(|_|refused("WINDOW_ACTION_OUTCOME_UNCERTAIN"))?;
-        let receipt=&reply["structuredContent"];
-        if receipt["effect"]!="unverifiable"||receipt["route"]!="synthetic_events"
-            ||receipt["delivery"]["mode"]!="foreground"
-            ||receipt["summary"]!="Agent Bridge dispatched one scoped foreground Mac effect"{
+        if !mac_foreground_receipt(&reply["structuredContent"]){
             return Err(refused("WINDOW_ACTION_OUTCOME_UNCERTAIN"));
         }
         Ok(json!({"dispatched":true,"effect_verified":false,"transport":"cua_macos_foreground"}))
@@ -346,6 +343,14 @@ impl UnixWorker {
     pub(crate) fn mac_effect(&mut self,selector:&str,effect:&Effect,allowed:&dyn Fn()->bool)->io::Result<bool>{
         self.worker.effect(selector,effect,allowed).map_err(|_|refused("WINDOW_ACTION_OUTCOME_UNCERTAIN"))
     }
+}
+
+#[cfg(any(target_os="macos",test))]
+fn mac_foreground_receipt(receipt:&Value)->bool{
+    // Cua 0.88 classifies the already consented HID route as global input.
+    receipt["effect"]=="unverifiable" && receipt["route"]=="global_input"
+        && receipt["delivery"]["mode"]=="foreground"
+        && receipt["summary"]=="Agent Bridge dispatched one scoped foreground Mac effect"
 }
 
 #[cfg(any(target_os="macos",test))]
@@ -799,30 +804,32 @@ mod tests {
             "protocol_version":1, "generation":"fixture", "request_id":0,
             "ok":true, "completion":"completed",
             "result":{"ready":true, "pid":42, "host_bundle_id":"org.agentbridge.desktop",
-                      "metadata":{"pid":42, "driver_version":"0.85.0", "contract_version":"0.9.0"}}
+                      "metadata":{"pid":42, "driver_version":"0.88.0", "contract_version":"0.12.0"}}
         });
         let check = |frame: &Value| {
             let ready = worker_result(&serde_json::to_vec(frame)?, "fixture", 0)?;
             validate_ready(&ready)
         };
         check(&fixture).unwrap();
-        for version in ["0.84.0", "0.85.1", "0.86.0", "0.87.0", "0.88.0", "0.85.0-rc.1", "0.85.0+other", ""] {
+        for version in ["0.84.0", "0.85.0", "0.85.1", "0.86.0", "0.87.0", "0.88.1", "0.89.0",
+                        "0.88.0-rc.1", "0.88.0+other", ""] {
             let mut frame = fixture.clone();
             frame["result"]["metadata"]["driver_version"] = json!(version);
             assert_eq!(check(&frame).unwrap_err().to_string(), "CUA_HANDSHAKE_MISMATCH", "{version}");
         }
-        for (driver, api) in [("0.86.0", "0.10.0"), ("0.87.0", "0.12.0"), ("0.88.0", "0.12.0")] {
+        for (driver, api) in [("0.85.0", "0.9.0"), ("0.85.1", "0.9.0"), ("0.86.0", "0.10.0")] {
             let mut frame = fixture.clone();
             frame["result"]["metadata"]["driver_version"] = json!(driver);
             frame["result"]["metadata"]["contract_version"] = json!(api);
             assert_eq!(check(&frame).unwrap_err().to_string(), "CUA_HANDSHAKE_MISMATCH", "{driver}/{api}");
         }
         for (path, value) in [
-            ("/result/metadata/driver_version", Value::Null), ("/result/metadata/driver_version", json!(85)),
+            ("/result/metadata/driver_version", Value::Null), ("/result/metadata/driver_version", json!(88)),
             ("/result/metadata/contract_version", Value::Null),
-            ("/result/metadata/contract_version", json!("0.9.1")),
+            ("/result/metadata/contract_version", json!("0.9.0")),
             ("/result/metadata/contract_version", json!("0.10.0")),
-            ("/result/metadata/contract_version", json!("0.12.0")),
+            ("/result/metadata/contract_version", json!("0.12.1")),
+            ("/result/metadata/contract_version", json!("0.12.0+other")),
             ("/result/ready", json!(false)), ("/result/metadata/pid", json!(43)),
             ("/result/host_bundle_id", json!("org.example.other")),
         ] {
@@ -884,6 +891,17 @@ mod tests {
         assert!(control.0.lock().unwrap().0);
     }
 
+    #[test] fn mac_foreground_receipt_requires_the_hid_route_and_explicit_delivery(){
+        let receipt=json!({"route":"global_input","delivery":{"mode":"foreground"},"effect":"unverifiable",
+            "summary":"Agent Bridge dispatched one scoped foreground Mac effect"});
+        assert!(mac_foreground_receipt(&receipt));
+        for (path,value) in [("/route","synthetic_events"),("/delivery/mode","background"),
+                             ("/effect","confirmed"),("/summary","unrelated")] {
+            let mut other=receipt.clone();
+            *other.pointer_mut(path).unwrap()=json!(value);
+            assert!(!mac_foreground_receipt(&other));
+        }
+    }
     #[test] fn mac_tree_is_not_focus_only_and_never_accepts_a_foreign_window_or_stale_token(){
         let target=Target{pid:3.try_into().unwrap(),window:4.try_into().unwrap()};
         let row=|token:&str|json!({"role":"AXButton","name":"Save","element_token":token,"supports_invoke":true,"supports_set_value":false,"scroll_up":false,"scroll_down":false});
