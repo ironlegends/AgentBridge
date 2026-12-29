@@ -4,6 +4,8 @@ User-visible changes are grouped by version and dated using the UTC publication 
 
 ## [Unreleased]
 
+- Verify the Cua driver and both notices in downloaded Unix CLI archives against the release checkout’s target-specific pins.
+
 - Reject a missing or incompatible Cua API contract during private worker initialization. Driver 0.85.0 requires contract 0.9.0 and protocol 1.
 
 - Let a local supervisor reserve independent Swarm attempts under one mission budget and serialize shared measurements.
