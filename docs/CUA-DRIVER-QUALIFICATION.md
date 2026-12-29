@@ -7,6 +7,30 @@ input engines. WinApp is removed from these candidate routes. The
 [Windows browser worker](../workers/browser-playwright/README.md) has separate dependency pins.
 This candidate still awaits qualification and publication.
 
+## API compatibility and artifact admission
+
+The following inclusive ranges apply to Windows x64, Linux x64 and macOS
+arm64. Only the listed combination is supported.
+
+| Field | Minimum | Supported range |
+| --- | --- | --- |
+| Private worker protocol (`protocol_version`) | 1 | [1, 1] |
+| Driver (`metadata.driver_version`) | 0.85.0 | [0.85.0, 0.85.0] |
+| API contract (`metadata.contract_version`) | 0.9.0 | [0.9.0, 0.9.0] |
+
+Even a patch release needs explicit review of the worker contract, native
+patches and locked dependencies before inclusion. Missing, unknown and
+suffixed versions fail the handshake.
+
+Run `cargo test --locked -p agent-bridge --lib cua_driver::tests::private_worker_contract -- --exact`
+to check synthetic replies, request correlation and worker identity without
+launching a driver. This test covers the client parser only.
+
+Each platform binary separately needs verified provenance and its own
+approved SHA-256. An upstream signature, a matching API or two identical
+builds cannot authorize a new digest. The patched binaries still require
+native package qualification before release.
+
 ### 0.85.0 development evidence (December 23, 2026)
 
 The driver artifacts tested on December 23 were produced from Agent Bridge

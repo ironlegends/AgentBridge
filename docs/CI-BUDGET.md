@@ -27,6 +27,8 @@ by `ci_scope.py` for non-doc changes including `app/` and JS files):
   and `unix_stdio_local_attempt_verifies_one_preapproved_revision_without_a_process`
   against the CLI binary. Tests with `on_demand` in their name cover the
   optional short tool list over HTTP and `stdio`.
+  `cua_driver::tests::private_worker_contract` checks synthetic replies in
+  memory without starting a driver or opening a desktop.
 - Build the CLI binary before verifying the real `stdio` dispatch contract
   (`portable-contract.test.mjs`).
 
@@ -43,7 +45,7 @@ The full lane still covers all three systems.
 Unknown Git change boundaries select the quick Rust lane rather than silently
 treating changes as documentation.
 
-The explicit CLI selection expands from 9 to 24 tests. Compare the test execution
+Compare the test execution
 time separately from dependency installation and cold desktop compilation when
 reviewing changes against the existing 15-minute quick lane budget. Steps that
 install Ubuntu packages remove only the Microsoft feed entries from the runner's

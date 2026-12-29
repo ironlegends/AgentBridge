@@ -950,6 +950,7 @@ PORTABLE_CLI_FILTERS = (
     "terminal::unix_local_revision::",
     "unix_stdio_local_attempt_verifies_one_preapproved_revision_without_a_process",
     "on_demand",
+    "cua_driver::tests::private_worker_contract",
 )
 
 QUICK_CLIPPY_COMMANDS = (
