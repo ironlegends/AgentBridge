@@ -12,14 +12,9 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - os: macos-15
-            pkg: platform-macos
-            target: aarch64-apple-darwin
-            check_client: false
-            check_adapter: true
-          - os: windows-2025-vs2026
-            pkg: platform-windows
-            target: x86_64-pc-windows-msvc
+          - os: ubuntu-24.04
+            pkg: platform-linux
+            target: x86_64-unknown-linux-gnu
             check_client: false
             check_adapter: true
     steps:
@@ -78,7 +73,7 @@ jobs:
               assert z.comment.decode()==p['UPSTREAM']
               for f in z.infolist():
                   name=PurePosixPath(*PurePosixPath(f.filename).parts[1:])
-                  if not name.as_posix().startswith(('libs/cua-driver/rust/','libs/cua/')) and name.as_posix() not in ('LICENSE.md','libs/images/sandbox-images.json'):continue
+                  if not name.as_posix().startswith(('libs/cua-driver/','libs/cua/')) and name.as_posix() not in ('LICENSE.md','libs/images/sandbox-images.json'):continue
                   if f.is_dir():continue
                   path=root/name
                   assert path.resolve().is_relative_to(root.resolve()) and not stat.S_ISLNK(f.external_attr>>16)

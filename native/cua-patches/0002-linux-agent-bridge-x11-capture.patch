@@ -462,7 +462,7 @@ index 0000000..a3ab244
 +    }
 +}
 diff --git a/crates/platform-linux/src/capture.rs b/crates/platform-linux/src/capture.rs
-index a8d9b21..bc9418e 100644
+index a8d9b21..ca9fa56 100644
 --- a/crates/platform-linux/src/capture.rs
 +++ b/crates/platform-linux/src/capture.rs
 @@ -880,6 +880,85 @@ impl RawFrame {
@@ -538,7 +538,7 @@ index a8d9b21..bc9418e 100644
 +    session.conn.grab_server()?.check()?;
 +    let raw=(|| -> Result<RawFrame> {
 +        crate::x11::agent_bridge_window(&session.conn,xid32,pid)?;
-+        let pixels=session.capture_raw_offscreen(xid)?.ok_or_else(||anyhow!("composited window required"))?;
++        let pixels=session.capture_raw_offscreen(xid).ok_or_else(||anyhow!("composited window required"))?;
 +        crate::x11::agent_bridge_process(pid)?;
 +        Ok(pixels)
 +    })();
