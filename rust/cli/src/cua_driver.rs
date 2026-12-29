@@ -725,6 +725,7 @@ fn read_view(reply:&Value,target:Target,opts:&Options,selectors:&mut Selectors)-
     }
     if opts.screenshot && png.is_none(){return Err(refused("CUA_WINDOW_IMAGE_UNAVAILABLE"));}
     let owned_windows=match frame.get("owned_windows"){
+        None if cfg!(windows)=>return Err(refused("CUA_INVALID_OWNED_WINDOWS")),
         None=>Vec::new(),
         Some(rows)=>rows.as_array().filter(|rows|rows.len()<=200).ok_or_else(||refused("CUA_INVALID_OWNED_WINDOWS"))?
             .iter().map(|row|row["window_id"].as_u64().filter(|id|*id>0).ok_or_else(||refused("CUA_INVALID_OWNED_WINDOWS")))
@@ -918,7 +919,7 @@ mod tests {
         let opts=Options{tree:false,screenshot:true,interactive:false,maximum:1};
         let png="iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVQIHWP4z8DwHwAFgAI/ScLbtAAAAABJRU5ErkJggg==";
         let mut r=json!({"content":[{"type":"image","mimeType":"image/png","data":png}],"structuredContent":{
-            "pid":3,"window_id":4,"screenshot_mime_type":"image/png","screenshot_frame_valid":true,"screenshot_width":1,"screenshot_height":1}});
+            "pid":3,"window_id":4,"owned_windows":[],"screenshot_mime_type":"image/png","screenshot_frame_valid":true,"screenshot_width":1,"screenshot_height":1}});
         let mut selectors=BTreeMap::new();
         assert_eq!(read_view(&r,target,&opts,&mut selectors).unwrap().png.unwrap(),(png.into(),1,1));
         r["structuredContent"]["screenshot_width"]=json!(2);
@@ -944,7 +945,7 @@ mod tests {
     #[test] fn only_approved_window_and_projection(){
         let t=Target{pid:3.try_into().unwrap(),window:4.try_into().unwrap()};
         let mut reply=json!({"content":[{"type":"text","text":"ignored"}],"structuredContent":{
-            "pid":3,"window_id":"4","elements":[
+            "pid":3,"window_id":"4","owned_windows":[{"window_id":8}],"elements":[
                 {"role":"Edit","label":"secret","value":"secret","agent_bridge_uia_name":"secret","element_token":"private","is_password":true,"enabled":true,"actions":["set_value","invoke"]},
                 {"role":"MenuItem","label":"untrusted label","agent_bridge_uia_name":"command","element_token":"menu","enabled":true,"actions":["invoke"]},
                 {"role":"MenuItem","label":"other","element_token":"toggle","enabled":true,"actions":["toggle"]},
@@ -952,7 +953,15 @@ mod tests {
                 {"role":"Slider","enabled":true,"element_token":"slider","actions":["set_value"]}]}});
         let mut selectors=BTreeMap::new();
         let opts=Options{tree:true,screenshot:false,interactive:false,maximum:5};
-        assert_eq!(read_view(&reply,t,&opts,&mut selectors).unwrap().tree.unwrap()["elements"],json!([
+        let view=read_view(&reply,t,&opts,&mut selectors).unwrap();
+        assert_eq!(view.owned_windows,vec![8]);
+        #[cfg(windows)]
+        {
+            let mut missing=reply.clone();
+            missing["structuredContent"].as_object_mut().unwrap().remove("owned_windows");
+            assert_eq!(read_view(&missing,t,&opts,&mut BTreeMap::new()).err().unwrap().to_string(),"CUA_INVALID_OWNED_WINDOWS");
+        }
+        assert_eq!(view.tree.unwrap()["elements"],json!([
             {"type":"Edit","isEnabled":true},{"type":"MenuItem","isEnabled":true,"name":"command","selector":"cua:1","actions":["invoke","click"]},{"type":"MenuItem","isEnabled":true},
             {"type":"ScrollBar","isEnabled":true,"selector":"cua:3","actions":["scroll"]},{"type":"Slider","isEnabled":true}]));
         assert_eq!(selectors,BTreeMap::from([("cua:1".into(),Selector{token:"menu".into(),click:true,edit:false,scroll:false,keys:false,pointer:false}),

@@ -19,14 +19,15 @@ index a3c640a..9d7461a 100644
              ("label", self.label),
              ("value", self.value()),
 diff --git a/crates/cua-driver-core/src/os/reading.rs b/crates/cua-driver-core/src/os/reading.rs
-index d3cdbed..d26d806 100644
+index d3cdbed..8a5d906 100644
 --- a/crates/cua-driver-core/src/os/reading.rs
 +++ b/crates/cua-driver-core/src/os/reading.rs
-@@ -329,6 +329,11 @@ pub enum Renderer {
+@@ -329,6 +329,12 @@ pub enum Renderer {
  /// What only one OS says about a window it reads.
  #[derive(Clone, Debug, PartialEq)]
  pub enum NativeFacts {
 +    AgentBridgeWindows {
++        owned: Vec<WindowId>,
 +        named: bool,
 +        foreground: bool,
 +        drag: Option<(u32, [i32; 2])>,
@@ -35,7 +36,7 @@ index d3cdbed..d26d806 100644
          on_current_space: Option<bool>,
      },
 diff --git a/crates/cua-driver-core/src/wire/observe.rs b/crates/cua-driver-core/src/wire/observe.rs
-index 43bf091..4b89798 100644
+index 43bf091..75cab3d 100644
 --- a/crates/cua-driver-core/src/wire/observe.rs
 +++ b/crates/cua-driver-core/src/wire/observe.rs
 @@ -230,7 +230,7 @@ pub(crate) fn walk<S>(walked: &Walked<S>, facts: Option<&WindowFacts>, out: &mut
@@ -47,11 +48,13 @@ index 43bf091..4b89798 100644
                  Some(BrowserChromeCaptureCoverage::NotObservable)
              }
              _ => None,
-@@ -320,6 +320,14 @@ pub(crate) fn window_facts(
+@@ -320,6 +320,16 @@ pub(crate) fn window_facts(
                  }
              }
          }
-+        NativeFacts::AgentBridgeWindows { named, foreground, .. } => {
++        NativeFacts::AgentBridgeWindows { owned, named, foreground, .. } => {
++            // Include an explicit empty list on every successful scoped read.
++            out["owned_windows"] = owned.iter().map(|id| json!({"window_id": id.0})).collect();
 +            if *named {
 +                out["agent_bridge_named_desktop"] = json!(true);
 +            }
@@ -91,10 +94,10 @@ index e118a41..d604429 100644
          wire::window_facts(window.pid.0, facts, &mut structured, &mut notes);
 diff --git a/crates/platform-windows/src/agent_bridge_semantic.rs b/crates/platform-windows/src/agent_bridge_semantic.rs
 new file mode 100644
-index 0000000..b90c3c3
+index 0000000..e9d8914
 --- /dev/null
 +++ b/crates/platform-windows/src/agent_bridge_semantic.rs
-@@ -0,0 +1,693 @@
+@@ -0,0 +1,724 @@
 +// SPDX-License-Identifier: MIT
 +//! App-targeted semantic effects for the pinned Agent Bridge worker.
 +//! Semantic effects never focus or inject physical input; separately granted foreground effects
@@ -161,6 +164,37 @@ index 0000000..b90c3c3
 +            }
 +        });
 +    }
++}
++
++/// Match the host's direct GW_OWNER check, including untitled and hidden
++/// windows. Never read titles or confuse an interrupted scan with no dialogs.
++pub(crate) fn owned_window_ids(owner: u64) -> Option<Vec<cua_driver_core::os::WindowId>> {
++    use cua_driver_core::os::WindowId;
++    use windows::{core::BOOL, Win32::{
++        Foundation::{SetLastError, ERROR_SUCCESS, LPARAM, TRUE, FALSE},
++        UI::WindowsAndMessaging::EnumWindows,
++    }};
++    struct Scan {
++        owner: u64,
++        ids: Vec<WindowId>,
++    }
++    unsafe extern "system" fn visit(hwnd: HWND, data: LPARAM) -> BOOL {
++        let scan = &mut *(data.0 as *mut Scan);
++        // GetWindow returns NULL both for an unowned window and on error.
++        SetLastError(ERROR_SUCCESS);
++        match GetWindow(hwnd, GW_OWNER) {
++            Ok(parent) if parent.0 as u64 == scan.owner => {
++                if scan.ids.len() == 200 { return FALSE; }
++                scan.ids.push(WindowId(hwnd.0 as u64));
++            }
++            Err(error) if error.code().0 != 0 => return FALSE,
++            _ => {}
++        }
++        TRUE
++    }
++    let mut scan = Scan { owner, ids: Vec::new() };
++    unsafe { EnumWindows(Some(visit), LPARAM(&mut scan as *mut Scan as isize)) }.ok()?;
++    Some(scan.ids)
 +}
 +
 +pub(crate) fn enabled() -> bool {
@@ -1140,10 +1174,10 @@ index 4d10790..18ae9c3 100644
 +    check()
 +}
 diff --git a/crates/platform-windows/src/input/mouse.rs b/crates/platform-windows/src/input/mouse.rs
-index deb0d15..c59d5be 100644
+index deb0d15..155b9e3 100644
 --- a/crates/platform-windows/src/input/mouse.rs
 +++ b/crates/platform-windows/src/input/mouse.rs
-@@ -1727,3 +1727,112 @@ mod posted_click_tests {
+@@ -1727,3 +1727,116 @@ mod posted_click_tests {
          );
      }
  }
@@ -1213,7 +1247,7 @@ index deb0d15..c59d5be 100644
 +        ApprovedGesture::Hover{dwell}=>pause(dwell,from,&fast)?,
 +        ApprovedGesture::Wheel(ticks)=>{
 +            cursor_at(from,&check)?;
-+            anyhow::ensure!(!user_busy()&&send(event(from,MOUSEEVENTF_WHEEL,wheel_mouse_data(ticks))),"wheel dispatch failed");
++            anyhow::ensure!(!user_busy()&&send(event(from,MOUSEEVENTF_WHEEL,(WHEEL_DELTA * ticks) as u32)),"wheel dispatch failed");
 +        },
 +        ApprovedGesture::Click{count,right}=>{
 +            let (down,up)=button(right);
@@ -1233,7 +1267,11 @@ index deb0d15..c59d5be 100644
 +            // COM/UIA can stall for an unresponsive application. Do all
 +            // provider checks before holding a button, then use only native
 +            // scope/STOP checks until the matching release.
-+            let path=drag_path(from,to,8,(unsafe{GetSystemMetrics(SM_CXDRAG)}.max(1),unsafe{GetSystemMetrics(SM_CYDRAG)}.max(1)));
++            let slop = |metric| f64::from(unsafe { GetSystemMetrics(metric) }.max(1));
++            let pixels = |(x, y): (i32, i32)| (f64::from(x), f64::from(y));
++            let path: Vec<_> = DragPath::new(pixels(from), pixels(to), 8)
++                .past((slop(SM_CXDRAG), slop(SM_CYDRAG)))
++                .points().map(whole).collect();
 +            for point in &path{check(*point)?;}
 +            cursor_at(from,&check)?;
 +            anyhow::ensure!(!user_busy()&&send(event(from,down,0)),"drag press failed");
@@ -1270,13 +1308,14 @@ index 66ff3c9..74a87bb 100644
  #[cfg(target_os = "windows")]
  mod recording_hooks;
 diff --git a/crates/platform-windows/src/os/mod.rs b/crates/platform-windows/src/os/mod.rs
-index d5aeb95..581d0e9 100644
+index d5aeb95..1a63445 100644
 --- a/crates/platform-windows/src/os/mod.rs
 +++ b/crates/platform-windows/src/os/mod.rs
-@@ -162,6 +162,15 @@ impl Os for Native {
+@@ -162,7 +162,16 @@ impl Os for Native {
          observe::capture(window).into()
      }
      fn window_facts(&self, window: &observe::Window) -> Result<WindowFacts, Refusal> {
+-        Ok(observe::facts(window))
 +        if crate::agent_bridge_semantic::enabled() {
 +            let target = window.target();
 +            if crate::win32::window_owner_pid(target.window.0) != Some(target.pid.0)
@@ -1286,11 +1325,12 @@ index d5aeb95..581d0e9 100644
 +                return Err(Refusal::failed("Agent Bridge window scope changed"));
 +            }
 +        }
-         Ok(observe::facts(window))
++        observe::facts(window)
      }
      fn image_limits(&self, _session: Option<&str>) -> ImageLimits {
+         ImageLimits {
 diff --git a/crates/platform-windows/src/os/observe.rs b/crates/platform-windows/src/os/observe.rs
-index a2f5a2e..3fac2dc 100644
+index a2f5a2e..45d12b8 100644
 --- a/crates/platform-windows/src/os/observe.rs
 +++ b/crates/platform-windows/src/os/observe.rs
 @@ -34,6 +34,7 @@ pub(crate) const WALK_LIMITS: WalkLimits = WalkLimits {
@@ -1347,13 +1387,23 @@ index a2f5a2e..3fac2dc 100644
      let (image, source, crop) = read.map_err(|error| {
          let code = if input::window_is_iconic(hwnd) {
              RefusalCode::WindowMinimized
-@@ -137,7 +157,18 @@ pub(crate) fn facts(window: &Window) -> WindowFacts {
+@@ -131,14 +151,27 @@ pub(crate) fn capture(window: &Window) -> Result<WindowShot, Refusal> {
+     })
+ }
+ 
+-pub(crate) fn facts(window: &Window) -> WindowFacts {
++pub(crate) fn facts(window: &Window) -> Result<WindowFacts, Refusal> {
+     let (pid, hwnd) = (window.target.pid.0, window.target.window.0);
+     let info = &window.info;
      let size = |side: i32| u32::try_from(side).unwrap_or_default();
      let app = win32::apps::process_name_and_path(pid).map(|(name, _)| name);
      let app = app.unwrap_or_default();
 -    let owned = win32::owned_windows(hwnd).into_iter();
+-    WindowFacts {
 +    let native = if crate::agent_bridge_semantic::enabled() {
 +        NativeFacts::AgentBridgeWindows {
++            owned: crate::agent_bridge_semantic::owned_window_ids(hwnd)
++                .ok_or_else(|| Refusal::failed("Agent Bridge owned window enumeration failed"))?,
 +            named: crate::agent_bridge_semantic::named_desktop(),
 +            foreground: crate::agent_bridge_semantic::remember_foreground(window.foreground),
 +            drag: crate::agent_bridge_semantic::window_drag_offer(pid, hwnd),
@@ -1364,10 +1414,11 @@ index a2f5a2e..3fac2dc 100644
 +            enabled: unsafe { IsWindowEnabled(HWND(hwnd as *mut _)) }.as_bool(),
 +        }
 +    };
-     WindowFacts {
++    Ok(WindowFacts {
          title: info.title.clone(),
          frame: Some(Frame::Pixels(
-@@ -153,9 +184,6 @@ pub(crate) fn facts(window: &Window) -> WindowFacts {
+             info.x,
+@@ -153,9 +186,6 @@ pub(crate) fn facts(window: &Window) -> WindowFacts {
              Renderer::System
          },
          app,
@@ -1375,8 +1426,9 @@ index a2f5a2e..3fac2dc 100644
 -            owned: owned.map(|(id, title)| (WindowId(id), title)).collect(),
 -            enabled: unsafe { IsWindowEnabled(HWND(hwnd as *mut _)) }.as_bool(),
 -        },
+-    }
 +        native,
-     }
++    })
  }
 diff --git a/crates/platform-windows/src/registry.rs b/crates/platform-windows/src/registry.rs
 index d8e8cae..54cfdda 100644
@@ -1393,9 +1445,18 @@ index d8e8cae..54cfdda 100644
          // tracking does not trigger `list_apps`'s uncached Start Menu and WinRT
          // package catalog scan on every launch (#9740). Fail closed (`None`) if
 diff --git a/crates/platform-windows/src/uia/mod.rs b/crates/platform-windows/src/uia/mod.rs
-index 6109f3e..da41079 100644
+index 6109f3e..6786109 100644
 --- a/crates/platform-windows/src/uia/mod.rs
 +++ b/crates/platform-windows/src/uia/mod.rs
+@@ -31,7 +31,7 @@ use windows::Win32::UI::Accessibility::{
+     IUIAutomationSelectionItemPattern, ToggleState_Off, ToggleState_On, TreeScope_Children,
+     UIA_AutomationIdPropertyId, UIA_BoundingRectanglePropertyId, UIA_ControlTypePropertyId,
+     UIA_ExpandCollapsePatternId, UIA_HelpTextPropertyId, UIA_InvokePatternId,
+-    UIA_IsEnabledPropertyId, UIA_IsExpandCollapsePatternAvailablePropertyId,
++    UIA_IsEnabledPropertyId, UIA_IsExpandCollapsePatternAvailablePropertyId, UIA_IsOffscreenPropertyId,
+     UIA_IsInvokePatternAvailablePropertyId, UIA_IsPasswordPropertyId,
+     UIA_IsRangeValuePatternAvailablePropertyId, UIA_IsScrollPatternAvailablePropertyId,
+     UIA_IsSelectionItemPatternAvailablePropertyId, UIA_IsTextPatternAvailablePropertyId,
 @@ -125,6 +125,14 @@ impl UiaNode {
              parent: self.parent_element_index,
              in_web_content: self.in_web_content,
@@ -1442,6 +1503,20 @@ index 6109f3e..da41079 100644
      let is_actionable = !actions.is_empty();
      let anonymous_wrapper = is_anonymous_wrapper(
          &control_type,
+diff --git a/crates/platform-windows/src/uia/nav.rs b/crates/platform-windows/src/uia/nav.rs
+index 575b808..71dd0d2 100644
+--- a/crates/platform-windows/src/uia/nav.rs
++++ b/crates/platform-windows/src/uia/nav.rs
+@@ -73,6 +73,9 @@ impl Client {
+         {
+             complete &= one.AddProperty(property).is_ok();
+         }
++        if crate::agent_bridge_semantic::foreground_enabled() {
++            complete &= one.AddProperty(UIA_IsOffscreenPropertyId).is_ok();
++        }
+         // Without it rows are read cell by cell, which changes no output.
+         let _ = one.AddProperty(UIA_FrameworkIdPropertyId);
+         let subtree = one.Clone()?;
 diff --git a/crates/platform-windows/src/uia/text.rs b/crates/platform-windows/src/uia/text.rs
 index 6a1cfbc..5c4b108 100644
 --- a/crates/platform-windows/src/uia/text.rs
