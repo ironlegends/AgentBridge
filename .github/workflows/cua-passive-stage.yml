@@ -1,0 +1,153 @@
+name: Verify pinned Unix Cua staging in disposable directories
+on:
+  push:
+    branches: [bench/cua-088-stage-1229]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  stage:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-24.04
+            platform: linux-x64
+          - os: macos-15
+            platform: macos-arm64
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          fetch-depth: 12
+      - name: Verify producer receipts and compare isolated version probes
+        env:
+          GH_TOKEN: ${{ github.token }}
+          FLAVOR: ${{ matrix.platform }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(git diff --name-only HEAD^ HEAD)" = .github/workflows/cua-passive-stage.yml
+          git switch --detach HEAD^
+          test "$(git rev-parse HEAD)" = "182b732bc2a95c60acccf3053488389835d6dd24"
+          python3 -B - <<'PY'
+          import shutil,hashlib, io, json, os, runpy, stat, subprocess, sys, tempfile, zipfile
+          from pathlib import Path
+          def request(path):
+              return subprocess.check_output(['gh','api','repos/'+name+'/actions/'+path,'--allow-escape-sequences'])
+          def require(ok, label):
+              if not ok:
+                  raise RuntimeError(label)
+          import statistics, time, tempfile, platform
+          def measure(pairs,base):
+              # Only CLI version parsing, with a disposable home and no inherited credentials.
+              results={v:{'sha256_ms':[],'version_ms':[]} for v in pairs}
+              def verify(path,expected):
+                  with path.open('rb') as f:
+                      if hashlib.file_digest(f,'sha256').hexdigest()!=expected: raise ValueError('digest changed')
+              for v,(path,expected) in pairs.items():
+                  verify(path,expected)
+              for i in range(34):
+                  for v in (tuple(pairs) if i%2==0 else tuple(reversed(pairs))):
+                      path,expected=pairs[v]
+                      with tempfile.TemporaryDirectory(dir=base) as profile:
+                          env={key:os.environ[key] for key in ['SystemRoot','WINDIR','COMSPEC'] if key in os.environ}
+                          env.update({k:profile for k in ('USERPROFILE','HOME','APPDATA','LOCALAPPDATA','TEMP','TMP','TMPDIR','XDG_CONFIG_HOME','XDG_DATA_HOME','XDG_STATE_HOME','XDG_CACHE_HOME','CUA_HOME')})
+                          env.update(CUA_DRIVER_RS_TELEMETRY_ENABLED='false',CUA_TELEMETRY='0',DO_NOT_TRACK='1',CUA_DRIVER_RS_DISABLE_A11Y_ADVERTISE='1')
+                          start=time.perf_counter_ns()
+                          verify(path,expected)
+                          hashed=time.perf_counter_ns()
+                          raw=subprocess.check_output([str(path),'--version'],env=env,cwd=profile,stdin=subprocess.DEVNULL,stderr=subprocess.PIPE,timeout=10,creationflags=getattr(subprocess,'CREATE_NO_WINDOW',0))
+                          end=time.perf_counter_ns()
+                          if raw.decode('ascii').splitlines()!=['cua-driver '+v]:raise ValueError('unexpected version')
+                          if i>=4:
+                              results[v]['version_ms'].append((end-hashed)/1e6)
+                              results[v]['sha256_ms'].append((hashed-start)/1e6)
+              summary={'system':platform.system(),'arch':platform.machine(),'samples':30,'warmup':4,'scope':'alternating hot-cache SHA-256 and version-only startup, no worker or desktop'}
+              for v,(path,expected) in pairs.items():
+                  verify(path,expected)
+                  summary[v]={'bytes':path.stat().st_size,'sha256':expected}
+                  for key,times in results[v].items():
+                      summary[v][key]={'median':round(statistics.median(times),4),'p95':round(sorted(times)[28],4)}
+              return summary
+          repo=Path.cwd()
+          name,flavor='ironlegends/AgentBridge',os.environ['FLAVOR']
+          pairs={}
+          with tempfile.TemporaryDirectory(dir=os.environ['RUNNER_TEMP']) as td:
+              for version,checkout,sha,runs in (
+                      ('0.85.0','0c754fa6dff0d30d0737324e6c1b1ea1968cd303','aa9c2d6c39cc961db158913ccd29bcf5e714044e',(52456580613,)),
+                      ('0.88.0','182b732bc2a95c60acccf3053488389835d6dd24','82fb414f65b3deab6cda49ea46f744aa1b252be9',(52490528922,52491643866))):
+                  subprocess.run(['git','switch','--detach',checkout],check=True)
+                  subprocess.run(['git','merge-base','--is-ancestor',sha,checkout],check=True)
+                  sys.path.insert(0,str(repo/'scripts/rust'))
+                  sys.modules.pop('release_components',None)
+                  builder=runpy.run_path('scripts/rust/prepare-cua.py')
+                  pkg=runpy.run_path('scripts/rust/package-desktop-unix.py')
+                  target=pkg['host_target']()
+                  material=[]
+                  for run in runs:
+                      base = f'runs/{run}'
+                      info = json.loads(request(base))
+                      require(info['head_repository']['full_name']==name and info['id']==run and info['head_sha']==sha and
+                              info['event']=='workflow_dispatch' and info['conclusion']=='success' and
+                              info['path']=='.github/workflows/desktop-unix.yml', 'wrong producer')
+                      items = json.loads(request(base+'/artifacts'))['artifacts']
+                      a, = [a for a in items if a['name']==f'cua-{flavor}-{run}']
+                      require(a['workflow_run']['id']==run and a['workflow_run']['head_sha']==sha and
+                              not a['expired'] and 0<a['size_in_bytes']<90000000,'wrong artifact')
+                      data = request('artifacts/'+str(a['id'])+'/zip')
+                      require(len(data)==a['size_in_bytes'] and 'sha256:'+hashlib.sha256(data).hexdigest()==a['digest'],'archive digest')
+                      with tempfile.TemporaryDirectory(dir=os.environ["RUNNER_TEMP"]) as work, zipfile.ZipFile(io.BytesIO(data)) as z:
+                          root = Path(work)
+                          src = root/'artifact'
+                          files = {'receipt.json','runtime/cua-driver','runtime/LICENSE.md','runtime/THIRD_PARTY_NOTICES.md'}
+                          require(set(z.namelist()) in (files,files|{'runtime/'}) and len(set(z.namelist()))==len(z.namelist())
+                                  and sum(i.file_size for i in z.infolist())<150000000,'inventory')
+                          (src/'runtime').mkdir(parents=True)
+                          for path in files:
+                              require(not stat.S_ISLNK(z.getinfo(path).external_attr>>16),'unexpected link')
+                              (src/path).write_bytes(z.read(path))
+                          evidence = builder['verify'](repo,src,target,str(run),sha,name)
+                          staged = pkg['stage_unix_cua'](repo,src/'runtime',root/'bin',root/'docs',target)
+                          require(staged.read_bytes()==(src/'runtime/cua-driver').read_bytes(),'staged bytes')
+                          for notice in builder['CUA_NOTICE_PINS']:
+                              require((root/'docs/cua'/notice).read_bytes()==(src/'runtime'/notice).read_bytes(),'notice')
+                          print('VERIFIED',run,target,a['digest'],evidence['runtime']['cua-driver'])
+                          material.append({k:v for k,v in evidence.items() if k!='run_id'})
+                          path=Path(td)/version/'cua-driver'
+                          if not path.exists():
+                              path.parent.mkdir()
+                              shutil.copy2(staged,path)
+                              pairs[version]=(path,evidence['runtime']['cua-driver'])
+                  require(all(entry==material[0] for entry in material),'receipt mismatch')
+              print('PASSIVE_BENCH',json.dumps(measure(pairs,td),sort_keys=True))
+          PY
+      - name: Verify upstream Mach-O signatures without launching either image
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 -B - <<'PY'
+          from pathlib import Path
+          import hashlib, io, tarfile, tempfile, urllib.request, subprocess
+          base='https://github.com/trycua/cua/releases/download/cua-driver-rs-v0.88.0/'
+          for name,sha,path,driver in [
+              ('cua-driver-rs-0.88.0-darwin-arm64-binary.tar.gz','cd97829dfbddcea47e58fd77c0e2dd4e5ff35165a9ed0beb9cf923423c406c76','cua-driver','e615b3eca20104ded3916520797e551a45336b55d3f5da79d9d3254a1ce787df'),
+              ('cua-driver-rs-0.88.0-darwin-arm64.tar.gz','86b5d11de2ebd0acb1ddc8d302bc175dcb06aa3e21e5e6575b99cba40160940b','cua-driver-rs-0.88.0-darwin-arm64/cua-driver','87a8057eaf2dced9130eb9a374c9915b21c3acb4f3829f8eb8347360b1c111f0')]:
+              with urllib.request.urlopen(base+name,timeout=90) as response:
+                  raw=response.read(61000000)
+              assert hashlib.sha256(raw).hexdigest()==sha
+              with tarfile.open(fileobj=io.BytesIO(raw),mode='r:gz') as archive, tempfile.TemporaryDirectory() as td:
+                  item=archive.getmember(path)
+                  assert item.isfile() and item.size<50000000
+                  data=archive.extractfile(item).read()
+                  assert hashlib.sha256(data).hexdigest()==driver
+                  binary=Path(td)/'cua-driver'
+                  binary.write_bytes(data)
+                  subprocess.run(['/usr/bin/codesign','--verify','--strict','--verbose=2',binary],check=True)
+                  subprocess.run(['/usr/bin/codesign','--display','--verbose=2',binary],check=True)
+                  print('VERIFIED_UPSTREAM',name,driver)
+          PY
