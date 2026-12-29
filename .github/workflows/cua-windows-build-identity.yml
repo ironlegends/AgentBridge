@@ -1,0 +1,148 @@
+name: Measure Windows Cua build identity without packaging
+on:
+  push:
+    branches: [bench/cua-088-windows-identity-1229]
+permissions:
+  contents: read
+jobs:
+  evidence:
+    runs-on: windows-2025-vs2026
+    timeout-minutes: 75
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Verify the reviewed parent and receipt tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(git diff --name-only HEAD^ HEAD)" = .github/workflows/cua-windows-build-identity.yml
+          export WF_HASH=$(git show HEAD:.github/workflows/cua-windows-build-identity.yml | sha256sum | cut -d' ' -f1)
+          test "${#WF_HASH}" = 64
+          echo "PUBLIC_RECIPE_SHA=$WF_HASH" >> "$GITHUB_ENV"
+          git switch --detach HEAD^
+          test "$(git rev-parse HEAD)" = "82fb414f65b3deab6cda49ea46f744aa1b252be9"
+          python -B -m unittest discover -s scripts/rust -p test_package_desktop_unix.py -k test_cua_ci_receipt_binds_artifact_run_patches_and_bytes
+      - name: Verify compiler, SDK and Spectre files before building
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          if (!$vs) { throw 'Missing VC toolset' }
+          $versions = Get-ChildItem "$vs/VC/Tools/MSVC" -Directory
+          foreach ($v in $versions) {
+            $cl = Join-Path $v.FullName 'bin/Hostx64/x64/cl.exe'
+            if (Test-Path -LiteralPath $cl) { Write-Output "$($v.Name) cl.exe SHA-256 $((Get-FileHash -LiteralPath $cl).Hash)" }
+          }
+          $vc = Join-Path $vs 'VC/Auxiliary/Build/vcvars64.bat'
+          $settings = & "$env:ComSpec" /d /s /c "call `"$vc`" 10.0.26100.0 -vcvars_ver=14.52.37025 >nul && set"
+          if ($LASTEXITCODE -ne 0) { throw 'Required VC 14.52.37025 and SDK 10.0.26100.0 unavailable' }
+          foreach ($line in $settings) {
+            if ($line -match '^(PATH|INCLUDE|LIB|LIBPATH|VCINSTALLDIR|VCTOOLSINSTALLDIR|VCTOOLSVERSION|WindowsSDKVersion|WindowsSdkDir|UniversalCRTSdkDir|UCRTVersion|VSINSTALLDIR|VSCMD_ARG_TGT_ARCH|VSCMD_ARG_HOST_ARCH)=(.*)$') {
+              [Environment]::SetEnvironmentVariable($Matches[1], $Matches[2], 'Process')
+            }
+          }
+          $env:LIB = "$env:VCToolsInstallDir\lib\spectre\x64;$env:LIB"
+          @'
+          import os, shutil, sys, runpy, json, hashlib
+          from pathlib import Path
+          sys.path.insert(0, 'scripts/rust')
+          p = runpy.run_path('scripts/rust/prepare-cua.py')
+          target = p['WINDOWS']
+          msvc = {'version':os.environ['VCTOOLSVERSION'].rstrip('\\/'), 'sdk':os.environ['WindowsSDKVersion'].rstrip('\\/'),
+                  'cl_sha256':p['digest'](Path(shutil.which('cl.exe')))}
+          print('MSVC', msvc)
+          lib = Path(os.environ['VCToolsInstallDir']) / 'lib/spectre/x64'
+          libs = {f.name.lower():p['digest'](f) for f in lib.glob('*') if f.suffix.lower() in ('.lib','.obj')}
+          print('CRT files', len(libs), hashlib.sha256(json.dumps(libs,sort_keys=True).encode()).hexdigest())
+          if len(libs) != 58 or hashlib.sha256(json.dumps(libs,sort_keys=True).encode()).hexdigest() != '8e0b58c468e1b46fac0f2cd8bb252c7b5a9818567f44d4c838c05fb5f20fba38':
+              raise ValueError('Spectre input set differs from the reviewed VSIX')
+          if msvc != {'version':'14.52.37025','sdk':'10.0.26100.0','cl_sha256':'d8c46a127d398eba987caecda686ec54f8563774535d364a784aaffac7daadee'}:
+              raise ValueError('Unqualified MSVC inputs')
+          '@ | python -B -
+          if ($LASTEXITCODE -ne 0) { throw 'Windows producer inputs unavailable' }
+          rustup toolchain install 1.100.0-x86_64-pc-windows-msvc --profile minimal
+          if ($LASTEXITCODE -ne 0) { throw 'Missing Rust 1.100.0' }
+          $env:CARGO = rustup which --toolchain 1.100.0-x86_64-pc-windows-msvc cargo
+          $env:RUSTC = rustup which --toolchain 1.100.0-x86_64-pc-windows-msvc rustc
+          if (!$env:CARGO -or !$env:RUSTC) { throw 'Missing Cargo or rustc' }
+          @'
+          import hashlib,json,sys,shutil,os
+          from pathlib import Path
+          def file_sha(f):
+              with f.open('rb') as stream: return hashlib.file_digest(stream,'sha256').hexdigest()
+          def measured_inputs():
+              sdk=Path(os.environ['WindowsSdkDir'])
+              ver=os.environ['WindowsSDKVersion'].rstrip('\\/')
+              compiler=Path(shutil.which('cl.exe')).parent
+              libs=Path(os.environ['LIB'].split(';')[0])
+              if libs.parts[-2:]!=('spectre','x64') or ver!='10.0.26100.0':
+                  raise ValueError('Unrecognized library roots')
+              def summarize(d):
+                  manifest={f.name.lower():file_sha(f) for f in d.iterdir() if f.suffix.lower() in ('.lib','.obj')}
+                  if not manifest: raise ValueError('No libraries')
+                  return {'files':len(manifest),'digest':hashlib.sha256(json.dumps(manifest,sort_keys=True).encode()).hexdigest()}
+              identity={n:file_sha(compiler/n) for n in ('cl.exe','link.exe','c1xx.dll','c2.dll')}
+              if file_sha(Path(shutil.which('link.exe')))!=identity['link.exe']:raise ValueError('Linker path differs')
+              identity.update({n:file_sha(sdk/'bin'/ver/'x64'/n) for n in ('rc.exe','mt.exe')})
+              identity.update({n:file_sha(Path(os.environ[n])) for n in ('CARGO','RUSTC')})
+              groups={k:summarize(sdk/'Lib'/ver/k/'x64') for k in ('ucrt','um')}
+              groups['spectre']=summarize(libs)
+              return {'tools':identity,'libraries':groups}
+          import subprocess, runpy, urllib.request, zipfile, tempfile
+          inputs=measured_inputs()
+          from pathlib import Path
+          sys.path.insert(0, 'scripts/rust')
+          script = 'scripts/rust/prepare-cua.py'
+          p = runpy.run_path(script)
+          tmp = Path(os.environ['RUNNER_TEMP'])
+          archive = tmp / 'source-088.zip'
+          with urllib.request.urlopen('https://api.github.com/repos/trycua/cua/zipball/'+p['UPSTREAM'],timeout=120) as src, archive.open('xb') as out:
+              shutil.copyfileobj(src,out)
+          if p['digest'](archive) != p['SOURCE_SHA']:
+              raise ValueError('Unexpected source digest')
+          with tempfile.TemporaryDirectory(dir=tmp) as td, zipfile.ZipFile(archive) as z:
+              root = Path(td)
+              prefix = z.namelist()[0].split('/')[0]+'/'
+              for entry in z.infolist():
+                  if entry.filename.startswith((prefix+'libs/cua-driver/',prefix+'libs/cua/')):
+                      z.extract(entry,root)
+              src = root / prefix / 'libs/cua-driver/rust'
+              if p['digest'](src/'Cargo.lock') != p['LOCK_SHA']:
+                  raise ValueError('Unexpected lock digest')
+              subprocess.run([os.environ['CARGO'],'fetch','--locked','--target',p['WINDOWS']],cwd=src,check=True)
+          dest = tmp / 'windows-cua'
+          args = ['--target',p['WINDOWS'],'--artifact-dir',str(dest),'--run-id','local','--builder-commit','82fb414f65b3deab6cda49ea46f744aa1b252be9']
+          subprocess.run([sys.executable,'-B',script,'prepare',*args,'--source-archive',str(archive)],check=True)
+          subprocess.run([sys.executable,'-B',script,'verify',*args],check=True)
+          print('Verified local-format receipt on disposable runner',p['digest'](dest/'receipt.json'))
+          print('Observed driver',p['digest'](dest/'runtime/cua-driver.exe'))
+          if measured_inputs()!=inputs: raise ValueError('Toolchain or library inventory changed')
+          evidence=json.loads((dest/'receipt.json').read_bytes())
+          exe=dest/'runtime/cua-driver.exe'
+          if file_sha(exe)!=evidence['runtime']['cua-driver.exe']: raise ValueError('Driver changed')
+          result={'scope':'build identity only, no package or release admission',
+                  'workflow_commit':os.environ['GITHUB_SHA'],'workflow_sha256':os.environ['PUBLIC_RECIPE_SHA'],
+                  'run_id':os.environ['GITHUB_RUN_ID'],'attempt':os.environ['GITHUB_RUN_ATTEMPT'],
+                  'source_commit':evidence['source_commit'],'source_archive_sha256':evidence['source_archive_sha256'],
+                  'builder':evidence['builder_commit'],'builder_sha256':evidence['builder_sha256'],
+                  'components_sha256':evidence['components_sha256'],'lock_sha256':evidence['lock_sha256'],
+                  'patches':evidence['patches'],'receipt_sha256':file_sha(dest/'receipt.json'),
+                  'runtime':evidence['runtime'],'driver_bytes':exe.stat().st_size,'inputs':inputs}
+          with (tmp/'windows-build-identity.json').open('x',encoding='ascii',newline='\n') as report:
+              json.dump(result,report,sort_keys=True,indent=2)
+              report.write('\n')
+          '@ | python -B -
+          if ($LASTEXITCODE -ne 0) { throw 'Windows build measurement failed' }
+          $report = Get-Content -Raw -LiteralPath "$env:RUNNER_TEMP/windows-build-identity.json" | ConvertFrom-Json
+          $actual = Get-FileHash -Algorithm SHA256 -LiteralPath "$env:RUNNER_TEMP/windows-cua/runtime/cua-driver.exe"
+          if ($actual.Hash -ne $report.runtime.'cua-driver.exe') { throw 'Independent digest mismatch' }
+      - name: Retain public digests only
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: windows-build-identity
+          path: ${{ runner.temp }}/windows-build-identity.json
+          if-no-files-found: error
+          retention-days: 14
