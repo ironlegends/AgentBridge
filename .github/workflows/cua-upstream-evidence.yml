@@ -11,14 +11,10 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - version: "0.85.0"
-            commit: 202c54051f97dd5f1533a4377aa9bb3860662232
-            sums: a11748802aba3768808634daa5013f939feb35d145084d9232982a83d6f4d125
-            manifest: de40a0d62fd9f25c0c3ca74f84d41001ca03776c35befe1e48b4379130e10a85
-          - version: "0.87.0"
-            commit: 58fd2cf726de3cfae1cba29e0498a2fd97b2bdd1
-            sums: 72121124bcdca28b2537740281cccebf75f240b16ecfd22809deec8338b85103
-            manifest: f6ed1cbc28d1836b7bad54e97ef58e0e6ecffa444d5a13919b6576c513814424
+          - version: "0.88.0"
+            commit: 4a4994c3d4baecb1198cfc904cbd596214385d35
+            sums: c0c0a8c25a01a301f2180b3ea35d7601e2ba0fe7596cd4cd676c4ac89be5c043
+            manifest: 926f225e325828c3b8688702c0cf882aac178ae6154e0a5eb0088d62e381bbab
     steps:
       - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab
         with:
