@@ -1,22 +1,19 @@
-# Cua Driver 0.85.0, scoped derivative (candidate)
+# Cua Driver 0.88.0, scoped derivative (candidate)
 
-Upstream: [Cua Driver v0.85.0](https://github.com/trycua/cua/tree/cua-driver-rs-v0.85.0),
-commit `202c54051f97dd5f1533a4377aa9bb3860662232`. The source archive from
-[`zipball/<commit>`](https://api.github.com/repos/trycua/cua/zipball/202c54051f97dd5f1533a4377aa9bb3860662232)
-has SHA-256 `c8f9a679260d078ffa719c7cff5d6452e16294344280383fb86848e7397a81c8`.
+Upstream: [Cua Driver v0.88.0](https://github.com/trycua/cua/tree/cua-driver-rs-v0.88.0),
+commit `4a4994c3d4baecb1198cfc904cbd596214385d35`. The source archive from
+[`zipball/<commit>`](https://api.github.com/repos/trycua/cua/zipball/4a4994c3d4baecb1198cfc904cbd596214385d35)
+has SHA-256 `5f89cb8ee5492b615fbfd695938560bb65184c01cd7a34016aa8a991e627053b`.
 Keep the original lockfile and local monorepo dependencies in `libs/cua`.
 From `libs/cua-driver/rust`, apply the platform patches with `git apply`.
 The Windows strict capture uses the upstream WGC raw-frame path without desktop
 fallback. For the active approved named desktop only, two typed zero-size WGC
 items permit one exact-HWND PrintWindow into a private initialized DIB; other
-errors, unknown protection, changed scope and unusable pixels still refuse. Apply `0001-app-scoped-effects.patch`, `0001b-windows-named-desktop.patch`,
-`0001c-windows-workstation-semantic.patch`, and `0001d-windows-approved-foreground.patch`
-in order for Windows.
-The Unix 0.85.0 driver pins identify the reviewed native producer artifacts.
-The Windows candidate pin identifies the reproducible build under the hosted
-runner's absolute temporary parent. Use the same parent for Windows reproduction.
-The driver remains unqualified for native promotion until the replacement
-artifact and exact named-desktop fixture pass.
+errors, unknown protection, changed scope and unusable pixels still refuse.
+Apply only `0001-app-scoped-effects.patch` for Windows. The port consolidates
+the previous four patches. The official Windows UIA companion has its own
+pin. Verify both the upstream signature and the exact derived driver bytes.
+A build receipt cannot qualify native behavior.
 The historical 0.81.1 results and newer scoped evidence are distinguished in
 [qualification](../../docs/CUA-DRIVER-QUALIFICATION.md). Do not reuse old
 0.81.1 binaries or promote development evidence as a stable release.
@@ -34,10 +31,8 @@ the link time out of the PE timestamp field. Matching builds still need the
 approved driver pins.
 
 Build the Windows driver with Rust 1.100.0 MSVC x64, MSVC 14.52.37025,
-the reviewed official x64 Spectre CRT and Windows SDK 10.0.26100.0. The
-previous Windows qualification used the original lockfile, the earlier
-four-patch revision, and the following recipe. Repeat it for the revised
-Windows patch:
+the reviewed official x64 Spectre CRT and Windows SDK 10.0.26100.0. Use the
+original lockfile, the Windows patch and the following recipe.
 
 ```powershell
 $env:CARGO_PROFILE_RELEASE_LTO = "thin"
@@ -97,7 +92,7 @@ queued before STOP cannot be recalled; independently observe the app afterward.
 
 ## Linux local X11 capture and controls
 
-The Linux derivative applies 0002, 0003 and 0003b in order to the
+The Linux derivative applies `0002-linux-agent-bridge-x11-capture.patch` to the
 same Cua source. The selected display and window come only from existing
 local foreground approval. The private worker reads the approved window's
 Composite backing pixmap, verifies the server-attested PID of its drawable
@@ -124,7 +119,7 @@ The runtime location override is for isolated unit fixtures only.
 Without it the route refuses capture; the former X11 pixel/PNG implementation is gone.
 Native Wayland, interactive macOS TCC and full Unix semantic parity remain unqualified.
 
-The 0003 Linux patch also replaces the local X11 tree and existing bounded
+The Linux patch also replaces the local X11 tree and existing bounded
 click/special-key delivery and permits one exact-window up/down wheel step. One private worker retains the exact approved
 X11 connection and selected controls from observation to action. It consumes
 them before dispatch, refuses replacement, geometry changes or foreign
@@ -161,7 +156,7 @@ it between phases; this does not qualify a Unix Workstation STOP surface.
 
 ## Opt-in X11 plain-text field
 
-For the 0.85.0 candidate, apply 0003b-linux-agent-bridge-x11-edit.patch after 0002/0003. The
+The Linux patch includes the opt-in field edit. The
 host and private driver must be built and qualified together. Do not reuse
 the older edit qualification digest or substitute a stock binary.
 
@@ -192,7 +187,7 @@ not an app operation already accepted. Do not retry an uncertain outcome.
 
 ## macOS exact approved window
 
-Apply `0004-macos-exact-window.patch` and then `0004b-macos-voluntary-foreground.patch` to the same Cua 0.85.0 upstream source. The local host retains the exact consent and selection. The
+Apply `0004-macos-exact-window.patch` to the same Cua 0.88.0 upstream source. The local host retains the exact consent and selection. The
 private driver projects the retained window's non-sensitive AX tree,
 limited semantic effects and optionally the exact window's capture.
 No broad menu, foreground or desktop fallback is admitted as an

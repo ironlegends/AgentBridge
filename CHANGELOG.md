@@ -6,7 +6,7 @@ User-visible changes are grouped by version and dated using the UTC publication 
 
 - Verify the Cua driver and both notices in downloaded Unix CLI archives against the release checkout’s target-specific pins.
 
-- Reject a missing or incompatible Cua API contract during private worker initialization. Driver 0.85.0 requires contract 0.9.0 and protocol 1.
+- Require Cua Driver 0.88.0, API contract 0.12.0 and protocol 1 for new builds. The private worker rejects 0.85.x and all other unreviewed pairs.
 
 - Let a local supervisor reserve independent Swarm attempts under one mission budget and serialize shared measurements.
 
@@ -29,7 +29,7 @@ User-visible changes are grouped by version and dated using the UTC publication 
 
 [Candidate notes](docs/RELEASE-v2.11.0.md)
 
-- Migrate supported desktop window operations to the pinned Cua Driver 0.85.0 worker on Windows x64, Linux X11 x64 and macOS arm64. WinApp is no longer an input engine in these routes. [#194](https://github.com/ironlegends/AgentBridge/pull/194)
+- Migrate supported desktop window operations to the pinned Cua Driver 0.88.0 worker on Windows x64, Linux X11 x64 and macOS arm64. WinApp is no longer an input engine in these routes. [#194](https://github.com/ironlegends/AgentBridge/pull/194)
 - Windows Virtual Desktop leases offer observation and wait only. Scoped foreground actions require explicit local opt-in and a separate fresh observation. Linux Wayland/XWayland is refused; macOS interactive TCC and window effects remain unqualified. Desktop operation support remains experimental pending exact package qualification.
 - Windows catalogue seals change for the observation-only contract; preserve the previous manifest and reauthorize only the new reviewed selection. Portable and web-code seals are unchanged.
 - The CLI and native desktop use the same outbound MCP SDK pin, rmcp 3.17.0.

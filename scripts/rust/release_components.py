@@ -15,9 +15,10 @@ from pathlib import Path
 MAX_FILES = 20_000
 MAX_TOTAL_BYTES = 2 * 1024**3
 MAX_FILE_BYTES = 768 * 1024**2
+CUA_DRIVER_VERSION = "0.88.0"
 CUA_NOTICE_PINS = {
     "LICENSE.md": "c0779290c1d4783169aa3dbfb55feb505e563ef8a004bbf55298ceffcfbda8d9",
-    "THIRD_PARTY_NOTICES.md": "f40bbff2a1aad4076ae9c6900fb4f2f6c5d049ba218ef448b44c7907279dd334",
+    "THIRD_PARTY_NOTICES.md": "3adbec1b8d8216ce217480982e0acbcc7513d232a614baddc747551736782d8a",
 }
 HASH = re.compile(r"[0-9a-f]{64}\Z")
 RESERVED = {"CON", "PRN", "AUX", "NUL", *(f"COM{i}" for i in range(1, 10)), *(f"LPT{i}" for i in range(1, 10))}

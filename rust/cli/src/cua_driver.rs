@@ -1,4 +1,4 @@
-//! Pinned Cua 0.85.0 private-worker protocol. No public socket or generic RPC.
+//! Pinned Cua 0.88.0 private-worker protocol. No public socket or generic RPC.
 //! Only the host supplies the process/window pair from its prevalidated lease.
 use serde_json::{json, Value};
 use crate::extensions::stdio_child::ContainedLauncher;
@@ -13,8 +13,8 @@ use std::time::{Duration, Instant};
 mod macos_install;
 
 // One reviewed driver/API pair. Binary provenance and hashes are checked separately.
-const DRIVER_VERSION: &str = "0.85.0";
-const CONTRACT_VERSION: &str = "0.9.0";
+const DRIVER_VERSION: &str = "0.88.0";
+const CONTRACT_VERSION: &str = "0.12.0";
 const HOST: &str = "org.agentbridge.desktop";
 const LIMIT: u64 = 4 * 1024 * 1024;
 const MAX_PNG_EDGE: u64 = 768;
@@ -335,10 +335,7 @@ impl UnixWorker {
         };
         let reply=self.worker.exchange("call",Some(tool),args,allowed)
             .map_err(|_|refused("WINDOW_ACTION_OUTCOME_UNCERTAIN"))?;
-        let receipt=&reply["structuredContent"];
-        if receipt["effect"]!="unverifiable"||receipt["route"]!="synthetic_events"
-            ||receipt["delivery"]["mode"]!="foreground"
-            ||receipt["summary"]!="Agent Bridge dispatched one scoped foreground Mac effect"{
+        if !mac_foreground_receipt(&reply["structuredContent"]){
             return Err(refused("WINDOW_ACTION_OUTCOME_UNCERTAIN"));
         }
         Ok(json!({"dispatched":true,"effect_verified":false,"transport":"cua_macos_foreground"}))
@@ -346,6 +343,14 @@ impl UnixWorker {
     pub(crate) fn mac_effect(&mut self,selector:&str,effect:&Effect,allowed:&dyn Fn()->bool)->io::Result<bool>{
         self.worker.effect(selector,effect,allowed).map_err(|_|refused("WINDOW_ACTION_OUTCOME_UNCERTAIN"))
     }
+}
+
+#[cfg(any(target_os="macos",test))]
+fn mac_foreground_receipt(receipt:&Value)->bool{
+    // Cua 0.88 classifies the already consented HID route as global input.
+    receipt["effect"]=="unverifiable" && receipt["route"]=="global_input"
+        && receipt["delivery"]["mode"]=="foreground"
+        && receipt["summary"]=="Agent Bridge dispatched one scoped foreground Mac effect"
 }
 
 #[cfg(any(target_os="macos",test))]
@@ -720,6 +725,7 @@ fn read_view(reply:&Value,target:Target,opts:&Options,selectors:&mut Selectors)-
     }
     if opts.screenshot && png.is_none(){return Err(refused("CUA_WINDOW_IMAGE_UNAVAILABLE"));}
     let owned_windows=match frame.get("owned_windows"){
+        None if cfg!(windows)=>return Err(refused("CUA_INVALID_OWNED_WINDOWS")),
         None=>Vec::new(),
         Some(rows)=>rows.as_array().filter(|rows|rows.len()<=200).ok_or_else(||refused("CUA_INVALID_OWNED_WINDOWS"))?
             .iter().map(|row|row["window_id"].as_u64().filter(|id|*id>0).ok_or_else(||refused("CUA_INVALID_OWNED_WINDOWS")))
@@ -799,30 +805,32 @@ mod tests {
             "protocol_version":1, "generation":"fixture", "request_id":0,
             "ok":true, "completion":"completed",
             "result":{"ready":true, "pid":42, "host_bundle_id":"org.agentbridge.desktop",
-                      "metadata":{"pid":42, "driver_version":"0.85.0", "contract_version":"0.9.0"}}
+                      "metadata":{"pid":42, "driver_version":"0.88.0", "contract_version":"0.12.0"}}
         });
         let check = |frame: &Value| {
             let ready = worker_result(&serde_json::to_vec(frame)?, "fixture", 0)?;
             validate_ready(&ready)
         };
         check(&fixture).unwrap();
-        for version in ["0.84.0", "0.85.1", "0.86.0", "0.87.0", "0.88.0", "0.85.0-rc.1", "0.85.0+other", ""] {
+        for version in ["0.84.0", "0.85.0", "0.85.1", "0.86.0", "0.87.0", "0.88.1", "0.89.0",
+                        "0.88.0-rc.1", "0.88.0+other", ""] {
             let mut frame = fixture.clone();
             frame["result"]["metadata"]["driver_version"] = json!(version);
             assert_eq!(check(&frame).unwrap_err().to_string(), "CUA_HANDSHAKE_MISMATCH", "{version}");
         }
-        for (driver, api) in [("0.86.0", "0.10.0"), ("0.87.0", "0.12.0"), ("0.88.0", "0.12.0")] {
+        for (driver, api) in [("0.85.0", "0.9.0"), ("0.85.1", "0.9.0"), ("0.86.0", "0.10.0")] {
             let mut frame = fixture.clone();
             frame["result"]["metadata"]["driver_version"] = json!(driver);
             frame["result"]["metadata"]["contract_version"] = json!(api);
             assert_eq!(check(&frame).unwrap_err().to_string(), "CUA_HANDSHAKE_MISMATCH", "{driver}/{api}");
         }
         for (path, value) in [
-            ("/result/metadata/driver_version", Value::Null), ("/result/metadata/driver_version", json!(85)),
+            ("/result/metadata/driver_version", Value::Null), ("/result/metadata/driver_version", json!(88)),
             ("/result/metadata/contract_version", Value::Null),
-            ("/result/metadata/contract_version", json!("0.9.1")),
+            ("/result/metadata/contract_version", json!("0.9.0")),
             ("/result/metadata/contract_version", json!("0.10.0")),
-            ("/result/metadata/contract_version", json!("0.12.0")),
+            ("/result/metadata/contract_version", json!("0.12.1")),
+            ("/result/metadata/contract_version", json!("0.12.0+other")),
             ("/result/ready", json!(false)), ("/result/metadata/pid", json!(43)),
             ("/result/host_bundle_id", json!("org.example.other")),
         ] {
@@ -884,6 +892,17 @@ mod tests {
         assert!(control.0.lock().unwrap().0);
     }
 
+    #[test] fn mac_foreground_receipt_requires_the_hid_route_and_explicit_delivery(){
+        let receipt=json!({"route":"global_input","delivery":{"mode":"foreground"},"effect":"unverifiable",
+            "summary":"Agent Bridge dispatched one scoped foreground Mac effect"});
+        assert!(mac_foreground_receipt(&receipt));
+        for (path,value) in [("/route","synthetic_events"),("/delivery/mode","background"),
+                             ("/effect","confirmed"),("/summary","unrelated")] {
+            let mut other=receipt.clone();
+            *other.pointer_mut(path).unwrap()=json!(value);
+            assert!(!mac_foreground_receipt(&other));
+        }
+    }
     #[test] fn mac_tree_is_not_focus_only_and_never_accepts_a_foreign_window_or_stale_token(){
         let target=Target{pid:3.try_into().unwrap(),window:4.try_into().unwrap()};
         let row=|token:&str|json!({"role":"AXButton","name":"Save","element_token":token,"supports_invoke":true,"supports_set_value":false,"scroll_up":false,"scroll_down":false});
@@ -900,7 +919,7 @@ mod tests {
         let opts=Options{tree:false,screenshot:true,interactive:false,maximum:1};
         let png="iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVQIHWP4z8DwHwAFgAI/ScLbtAAAAABJRU5ErkJggg==";
         let mut r=json!({"content":[{"type":"image","mimeType":"image/png","data":png}],"structuredContent":{
-            "pid":3,"window_id":4,"screenshot_mime_type":"image/png","screenshot_frame_valid":true,"screenshot_width":1,"screenshot_height":1}});
+            "pid":3,"window_id":4,"owned_windows":[],"screenshot_mime_type":"image/png","screenshot_frame_valid":true,"screenshot_width":1,"screenshot_height":1}});
         let mut selectors=BTreeMap::new();
         assert_eq!(read_view(&r,target,&opts,&mut selectors).unwrap().png.unwrap(),(png.into(),1,1));
         r["structuredContent"]["screenshot_width"]=json!(2);
@@ -926,7 +945,7 @@ mod tests {
     #[test] fn only_approved_window_and_projection(){
         let t=Target{pid:3.try_into().unwrap(),window:4.try_into().unwrap()};
         let mut reply=json!({"content":[{"type":"text","text":"ignored"}],"structuredContent":{
-            "pid":3,"window_id":"4","elements":[
+            "pid":3,"window_id":"4","owned_windows":[{"window_id":8}],"elements":[
                 {"role":"Edit","label":"secret","value":"secret","agent_bridge_uia_name":"secret","element_token":"private","is_password":true,"enabled":true,"actions":["set_value","invoke"]},
                 {"role":"MenuItem","label":"untrusted label","agent_bridge_uia_name":"command","element_token":"menu","enabled":true,"actions":["invoke"]},
                 {"role":"MenuItem","label":"other","element_token":"toggle","enabled":true,"actions":["toggle"]},
@@ -934,7 +953,15 @@ mod tests {
                 {"role":"Slider","enabled":true,"element_token":"slider","actions":["set_value"]}]}});
         let mut selectors=BTreeMap::new();
         let opts=Options{tree:true,screenshot:false,interactive:false,maximum:5};
-        assert_eq!(read_view(&reply,t,&opts,&mut selectors).unwrap().tree.unwrap()["elements"],json!([
+        let view=read_view(&reply,t,&opts,&mut selectors).unwrap();
+        assert_eq!(view.owned_windows,vec![8]);
+        #[cfg(windows)]
+        {
+            let mut missing=reply.clone();
+            missing["structuredContent"].as_object_mut().unwrap().remove("owned_windows");
+            assert_eq!(read_view(&missing,t,&opts,&mut BTreeMap::new()).err().unwrap().to_string(),"CUA_INVALID_OWNED_WINDOWS");
+        }
+        assert_eq!(view.tree.unwrap()["elements"],json!([
             {"type":"Edit","isEnabled":true},{"type":"MenuItem","isEnabled":true,"name":"command","selector":"cua:1","actions":["invoke","click"]},{"type":"MenuItem","isEnabled":true},
             {"type":"ScrollBar","isEnabled":true,"selector":"cua:3","actions":["scroll"]},{"type":"Slider","isEnabled":true}]));
         assert_eq!(selectors,BTreeMap::from([("cua:1".into(),Selector{token:"menu".into(),click:true,edit:false,scroll:false,keys:false,pointer:false}),
