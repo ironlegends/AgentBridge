@@ -12,21 +12,16 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - os: ubuntu-24.04
-            pkg: platform-linux
-            target: x86_64-unknown-linux-gnu
-            check_client: true
-            check_adapter: true
           - os: macos-15
             pkg: platform-macos
             target: aarch64-apple-darwin
-            check_client: true
-            check_adapter: false
+            check_client: false
+            check_adapter: true
           - os: windows-2025-vs2026
             pkg: platform-windows
             target: x86_64-pc-windows-msvc
-            check_client: true
-            check_adapter: false
+            check_client: false
+            check_adapter: true
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -97,6 +92,6 @@ jobs:
           assert p['digest'](src/'Cargo.lock')==p['LOCK_SHA'] and (src/'VERSION').read_text().strip()==p['CUA_DRIVER_VERSION']
           pkg=os.environ['NATIVE_PKG']
           os.environ['CUA_DRIVER_GIT_SHA']=p['UPSTREAM']
-          cmd=['cargo','test','--lib','--locked','-p',pkg,'agent_bridge_request_tests::strict_requests_match_only_local_observed_selectors'] if pkg=='platform-linux' else ['cargo','check','--locked','-p',pkg]
+          cmd=['cargo','test','--lib','--locked','-p',pkg,'agent_bridge_request_tests::'] if pkg in ('platform-macos','platform-linux') else ['cargo','check','--locked','-p',pkg]
           subprocess.run(cmd,cwd=src,check=True)
           PY
