@@ -1,0 +1,39 @@
+name: Check Cua archive pins and private worker replies
+on:
+  push:
+    branches: [bench/cua-contract-packaging-1229]
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, macos-15, windows-2025]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - name: Check the reviewed parent using disposable archives and synthetic replies
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(git diff --name-only HEAD^ HEAD)" = .github/workflows/cua-contract-packaging.yml
+          git switch --detach HEAD^
+          test "$(git rev-parse HEAD)" = "2ec36fb26bbb04de290df86a00b0e51d3ece5a5a"
+          git show -s --format='%H %T'
+          py=python3
+          if [[ "$RUNNER_OS" == Windows ]]; then py=python; fi
+          "$py" -B -c 'import shutil; assert shutil.which("openssl")'
+          "$py" -B -m unittest discover -v -s scripts/rust -p test_package_desktop_unix.py -k test_standalone_cua_download_verifier_round_trip -k test_cua_payload_covers_every_published_cli_arch
+          "$py" -B -m unittest discover -v -s scripts/rust -p test_verify_release_downloads.py
+          "$py" -B -m unittest discover -v -s scripts/rust -p test_package_native_tools.py
+          rustc -Vv
+          cargo -V
+          result="$(cargo test --locked -p agent-bridge --lib cua_driver::tests::private_worker_contract -- --exact)"
+          printf '%s\n' "$result"
+          grep -F 'test cua_driver::tests::private_worker_contract ... ok' <<< "$result"
