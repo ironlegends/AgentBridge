@@ -22,6 +22,15 @@ Even a patch release needs explicit review of the worker contract, native
 patches and locked dependencies before inclusion. Missing, unknown and
 suffixed versions fail the handshake.
 
+The 0.85.1 tag declares the same API and accepts the patches, but its
+lockfile and native sources differ. It remains unqualified. Versions 0.86.0
+(API 0.10.0) and 0.87.0–0.88.0 (API 0.12.0) are incompatible with the
+current patch set on all three targets, even though the wire protocol is
+still 1. Treat untested versions as unknown. To support a later version,
+review its exact driver/API pair, extend the passive contract tests and
+qualify each platform artifact independently before enabling that pair.
+Do not infer compatibility from version ordering.
+
 Run `cargo test --locked -p agent-bridge --lib cua_driver::tests::private_worker_contract -- --exact`
 to check synthetic replies, request correlation and worker identity without
 launching a driver. This test covers the client parser only.
@@ -68,9 +77,20 @@ nonlayered 500×350 bounds and two 0×0 WGC items (private receipt SHA-256
 `ab42929ff5c8ef5ef9fd7947a7f8a3f416b1e68d71e8cf500ed3c9dad060d15e`).
 The replacement exact-HWND PrintWindow Windows producer built and verified
 (private producer receipt SHA-256 `4fe3f55a92c5cc6fc6fe6d38e97dff6fdb7373e8a82f83f7653859882f5d666f`).
-The [current Windows pin](../native/cua-patches/cua-driver-windows-x64.sha256)
-identifies the replacement. The December 23 results apply to the earlier driver.
-The rebuilt driver still needs the full [named desktop fixture](../native/cua-patches/qa/windows-named-desktop.md).
+That producer used the [previous Windows pin](https://github.com/ironlegends/AgentBridge/blob/75fd0464e16ce3134366b62088060a0d894cc6c0/native/cua-patches/cua-driver-windows-x64.sha256).
+The December 23 results apply to the earlier driver.
+
+### Windows 0.85.0 build identity (December 29, 2026)
+
+The [Windows candidate pin](../native/cua-patches/cua-driver-windows-x64.sha256)
+identifies the reproducible MSVC build from `aa9c2d6`. The [hosted measurement](https://github.com/ironlegends/AgentBridge/actions/runs/52470925098)
+and the independent local build agree on the executable and receipt digests.
+The two earlier [Windows attempts](https://github.com/ironlegends/AgentBridge/actions/runs/52456954285)
+produced the same bytes and failed admission against the previous pin.
+The hosted report contains build metadata only. The derivative has no
+Authenticode signature and the upstream signature covers only the upstream archive.
+No desktop interaction was tested on these bytes. Native promotion still
+requires the exact host and driver to pass the [named desktop fixture](../native/cua-patches/qa/windows-named-desktop.md).
 
 These are separate exact-candidate receipts, not promotion evidence for a
 later commit. Windows and X11 results in the following table remain
