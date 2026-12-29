@@ -1,0 +1,33 @@
+name: Passive private worker contract
+on:
+  push:
+    branches: [bench/cua-contract-1228]
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, macos-15, windows-2025]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - name: Test the exact parent tree using synthetic replies only
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(git diff --name-only HEAD^ HEAD)" = .github/workflows/passive-contract.yml
+          git switch --detach HEAD^
+          test "$(git rev-parse HEAD^{tree})" = "97eb33d94083799b5972a6260ede40436ee9afa1"
+          git show -s --format='%H %T'
+          rustc -Vv
+          cargo -V
+          result="$(cargo test --locked -p agent-bridge --lib cua_driver::tests::private_worker_contract -- --exact)"
+          printf '%s\n' "$result"
+          grep -F 'test cua_driver::tests::private_worker_contract ... ok' <<< "$result"
