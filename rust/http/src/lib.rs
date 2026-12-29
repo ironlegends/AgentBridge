@@ -53,20 +53,15 @@ pub type DispatchFn = Arc<dyn Fn(&str) -> Option<String> + Send + Sync>;
 pub type HealthFn = Arc<dyn Fn() -> HealthStatus + Send + Sync>;
 
 /// Policy applied when an HTTP request carries an `Origin` header.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub enum OriginPolicy {
     /// Reject every request carrying an `Origin` header.
     RejectAll,
     /// Allow only `http://127.0.0.1[:port]` and `http://localhost[:port]` origins.
+    #[default]
     LoopbackHttp,
     /// Allow only exact origins listed by the caller.
     AllowList(Vec<String>),
-}
-
-impl Default for OriginPolicy {
-    fn default() -> Self {
-        Self::LoopbackHttp
-    }
 }
 
 /// Configuration for the local MCP HTTP transport.

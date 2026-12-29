@@ -197,12 +197,9 @@ impl<H: ToolHandler> McpGateway<H> {
                 JsonRpcError::invalid_request("JSON-RPC payload must be an object"),
             ));
         };
-        let id = match obj.get("id") {
-            Some(id) => match parse_request_id(id) {
-                Ok(id) => id,
-                Err(error) => return Some(JsonRpcResponse::error(JsonRpcId::Null, error)),
-            },
-            None => return None,
+        let id = match parse_request_id(obj.get("id")?) {
+            Ok(id) => id,
+            Err(error) => return Some(JsonRpcResponse::error(JsonRpcId::Null, error)),
         };
         if obj.get("jsonrpc").and_then(Value::as_str) != Some("2.0") {
             return Some(JsonRpcResponse::error(
@@ -660,14 +657,11 @@ impl StdioEra {
                 response
             }
             _ => {
-                let id = match message.get("id") {
-                    None => return None,
-                    Some(id) => match parse_request_id(id) {
-                        Ok(id) => id,
-                        Err(error) => return serde_json::to_string(
-                            &JsonRpcResponse::error(JsonRpcId::Null, error),
-                        ).ok(),
-                    },
+                let id = match parse_request_id(message.get("id")?) {
+                    Ok(id) => id,
+                    Err(error) => return serde_json::to_string(
+                        &JsonRpcResponse::error(JsonRpcId::Null, error),
+                    ).ok(),
                 };
                 Some(JsonRpcResponse::error(
                     id,

@@ -57,7 +57,7 @@ jobs:
       - name: Check workspace targets with Clippy (locked)
         run: cargo clippy --locked --workspace --all-targets
       - name: Deny warnings in the clean portable crates (locked)
-        run: cargo clippy --locked --all-targets -p agent-bridge-core -p agent-bridge-import -p agent-bridge-leases -p agent-bridge-web-launch -- -D warnings
+        run: cargo clippy --locked --all-targets -p agent-bridge-core -p agent-bridge-import -p agent-bridge-gateway -p agent-bridge-http -p agent-bridge-leases -p agent-bridge-web-launch -- -D warnings
       - name: Install Linux development packages for desktop Clippy
         run: |
           if ! pkg-config --exists gtk+-3.0 webkit2gtk-4.1 ayatana-appindicator3-0.1; then
