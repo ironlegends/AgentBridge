@@ -13,8 +13,10 @@ errors, unknown protection, changed scope and unusable pixels still refuse. Appl
 `0001c-windows-workstation-semantic.patch`, and `0001d-windows-approved-foreground.patch`
 in order for Windows.
 The Unix 0.85.0 driver pins identify the reviewed native producer artifacts.
-The revised Windows driver pin is unqualified until the replacement artifact
-and exact named-desktop fixture pass.
+The Windows candidate pin identifies the reproducible build under the hosted
+runner's absolute temporary parent. Use the same parent for Windows reproduction.
+The driver remains unqualified for native promotion until the replacement
+artifact and exact named-desktop fixture pass.
 The historical 0.81.1 results and newer scoped evidence are distinguished in
 [qualification](../../docs/CUA-DRIVER-QUALIFICATION.md). Do not reuse old
 0.81.1 binaries or promote development evidence as a stable release.
