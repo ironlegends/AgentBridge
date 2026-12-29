@@ -169,6 +169,7 @@ dependencies = [
  "agent-bridge-core",
  "agent-bridge-leases",
  "chrono",
+ "getrandom 0.4.4",
  "rand",
  "rusqlite",
  "serde",

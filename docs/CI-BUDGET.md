@@ -6,12 +6,14 @@ PRs and code changes pushed to main also run `quick-rust` on Ubuntu (still selec
 by `ci_scope.py` for non-doc changes including `app/` and JS files):
 
 - Run the locked dependency/notice/Unix-review pre-check (`check_dependency_sync.py --repo . --fetch`).
+- Check that selecting `agent-bridge-leases` alone enables bundled SQLite.
+  The feature graph catches missing linkage even on hosts with system SQLite.
 - Verify the gateway does not directly depend on missions using the resolved, locked graph (`check_gateway_boundary.py --repo .`).
 - Enforce targeted deny lints in `cargo clippy --locked --workspace --all-targets`
   and `cargo clippy --locked --manifest-path app/src-tauri/Cargo.toml --all-targets`.
   Install Linux development packages for the desktop check if needed. The lane
-  also uses `-D warnings` for the warning-clean subset: core, import, leases,
-  and web-launch. Other warnings are reported without suppression.
+  also uses `-D warnings` for the warning-clean subset: core, import, gateway,
+  http, leases, and web-launch. Other warnings are reported without suppression.
 - Type-check the Windows code with `cargo clippy --locked --target x86_64-pc-windows-gnu --workspace --all-targets`
   and the MinGW-w64 C compiler on ready code PRs. This covers `cfg(windows)`
   in the root workspace, not the separate desktop app or MSVC-only paths.
