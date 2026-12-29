@@ -22,6 +22,15 @@ Even a patch release needs explicit review of the worker contract, native
 patches and locked dependencies before inclusion. Missing, unknown and
 suffixed versions fail the handshake.
 
+The 0.85.1 tag declares the same API and accepts the patches, but its
+lockfile and native sources differ. It remains unqualified. Versions 0.86.0
+(API 0.10.0) and 0.87.0–0.88.0 (API 0.12.0) are incompatible with the
+current patch set on all three targets, even though the wire protocol is
+still 1. Treat untested versions as unknown. To support a later version,
+review its exact driver/API pair, extend the passive contract tests and
+qualify each platform artifact independently before enabling that pair.
+Do not infer compatibility from version ordering.
+
 Run `cargo test --locked -p agent-bridge --lib cua_driver::tests::private_worker_contract -- --exact`
 to check synthetic replies, request correlation and worker identity without
 launching a driver. This test covers the client parser only.

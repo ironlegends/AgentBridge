@@ -196,6 +196,12 @@ class PackagingTests(unittest.TestCase):
             inputs.extend((home / ".cargo", home / "tools" / "rust"))
         destinations = prep.recipe(target)["path_remaps"]
         mappings = prep.path_mappings(inputs, destinations)
+        if not windows:
+            # Producer 51465452172 records these source roots in its Cargo output.
+            original = {"x86_64-unknown-linux-gnu": "ab-cua-80znlbsg",
+                        "aarch64-apple-darwin": "ab-cua-z8ucf60e"}[target]
+            self.assertEqual(first, parent / original)
+            self.assertEqual(destinations[0], f"/build/home/work/_temp/{original}")
         for directory, expected in zip(inputs, destinations):
             # rustc applies the last matching prefix, including for nested CI workspaces.
             matches = [dst for prefix, dst in mappings if directory.is_relative_to(prefix)]

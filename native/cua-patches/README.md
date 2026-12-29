@@ -22,10 +22,14 @@ The historical 0.81.1 results and newer scoped evidence are distinguished in
 For a reproducibility check, build twice in succession into different artifact
 directories under the same absolute parent. Cargo hashes paths to dependencies
 outside the workspace before compiler remapping. Each build creates a fresh
-private `.ab-cua-build-<target>` directory under that parent and refuses an
-existing one. The more specific build path takes precedence over the home
-directory in compiler remaps. On Windows, `/Brepro` keeps the link time out of
-the PE timestamp field. Matching builds still need the approved driver pins.
+private directory under that parent and refuses an existing one. The Unix
+recipe preserves the source directory names from [producer 51465452172](https://github.com/ironlegends/AgentBridge/actions/runs/51465452172)
+and their original compiler-visible paths under `/build/home/work/_temp/`.
+To reproduce those inputs use the same hosted runner layouts. The more
+specific build path takes precedence over the home directory in compiler
+remaps. Windows retains `.ab-cua-build-<target>` and uses `/Brepro` to keep
+the link time out of the PE timestamp field. Matching builds still need the
+approved driver pins.
 
 Build the Windows driver with Rust 1.100.0 MSVC x64, MSVC 14.52.37025,
 the reviewed official x64 Spectre CRT and Windows SDK 10.0.26100.0. The

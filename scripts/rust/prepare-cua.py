@@ -38,15 +38,20 @@ def driver_name(target):
 
 def recipe(target):
     windows = target == WINDOWS
+    # Cargo recorded these roots before rustc remapping in producer 51465452172.
+    directory = f".ab-cua-build-{target}" if windows else {
+        "x86_64-unknown-linux-gnu": "ab-cua-80znlbsg",
+        "aarch64-apple-darwin": "ab-cua-z8ucf60e",
+    }[target]
     return {
         "profile": "release", "target": target, "locked": True, "offline": True, "jobs": 1,
         "opt_level": 3, "lto": "thin" if windows else "fat", "codegen_units": 4 if windows else 1,
         "debug": 0, "strip": "symbols", "panic": "unwind", "incremental": False,
         "crt": "static" if windows else "target-default",
         "link_arg": "/Brepro" if windows else None,
-        "build_directory": f".ab-cua-build-{target}",
+        "build_directory": directory,
         "path_remaps": ["/src/agent-bridge-cua-085", "/build/home", "/cargo-cache", "/rust-toolchain"]
-                       if windows else ["/src/cua", "/build/home"],
+                       if windows else [f"/build/home/work/_temp/{directory}", "/build/home"],
         "c_path_remaps": not windows,
         "macos_deployment_target": "13.0" if target.endswith("darwin") else None,
     }
