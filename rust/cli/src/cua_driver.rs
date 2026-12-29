@@ -12,7 +12,9 @@ use std::time::{Duration, Instant};
 #[cfg(target_os="macos")]
 mod macos_install;
 
-const VERSION: &str = "0.85.0";
+// One reviewed driver/API pair. Binary provenance and hashes are checked separately.
+const DRIVER_VERSION: &str = "0.85.0";
+const CONTRACT_VERSION: &str = "0.9.0";
 const HOST: &str = "org.agentbridge.desktop";
 const LIMIT: u64 = 4 * 1024 * 1024;
 const MAX_PNG_EDGE: u64 = 768;
@@ -447,6 +449,28 @@ impl Drop for Worker {
         let _=child.terminate();
     }
 }
+fn validate_ready(ready: &Value) -> io::Result<()> {
+    if ready["ready"] != true || ready["pid"].as_u64().is_none_or(|v| v == 0)
+        || ready["pid"] != ready["metadata"]["pid"] || ready["host_bundle_id"] != HOST
+        || ready["metadata"]["driver_version"] != DRIVER_VERSION
+        || ready["metadata"]["contract_version"] != CONTRACT_VERSION
+    {
+        return Err(refused("CUA_HANDSHAKE_MISMATCH"));
+    }
+    Ok(())
+}
+
+fn worker_result(bytes: &[u8], generation: &str, id: u64) -> io::Result<Value> {
+    let mut response: Value = serde_json::from_slice(bytes)?;
+    if response["protocol_version"] != 1 || response["generation"] != generation
+        || response["request_id"] != id || response["ok"] != true
+        || response["completion"] != "completed" || response["result"]["isError"] == true
+    {
+        return Err(refused("CUA_OPERATION_REFUSED"));
+    }
+    Ok(response["result"].take())
+}
+
 impl Worker {
     fn open(executable: &Path, state: &Path, target: Target, control:Control, binding:Binding<'_>, allowed:&dyn Fn()->bool) -> io::Result<Self> {
         let generation = crate::windows_tools::bundle::uuid().map_err(|_|refused("CUA_RANDOM_FAILURE"))?;
@@ -518,8 +542,7 @@ impl Worker {
         let ready=worker.exchange("initialize", None, json!({"host_bundle_id":HOST,"configured_driver":{
             "claude_code_compatibility":false,"authorization":{"allowed_modes":["standard"],"compatibility_mode":"standard",
             "unrestricted_acknowledged":false,"max_session_ttl_seconds":60,"max_idle_ttl_seconds":30}}}),allowed)?;
-        if ready["ready"] != true || ready["pid"].as_u64().is_none_or(|v| v==0) || ready["pid"]!=ready["metadata"]["pid"] || ready["host_bundle_id"] != HOST ||
-            ready["metadata"]["driver_version"] != VERSION {return Err(refused("CUA_HANDSHAKE_MISMATCH"));}
+        validate_ready(&ready)?;
         Ok(worker)
     }
     fn exchange(&mut self, operation:&str, name:Option<&str>, arguments:Value, allowed:&dyn Fn()->bool) -> io::Result<Value> {
@@ -558,12 +581,7 @@ impl Worker {
             drop(slot);std::thread::sleep(Duration::from_millis(5));
         }
         if written!=bytes.len() || response_bytes.last()!=Some(&b'\n') {return Err(refused("CUA_INVALID_FRAME"));}
-        let mut response:Value=serde_json::from_slice(&response_bytes)?;
-        if response["protocol_version"] != 1 || response["generation"] != self.generation || response["request_id"] != id
-            || response["ok"]!=true || response["completion"]!="completed" || response["result"]["isError"]==true {
-            return Err(refused("CUA_OPERATION_REFUSED"));
-        }
-        Ok(response["result"].take())
+        worker_result(&response_bytes, &self.generation, id)
     }
     fn snapshot(&mut self, options:&Options,allowed:&dyn Fn()->bool) -> io::Result<View> {
         let target=self.target;
@@ -775,6 +793,59 @@ fn project_tree(frame:&Value,maximum:usize,interactive:bool,selectors:&mut Selec
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn private_worker_contract() {
+        let fixture = json!({
+            "protocol_version":1, "generation":"fixture", "request_id":0,
+            "ok":true, "completion":"completed",
+            "result":{"ready":true, "pid":42, "host_bundle_id":"org.agentbridge.desktop",
+                      "metadata":{"pid":42, "driver_version":"0.85.0", "contract_version":"0.9.0"}}
+        });
+        let check = |frame: &Value| {
+            let ready = worker_result(&serde_json::to_vec(frame)?, "fixture", 0)?;
+            validate_ready(&ready)
+        };
+        check(&fixture).unwrap();
+        for version in ["0.84.0", "0.85.1", "0.86.0", "0.87.0", "0.88.0", "0.85.0-rc.1", "0.85.0+other", ""] {
+            let mut frame = fixture.clone();
+            frame["result"]["metadata"]["driver_version"] = json!(version);
+            assert_eq!(check(&frame).unwrap_err().to_string(), "CUA_HANDSHAKE_MISMATCH", "{version}");
+        }
+        for (path, value) in [
+            ("/result/metadata/driver_version", Value::Null), ("/result/metadata/driver_version", json!(85)),
+            ("/result/metadata/contract_version", Value::Null),
+            ("/result/metadata/contract_version", json!("0.9.1")),
+            ("/result/metadata/contract_version", json!("0.12.0")),
+            ("/result/ready", json!(false)), ("/result/metadata/pid", json!(43)),
+            ("/result/host_bundle_id", json!("org.example.other")),
+        ] {
+            let mut frame = fixture.clone();
+            *frame.pointer_mut(path).unwrap() = value;
+            assert_eq!(check(&frame).unwrap_err().to_string(), "CUA_HANDSHAKE_MISMATCH", "{path}");
+        }
+        for key in ["driver_version", "contract_version"] {
+            let mut missing = fixture.clone();
+            missing["result"]["metadata"].as_object_mut().unwrap().remove(key);
+            assert_eq!(check(&missing).unwrap_err().to_string(), "CUA_HANDSHAKE_MISMATCH", "{key}");
+        }
+        let mut zero = fixture.clone();
+        zero["result"]["pid"] = json!(0);
+        zero["result"]["metadata"]["pid"] = json!(0);
+        assert_eq!(check(&zero).unwrap_err().to_string(), "CUA_HANDSHAKE_MISMATCH");
+        for (field, value) in [
+            ("protocol_version", json!(2)), ("protocol_version", json!("1")),
+            ("generation", json!("stale")), ("request_id", json!(1)),
+            ("ok", json!(false)), ("completion", json!("pending")),
+        ] {
+            let mut frame = fixture.clone();
+            frame[field] = value;
+            assert_eq!(check(&frame).unwrap_err().to_string(), "CUA_OPERATION_REFUSED", "{field}");
+        }
+        let mut error = fixture;
+        error["result"]["isError"] = json!(true);
+        assert_eq!(check(&error).unwrap_err().to_string(), "CUA_OPERATION_REFUSED");
+    }
+
     #[test]
     fn worker_revocation_closes_stdin_before_another_pipe_write() {
         use crate::operation_admission::OperationAdmission;
