@@ -20,7 +20,7 @@ class DesktopArchive(unittest.TestCase):
     def setUp(self):
         temporary = tempfile.TemporaryDirectory()
         self.addCleanup(temporary.cleanup)
-        self.root = Path(temporary.name)
+        self.root = Path(temporary.name).resolve(strict=True)
         self.stage = self.root / "agent-bridge-desktop"
         (self.stage / "resources/automation/browser").mkdir(parents=True)
         (self.stage / "agent-bridge-desktop-app.exe").write_bytes(b"validated binary fixture")
