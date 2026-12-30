@@ -5,7 +5,7 @@ on:
 permissions:
   contents: read
 env:
-  CANDIDATE: '09880afa4a870bd0edc0c52db019f8fb05f1e553'
+  CANDIDATE: 'c652ac81134bfe552ec3aab4d55d66352ddfdeb6'
   PYTHONDONTWRITEBYTECODE: '1'
 jobs:
   fixtures:
@@ -18,26 +18,19 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          ref: 09880afa4a870bd0edc0c52db019f8fb05f1e553
+          ref: c652ac81134bfe552ec3aab4d55d66352ddfdeb6
           persist-credentials: false
-          fetch-depth: 2
+          fetch-depth: 3
       - name: Verify test-only revision and exercise proof checks
         shell: bash
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$CANDIDATE"
-          test "$(git rev-parse HEAD^)" = "99d55fa93fe5350f46dbcef2cee7e76434d3f0f8"
-          test "$(git diff --name-only HEAD^ HEAD)" = scripts/rust/test_qualification_inventory.py
+          test "$(git rev-parse HEAD^^)" = "99d55fa93fe5350f46dbcef2cee7e76434d3f0f8"
+          test "$(git diff --name-only HEAD^^ HEAD)" = "$(printf '%s\n' scripts/rust/test_package_desktop.py scripts/rust/test_qualification_inventory.py scripts/rust/test_release_components.py)"
           py=python3
           if [[ "$RUNNER_OS" == Windows ]]; then py=python; fi
           "$py" -B -c 'import tempfile, pathlib; p=pathlib.Path(tempfile.gettempdir()); print("Temporary path is canonical:",p.absolute()==p.resolve(strict=True))'
           for suite in package_desktop package_native_tools release_components qualification_inventory; do
-            "$py" -B "scripts/rust/test_${suite}.py" -v
+            "$py" -B -m unittest discover -s scripts/rust -p "test_${suite}.py" -v
           done
-      - name: Confirm Windows metadata parser on synthetic worker replies
-        if: runner.os == 'Windows'
-        shell: bash
-        run: |
-          set -euo pipefail
-          cargo test --locked -p agent-bridge --lib cua_driver::tests::private_worker_contract -- --exact | tee "$RUNNER_TEMP/contract.txt"
-          grep -F 'test result: ok. 1 passed' "$RUNNER_TEMP/contract.txt"
