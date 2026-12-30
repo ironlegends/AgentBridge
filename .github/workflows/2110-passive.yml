@@ -1,36 +1,67 @@
-name: Check promotion fixtures on disposable runners
+name: Compare independent Windows CLI links without execution
 on:
   push:
     branches: [bench/2110-passive-99d55fa]
 permissions:
   contents: read
 env:
-  CANDIDATE: 'c652ac81134bfe552ec3aab4d55d66352ddfdeb6'
   PYTHONDONTWRITEBYTECODE: '1'
 jobs:
-  fixtures:
+  build:
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 35
+    timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-2025-vs2026, ubuntu-24.04, macos-15]
+        os: [ubuntu-24.04, macos-15, windows-2025-vs2026]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          ref: c652ac81134bfe552ec3aab4d55d66352ddfdeb6
+          ref: 'b7317024812c85c76565fc05f5b62f59057c7f88'
           persist-credentials: false
-          fetch-depth: 3
-      - name: Verify test-only revision and exercise proof checks
+      - name: Verify the build flag contract
         shell: bash
         run: |
           set -euo pipefail
-          test "$(git rev-parse HEAD)" = "$CANDIDATE"
-          test "$(git rev-parse HEAD^^)" = "99d55fa93fe5350f46dbcef2cee7e76434d3f0f8"
-          test "$(git diff --name-only HEAD^^ HEAD)" = "$(printf '%s\n' scripts/rust/test_package_desktop.py scripts/rust/test_qualification_inventory.py scripts/rust/test_release_components.py)"
+          test "$(git rev-parse HEAD)" = "b7317024812c85c76565fc05f5b62f59057c7f88"
+          test "$(git rev-parse 'HEAD^{tree}')" = "aec3cc7aa064d72b461bf5c946dbeb4ae8e72adc"
           py=python3
           if [[ "$RUNNER_OS" == Windows ]]; then py=python; fi
-          "$py" -B -c 'import tempfile, pathlib; p=pathlib.Path(tempfile.gettempdir()); print("Temporary path is canonical:",p.absolute()==p.resolve(strict=True))'
-          for suite in package_desktop package_native_tools release_components qualification_inventory; do
-            "$py" -B -m unittest discover -s scripts/rust -p "test_${suite}.py" -v
-          done
+          "$py" -B -m unittest discover -v -s scripts/rust -p test_package_desktop.py -k test_reproducible_link
+      - name: Link the Core inspector and CLI in separate new targets and compare all bytes
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          cargo fetch --locked --manifest-path Cargo.toml
+          if ($LASTEXITCODE) { throw 'fetch failed' }
+          @'
+          import hashlib, os, pathlib, runpy, sys, time
+          root = pathlib.Path.cwd()
+          sys.path.insert(0, str(root / "scripts/rust"))
+          pkg = runpy.run_path("scripts/rust/package-desktop.py")
+          lib = pkg["COMMON"]
+          target = pkg["TARGET"]
+          manifest = root / "Cargo.toml"
+          scratch = pathlib.Path(os.environ["RUNNER_TEMP"])
+          builds = []
+          for label in ("core-inspector", "cargo-target"):
+              start = time.monotonic()
+              cargo, rustc, env = lib.configured_tools()
+              if label == "core-inspector":
+                  flags = []
+                  lib.remap_source_root(flags, root, target, "agent-bridge")
+                  env["CARGO_ENCODED_RUSTFLAGS"] = chr(31).join(flags)
+              workspace, package, version = lib.cargo_workspace_package(manifest, cargo, env)
+              assert workspace == root.resolve() and version == "2.11.0"
+              print(lib.rustc_identity(rustc, env)[0], flush=True)
+              artifact = lib.cargo_build_artifact(manifest, target, cargo, env, package, scratch/label, False, release_channel="stable")
+              name, data = lib.verify_binary(artifact, target)
+              pkg["resources"].verify_core_inspector(data)
+              lib.assert_no_private_content([(name, data)], [root, scratch, pathlib.Path.home()])
+              print(label, len(data), hashlib.sha256(data).hexdigest(), int(time.monotonic()-start), flush=True)
+              builds.append(data)
+          if builds[0] != builds[1]:
+              raise ValueError("The two Windows builds differ")
+          print("Both MSVC builds are byte-identical")
+          '@ | python -B -
+          if ($LASTEXITCODE) { throw 'build comparison failed' }
