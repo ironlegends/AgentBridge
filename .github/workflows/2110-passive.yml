@@ -1,0 +1,170 @@
+name: Passive 2.11.0 candidate packages (no promotion)
+on:
+  push:
+    branches: [bench/2110-passive-99d55fa]
+permissions:
+  contents: read
+  actions: read
+env:
+  CANDIDATE: '99d55fa93fe5350f46dbcef2cee7e76434d3f0f8'
+  PYTHONDONTWRITEBYTECODE: '1'
+jobs:
+  windows:
+    runs-on: windows-2025-vs2026
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: 99d55fa93fe5350f46dbcef2cee7e76434d3f0f8
+          persist-credentials: false
+          fetch-depth: 12
+      - name: Verify immutable candidate
+        shell: bash
+        run: |
+          test "$(git rev-parse HEAD)" = "$CANDIDATE"
+          test "$(git rev-parse 'HEAD^{tree}')" = '7dbeda7189538609d3de215e51be871f94cbf090'
+          test -z "$(git status --porcelain)"
+
+      - name: Exercise isolated packaging contracts and Cua metadata parser only
+        shell: bash
+        run: |
+          set -euo pipefail
+          for suite in package_desktop package_native_tools release_components qualification_inventory; do
+            python -B "scripts/rust/test_${suite}.py" -v
+          done
+          cargo test --locked -p agent-bridge --lib cua_driver::tests::private_worker_contract -- --exact | tee "$RUNNER_TEMP/contract.txt"
+          grep -F 'test result: ok. 1 passed' "$RUNNER_TEMP/contract.txt"
+  unix:
+    name: Passive packaging (${{ matrix.platform }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 75
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-15
+            platform: macos-arm64
+            target: aarch64-apple-darwin
+            arch: arm64
+          - os: ubuntu-24.04
+            platform: linux-x64
+            target: x86_64-unknown-linux-gnu
+            arch: x86_64
+
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: 99d55fa93fe5350f46dbcef2cee7e76434d3f0f8
+          persist-credentials: false
+          fetch-depth: 12
+      - name: Verify immutable candidate
+        shell: bash
+        run: |
+          test "$(git rev-parse HEAD)" = "$CANDIDATE"
+          test "$(git rev-parse 'HEAD^{tree}')" = '7dbeda7189538609d3de215e51be871f94cbf090'
+          test -z "$(git status --porcelain)"
+
+      - name: Install Rust stable toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Install Tauri v2 and X11 dependencies (Linux)
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          # The hosted runner's Microsoft feed has returned 403. Preserve other entries.
+          sudo find /etc/apt/sources.list.d -maxdepth 1 -type f -name microsoft-prod.list \
+            -exec sed -Ei '\|^\s*deb(-src)?\s+(\[[^]]+\]\s+)?https?://packages\.microsoft\.com/|d' {} +
+          for attempt in 1 2 3; do
+            sudo apt-get update -qq && sudo apt-get install -y --no-install-recommends \
+              build-essential binutils dpkg-dev curl wget file pkg-config \
+              libgtk-3-dev libwebkit2gtk-4.1-dev libxdo-dev libssl-dev \
+              libx11-dev libxi-dev libxtst-dev libxext-dev libwayland-dev libxkbcommon-dev \
+              libayatana-appindicator3-dev librsvg2-dev \
+              libwebkit2gtk-4.1-0 libayatana-appindicator3-1 \
+              xvfb xauth x11-xkb-utils xfonts-base openbox x11-utils dbus-daemon dbus-x11 && break
+            [ "$attempt" -lt 3 ] || exit 1
+            sleep 30
+          done
+
+      - name: Attest the exact Cua artifact workflow run
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CUA_RUN_ID: '52490528922'
+          CUA_BUILD_SHA: '82fb414f65b3deab6cda49ea46f744aa1b252be9'
+        run: |
+          [[ "$CUA_RUN_ID" =~ ^[0-9]+$ && "$CUA_BUILD_SHA" =~ ^[0-9a-f]{40}$ ]]
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$CUA_RUN_ID" | python3 -c '
+          import json, os, sys
+          r = json.load(sys.stdin)
+          assert r["head_repository"]["full_name"] == os.environ["GITHUB_REPOSITORY"]
+          assert str(r["id"]) == os.environ["CUA_RUN_ID"]
+          assert r["head_sha"] == os.environ["CUA_BUILD_SHA"]
+          assert r["event"] == "workflow_dispatch" and r["conclusion"] == "success"
+          assert r["path"].removesuffix("@" + r.get("head_branch", "")) == ".github/workflows/desktop-unix.yml"
+          '
+          # Retrieve the authenticated producer commit, not a moving branch or artifact
+          # receipt claim; prepare-cua.py verifies every build input against its Git blob.
+          git fetch --no-tags --depth=1 origin "$CUA_BUILD_SHA"
+          test "$(git rev-parse FETCH_HEAD)" = "$CUA_BUILD_SHA"
+
+      - name: Retrieve the reviewed Cua build
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: cua-${{ matrix.platform }}-52490528922
+          path: ${{ runner.temp }}/cua-input
+          run-id: '52490528922'
+          github-token: ${{ github.token }}
+
+      - name: Prepare locked Cargo inputs and Rust attribution
+        shell: bash
+        run: |
+          rustup component add rust-docs
+          test -s "$(rustc --print sysroot)/share/doc/rust/COPYRIGHT-library.html"
+          cargo fetch --locked --manifest-path Cargo.toml
+          cargo fetch --locked --manifest-path app/src-tauri/Cargo.toml
+
+      - name: Test packaging contracts
+        shell: bash
+        run: python3 scripts/rust/test_package_desktop_unix.py -v
+
+      - name: Package and qualify native desktop
+        id: package
+        shell: bash
+        env:
+          EXPECTED_ARCH: ${{ matrix.arch }}
+          RELEASE_CHANNEL: stable
+          CUA_TARGET: ${{ matrix.target }}
+          CUA_RUN_ID: '52490528922'
+          CUA_BUILD_SHA: '82fb414f65b3deab6cda49ea46f744aa1b252be9'
+        run: |
+          test "$(uname -m)" = "$EXPECTED_ARCH"
+          test "$(git rev-parse HEAD)" = "$CANDIDATE"
+          out_dir="$(mktemp -d "$RUNNER_TEMP/agent-bridge-desktop-unix.XXXXXX")"
+          printf 'out_dir=%s\n' "$out_dir" >> "$GITHUB_OUTPUT"
+          if [[ "$RUNNER_OS" == macOS ]]; then
+            # Require a native GUI login domain; do not substitute a headless display.
+            launchctl print "gui/$(id -u)" >/dev/null
+          fi
+          # Both PR and dispatch use the tracked exact-record notice review matrix.
+          # The packager owns the sole private Xvfb/D-Bus/Openbox layer on Linux.
+          # Both channels write the standalone CLI candidate beside the desktop archive.
+          cua=()
+          if [[ -n "$CUA_RUN_ID" ]]; then
+            python3 scripts/rust/prepare-cua.py verify --target "$CUA_TARGET" \
+              --run-id "$CUA_RUN_ID" --builder-commit "$CUA_BUILD_SHA" --artifact-dir "$RUNNER_TEMP/cua-input"
+            flag=--linux-cua-dir
+            if [[ "$RUNNER_OS" == macOS ]]; then flag=--mac-cua-dir; fi
+            cua=("$flag" "$RUNNER_TEMP/cua-input/runtime")
+          fi
+          python3 scripts/rust/package-desktop-unix.py --repo . --out-dir "$out_dir" \
+            --release-channel "$RELEASE_CHANNEL" --standalone-cli "${cua[@]}"
+
+
+      - name: Retain unsigned candidate evidence in CI only
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: unpromoted-${{ matrix.platform }}-stable-candidate-${{ env.CANDIDATE }}
+          path: ${{ steps.package.outputs.out_dir }}
+          if-no-files-found: error
+          retention-days: 1
