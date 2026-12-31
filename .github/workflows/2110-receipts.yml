@@ -23,6 +23,40 @@ jobs:
           $ErrorActionPreference = 'Stop'
           if ((git rev-parse HEAD) -ne 'bfae48565f6ce8a4eefb8b99db28b8f2bccfbbd1' -or
               (git rev-parse 'HEAD^{tree}') -ne '54910f68bc3455c384c79d0e3a4cda4c1e9ee66d') { throw 'Candidate moved' }
+          $canonical = Join-Path $env:RUNNER_TEMP 'candidate-source'
+          if (Test-Path -LiteralPath $canonical) { throw 'Expected a fresh source directory' }
+          git -c core.autocrlf=false -c core.eol=lf worktree add --detach $canonical bfae48565f6ce8a4eefb8b99db28b8f2bccfbbd1
+          if ($LASTEXITCODE) { throw 'Unable to check out the exact source' }
+          @'
+          import hashlib, pathlib, subprocess, sys
+          original = pathlib.Path.cwd()
+          canonical = pathlib.Path(sys.argv[1])
+          tracked = subprocess.check_output(['git', 'ls-files', '-s', '-z']).split(b'\0')[:-1]
+          changed = []
+          for row in tracked:
+              meta, name = row.split(b'\t', 1)
+              mode, oid, stage = meta.split()
+              if mode not in [b'100644', b'100755'] or stage != b'0':
+                  raise SystemExit('Unexpected Git entry')
+              path = pathlib.Path(name.decode('utf-8'))
+              raw = (canonical/path).read_bytes()
+              checkout = (original/path).read_bytes()
+              if hashlib.sha1(b'blob %d\0' % len(raw) + raw).hexdigest().encode() != oid:
+                  raise SystemExit('Source differs from Git')
+              if checkout != raw:
+                  if checkout.replace(b'\r\n',b'\n') != raw:
+                      raise SystemExit('Unexpected checkout change')
+                  changed.append((path,len(checkout)-len(raw)))
+          embedded = {pathlib.Path('contracts') / n for n in ['browser-tools-v1.json','mission-tools-v1.json','stdio-workspace-tool-docs.json','task-room-v1.json','windows-tools-v1.json','workstation-tool-docs.json']}
+          embedded.update(p.relative_to(canonical) for p in (canonical/'contracts/sqlite').glob('*.sql'))
+          embedded.update(pathlib.Path('rust/cli/src')/n for n in ('missions_view.html','ui_assets.html'))
+          delta = [extra for path, extra in changed if path in embedded]
+          print('Git source files',len(tracked),'CRLF conversions',len(changed),'embedded files changed',len(delta),'extra embedded bytes',sum(delta))
+          '@ | python -B - $canonical
+          if ($LASTEXITCODE) { throw 'Source check failed' }
+          Set-Location -LiteralPath $canonical
+          if ((git rev-parse HEAD) -ne 'bfae48565f6ce8a4eefb8b99db28b8f2bccfbbd1' -or
+              (git rev-parse 'HEAD^{tree}') -ne '54910f68bc3455c384c79d0e3a4cda4c1e9ee66d') { throw 'Unexpected tree' }
           rustup toolchain install 1.100.0-x86_64-pc-windows-msvc --profile minimal --no-self-update
           if ($LASTEXITCODE) { throw 'Toolchain unavailable' }
           $env:RUSTUP_TOOLCHAIN = '1.100.0-x86_64-pc-windows-msvc'
