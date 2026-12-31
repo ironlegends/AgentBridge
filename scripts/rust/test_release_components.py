@@ -18,7 +18,7 @@ class ResourcePackaging(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
-        self.root = Path(self.temp.name)
+        self.root = Path(self.temp.name).resolve(strict=True)
 
     def bundle(self, kind):
         root = self.root / kind

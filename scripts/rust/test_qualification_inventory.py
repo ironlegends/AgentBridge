@@ -20,7 +20,8 @@ class QualificationGateTests(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
-        self.root = Path(self.temp.name)
+        # Windows can expose the temporary directory through an 8.3 alias.
+        self.root = Path(self.temp.name).resolve(strict=True)
         self.plan = {
             "schema": 1, "candidate": CANDIDATE,
             "suites": [{
@@ -198,6 +199,9 @@ class QualificationGateTests(unittest.TestCase):
 
     def test_promotion_refuses_unqualified_platforms_stale_reviews_and_changed_bytes(self):
         promotion = self.promotion_fixture()
+        alias = self.root / ".." / self.root.name
+        with self.assertRaisesRegex(gate.QualificationError, "plain private proof directory"):
+            gate.verify_promotion(promotion, alias, CANDIDATE, "c" * 40)
         first_native = json.loads((self.root / promotion["platforms"][0]["file"]).read_bytes())
         copied = self.proof("copied-smoke.log", (self.root / first_native["evidence"]["file"]).read_bytes())
         for key, index, field, value in (("reviews", 0, "candidate", "d" * 40),
