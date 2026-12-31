@@ -68,6 +68,11 @@ fn invalid_native_config_cannot_persist_a_legacy_profile_change() {
 }
 
 fn native_fixture(root: &TestRoot) -> (AppRuntime, TcpListener) {
+    let (runtime, legacy_probe, _) = native_fixture_with_reserved_port(root);
+    (runtime, legacy_probe)
+}
+
+fn native_fixture_with_reserved_port(root: &TestRoot) -> (AppRuntime, TcpListener, TcpListener) {
     use agent_bridge_core::CoreDatabase;
     let private = root.0.join("private");
     let project = root.0.join("project");
@@ -110,8 +115,7 @@ fn native_fixture(root: &TestRoot) -> (AppRuntime, TcpListener) {
     fs::write(root.0.join("workstation-app.json"), serde_json::json!({
         "version": 1, "arguments": arguments,
     }).to_string()).unwrap();
-    drop(port_reservation);
-    (AppRuntime::new(root.0.clone()), legacy_probe)
+    (AppRuntime::new(root.0.clone()), legacy_probe, port_reservation)
 }
 
 struct StopOwned<'a>(&'a AppRuntime);
@@ -368,9 +372,10 @@ fn native_panel_contention_is_busy_without_claiming_a_generation_change() {
 #[test]
 fn native_automatic_start_still_reports_a_real_backend_start_failure() {
     let root = TestRoot::new();
-    let (runtime, _legacy_probe) = native_fixture(&root);
+    // Hold the original listener so another test cannot claim the port between binds.
+    let (runtime, _legacy_probe, occupied) = native_fixture_with_reserved_port(&root);
     let port: u16 = runtime.native_config.require().unwrap().arguments[5].parse().unwrap();
-    let _occupied = TcpListener::bind(("127.0.0.1", port)).unwrap();
+    assert_eq!(occupied.local_addr().unwrap().port(), port);
     assert!(backend::initialize_native_for_app(&runtime).is_err());
     let view = runtime.native_runtime.snapshot();
     assert!(!view.running && !view.owned);
