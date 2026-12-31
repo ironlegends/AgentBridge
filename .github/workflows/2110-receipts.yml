@@ -1,171 +1,96 @@
-name: Passive Core and selected contract receipts for 2.11.0
+name: Verify portable manifests with the packaged 2.11.0 Unix CLIs
 on:
   push:
     branches: [bench/2110-native-receipts-bfae485]
 permissions:
+  actions: read
   contents: read
 jobs:
-  receipts:
+  manifests:
     if: github.repository == 'ironlegends/AgentBridge'
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 40
+    timeout-minutes: 8
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-24.04, macos-15, windows-2025-vs2026]
+        include:
+          - os: ubuntu-24.04
+            platform: linux-x64
+            target: x86_64-unknown-linux-gnu
+            archive: 0546b27ee2946e5bc8d41556d746ab7a3813577e96e51b7d0bdf35686dcc1a77
+            binary: 12c173572d1ec7d50d4abb38f803199944c53887a359fe041f4c34c2bad9641d
+          - os: macos-15
+            platform: macos-arm64
+            target: aarch64-apple-darwin
+            archive: 6b74bedaab5cfcec27bd91bb3ffc6406073b60dbee1d7c0c1ba5ae0d272846a9
+            binary: b1a1d6708fe708b88328dbe840af90f22a9c23fcdf004f213ac06df0ea834c36
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - name: Retrieve the verified candidate from the pinned public run
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         with:
-          ref: 'bfae48565f6ce8a4eefb8b99db28b8f2bccfbbd1'
-          persist-credentials: false
-      - name: Collect separate native libtest outputs for a partial inventory
+          name: agent-bridge-desktop-${{ matrix.platform }}-stable-candidate-bfae48565f6ce8a4eefb8b99db28b8f2bccfbbd1
+          path: ${{ runner.temp }}/input
+          run-id: 52887751934
+          github-token: ${{ github.token }}
+      - name: Verify the CLI and check disposable manifests offline
         shell: bash
         env:
-          PYTHONDONTWRITEBYTECODE: '1'
-          CARGO_PROFILE_TEST_DEBUG: '0'
-          CARGO_INCREMENTAL: '0'
+          TARGET: ${{ matrix.target }}
+          ARCHIVE: ${{ matrix.archive }}
+          BINARY: ${{ matrix.binary }}
         run: |
-          set -euo pipefail
-          py=python3
-          if [[ "$RUNNER_OS" == Windows ]]; then py=python; fi
-          "$py" -B - <<'PY'
-          import hashlib, io, json, os, subprocess, sys, tempfile, zipfile
+          umask 077
+          python3 -I - <<'PY'
+          import hashlib, json, os, platform, subprocess, tarfile, tempfile
           from pathlib import Path
 
-          candidate = 'bfae48565f6ce8a4eefb8b99db28b8f2bccfbbd1'
-          tree = '54910f68bc3455c384c79d0e3a4cda4c1e9ee66d'
-          system = {'win32':'windows', 'linux':'linux', 'darwin':'macos'}[sys.platform]
-          target = {'windows':'x86_64-pc-windows-msvc', 'linux':'x86_64-unknown-linux-gnu', 'macos':'aarch64-apple-darwin'}[system]
-          source = Path.cwd().resolve()
-          root = Path(tempfile.mkdtemp(dir=os.environ['RUNNER_TEMP'])).resolve()
-          proof = root/'evidence'
-          proof.mkdir()
-          output = Path(os.environ['RUNNER_TEMP'])/'passive.der'
-          cert = root/'recipient.pem'
-          cert.write_text("""-----BEGIN CERTIFICATE-----
-          MIID7TCCAlWgAwIBAgIJAL15lIO2EXERMA0GCSqGSIb3DQEBCwUAMDYxNDAyBgNV
-          BAMTK0FnZW50IEJyaWRnZSB0ZW1wb3JhcnkgQ0kgcmVjZWlwdCByZWNpcGllbnQw
-          HhcNMjYxMjMxMDM0MTU4WhcNMjcwMTAyMDM0NjU4WjA2MTQwMgYDVQQDEytBZ2Vu
-          dCBCcmlkZ2UgdGVtcG9yYXJ5IENJIHJlY2VpcHQgcmVjaXBpZW50MIIBojANBgkq
-          hkiG9w0BAQEFAAOCAY8AMIIBigKCAYEA3LeyQuUA1OYOxR7drwcR89GTVMTAcAv2
-          94BwfjYAfcba3k5G9CfvgcKTihbCfoGcKLcGwTuqO4D90gCEZkPgjtF8xLXmIk0L
-          nfgZOXxSfG8+yQGMKCtjY28Pvdd2GK1/Lx70B2Wqr16n6Y4ltvVVmXu/0XtMnsO8
-          r9evJUhChBlZF7vQ6T829bhy/yaUduupiGlcrSvEA2GjIK5tfkYpl2FTPIyRXBAo
-          LInbP5fRrP/tlYsuQQvde4ZihIlBtqvwqUtnEJtim5jPxE7T0sfDX8hht0PIAkBZ
-          sS3nkiVQ0nFpMH41Ts4mnJFW+luZ8xYr4iJcQ131TGeiKLjWq3OVweftMmud9NQV
-          bl4GxpzyWLSLsfEjTBRp4nMw3H/p19q76Hrn/fFKF5Tbont0nYd5t6dli/ojj/NS
-          TyrejurMyEL6AWCO3ZFsZdK2GBReo7+LKnwlXfHvB4zwrPVcFIS+MdI7Kgi1eV3P
-          TWSF0b9t++UYPANaT78PZ52Xa/iF7QPdAgMBAAEwDQYJKoZIhvcNAQELBQADggGB
-          ALEIxjTWCIiPfwTRDAczgt5oyR3MQBuLokYy/91ZD4tnLZjqV2eKh4GkC3tnE+p0
-          n9mPzmD4ZHk2ww1v6gySIHkHrlFOfFLrLSzT3mw62jDSiC6T/ogOvJhowTgISazq
-          O9PRRJnMgYeB2KTDAFyzieSJiXArP0AvnYBEEql7VWi1veJWGHhqaoHNrSeUFn6K
-          bUqMXi/YhDkjdeqCNtHwe0Odh7TEhiR+vibHav1l2pOw6nWfLFQ+/bHiAaWY93C0
-          I31AOhx8Y/zHt3WVME2CkqXTX3AVvbFXvBqScBWPAGJQhNRBiYKYMh+vtsS75xlS
-          eyAxhxcTCfAqzdaPiKTVsIYKje5H09V8cln4uONhQUjdfbvE/BA8kMIpS+Q8E8em
-          021mohZQYFDVdufN+kz9OBwiu/QCqNu5f4HX0nejS+RhQAreQ3XX44muAo10Z5T8
-          CoQS2/GZIr0kSfkC7VgCxZd/uyozi/IkImg8Luwe+QZQxz3dxggiiRo3f/Y2k6b7
-          3Q==
-          -----END CERTIFICATE-----
-          """, encoding='ascii')
-          ssl = 'openssl'
-          if system == 'macos':
-              ssl = '/opt/homebrew/opt/openssl@3/bin/openssl'
-          if system == 'windows':
-              ssl = r'C:\Program Files\Git\usr\bin\openssl.exe'
-          def check(ok, step):
+          def require(ok, action):
               if not ok:
-                  raise SystemExit(step)
-          def run(*args, data=None, cwd=source):
-              p = subprocess.run(args, cwd=cwd, input=data, capture_output=True, timeout=1500)
-              check(p.returncode == 0, 'Failed command: ' + Path(args[0]).name)
-              return p.stdout
-          def digest(data):
-              return hashlib.sha256(data).hexdigest()
-          def filehash(path):
-              h = hashlib.sha256()
-              with path.open('rb') as f:
-                  for block in iter(lambda: f.read(1024 * 1024), b''):
-                      h.update(block)
-              return h.hexdigest()
-          def seal(data):
-              return run(ssl, 'cms', '-encrypt', '-binary', '-outform', 'DER', '-aes-256-gcm',
-                         '-recip', cert, '-keyopt', 'rsa_padding_mode:oaep', '-keyopt', 'rsa_oaep_md:sha256', data=data)
-          def clean():
-              check(run('git','rev-parse','HEAD').strip().decode() == candidate and
-                    run('git','rev-parse','HEAD^{tree}').strip().decode() == tree and
-                    not run('git','status','--porcelain'), 'Candidate mismatch')
-          clean()
-          check(len(seal(b'public check')) > 384, 'CMS unavailable')
-          check('host: '+target in run('rustc','-vV').decode().splitlines(), 'Wrong native target')
-          run('cargo','fetch','--locked')
-          os.environ.update(CARGO_NET_OFFLINE='true', CARGO_TARGET_DIR=str(root/'target'))
-          plan = dict(schema=1, candidate=candidate, suites=[])
-          receipt = dict(schema=1, candidate=candidate, results=[])
-          def save(name, data):
-              (proof/name).write_text(json.dumps(data, sort_keys=True),encoding='utf-8')
-          def collect(label, package, options, required, complete):
-              rows = run('cargo','test','--locked','--offline','-p',package,*options,'--no-run','--message-format=json')
-              bins = [Path(o['executable']).resolve() for o in map(json.loads,rows.splitlines())
-                      if o.get('reason')=='compiler-artifact' and o.get('executable') and o['profile']['test']]
-              check(len(bins)==1 and bins[0].is_relative_to(root/'target'), 'Test executable count')
-              binary = bins[0]
-              sha = filehash(binary)
-              listing = run(binary,'--list','--format','terse',cwd=root).decode().splitlines()
-              full = [s.removesuffix(': test') for s in listing if s.endswith(': test')]
-              sid = system + '-' + label
-              save(sid+'-discovery.json',dict(tests=full, complete_suite=complete, binary_sha256=sha))
-              check(len(set(full))==len(full)==len(listing) and set(required)<=set(full), 'Test discovery mismatch')
-              if complete:
-                  check(sorted(required)==sorted(full),'Core inventory changed')
-              discovered = []
-              for index,name in enumerate(required):
-                  check(run(binary,'--list','--format','terse','--exact',name,cwd=root).decode().splitlines()==[name+': test'], 'Missing case')
-                  discovered.append(name)
-                  print('Checking',name,flush=True)
-                  data = run(binary,'--exact',name,'--test-threads=1',cwd=root)
-                  log = sid+'-'+str(index)+'.log'
-                  (proof/log).write_bytes(data)
-                  receipt['results'].append(dict(suite=sid,test=name,binary_sha256=sha,exit_code=0,log=log,log_sha256=digest(data)))
-              check(filehash(binary)==sha, 'Test binary changed')
-              plan['suites'].append(dict(id=sid,platform=system,binary_sha256=sha,discovered=discovered,required=required,fixtures={}))
-          core = [
-              'core_initialize_inspect_open_and_sidecar_safety_regressions',
-              'schema_seven_cancellation_migration_preserves_history_and_backup',
-          ]
-          if system!='windows':
-              core.append('unix_authority_requires_both_the_sqlite_descriptor_and_the_physical_path')
-          collect('core-regression','agent-bridge-core',['--test','core_regression'],core,True)
-          # Explicit passive selection only. Preserve the full discovery separately.
-          collect('selected-cli-contracts','agent-bridge',['--lib'],[
-              'cua_driver::tests::private_worker_contract',
-              'manifest_cli::tests::generation_defaults_to_restricted_code_mode_and_respects_explicit_editions',
-              'manifest_cli::tests::check_catalogue_seal_validates_standard_and_partial_custom_selections',
-              'manifest_cli::tests::generate_rejects_arbitrary_catalogue_sha256_override',
-              'capability_manifest::tests::capability_manifest_selection_is_explicit_strict_and_versioned',
-              'capability_manifest::tests::cua_interactive_app_changes_the_seal_without_expanding_old_selections',
-              'capability_manifest::tests::capability_manifest_digest_is_canonical_and_covers_every_policy_field',
-              'capability_manifest::tests::capability_catalogue_seal_covers_schemas_descriptions_and_unique_names',
-          ],False)
-          save('plan.json',plan)
-          save('receipt.json',receipt)
-          save('context.json',dict(candidate=candidate,tree=tree,platform=system,target=target,
-              workflow=os.environ['GITHUB_SHA'],run=os.environ['GITHUB_RUN_ID'],attempt=os.environ['GITHUB_RUN_ATTEMPT']))
-          run(sys.executable,'-B','scripts/rust/qualification_inventory.py','--repo',source,
-                     '--proof-root',proof,'--plan',proof/'plan.json','--receipt',proof/'receipt.json','--candidate',candidate)
-          clean()
-          blob=io.BytesIO()
-          with zipfile.ZipFile(blob,'w',compression=zipfile.ZIP_DEFLATED) as z:
-              for path in sorted(proof.iterdir()):
-                  check(path.is_file() and not path.is_symlink(),'Invalid file')
-                  z.write(path,path.name)
-          with output.open('xb') as f:
-              f.write(seal(blob.getvalue()))
-          print('Partial inventory verified',system,len(receipt['results']),filehash(output))
+                  raise SystemExit(action)
+          target = os.environ['TARGET']
+          require(platform.machine() == ('arm64' if 'apple' in target else 'x86_64'), 'Wrong native target')
+          tmp = Path(os.environ['RUNNER_TEMP']).resolve()
+          name = f'agent-bridge-2.11.0-{target}-bfae48565f6c'
+          [archive] = (tmp/'input').rglob(name+'.tar.gz')
+          require(archive.resolve() == archive and archive.is_file(), 'Invalid archive path')
+          require(hashlib.sha256(archive.read_bytes()).hexdigest() == os.environ['ARCHIVE'], 'Archive mismatch')
+          with tarfile.open(archive, 'r:gz') as tar:
+              [entry] = [m for m in tar if m.name==name+'/agent-bridge']
+              require(entry.isreg() and entry.mode==0o755 and entry.size<64*1024**2,'Invalid CLI entry')
+              binary = tar.extractfile(entry).read()
+          require(hashlib.sha256(binary).hexdigest()==os.environ['BINARY'], 'CLI mismatch')
+          seals = {
+              'restricted-code-mode':'baeabe0d3f5a8a94f47fd90529b0e45a6aad94b2fc6a8e05b76145992a7f1be3',
+              'code-mode':'f3bac25a813f779404d48637f4ad588bc3da14406cb3146a5ece0eeac5fc639a',
+              'web-code':'6ad2e8436abbabc56cd4c6558e4f42920f0332cd0aea60abd93c7907bab7d7fe',
+          }
+          with tempfile.TemporaryDirectory(dir=tmp) as td:
+              root = Path(td)
+              exe = root/'agent-bridge'
+              with exe.open('xb') as f:
+                  f.write(binary)
+              exe.chmod(0o700)
+              def run(*args):
+                  p = subprocess.run([exe,*args],cwd=root,stdin=subprocess.DEVNULL,capture_output=True,
+                      timeout=20,env={'HOME':td,'PATH':'/usr/bin:/bin','TMPDIR':td,'LANG':'C'})
+                  require(p.returncode==0, 'Command failed: '+args[0]+' '+(args[1] if len(args)>1 else ''))
+                  return p.stdout
+              require(run('--version').strip()==b'agent-bridge 2.11.0','Version mismatch')
+              for edition,seal in seals.items():
+                  settings,automation,project,protected=[root/(edition+'-'+n) for n in ('settings','automation','project','protected')]
+                  for d in (settings,automation,project,protected):
+                      d.mkdir(mode=0o700)
+                  scope=['--project',project,'--protected-root',protected]
+                  generated=json.loads(run('manifest','generate',settings,'--portable','--edition',edition,
+                      '--private-root',automation,'--file-scope','workspace',*scope))
+                  checked=json.loads(run('manifest','check',settings,*scope))
+                  require(generated['status']=='generated' and checked['status']=='ok' and
+                          checked['catalogue_verification']=='verified' and checked['bundles'] is None,
+                          'Manifest status')
+                  for data in (generated,checked):
+                      require(data['workspace_checked'] is True and data['catalogue_sha256']==seal and
+                              data['catalogue_edition']==edition and data['on_demand'] is False and
+                              data['catalogue']==('portable-web-code' if edition=='web-code' else 'portable'),
+                              'Catalogue mismatch')
+                  print('Verified portable manifest',edition,seal)
           PY
-      - name: Retain only an encrypted evidence bundle
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
-        with:
-          name: passive-${{ matrix.os }}-${{ github.run_id }}-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/passive.der
-          retention-days: 1
-          if-no-files-found: error
