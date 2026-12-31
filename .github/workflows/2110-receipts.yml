@@ -1,96 +1,83 @@
-name: Verify portable manifests with the packaged 2.11.0 Unix CLIs
+name: Reproduce the packaged Windows CLI and check its version
 on:
   push:
     branches: [bench/2110-native-receipts-bfae485]
 permissions:
-  actions: read
   contents: read
 jobs:
-  manifests:
+  compare:
     if: github.repository == 'ironlegends/AgentBridge'
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 8
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - os: ubuntu-24.04
-            platform: linux-x64
-            target: x86_64-unknown-linux-gnu
-            archive: 0546b27ee2946e5bc8d41556d746ab7a3813577e96e51b7d0bdf35686dcc1a77
-            binary: 12c173572d1ec7d50d4abb38f803199944c53887a359fe041f4c34c2bad9641d
-          - os: macos-15
-            platform: macos-arm64
-            target: aarch64-apple-darwin
-            archive: 6b74bedaab5cfcec27bd91bb3ffc6406073b60dbee1d7c0c1ba5ae0d272846a9
-            binary: b1a1d6708fe708b88328dbe840af90f22a9c23fcdf004f213ac06df0ea834c36
+    runs-on: windows-2025-vs2026
+    timeout-minutes: 35
     steps:
-      - name: Retrieve the verified candidate from the pinned public run
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          name: agent-bridge-desktop-${{ matrix.platform }}-stable-candidate-bfae48565f6ce8a4eefb8b99db28b8f2bccfbbd1
-          path: ${{ runner.temp }}/input
-          run-id: 52887751934
-          github-token: ${{ github.token }}
-      - name: Verify the CLI and check disposable manifests offline
-        shell: bash
+          ref: 'bfae48565f6ce8a4eefb8b99db28b8f2bccfbbd1'
+          persist-credentials: false
+      - name: Rebuild the CLI and require the exact candidate bytes before the smoke check
+        shell: pwsh
         env:
-          TARGET: ${{ matrix.target }}
-          ARCHIVE: ${{ matrix.archive }}
-          BINARY: ${{ matrix.binary }}
+          PYTHONDONTWRITEBYTECODE: '1'
+          CARGO_BUILD_JOBS: '3'
         run: |
-          umask 077
-          python3 -I - <<'PY'
-          import hashlib, json, os, platform, subprocess, tarfile, tempfile
-          from pathlib import Path
-
-          def require(ok, action):
-              if not ok:
-                  raise SystemExit(action)
-          target = os.environ['TARGET']
-          require(platform.machine() == ('arm64' if 'apple' in target else 'x86_64'), 'Wrong native target')
-          tmp = Path(os.environ['RUNNER_TEMP']).resolve()
-          name = f'agent-bridge-2.11.0-{target}-bfae48565f6c'
-          [archive] = (tmp/'input').rglob(name+'.tar.gz')
-          require(archive.resolve() == archive and archive.is_file(), 'Invalid archive path')
-          require(hashlib.sha256(archive.read_bytes()).hexdigest() == os.environ['ARCHIVE'], 'Archive mismatch')
-          with tarfile.open(archive, 'r:gz') as tar:
-              [entry] = [m for m in tar if m.name==name+'/agent-bridge']
-              require(entry.isreg() and entry.mode==0o755 and entry.size<64*1024**2,'Invalid CLI entry')
-              binary = tar.extractfile(entry).read()
-          require(hashlib.sha256(binary).hexdigest()==os.environ['BINARY'], 'CLI mismatch')
-          seals = {
-              'restricted-code-mode':'baeabe0d3f5a8a94f47fd90529b0e45a6aad94b2fc6a8e05b76145992a7f1be3',
-              'code-mode':'f3bac25a813f779404d48637f4ad588bc3da14406cb3146a5ece0eeac5fc639a',
-              'web-code':'6ad2e8436abbabc56cd4c6558e4f42920f0332cd0aea60abd93c7907bab7d7fe',
+          $ErrorActionPreference = 'Stop'
+          if ((git rev-parse HEAD) -ne 'bfae48565f6ce8a4eefb8b99db28b8f2bccfbbd1' -or
+              (git rev-parse 'HEAD^{tree}') -ne '54910f68bc3455c384c79d0e3a4cda4c1e9ee66d') { throw 'Candidate moved' }
+          rustup toolchain install 1.100.0-x86_64-pc-windows-msvc --profile minimal --no-self-update
+          if ($LASTEXITCODE) { throw 'Toolchain unavailable' }
+          $env:RUSTUP_TOOLCHAIN = '1.100.0-x86_64-pc-windows-msvc'
+          $vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          if (!$vs) { throw 'Missing VC toolset' }
+          $vc = Join-Path $vs 'VC/Auxiliary/Build/vcvars64.bat'
+          $settings = & "$env:ComSpec" /d /s /c "call `"$vc`" 10.0.26100.0 -vcvars_ver=14.52.37025 >nul && set"
+          if ($LASTEXITCODE) { throw 'Required VC 14.52.37025 and SDK 10.0.26100.0 unavailable' }
+          foreach ($line in $settings) {
+            if ($line -match '^(PATH|INCLUDE|LIB|LIBPATH|VCINSTALLDIR|VCTOOLSINSTALLDIR|VCTOOLSVERSION|WindowsSDKVersion|WindowsSdkDir|UniversalCRTSdkDir|UCRTVersion|VSINSTALLDIR|VSCMD_ARG_TGT_ARCH|VSCMD_ARG_HOST_ARCH)=(.*)$') {
+              [Environment]::SetEnvironmentVariable($Matches[1], $Matches[2], 'Process')
+            }
           }
-          with tempfile.TemporaryDirectory(dir=tmp) as td:
-              root = Path(td)
-              exe = root/'agent-bridge'
+          cargo fetch --locked --manifest-path Cargo.toml
+          if ($LASTEXITCODE) { throw 'Locked fetch failed' }
+          $env:CARGO_NET_OFFLINE = 'true'
+          @'
+          import hashlib, os, pathlib, runpy, shutil, subprocess, sys, tempfile
+          root = pathlib.Path.cwd()
+          sys.path.insert(0, str(root / 'scripts/rust'))
+          def require(condition, reason):
+              if not condition:
+                  raise SystemExit(reason)
+          require(os.environ['VCToolsVersion'].rstrip('\\') == '14.52.37025', 'MSVC version')
+          require(os.environ['WindowsSDKVersion'].rstrip('\\') == '10.0.26100.0', 'SDK version')
+          require(hashlib.sha256(pathlib.Path(shutil.which('cl.exe')).read_bytes()).hexdigest() ==
+                  'd8c46a127d398eba987caecda686ec54f8563774535d364a784aaffac7daadee', 'MSVC identity')
+          pkg = runpy.run_path('scripts/rust/package-desktop.py')
+          lib = pkg['COMMON']
+          manifest = root/'Cargo.toml'
+          scratch = pathlib.Path(os.environ['RUNNER_TEMP'])
+          cargo, rustc, env = lib.configured_tools()
+          identity = lib.rustc_identity(rustc,env)[0]
+          require(identity == {'version':'1.100.0','commit':'0ef1bc386059596dada8fb65b50425aab2ea637a','host':pkg['TARGET']}, 'Rust version')
+          workspace, package, version = lib.cargo_workspace_package(manifest, cargo, env)
+          require(workspace == root.resolve() and version == '2.11.0', 'Workspace identity')
+          artifact = lib.cargo_build_artifact(manifest, pkg['TARGET'], cargo, env, package, scratch/'cargo-target', False, release_channel='stable')
+          name, data = lib.verify_binary(artifact, pkg['TARGET'])
+          pkg['resources'].verify_core_inspector(data)
+          lib.assert_no_private_content([(name, data)], [root, scratch, pathlib.Path.home()])
+          digest = hashlib.sha256(data).hexdigest()
+          print('Rebuilt CLI', len(data), digest, flush=True)
+          require(not subprocess.check_output(['git','status','--porcelain']), 'Source changed')
+          require(len(data)==34800128 and digest=='1b768f49cdb7e1f63df375211ac2044f810e9f27af9bffde9ff29938662e2125','Different CLI bytes')
+          with tempfile.TemporaryDirectory(dir=scratch) as td:
+              exe = pathlib.Path(td)/'agent-bridge.exe'
               with exe.open('xb') as f:
-                  f.write(binary)
-              exe.chmod(0o700)
-              def run(*args):
-                  p = subprocess.run([exe,*args],cwd=root,stdin=subprocess.DEVNULL,capture_output=True,
-                      timeout=20,env={'HOME':td,'PATH':'/usr/bin:/bin','TMPDIR':td,'LANG':'C'})
-                  require(p.returncode==0, 'Command failed: '+args[0]+' '+(args[1] if len(args)>1 else ''))
-                  return p.stdout
-              require(run('--version').strip()==b'agent-bridge 2.11.0','Version mismatch')
-              for edition,seal in seals.items():
-                  settings,automation,project,protected=[root/(edition+'-'+n) for n in ('settings','automation','project','protected')]
-                  for d in (settings,automation,project,protected):
-                      d.mkdir(mode=0o700)
-                  scope=['--project',project,'--protected-root',protected]
-                  generated=json.loads(run('manifest','generate',settings,'--portable','--edition',edition,
-                      '--private-root',automation,'--file-scope','workspace',*scope))
-                  checked=json.loads(run('manifest','check',settings,*scope))
-                  require(generated['status']=='generated' and checked['status']=='ok' and
-                          checked['catalogue_verification']=='verified' and checked['bundles'] is None,
-                          'Manifest status')
-                  for data in (generated,checked):
-                      require(data['workspace_checked'] is True and data['catalogue_sha256']==seal and
-                              data['catalogue_edition']==edition and data['on_demand'] is False and
-                              data['catalogue']==('portable-web-code' if edition=='web-code' else 'portable'),
-                              'Catalogue mismatch')
-                  print('Verified portable manifest',edition,seal)
-          PY
+                  f.write(data)
+              clean = {'SystemRoot':os.environ['SystemRoot'], 'TEMP':td, 'TMP':td, 'USERPROFILE':td, 'HOME':td}
+              for flag in ['--version','--help']:
+                  require(hashlib.sha256(exe.read_bytes()).hexdigest()==digest, 'Changed executable')
+                  p = subprocess.run([exe,flag],cwd=td,env=clean,capture_output=True,stdin=subprocess.DEVNULL,timeout=20,creationflags=subprocess.CREATE_NO_WINDOW)
+                  require(p.returncode==0 and p.stdout.strip(), 'CLI check failed')
+                  if flag=='--version':
+                      require(p.stdout.strip()==b'agent-bridge 2.11.0','Version mismatch')
+                  print('Verified CLI',flag,digest)
+          '@ | python -B -
+          if ($LASTEXITCODE) { throw 'Windows CLI qualification failed' }
