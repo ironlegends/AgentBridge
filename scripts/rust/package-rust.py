@@ -633,6 +633,9 @@ def cargo_build_artifact(
     )
     for root, name in roots:
         remap_source_root(flags, root, target, name)
+    # The desktop inspector and standalone CLI are linked in separate builds.
+    if target == "x86_64-pc-windows-msvc" and package_name == PACKAGE_NAME and not zigbuild:
+        flags.extend(("-C", "link-arg=/Brepro"))
     build_env["CARGO_ENCODED_RUSTFLAGS"] = chr(31).join(flags)
     if target_dir.exists():
         raise RuntimeError("Cargo build staging directory already exists")

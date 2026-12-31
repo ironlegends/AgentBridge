@@ -165,6 +165,10 @@ manifests, compiler identity, archive checksums, signatures and runtime behavior
 
 ### Current source candidate: desktop packaging
 
+The Windows x64 MSVC packagers request reproducible linking for the standalone
+CLI and the desktop Core inspector. Compare the extracted executables with the
+same source, toolchain and channel. Verify each archive against its own receipt.
+
 When running `scripts/rust/package-desktop.py`, pass the exact reviewed desktop
 dependency keys individually with `--ack-review <value>`. Pass the separately
 resolved Core inspector dependency keys individually with

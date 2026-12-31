@@ -77,6 +77,25 @@ class DesktopArchive(unittest.TestCase):
             PACKAGE.COMMON.cargo_build_artifact(self.root / "Cargo.toml", PACKAGE.TARGET, "cargo", {}, "id",
                                                 self.root / "other", False, release_channel="production")
 
+    def test_reproducible_link_is_scoped_to_the_msvc_cli(self):
+        from unittest import mock
+        env = {"CARGO_ENCODED_RUSTFLAGS": "-C" + chr(31) + "debuginfo=0"}
+        for target, package, zig, expected in (
+            (PACKAGE.TARGET, PACKAGE.INSPECTOR, False, True),
+            (PACKAGE.TARGET, PACKAGE.APP, False, False),
+            (PACKAGE.TARGET, PACKAGE.INSPECTOR, True, False),
+            ("x86_64-unknown-linux-gnu", PACKAGE.INSPECTOR, False, False),
+            ("aarch64-apple-darwin", PACKAGE.INSPECTOR, False, False),
+        ):
+            with self.subTest(target=target, package=package, zig=zig):
+                with mock.patch.object(PACKAGE.COMMON.subprocess, "run", side_effect=RuntimeError("build intercepted")) as run:
+                    with self.assertRaisesRegex(RuntimeError, "build intercepted"):
+                        PACKAGE.COMMON.cargo_build_artifact(
+                            self.root / "Cargo.toml", target, "cargo", env, "id", self.root / "build", zig, package)
+                flags = run.call_args.kwargs["env"]["CARGO_ENCODED_RUSTFLAGS"].split(chr(31))
+                self.assertEqual(flags[:2], ["-C", "debuginfo=0"])
+                self.assertEqual("link-arg=/Brepro" in flags, expected)
+
     def test_private_build_paths_are_refused_in_ascii_and_utf16(self):
         private = self.root / "Private-Checkout"
         records = PACKAGE.stage_records(self.stage)
