@@ -89,9 +89,9 @@ See the [Quick Start Guide](docs/QUICKSTART.md) for the portable release setup, 
 | Read Only | Inspect workspace files |
 | Workspace Write | Read and modify workspace files |
 | Full Control | Extended tools and approved commands |
-| Fully Unlocked | Run explicitly enabled processes as the current OS user. [Windows administrator requests remain blocked](docs/WORKSTATION-MODES.md#windows-consent-and-terminal-ownership). |
+| Fully Unlocked | Run explicitly enabled processes as the current OS user. [Windows administrator requests are blocked by default in this proposal](docs/WORKSTATION-MODES.md#windows-consent-and-terminal-ownership). |
 
-Permissions are controlled locally and cannot be escalated through MCP. Fully Unlocked processes can access resources permitted by your OS account; choose this mode only for trusted work. Lowering the live desktop profile leaves listed tool names unchanged but restricts their execution according to current permissions ([catalog cache hints](docs/MCP-MODERNIZATION.md#catalog-cache-hints-and-progressive-discovery-128)).
+Permissions are controlled locally and cannot be escalated through MCP. Fully Unlocked processes can access resources permitted by your OS account; choose this mode only for trusted work. The one exception is the Windows-only [`terminal_admin`](docs/WORKSTATION-MODES.md#opt-in-to-one-uac-consent-per-administrator-command) opt-in in your private settings: each administrator command then runs only after you approve its own UAC prompt, and only from an Agent Bridge installed in a directory that only administrators can change. Lowering the live desktop profile leaves listed tool names unchanged but restricts their execution according to current permissions ([catalog cache hints](docs/MCP-MODERNIZATION.md#catalog-cache-hints-and-progressive-discovery-128)).
 
 The CLI and native desktop share the same pinned [outbound MCP client](docs/MCP-MODERNIZATION.md#outbound-http-and-negotiation). If a call to an [MCP extension](docs/TOOLS.md#7-mcp-extensions-over-streamable-http-and-stdio-4-tools) loses its response stream, Agent Bridge leaves the outcome unconfirmed. Check the result with the extension before retrying.
 

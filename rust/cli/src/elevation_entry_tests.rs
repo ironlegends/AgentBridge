@@ -26,6 +26,13 @@ fn elevation_private_roles_refuse_even_well_formed_requests_before_admission() {
         let args = [mode.to_owned(), nonce.clone(), std::process::id().to_string(), digest.clone()]
             .into_iter().map(OsString::from).collect::<Vec<_>>();
         let error = crate::backend::dispatch_private_child(&args).unwrap_err();
-        assert_eq!(error.to_string(), "ELEVATION_PROVIDER_UNAVAILABLE");
+        // The Windows helper ignores argv and parses the command line UAC
+        // displayed. This test process was not started with helper fields.
+        let expected = if cfg!(windows) && mode == "__terminal-elevated-command-v1" {
+            "ELEVATION_HELPER_ARGUMENTS_REFUSED"
+        } else {
+            "ELEVATION_PROVIDER_UNAVAILABLE"
+        };
+        assert_eq!(error.to_string(), expected);
     }
 }

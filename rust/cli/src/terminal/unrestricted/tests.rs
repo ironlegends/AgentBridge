@@ -777,7 +777,7 @@ mod unified_windows {
             let supervisor = crate::terminal::attach_unified(
                 &settings, &root.0, &root.0.join("catalog.sqlite"),
                 &mut catalog, &mut handlers, true, files, profile.shared(), desktops, &private,
-                Arc::new(crate::command_catalogue::CommandCatalogueSnapshot::load(&settings).unwrap()),
+                Arc::new(crate::command_catalogue::CommandCatalogueSnapshot::load(&settings).unwrap()), false,
             ).unwrap().expect("unified process supervisor");
             profile.register_revoker(supervisor.minimum_profile(), supervisor.revoker()).unwrap();
             let router = McpGateway::new(GatewayConfig::new("unified-terminal-fixture", "1"), catalog, handlers);

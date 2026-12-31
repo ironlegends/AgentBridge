@@ -4,7 +4,7 @@ Use ChatGPT Web or Gemini Web as a local agent with Agent Bridge. Your AI stays 
 
 Choose the [2.10.0 release](https://github.com/ironlegends/AgentBridge/releases/tag/v2.10.0) for your platform. Each desktop package includes the CLI. Standalone CLI downloads are available on all three systems.
 
-- **Windows x64**. Verify the detached signature and the SHA-256 of the desktop or CLI ZIP using the [Windows steps below](#install-the-windows-release-portable-zip). From the extracted CLI directory run `.\agent-bridge.exe --version`.
+- **Windows x64**. Verify the detached signature and the SHA-256 of the desktop or CLI ZIP using the [Windows steps below](#install-the-windows-release-portable-zip). Install the Microsoft Visual C++ runtime (x64) system-wide, then run `.\agent-bridge.exe --version` from the extracted CLI directory.
 - **macOS Apple Silicon and Ubuntu 24.04 x64**. For a standalone CLI tarball, [verify the signed downloads and archive contents](../scripts/rust/package-desktop-unix.md#verify-downloaded-cli-archives). Extract the tarball and run `./agent-bridge --version`. For the desktop ZIP or Debian package alone, verify the signature on `SHA256SUMS` and compare the package digest using `shasum -a 256` on macOS or `sha256sum` on Linux.
 
 ---
@@ -58,7 +58,7 @@ Run `app/src-tauri/target/debug/agent-bridge-desktop-app` from the repository or
    (Get-FileHash .\agent-bridge-<version>-windows-x64-<commit>.zip -Algorithm SHA256).Hash.ToLower()
    ```
 
-3. Extract the archive into a new, user-writable versioned directory, for example `%LOCALAPPDATA%\Programs\AgentBridge\<version>`. Do not extract over a previous version. `release-manifest.json` lists every member with its SHA-256.
+3. Extract the archive into a new, user-writable versioned directory, for example `%LOCALAPPDATA%\Programs\AgentBridge\<version>`. Do not extract over a previous version. `release-manifest.json` lists every member with its SHA-256. To use the [`terminal_admin`](WORKSTATION-MODES.md#opt-in-to-one-uac-consent-per-administrator-command) opt-in for administrator commands, extract it instead from an elevated PowerShell into a directory that only administrators can change, such as `C:\Program Files\AgentBridge\<version>`, and start it without elevation. A per-user directory returns `PROCESS_ADMIN_INSTALL_WRITABLE` for every administrator command.
 4. Point the native configuration (below) at the bundled resources under `resources/automation/` and start `agent-bridge-desktop-app.exe --config <absolute-path>`.
 
 **Update.** Extract into a new directory and quit the running application. Back up the settings, database and private `audit-history` with all writers stopped. Keep the selected automation directories in place. Run the new CLI with `manifest check <private-settings-directory> --project <absolute-project-directory>` for an existing unified selection. Add `--release <extracted-directory>` only to check that selection against those exact bundled resources. Changing the selection requires new consent. Follow the [offline migration steps](#3-directory-layout-three-disjoint-roots) if the schema changes, then update the login task and shortcut.
@@ -79,7 +79,8 @@ pwsh -NoProfile -File scripts/windows/install-release.ps1 -Action Launch
 ```
 
 Use `-Action Update` with the new signed files to stage a newer release. The
-managed release lives under `%LOCALAPPDATA%\Programs\AgentBridge`. Launch uses
+managed release lives under `%LOCALAPPDATA%\Programs\AgentBridge`, so it
+cannot run `terminal_admin` administrator commands. Launch uses
 `%LOCALAPPDATA%\AgentBridge\workstation-app.json` and holds the installer lock
 until shutdown. It checks that SQLite opens the selected physical Core file.
 

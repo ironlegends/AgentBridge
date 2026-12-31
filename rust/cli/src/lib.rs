@@ -37,7 +37,7 @@ pub(crate) fn write_private(path: impl AsRef<std::path::Path>, bytes: impl AsRef
         std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600)).unwrap();
     }
 }
-// The native elevation broker is compiled but not admitted until relay qualification.
+// Windows UAC relay for one unified-terminal command, admitted only by operator opt-in.
 #[cfg(any(test, windows))]
 #[allow(dead_code)]
 mod elevation;
